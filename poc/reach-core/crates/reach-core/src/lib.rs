@@ -1,6 +1,7 @@
 //! Single-process Reach Core assembly.
 mod artifacts;
 mod config;
+mod desktop;
 mod migrate;
 mod pages;
 mod publicweb;
@@ -137,7 +138,11 @@ struct Application {
     stopping: Arc<AtomicBool>,
     console: Console,
     enrollment: Enrollment,
-    owner: OwnerChannel,
+    owner: Option<OwnerChannel>,
+    auth: MemberAuth,
+    members_file: std::path::PathBuf,
+    desktop_roster: Option<config::DesktopRoster>,
+    desktop_manager: Option<Arc<desktop::Manager>>,
     desktop: DesktopLogin,
     viewer: Viewer,
     leases: Arc<LeaseManager>,
@@ -146,25 +151,46 @@ struct Application {
 }
 
 fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Application> {
-    let auth = MemberAuth::new(
-        member::Config::new(config.origin.clone()),
-        &config.members()?,
-    )
-    .map_err(invalid)?;
-    let owner = OwnerChannel::new(owner::Config::new(
-        config.origin.clone(),
-        secret_text(&config.owner.secret_file)?,
-        owner::Target {
-            origin: config.owner.target_origin.clone(),
-            pin: secret_text(&config.owner.target_pin_file)?,
-            account: config.owner.account.clone(),
-            capture_surfaces: vec![],
-        },
-        300_000,
-        86_400_000,
-    ))
-    .map_err(invalid)?;
-    let policy = config.policy()?;
+    let members_file = config.members_file.clone();
+    let roster = config.roster()?;
+    let auth = MemberAuth::new(member::Config::new(config.origin.clone()), &roster.members)
+        .map_err(invalid)?;
+    // The roster's desktop targets and the worker runtime go together: serving targets without a verified worker, or a
+    // worker without targets, would silently drop or invent a capability.
+    let desktop_service = match (&roster.desktop, &config.rdp) {
+        (Some(raw), Some(runtime)) => {
+            let targets = Arc::new(desktop::Targets::new(raw, &roster.members)?);
+            let manager = desktop::Manager::new(
+                targets.clone(),
+                Arc::new(desktop::WorkerSpawner::new(runtime.clone())?),
+                runtime.capacity,
+                runtime.member_capacity,
+            );
+            Some(desktop::Desktop::new(auth.clone(), targets, manager))
+        }
+        (None, None) => None,
+        _ => return Err(invalid("desktop targets and the rdp runtime go together")),
+    };
+    let owner = config
+        .owner
+        .as_ref()
+        .map(|settings| {
+            OwnerChannel::new(owner::Config::new(
+                config.origin.clone(),
+                secret_text(&settings.secret_file)?,
+                owner::Target {
+                    origin: settings.target_origin.clone(),
+                    pin: secret_text(&settings.target_pin_file)?,
+                    account: settings.account.clone(),
+                    capture_surfaces: vec![],
+                },
+                300_000,
+                86_400_000,
+            ))
+            .map_err(invalid)
+        })
+        .transpose()?;
+    let policy = config.policy(&roster)?;
     let build_policy =
         || reach_netproxy::DpPolicy::new(&policy).map_err(|_| invalid("invalid network policy"));
     let prober = Arc::new(OpenSslProber::new(config.openssl).map_err(invalid)?);
@@ -244,12 +270,15 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
         stopping.clone(),
     );
 
-    let runtime = Arc::new(runtime::CoreRuntime::new(auth.clone()).with_plane(Arc::new(
-        tools::CorePlane {
+    let mut core_runtime =
+        runtime::CoreRuntime::new(auth.clone()).with_plane(Arc::new(tools::CorePlane {
             registry: registry.clone(),
             workers: workers.clone(),
-        },
-    )));
+        }));
+    if let Some(service) = &desktop_service {
+        core_runtime = core_runtime.with_desktop(service.clone());
+    }
+    let runtime = Arc::new(core_runtime);
     let mcp = Mcp::new(
         mcp::Config {
             host: addr.to_string(),
@@ -265,9 +294,13 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
         runtime.clone(),
     )
     .map_err(invalid)?;
-    let desktop = DesktopLogin::new(auth.clone(), Arc::new(Unavailable));
+    let desktop = desktop_service.as_ref().map_or_else(
+        || DesktopLogin::new(auth.clone(), Arc::new(Unavailable)),
+        |service| service.login.clone(),
+    );
+    let desktop_manager = desktop_service.map(|service| service.manager);
     let tickets = SiteTickets::new(auth.clone(), registry.clone(), workers.clone());
-    let console = Console::new(auth, workers.clone(), 300_000, 4, 4)
+    let console = Console::new(auth.clone(), workers.clone(), 300_000, 4, 4)
         .map_err(invalid)?
         .with_sites(registry)
         .with_desktop_login(desktop.clone());
@@ -279,7 +312,7 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
     let enrollment = Enrollment::new(
         EnrollmentConfig::new(
             Discovery::new(&format!("{}/mcp", config.origin), false).map_err(invalid)?,
-            CallbackPolicy::new(&[]).map_err(invalid)?,
+            CallbackPolicy::new(&config.redirects).map_err(invalid)?,
         ),
         runtime.clone(),
         Some(grants),
@@ -287,9 +320,12 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
     .with_browser_consent(console.clone())
     .map_err(invalid)?;
     runtime.serve(enrollment.clone());
-    let authorization = Router::new()
-        .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
-        .nest("/native-login", owner.router())
+    let mut authorization =
+        Router::new().route("/health", get(|| async { Json(json!({"status":"ok"})) }));
+    if let Some(owner) = &owner {
+        authorization = authorization.nest("/native-login", owner.router());
+    }
+    let authorization = authorization
         .merge(console.router())
         .merge(tickets.router())
         .merge(enrollment.router());
@@ -310,11 +346,49 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
         console,
         enrollment,
         owner,
+        auth,
+        members_file,
+        desktop_roster: roster.desktop,
+        desktop_manager,
         desktop,
         viewer,
         leases,
         state_dir: config.state_dir,
         _instance,
+    })
+}
+
+/// What a roster reload changed, for the operator's log.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Reloaded {
+    pub members: usize,
+    pub added: usize,
+    pub removed: usize,
+    pub rotated: usize,
+    /// Members that were removed or re-keyed. Their workers and saved sign-ins are revoked in the background.
+    pub ended: Vec<String>,
+}
+
+/// Re-reads the roster file and applies it without a restart (SIGHUP). A bad file is refused and the roster in
+/// force stays. A removed or re-keyed member loses its console sessions at once; its OAuth grants stop working
+/// because each use re-checks the member and invitation fingerprint.
+pub(crate) fn reload_roster(
+    path: &std::path::Path,
+    auth: &MemberAuth,
+    desktop: &Option<config::DesktopRoster>,
+) -> io::Result<Reloaded> {
+    let roster = Config::read_roster(path)?;
+    // Desktop targets are fixed for the life of the process: their pins and addresses are validated once at start.
+    if roster.desktop != *desktop {
+        return Err(invalid("desktop targets change only with a restart"));
+    }
+    let change = auth.reload(&roster.members).map_err(invalid)?;
+    Ok(Reloaded {
+        members: roster.members.len(),
+        added: change.added,
+        removed: change.removed,
+        rotated: change.rotated,
+        ended: change.ended,
     })
 }
 
@@ -334,6 +408,10 @@ pub async fn run(
         console,
         enrollment,
         owner,
+        auth,
+        members_file,
+        desktop_roster,
+        desktop_manager,
         desktop,
         viewer,
         leases,
@@ -349,6 +427,7 @@ pub async fn run(
     });
     let maintenance = {
         let workers = workers.clone();
+        let desktops = desktop_manager.clone();
         let stop = server_stop.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -357,7 +436,47 @@ pub async fn run(
                 tokio::select! {
                     biased;
                     _ = stop.cancelled() => break,
-                    _ = tick.tick() => workers.tick().await,
+                    _ = tick.tick() => {
+                        workers.tick().await;
+                        if let Some(desktops) = &desktops {
+                            desktops.tick().await;
+                        }
+                    }
+                }
+            }
+        })
+    };
+    let reloads = {
+        let workers = workers.clone();
+        let logins = desktop.clone();
+        let stop = server_stop.clone();
+        let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => break,
+                    _ = hangup.recv() => (),
+                }
+                match reload_roster(&members_file, &auth, &desktop_roster) {
+                    Ok(done) => {
+                        for member in &done.ended {
+                            let member = member.clone();
+                            let workers = workers.clone();
+                            let logins = logins.clone();
+                            tokio::spawn(async move {
+                                use reach_gateway::member::console::Workspace;
+                                workers.revoke(&member).await;
+                                logins.revoke_member(&member).await;
+                            });
+                        }
+                        println!(
+                            "{}",
+                            json!({"event":"roster_reloaded","members":done.members,"added":done.added,
+                                   "removed":done.removed,"rotated":done.rotated,"revoked":done.ended.len()})
+                        );
+                    }
+                    Err(_) => println!("{}", json!({"event":"roster_reload_failed"})),
                 }
             }
         })
@@ -373,17 +492,25 @@ pub async fn run(
             server_stop.cancel();
             console.close();
             enrollment.close_browser_consent();
-            owner.close();
+            if let Some(owner) = &owner {
+                owner.close();
+            }
             desktop.close();
         },
         || async {
             let maintenance = maintenance.await;
+            reloads.abort();
             workers.drain_admission().await;
             end_leases(&leases)?;
             maintenance.map_err(|_| io::Error::other("worker maintenance stopped unexpectedly"))
         },
         || async {
             let clean = workers.close_all().await;
+            let desktops_clean = match &desktop_manager {
+                Some(manager) => manager.shutdown().await,
+                None => true,
+            };
+            let clean = clean && desktops_clean;
             viewer.close().await;
             clean
                 .then_some(())
@@ -962,5 +1089,247 @@ mod tests {
             events.into_inner(),
             ["stop admissions", "end leases", "close workers", "flush"]
         );
+    }
+
+    mod central {
+        use super::*;
+        use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+
+        const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+        fn hash(label: &str) -> String {
+            member::hash_invitation(&format!("fixture-invitation-{label}-1234567890123456"))
+                .unwrap()
+        }
+
+        fn private(path: &std::path::Path, bytes: &[u8]) -> PathBuf {
+            fs::write(path, bytes).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            path.to_owned()
+        }
+
+        fn desktop_block() -> serde_json::Value {
+            json!({"allowCidrs": ["10.0.0.0/8"],
+                   "targets": [{"alias": "Jump", "host": "10.0.0.5", "port": 3389,
+                                "certificateSha256": PIN, "members": ["rick"]}]})
+        }
+
+        fn roster(
+            members: &[(&str, &str)],
+            desktop: Option<serde_json::Value>,
+        ) -> serde_json::Value {
+            let mut value = json!({
+                "version": 1,
+                "members": members.iter().map(|(id, label)| json!({"id": id, "codeHash": hash(label)})).collect::<Vec<_>>(),
+                "dp": {"allowCidrs": [], "approvedPins": {}},
+                "captureSurfaces": []
+            });
+            if let Some(desktop) = desktop {
+                value["rdp"] = desktop;
+            }
+            value
+        }
+
+        /// A central deployment: no owner, the roster carries the policy, and the worker runtime is optional.
+        fn config(root: &std::path::Path, roster: &serde_json::Value, runtime: bool) -> Config {
+            let members = private(&root.join("members.json"), roster.to_string().as_bytes());
+            let key = private(&root.join("key"), &[0; 32]);
+            let mut value = json!({
+                "listen":"127.0.0.1:0","origin":"https://reach.example","state_dir":root.join("state"),
+                "state_key_file":key,"members_file":members,"node":"/bin/sh","openssl":"/bin/sh",
+                "worker_script":"/bin/sh"
+            });
+            if runtime {
+                value["rdp"] = json!({"worker":"/bin/sh","worker_sha256":PIN,
+                                      "directory":root.join("rdp"),"capacity":4,"member_capacity":2});
+            }
+            let file = private(&root.join("core.json"), value.to_string().as_bytes());
+            Config::load(&file).unwrap()
+        }
+
+        fn build(config: Config) -> io::Result<Application> {
+            assemble(config, "127.0.0.1:4000".parse().unwrap())
+        }
+
+        #[tokio::test]
+        async fn a_central_deployment_assembles_with_desktops_and_without_an_owner() {
+            use axum::{body::Body, http::StatusCode};
+            use tower::ServiceExt;
+            let root = tempfile::tempdir().unwrap();
+            let with = build(config(
+                root.path(),
+                &roster(&[("rick", "a")], Some(desktop_block())),
+                true,
+            ))
+            .unwrap();
+            assert!(with.owner.is_none());
+            assert!(with.desktop_roster.is_some() && with.desktop_manager.is_some());
+            let request = Request::builder()
+                .uri("/health")
+                .header("host", "127.0.0.1:4000")
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                with.router.clone().oneshot(request).await.unwrap().status(),
+                StatusCode::OK
+            );
+            // No owner channel means no owner endpoints.
+            let request = Request::builder()
+                .method("POST")
+                .uri("/native-login/owner/session")
+                .header("host", "127.0.0.1:4000")
+                .header("origin", "https://reach.example")
+                .body(Body::empty())
+                .unwrap();
+            assert_ne!(
+                with.router.clone().oneshot(request).await.unwrap().status(),
+                StatusCode::OK
+            );
+            drop(with);
+            let other = tempfile::tempdir().unwrap();
+            let without =
+                build(config(other.path(), &roster(&[("rick", "a")], None), false)).unwrap();
+            assert!(without.desktop_roster.is_none() && without.desktop_manager.is_none());
+        }
+
+        #[test]
+        fn desktop_targets_and_the_worker_runtime_go_together() {
+            let root = tempfile::tempdir().unwrap();
+            let targets_only = config(
+                root.path(),
+                &roster(&[("rick", "a")], Some(desktop_block())),
+                false,
+            );
+            assert!(build(targets_only).is_err());
+            let other = tempfile::tempdir().unwrap();
+            let runtime_only = config(other.path(), &roster(&[("rick", "a")], None), true);
+            assert!(build(runtime_only).is_err());
+        }
+
+        #[test]
+        fn a_desktop_that_names_an_unknown_member_stops_the_start() {
+            let root = tempfile::tempdir().unwrap();
+            let mut block = desktop_block();
+            block["targets"][0]["members"] = json!(["ghost"]);
+            assert!(build(config(
+                root.path(),
+                &roster(&[("rick", "a")], Some(block)),
+                true
+            ))
+            .is_err());
+        }
+
+        fn auth_for(path: &std::path::Path) -> MemberAuth {
+            let roster = Config::read_roster(path).unwrap();
+            MemberAuth::new(
+                member::Config::new("https://reach.example".to_owned()),
+                &roster.members,
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn a_reload_reports_added_removed_and_rekeyed_members() {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("members.json");
+            private(
+                &path,
+                roster(&[("rick", "a"), ("lee", "b")], None)
+                    .to_string()
+                    .as_bytes(),
+            );
+            let auth = auth_for(&path);
+            // Unchanged.
+            let same = reload_roster(&path, &auth, &None).unwrap();
+            assert_eq!(
+                same,
+                Reloaded {
+                    members: 2,
+                    added: 0,
+                    removed: 0,
+                    rotated: 0,
+                    ended: vec![]
+                }
+            );
+            // lee removed, rick re-keyed, kim added.
+            private(
+                &path,
+                roster(&[("rick", "a2"), ("kim", "c")], None)
+                    .to_string()
+                    .as_bytes(),
+            );
+            let mut changed = reload_roster(&path, &auth, &None).unwrap();
+            changed.ended.sort();
+            assert_eq!(
+                changed,
+                Reloaded {
+                    members: 2,
+                    added: 1,
+                    removed: 1,
+                    rotated: 1,
+                    ended: vec!["lee".to_owned(), "rick".to_owned()]
+                }
+            );
+        }
+
+        #[test]
+        fn a_bad_or_desktop_changing_reload_is_refused_and_the_roster_in_force_stays() {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("members.json");
+            private(
+                &path,
+                roster(&[("rick", "a")], Some(desktop_block()))
+                    .to_string()
+                    .as_bytes(),
+            );
+            let current = Config::read_roster(&path).unwrap().desktop;
+            let auth = auth_for(&path);
+            // The same desktop section reloads.
+            assert!(reload_roster(&path, &auth, &current).is_ok());
+            // A changed or removed desktop section needs a restart.
+            let mut moved = desktop_block();
+            moved["targets"][0]["host"] = json!("10.0.0.6");
+            private(
+                &path,
+                roster(&[("rick", "a"), ("kim", "c")], Some(moved))
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert!(reload_roster(&path, &auth, &current).is_err());
+            private(
+                &path,
+                roster(&[("rick", "a"), ("kim", "c")], None)
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert!(reload_roster(&path, &auth, &current).is_err());
+            // The refused reloads changed nothing: the same roster as before applies as unchanged.
+            private(
+                &path,
+                roster(&[("rick", "a")], Some(desktop_block()))
+                    .to_string()
+                    .as_bytes(),
+            );
+            let again = reload_roster(&path, &auth, &current).unwrap();
+            assert_eq!((again.added, again.removed, again.rotated), (0, 0, 0));
+            // Garbage and an empty roster are refused too.
+            private(&path, b"not json");
+            assert!(reload_roster(&path, &auth, &current).is_err());
+            private(
+                &path,
+                roster(&[], Some(desktop_block())).to_string().as_bytes(),
+            );
+            assert!(reload_roster(&path, &auth, &current).is_err());
+            let again = {
+                private(
+                    &path,
+                    roster(&[("rick", "a")], Some(desktop_block()))
+                        .to_string()
+                        .as_bytes(),
+                );
+                reload_roster(&path, &auth, &current).unwrap()
+            };
+            assert_eq!(again.members, 1);
+        }
     }
 }

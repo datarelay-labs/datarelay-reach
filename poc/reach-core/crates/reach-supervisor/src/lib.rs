@@ -242,6 +242,10 @@ impl<R: UsageReader + Send + Sync + 'static> Supervisor<R> {
     }
 }
 
+/// The worker is not an RDP worker that is ready, or its output queue is full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SecretRefused;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseMode {
     /// `snapshot`, `dispose`, GOODBYE, then kill after one second.
@@ -274,6 +278,11 @@ impl WorkerHandle {
 
     pub fn next_event(&self, timeout: Duration) -> Option<Event> {
         self.core.next_event(timeout)
+    }
+
+    /// Hands one credential record to an RDP worker (the one-use Native Login record). The bytes are wiped.
+    pub fn send_secret(&self, record: Vec<u8>) -> Result<(), SecretRefused> {
+        self.core.send_secret(record).map_err(|_| SecretRefused)
     }
 
     pub fn status(&self) -> Status {

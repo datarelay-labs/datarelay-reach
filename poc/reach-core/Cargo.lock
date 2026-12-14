@@ -731,6 +731,7 @@ dependencies = [
  "tower",
  "url",
  "uuid",
+ "worker-protocol",
  "zeroize",
 ]
 

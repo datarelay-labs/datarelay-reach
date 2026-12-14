@@ -38,6 +38,9 @@ const QUEUE_LIMIT: usize = 256;
 const EVENT_LIMIT: usize = 256;
 const MAX_DEADLINE_MS: u64 = 2_147_482_647;
 
+/// A queued write and whether it is a credential record (wiped after it is written).
+type Outgoing = (Vec<u8>, bool);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkerKind {
     Browser,
@@ -288,12 +291,21 @@ pub struct Core {
     cfg: LinkConfig,
     st: Mutex<State>,
     cv: Condvar,
-    out: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    out: Mutex<Option<mpsc::Sender<Outgoing>>>,
     queued_bytes: Arc<AtomicUsize>,
     process: Arc<dyn ProcessControl>,
     owner_start: Option<String>,
     events: Mutex<Events>,
     events_cv: Condvar,
+}
+
+/// Overwrites credential bytes in a way the optimizer may not drop.
+fn wipe(bytes: &mut [u8]) {
+    for byte in bytes.iter_mut() {
+        // SAFETY: a valid, exclusive reference to the byte.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::compiler_fence(Ordering::SeqCst);
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -329,7 +341,7 @@ impl Core {
         grant: Option<Grant>,
     ) -> Arc<Self> {
         let owner_start = process.id().and_then(reap::process_start);
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, rx) = mpsc::channel::<Outgoing>();
         let queued_bytes = Arc::new(AtomicUsize::new(0));
         let mut incoming = CreditWindow::default();
         incoming.grant(cfg.credit_frames, cfg.credit_bytes);
@@ -499,15 +511,26 @@ impl Core {
     // ---- writing --------------------------------------------------------------------
 
     fn raw_write(&self, bytes: Vec<u8>) -> Result<(), ErrorCode> {
+        self.raw_write_marked(bytes, false)
+    }
+
+    /// `secret` bytes are overwritten once written (or dropped unwritten).
+    fn raw_write_marked(&self, mut bytes: Vec<u8>, secret: bool) -> Result<(), ErrorCode> {
         let out = lock(&self.out);
         let Some(tx) = out.as_ref() else {
+            if secret {
+                wipe(&mut bytes);
+            }
             return Ok(());
         };
         if self.queued_bytes.load(Ordering::SeqCst) + bytes.len() > OUT_LIMIT_BYTES {
+            if secret {
+                wipe(&mut bytes);
+            }
             return Err(ErrorCode::CREDIT_VIOLATION);
         }
         self.queued_bytes.fetch_add(bytes.len(), Ordering::SeqCst);
-        if tx.send(bytes).is_err() {
+        if tx.send((bytes, secret)).is_err() {
             // The writer is gone; the loss path handles the rest.
             return Ok(());
         }
@@ -537,16 +560,16 @@ impl Core {
     fn write_loop(
         self: Arc<Self>,
         mut writer: Box<dyn Write + Send>,
-        rx: mpsc::Receiver<Vec<u8>>,
+        rx: mpsc::Receiver<Outgoing>,
         queued: Arc<AtomicUsize>,
     ) {
-        while let Ok(bytes) = rx.recv() {
+        while let Ok((mut bytes, secret)) = rx.recv() {
             let len = bytes.len();
-            if writer
-                .write_all(&bytes)
-                .and_then(|()| writer.flush())
-                .is_err()
-            {
+            let written = writer.write_all(&bytes).and_then(|()| writer.flush());
+            if secret {
+                wipe(&mut bytes);
+            }
+            if written.is_err() {
                 self.stop_wire(None);
                 break;
             }
@@ -1201,6 +1224,27 @@ impl Core {
                 name: name.to_owned(),
                 data: json!({}),
             }),
+            // An RDP worker reports its session state and fixed error codes; only those two short
+            // vocabulary fields are forwarded, never any other content.
+            "status" | "error" if self.cfg.kind == WorkerKind::Rdp => {
+                let (field, valid): (&str, fn(&str) -> bool) = if name == "status" {
+                    ("state", |v| {
+                        (1..=32).contains(&v.len())
+                            && v.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                    })
+                } else {
+                    ("code", |v| {
+                        (1..=64).contains(&v.len())
+                            && v.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+                    })
+                };
+                if let Some(value) = data.get(field).and_then(Value::as_str).filter(|v| valid(v)) {
+                    self.push_event(Event {
+                        name: name.to_owned(),
+                        data: json!({ field: value }),
+                    });
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -1378,6 +1422,20 @@ impl Core {
     /// Two-phase close: `snapshot`, then `dispose`, then GOODBYE; the worker is killed
     /// if it has not exited a second later. Returns whether cleanup was confirmed
     /// complete (worker gone, browser tree reaped, profile directory deleted).
+    /// Writes one credential record (RDP worker only) on the worker's private stream, outside the v1 codec,
+    /// request IDs and credit. The record is wiped after the write and on every refusal.
+    pub fn send_secret(&self, mut record: Vec<u8>) -> Result<(), ErrorCode> {
+        let usable = {
+            let st = lock(&self.st);
+            self.cfg.kind == WorkerKind::Rdp && st.accepted && !st.lost && !st.closing
+        };
+        if !usable {
+            wipe(&mut record);
+            return Err(ErrorCode::BAD_CONTROL);
+        }
+        self.raw_write_marked(record, true)
+    }
+
     pub fn close(&self, graceful: bool) -> bool {
         let first = {
             let mut st = lock(&self.st);
@@ -1414,5 +1472,16 @@ impl Core {
 
     pub fn wait_ended_for(&self, timeout: Duration) -> Option<bool> {
         self.wait_ended(timeout)
+    }
+}
+
+#[cfg(test)]
+mod wipe_tests {
+    #[test]
+    fn credential_bytes_are_zeroed_in_place() {
+        let mut bytes = b"hunter2-with-more".to_vec();
+        super::wipe(&mut bytes);
+        assert_eq!(bytes, vec![0u8; 17]);
+        super::wipe(&mut []);
     }
 }

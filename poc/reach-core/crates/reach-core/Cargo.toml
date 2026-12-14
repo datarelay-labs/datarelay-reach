@@ -29,5 +29,7 @@ uuid = { version = "=1.29.3", features = ["v4"] }
 zeroize = "=1.9.0"
 
 [dev-dependencies]
+reach-gateway = { path = "../reach-gateway", features = ["testing"] }
+worker-protocol.workspace = true
 tempfile = "=3.27.0"
 tower = { version = "=0.5.3", features = ["util"] }

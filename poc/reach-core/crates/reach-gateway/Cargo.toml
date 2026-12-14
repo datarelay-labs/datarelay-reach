@@ -23,6 +23,10 @@ tokio = { version = "=1.54.2", features = ["io-util", "macros", "net", "rt", "sy
 uuid = { workspace = true, features = ["serde"] }
 url = "=2.5.8"
 
+[features]
+# Lets another crate's tests build a `Credentials` value without the login form.
+testing = []
+
 [dev-dependencies]
 tower = { version = "=0.5.3", features = ["util"] }
 tokio = { version = "=1.54.2", features = ["test-util"] }

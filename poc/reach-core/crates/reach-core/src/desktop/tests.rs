@@ -1,0 +1,1229 @@
+use super::*;
+use reach_gateway::member::{self, MemberAuth};
+use reach_supervisor::VirtualProcess;
+use std::{
+    cell::Cell,
+    io::{Read, Write},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+};
+use worker_protocol::{encode_frame, FrameDecoder, Header, Kind, HEADER_BYTES};
+
+const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const INVITATION: &str = "fixture-invitation-1234567890123456";
+const ORIGIN: &str = "https://reach.example";
+
+fn records(ids: &[&str]) -> Vec<MemberRecord> {
+    ids.iter()
+        .map(|id| MemberRecord {
+            id: (*id).to_owned(),
+            code_hash: member::hash_invitation(&format!("{INVITATION}-{id}")).unwrap(),
+        })
+        .collect()
+}
+
+fn auth(ids: &[&str]) -> MemberAuth {
+    MemberAuth::new(member::Config::new(ORIGIN.to_owned()), &records(ids)).unwrap()
+}
+
+fn target(alias: &str, host: &str, members: &[&str]) -> Value {
+    json!({"alias": alias, "host": host, "port": 3389, "certificateSha256": PIN, "members": members})
+}
+
+fn roster(cidrs: &[&str], targets: Vec<Value>) -> DesktopRoster {
+    serde_json::from_value(json!({"allowCidrs": cidrs, "targets": targets})).unwrap()
+}
+
+// ---- targets ------------------------------------------------------------------------------------
+
+#[test]
+fn targets_isolate_members_and_resolve_by_id_or_alias_without_case() {
+    let targets = Targets::new(
+        &roster(
+            &["10.0.0.0/8"],
+            vec![
+                target("AT Secu Windows Jumphost", "10.0.0.5", &["rick"]),
+                target("Lab", "10.0.0.6", &["rick", "tester2"]),
+            ],
+        ),
+        &records(&["rick", "tester2", "tester3"]),
+    )
+    .unwrap();
+    assert_eq!(targets.for_member("rick").len(), 2);
+    assert_eq!(targets.for_member("tester2").len(), 1);
+    assert!(targets.for_member("tester3").is_empty());
+    assert!(targets.for_member("nobody").is_empty());
+    let jump = targets.resolve("rick", "at secu WINDOWS jumphost").unwrap();
+    assert_eq!(jump.alias, "AT Secu Windows Jumphost");
+    assert_eq!(
+        jump.id,
+        format!("{:x}", Sha256::digest("at secu windows jumphost"))
+    );
+    assert!(Arc::ptr_eq(
+        &targets.resolve("rick", &jump.id).unwrap(),
+        &jump
+    ));
+    // A member never resolves another member's desktop, by alias or by its ID.
+    assert!(targets
+        .resolve("tester2", "AT Secu Windows Jumphost")
+        .is_none());
+    assert!(targets.resolve("tester2", &jump.id).is_none());
+    assert_eq!(jump.fingerprint_prefix(), &PIN[..12]);
+}
+
+#[test]
+fn targets_refuse_every_unsafe_or_malformed_entry() {
+    let members = records(&["rick", "tester2"]);
+    let allow = ["10.0.0.0/8", "::1/128", "127.0.0.0/8", "fd00::/8"];
+    let accepted = |targets: Vec<Value>| Targets::new(&roster(&allow, targets), &members).is_ok();
+    assert!(accepted(vec![target("ok", "10.0.0.5", &["rick"])]));
+    // The address policy: outside the allow-list, loopback and link-local even when allowed, names, zones.
+    for host in [
+        "192.168.1.5",
+        "127.0.0.1",
+        "::1",
+        "169.254.1.1",
+        "0.0.0.0",
+        "224.0.0.1",
+        "fe80::1",
+        "ff02::1",
+        "rdp.example.org",
+        "10.0.0.5%eth0",
+        "010.0.0.5",
+        "",
+    ] {
+        assert!(
+            !accepted(vec![target("t", host, &["rick"])]),
+            "host {host:?}"
+        );
+    }
+    // Aliases: empty, blank, control characters, too long.
+    for alias in ["", "   ", "a\nb", "tab\there", &"x".repeat(65)] {
+        assert!(
+            !accepted(vec![target(alias, "10.0.0.5", &["rick"])]),
+            "alias {alias:?}"
+        );
+    }
+    assert!(accepted(vec![target(
+        &"x".repeat(64),
+        "10.0.0.5",
+        &["rick"]
+    )]));
+    // Members: none, unknown, repeated.
+    for list in [&[][..], &["ghost"][..], &["rick", "rick"][..]] {
+        assert!(!accepted(vec![target("t", "10.0.0.5", list)]), "{list:?}");
+    }
+    // Pins and ports.
+    for pin in [&PIN[..63], &PIN.to_uppercase(), "zz"] {
+        let mut entry = target("t", "10.0.0.5", &["rick"]);
+        entry["certificateSha256"] = json!(pin);
+        assert!(!accepted(vec![entry]), "pin {pin:?}");
+    }
+    let mut entry = target("t", "10.0.0.5", &["rick"]);
+    entry["port"] = json!(0);
+    assert!(serde_json::from_value::<DesktopRoster>(
+        json!({"allowCidrs":["10.0.0.0/8"],"targets":[entry]})
+    )
+    .is_ok());
+    assert!(!accepted(vec![entry]));
+    // The same alias twice for one member, even with another case; for different members it is allowed.
+    assert!(!accepted(vec![
+        target("Lab", "10.0.0.5", &["rick"]),
+        target("lab", "10.0.0.6", &["rick"]),
+    ]));
+    assert!(accepted(vec![
+        target("Lab", "10.0.0.5", &["rick"]),
+        target("lab", "10.0.0.6", &["tester2"]),
+    ]));
+    // More than sixteen targets, or no allow-list, or a malformed block.
+    let many: Vec<Value> = (0..17)
+        .map(|n| target(&format!("t{n}"), "10.0.0.5", &["rick"]))
+        .collect();
+    assert!(!accepted(many));
+    assert!(Targets::new(&roster(&[], vec![]), &members).is_err());
+    assert!(Targets::new(&roster(&["10.0.0.0/33"], vec![]), &members).is_err());
+    assert!(Targets::new(&roster(&["not-a-block"], vec![]), &members).is_err());
+}
+
+#[test]
+fn unknown_or_credential_like_fields_make_the_roster_unreadable() {
+    for extra in ["username", "password", "secret", "token", "domain", "other"] {
+        let mut entry = target("t", "10.0.0.5", &["rick"]);
+        entry[extra] = json!("x");
+        assert!(
+            serde_json::from_value::<DesktopRoster>(
+                json!({"allowCidrs":["10.0.0.0/8"],"targets":[entry]})
+            )
+            .is_err(),
+            "{extra}"
+        );
+    }
+    assert!(serde_json::from_value::<DesktopRoster>(
+        json!({"allowCidrs":["10.0.0.0/8"],"targets":[],"other":1})
+    )
+    .is_err());
+}
+
+#[test]
+fn a_mapped_ipv4_block_of_at_least_96_bits_is_that_ipv4_block() {
+    let members = records(&["rick"]);
+    let reads = |cidr: &str, host: &str| {
+        Targets::new(
+            &roster(&[cidr], vec![target("t", host, &["rick"])]),
+            &members,
+        )
+        .is_ok()
+    };
+    assert!(reads("::ffff:10.0.0.0/104", "10.1.2.3"));
+    assert!(!reads("::ffff:10.0.0.0/104", "11.1.2.3"));
+    // A mapped host is the IPv4 host it carries, so the IPv4 allow-list and forbidden ranges apply to it.
+    assert!(reads("10.0.0.0/8", "::ffff:10.1.2.3"));
+    assert!(!reads("0.0.0.0/0", "::ffff:127.0.0.1"));
+    // A block shorter than /96 is not read as an IPv4 block.
+    assert!(!reads("::ffff:0.0.0.0/80", "10.1.2.3"));
+}
+
+#[test]
+fn the_secret_record_is_the_workers_exact_format_and_refuses_bad_fields() {
+    let record = secret_record(b"alice", b"p\"w\\d", b"CORP").unwrap();
+    let body = br#"{"username":"alice","password":"p\"w\\d","domain":"CORP"}"#;
+    let mut expected = ((body.len() + 1) as u32).to_be_bytes().to_vec();
+    expected.push(3);
+    expected.extend_from_slice(body);
+    assert_eq!(&**record, &expected[..]);
+    // An empty domain is allowed; other empty fields and out-of-range sizes are not.
+    assert!(secret_record(b"a", b"b", b"").is_some());
+    assert!(secret_record(b"", b"b", b"").is_none());
+    assert!(secret_record(b"a", b"", b"").is_none());
+    assert!(secret_record(&[b'u'; 257], b"b", b"").is_none());
+    assert!(secret_record(b"a", &[b'p'; 513], b"").is_none());
+    assert!(secret_record(b"a", b"b", &[b'd'; 256]).is_none());
+    assert!(secret_record(&[b'u'; 256], &[b'p'; 512], &[b'd'; 255]).is_some());
+    // Control characters and invalid UTF-8 are refused; other Unicode passes unescaped.
+    assert!(secret_record(b"a\n", b"b", b"").is_none());
+    assert!(secret_record(b"a", b"b\0", b"").is_none());
+    assert!(secret_record(&[0xff, 0xfe], b"b", b"").is_none());
+    assert!(secret_record("용자".as_bytes(), "비밀".as_bytes(), b"").is_some());
+    // The whole record stays within 2048 bytes even when every byte needs an escape.
+    assert!(secret_record(&[b'"'; 256], &[b'"'; 512], &[b'"'; 255]).is_none());
+}
+
+// ---- a worker double ------------------------------------------------------------------------------
+
+/// A protocol-v1 RDP worker on in-memory pipes: it answers HELLO, requests and GOODBYE like the real one and takes
+/// the one-use credential record that is not a v1 frame.
+struct Probe {
+    requests: Mutex<Vec<(String, Value)>>,
+    secrets: Mutex<Vec<Vec<u8>>>,
+    writer: Mutex<Option<std::io::PipeWriter>>,
+    generation: AtomicU64,
+    process: Arc<VirtualProcess>,
+    gone: AtomicBool,
+    script: Script,
+}
+
+#[derive(Clone)]
+struct Script {
+    connect: Arc<dyn Fn() -> (String, Option<Value>) + Send + Sync>,
+    secret: Arc<dyn Fn(&Probe) + Send + Sync>,
+}
+
+impl Script {
+    fn standard() -> Self {
+        Script {
+            connect: Arc::new(|| ("OK".into(), Some(json!({"state": "auth_required"})))),
+            secret: Arc::new(|probe| {
+                probe.event("status", json!({"state": "authenticating"}));
+                probe.event("status", json!({"state": "active"}));
+            }),
+        }
+    }
+
+    fn connect(mut self, status: &str, result: Option<Value>) -> Self {
+        let status = status.to_owned();
+        self.connect = Arc::new(move || (status.clone(), result.clone()));
+        self
+    }
+
+    fn answering(mut self, answer: fn(&Probe)) -> Self {
+        self.secret = Arc::new(answer);
+        self
+    }
+}
+
+impl Probe {
+    fn send(&self, kind: Kind, id: u64, payload: &Value) {
+        let bytes = encode_frame(
+            Header {
+                version: 1,
+                kind: kind as u8,
+                flags: 0,
+                id,
+                generation: self.generation.load(Ordering::SeqCst),
+                deadline: 0,
+            },
+            &serde_json::to_vec(payload).unwrap(),
+        )
+        .unwrap();
+        if let Some(writer) = self.writer.lock().unwrap().as_mut() {
+            let _ = writer.write_all(&bytes);
+            let _ = writer.flush();
+        }
+    }
+
+    fn event(&self, name: &str, data: Value) {
+        self.send(Kind::Event, 0, &json!({"event": name, "data": data}));
+    }
+
+    fn die(&self) {
+        self.writer.lock().unwrap().take();
+        self.process.exit();
+        self.gone.store(true, Ordering::SeqCst);
+    }
+
+    fn secret_count(&self) -> usize {
+        self.secrets.lock().unwrap().len()
+    }
+
+    fn operations(&self) -> Vec<String> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(op, _)| op.clone())
+            .collect()
+    }
+}
+
+fn worker_loop(mut input: std::io::PipeReader, probe: Arc<Probe>) {
+    loop {
+        let mut head = [0u8; 5];
+        if input.read_exact(&mut head).is_err() {
+            break;
+        }
+        let size = u32::from_be_bytes(head[..4].try_into().unwrap()) as usize;
+        if head[4] == 3 && head[0] == 0 {
+            let mut rest = vec![0u8; size - 1];
+            if input.read_exact(&mut rest).is_err() {
+                break;
+            }
+            let mut record = head.to_vec();
+            record.extend_from_slice(&rest);
+            probe.secrets.lock().unwrap().push(record);
+            (probe.script.secret.clone())(&probe);
+            continue;
+        }
+        let mut header = [0u8; HEADER_BYTES];
+        header[..5].copy_from_slice(&head);
+        if input.read_exact(&mut header[5..]).is_err() {
+            break;
+        }
+        let length = u32::from_be_bytes(header[32..].try_into().unwrap()) as usize;
+        let mut frame = header.to_vec();
+        frame.resize(HEADER_BYTES + length, 0);
+        if input.read_exact(&mut frame[HEADER_BYTES..]).is_err() {
+            break;
+        }
+        let mut frames = Vec::new();
+        if FrameDecoder::default()
+            .feed(&frame, |frame, size| frames.push((frame, size)))
+            .is_err()
+        {
+            break;
+        }
+        for (frame, size) in frames {
+            let kind = frame.header.kind;
+            if kind == Kind::Hello as u8 {
+                probe
+                    .generation
+                    .store(frame.header.generation, Ordering::SeqCst);
+                probe.send(
+                    Kind::HelloAck,
+                    0,
+                    &json!({"accepted": true, "version": 1, "workerKind": "rdp",
+                            "capabilities": ["rdp-control"], "maxPayload": 4096,
+                            "credit": {"frames": "64", "bytes": (64 * 4132).to_string()},
+                            "clock": "monotonic-ms"}),
+                );
+            } else if kind == Kind::Request as u8 {
+                probe.send(
+                    Kind::Credit,
+                    0,
+                    &json!({"frames": "1", "bytes": size.to_string()}),
+                );
+                let operation = frame.payload["operation"]
+                    .as_str()
+                    .unwrap_or("?")
+                    .to_owned();
+                let args = frame.payload["args"].clone();
+                probe
+                    .requests
+                    .lock()
+                    .unwrap()
+                    .push((operation.clone(), args));
+                let (status, result) = if operation == "connect" {
+                    (probe.script.connect)()
+                } else {
+                    ("OK".to_owned(), Some(json!({"state": "disconnected"})))
+                };
+                let mut payload = json!({"status": status});
+                if let Some(result) = result {
+                    payload["result"] = result;
+                }
+                probe.send(Kind::Response, frame.header.id, &payload);
+            } else if kind == Kind::Goodbye as u8 {
+                probe.send(Kind::Goodbye, 0, &json!({}));
+                probe.die();
+                return;
+            }
+        }
+    }
+    probe.die();
+}
+
+struct Fake {
+    script: Mutex<Script>,
+    probes: Mutex<Vec<Arc<Probe>>>,
+    refuse: Mutex<Option<Failure>>,
+    spawned: AtomicUsize,
+}
+
+impl Fake {
+    fn new() -> Arc<Self> {
+        Arc::new(Fake {
+            script: Mutex::new(Script::standard()),
+            probes: Mutex::default(),
+            refuse: Mutex::default(),
+            spawned: AtomicUsize::new(0),
+        })
+    }
+
+    fn script(&self, script: Script) {
+        *self.script.lock().unwrap() = script;
+    }
+
+    fn probe(&self, index: usize) -> Arc<Probe> {
+        self.probes.lock().unwrap()[index].clone()
+    }
+
+    fn last(&self) -> Arc<Probe> {
+        self.probes.lock().unwrap().last().unwrap().clone()
+    }
+}
+
+impl Spawner for Fake {
+    fn spawn(&self, member: &str) -> Result<Arc<Live>, Failure> {
+        if let Some(failure) = self.refuse.lock().unwrap().take() {
+            return Err(failure);
+        }
+        let (c2w_r, c2w_w) = std::io::pipe().unwrap();
+        let (w2c_r, w2c_w) = std::io::pipe().unwrap();
+        let process = VirtualProcess::new();
+        let probe = Arc::new(Probe {
+            requests: Mutex::default(),
+            secrets: Mutex::default(),
+            writer: Mutex::new(Some(w2c_w)),
+            generation: AtomicU64::new(0),
+            process: process.clone(),
+            gone: AtomicBool::new(false),
+            script: self.script.lock().unwrap().clone(),
+        });
+        self.probes.lock().unwrap().push(probe.clone());
+        self.spawned.fetch_add(1, Ordering::SeqCst);
+        {
+            let probe = probe.clone();
+            std::thread::spawn(move || worker_loop(c2w_r, probe));
+        }
+        let scheduler = Scheduler::new(
+            Limits {
+                max_workers: 1,
+                min_free_memory_bytes: 0,
+                max_tree_rss_bytes: None,
+                max_open_fds: None,
+                max_spool_bytes: None,
+                retry_after_seconds: 5,
+                cpu: None,
+            },
+            LinuxUsageReader,
+        )
+        .unwrap();
+        let supervisor = Supervisor::new(Arc::new(scheduler), SupervisorConfig::default());
+        let handle = supervisor
+            .attach(
+                WorkerKind::Rdp,
+                member,
+                WorkerLimits {
+                    hello_timeout: Duration::from_secs(3),
+                    ..WorkerLimits::default()
+                },
+                Box::new(w2c_r),
+                Box::new(c2w_w),
+                process,
+            )
+            .map_err(|_| Failure::Hello)?;
+        Ok(Live::new(handle, None))
+    }
+}
+
+thread_local! {
+    static NOW: Cell<u64> = const { Cell::new(0) };
+}
+
+fn clock() -> u64 {
+    NOW.with(Cell::get)
+}
+
+fn advance(ms: u64) {
+    NOW.with(|now| now.set(now.get() + ms));
+}
+
+struct Harness {
+    fake: Arc<Fake>,
+    manager: Arc<Manager>,
+    desktop: Desktop,
+    targets: Arc<Targets>,
+}
+
+fn harness(capacity: usize, member_capacity: usize) -> Harness {
+    NOW.with(|now| now.set(0));
+    let targets = Arc::new(
+        Targets::new(
+            &roster(
+                &["10.0.0.0/8"],
+                vec![
+                    target("Jump", "10.0.0.5", &["rick"]),
+                    target("Lab", "10.0.0.6", &["rick", "tester2"]),
+                    target("Third", "10.0.0.7", &["rick"]),
+                    target("Fourth", "10.0.0.8", &["rick"]),
+                ],
+            ),
+            &records(&["rick", "tester2"]),
+        )
+        .unwrap(),
+    );
+    let fake = Fake::new();
+    let manager = Manager::with_clock(
+        targets.clone(),
+        fake.clone(),
+        capacity,
+        member_capacity,
+        clock,
+    );
+    let desktop = Desktop::new(auth(&["rick", "tester2"]), targets.clone(), manager.clone());
+    Harness {
+        fake,
+        manager,
+        desktop,
+        targets,
+    }
+}
+
+fn credentials(user: &[u8], password: &[u8]) -> Credentials {
+    Credentials::from_parts(user, password, b"")
+}
+
+async fn eventually(mut condition: impl FnMut() -> bool) {
+    for _ in 0..300 {
+        if condition() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("condition not reached");
+}
+
+impl Harness {
+    fn row(&self, member: &str, alias: &str) -> Arc<Row> {
+        self.targets.resolve(member, alias).unwrap()
+    }
+
+    async fn login(&self, member: &str, alias: &str) -> Outcome {
+        self.manager
+            .begin_login(member, &self.row(member, alias))
+            .await
+    }
+
+    async fn submit(&self, member: &str, alias: &str, user: &[u8], password: &[u8]) -> Outcome {
+        self.manager
+            .submit(
+                member,
+                &self.row(member, alias),
+                credentials(user, password),
+            )
+            .await
+    }
+
+    fn state(&self, member: &str, alias: &str) -> (&'static str, Option<&'static str>) {
+        self.manager.state(member, &self.row(member, alias))
+    }
+}
+
+// ---- sessions -----------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_login_reaches_active_and_the_worker_gets_exactly_one_credential_record() {
+    let h = harness(4, 2);
+    assert_eq!(h.state("rick", "Jump"), ("none", None));
+    let began = h.login("rick", "Jump").await;
+    assert_eq!((began.status, began.retry_in_s), ("AUTH_REQUIRED", None));
+    assert_eq!(
+        h.state("rick", "Jump"),
+        ("auth_required", Some("AUTH_REQUIRED"))
+    );
+    // The worker was told to verify the pinned endpoint and nothing else yet.
+    let probe = h.fake.probe(0);
+    assert_eq!(probe.operations(), ["connect"]);
+    assert_eq!(
+        probe.requests.lock().unwrap()[0].1,
+        json!({"host": "10.0.0.5", "port": 3389, "certificateSha256": PIN})
+    );
+    assert_eq!(probe.secret_count(), 0);
+    // A second login while waiting reuses the session.
+    assert_eq!(h.login("rick", "Jump").await.status, "AUTH_REQUIRED");
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 1);
+
+    assert_eq!(
+        h.submit("rick", "Jump", b"alice", b"p\"w").await.status,
+        "ACTIVE"
+    );
+    assert_eq!(h.state("rick", "Jump"), ("active", Some("ACTIVE")));
+    let secrets = probe.secrets.lock().unwrap().clone();
+    let body = br#"{"username":"alice","password":"p\"w","domain":""}"#;
+    assert_eq!(secrets.len(), 1);
+    assert_eq!(&secrets[0][4..5], [3]);
+    assert_eq!(&secrets[0][5..], &body[..]);
+    // An active session is reported as such, without another worker or another credential.
+    assert_eq!(h.login("rick", "Jump").await.status, "ACTIVE");
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        h.submit("rick", "Jump", b"alice", b"x").await.status,
+        "NOT_AUTHENTICATING"
+    );
+    assert_eq!(probe.secret_count(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_attempt_ends_the_session_and_starts_the_cooldown() {
+    let h = harness(4, 2);
+    h.fake.script(Script::standard().answering(|probe| {
+        probe.event("status", json!({"state": "authenticating"}));
+        probe.event("error", json!({"code": "AUTH_FAILED"}));
+    }));
+    h.login("rick", "Jump").await;
+    assert_eq!(
+        h.submit("rick", "Jump", b"alice", b"wrong").await.status,
+        "AUTH_FAILED"
+    );
+    assert_eq!(
+        h.state("rick", "Jump"),
+        ("disconnected", Some("AUTH_FAILED"))
+    );
+    eventually(|| h.fake.probe(0).gone.load(Ordering::SeqCst)).await;
+    // Five minutes of cooldown for this desktop only.
+    let wait = h.login("rick", "Jump").await;
+    assert_eq!((wait.status, wait.retry_in_s), ("RETRY_LATER", Some(300)));
+    assert_eq!(h.login("rick", "Lab").await.status, "AUTH_REQUIRED");
+    advance(299_000);
+    assert_eq!(h.login("rick", "Jump").await.retry_in_s, Some(1));
+    advance(1_001);
+    assert_eq!(h.login("rick", "Jump").await.status, "AUTH_REQUIRED");
+}
+
+#[tokio::test]
+async fn account_restriction_and_other_worker_codes_map_to_the_fixed_vocabulary() {
+    for (sent, expected, cooldown) in [
+        ("ACCOUNT_RESTRICTED", "ACCOUNT_RESTRICTED", true),
+        ("CERTIFICATE_MISMATCH", "CERTIFICATE_MISMATCH", false),
+        ("SESSION_LIMIT", "SESSION_LIMIT", false),
+        ("SOMETHING_ELSE", "CONNECT_FAILED", false),
+        ("BAD_SECRET", "CONNECT_FAILED", false),
+    ] {
+        let h = harness(4, 2);
+        h.fake.script(Script::standard().answering(match sent {
+            "ACCOUNT_RESTRICTED" => |p| p.event("error", json!({"code": "ACCOUNT_RESTRICTED"})),
+            "CERTIFICATE_MISMATCH" => |p| p.event("error", json!({"code": "CERTIFICATE_MISMATCH"})),
+            "SESSION_LIMIT" => |p| p.event("error", json!({"code": "SESSION_LIMIT"})),
+            "SOMETHING_ELSE" => |p| p.event("error", json!({"code": "SOMETHING_ELSE"})),
+            _ => |p| p.event("error", json!({"code": "BAD_SECRET"})),
+        }));
+        h.login("rick", "Jump").await;
+        assert_eq!(
+            h.submit("rick", "Jump", b"a", b"b").await.status,
+            expected,
+            "{sent}"
+        );
+        let retried = h.login("rick", "Jump").await;
+        assert_eq!(retried.status == "RETRY_LATER", cooldown, "{sent}");
+    }
+}
+
+#[tokio::test]
+async fn a_capture_refusal_during_the_attempt_does_not_end_it() {
+    let h = harness(4, 2);
+    h.fake.script(Script::standard().answering(|probe| {
+        probe.event("error", json!({"code": "NOT_READY"}));
+        probe.event("status", json!({"state": "authenticating"}));
+        probe.event("status", json!({"state": "active"}));
+    }));
+    h.login("rick", "Jump").await;
+    assert_eq!(h.submit("rick", "Jump", b"a", b"b").await.status, "ACTIVE");
+}
+
+#[tokio::test]
+async fn two_attempts_in_a_quarter_hour_use_a_desktop_up_and_six_an_hour_use_the_member_up() {
+    let h = harness(8, 4);
+    h.fake.script(Script::standard().answering(|probe| {
+        probe.event("error", json!({"code": "CONNECT_FAILED"}));
+    }));
+    for _ in 0..2 {
+        h.login("rick", "Jump").await;
+        assert_eq!(
+            h.submit("rick", "Jump", b"a", b"b").await.status,
+            "CONNECT_FAILED"
+        );
+        advance(1_000);
+    }
+    let wait = h.login("rick", "Jump").await;
+    assert_eq!(wait.status, "RETRY_LATER");
+    assert_eq!(wait.retry_in_s, Some(898));
+    // Another desktop is not affected, until the member's six attempts are spent.
+    for alias in ["Lab", "Third"] {
+        for _ in 0..2 {
+            assert_eq!(h.login("rick", alias).await.status, "AUTH_REQUIRED");
+            assert_eq!(
+                h.submit("rick", alias, b"a", b"b").await.status,
+                "CONNECT_FAILED"
+            );
+        }
+    }
+    let member_wait = h.login("rick", "Fourth").await;
+    assert_eq!(member_wait.status, "RETRY_LATER");
+    assert!(member_wait.retry_in_s.unwrap() > 898);
+    // The other member has its own allowance.
+    assert_eq!(h.login("tester2", "Lab").await.status, "AUTH_REQUIRED");
+    advance(60 * 60_000);
+    assert_eq!(h.login("rick", "Fourth").await.status, "AUTH_REQUIRED");
+    assert_eq!(h.login("rick", "Jump").await.status, "AUTH_REQUIRED");
+}
+
+#[tokio::test]
+async fn a_server_side_disconnect_ends_an_active_session_and_removes_its_worker() {
+    let h = harness(4, 2);
+    h.login("rick", "Jump").await;
+    h.submit("rick", "Jump", b"a", b"b").await;
+    let probe = h.fake.probe(0);
+    probe.event("error", json!({"code": "DISCONNECTED_BY_SERVER"}));
+    eventually(|| h.state("rick", "Jump").0 == "disconnected").await;
+    assert_eq!(
+        h.state("rick", "Jump"),
+        ("disconnected", Some("DISCONNECTED_BY_SERVER"))
+    );
+    eventually(|| probe.gone.load(Ordering::SeqCst)).await;
+    // A new connection needs a fresh worker and a fresh human login.
+    assert_eq!(h.login("rick", "Jump").await.status, "AUTH_REQUIRED");
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 2);
+    assert_eq!(h.fake.last().secret_count(), 0);
+}
+
+#[tokio::test]
+async fn a_worker_that_dies_takes_its_session_down_without_a_status_of_success() {
+    let h = harness(4, 2);
+    h.login("rick", "Jump").await;
+    h.fake.probe(0).die();
+    eventually(|| h.state("rick", "Jump").0 == "disconnected").await;
+    assert_eq!(h.state("rick", "Jump").1, Some("AUTH_REQUIRED"));
+    // The same worker dying during the credential attempt is a failed attempt.
+    h.fake
+        .script(Script::standard().answering(|probe| probe.die()));
+    h.login("rick", "Lab").await;
+    assert_eq!(
+        h.submit("rick", "Lab", b"a", b"b").await.status,
+        "CONNECT_FAILED"
+    );
+    assert_eq!(
+        h.state("rick", "Lab"),
+        ("disconnected", Some("CONNECT_FAILED"))
+    );
+}
+
+#[tokio::test]
+async fn closing_ends_the_worker_and_is_safe_to_repeat() {
+    let h = harness(4, 2);
+    assert_eq!(h.manager.close("rick", &h.row("rick", "Jump")).await, "OK");
+    h.login("rick", "Jump").await;
+    h.submit("rick", "Jump", b"a", b"b").await;
+    let probe = h.fake.probe(0);
+    assert_eq!(h.manager.close("rick", &h.row("rick", "Jump")).await, "OK");
+    assert_eq!(h.state("rick", "Jump").0, "disconnected");
+    eventually(|| probe.gone.load(Ordering::SeqCst)).await;
+    assert_eq!(h.manager.close("rick", &h.row("rick", "Jump")).await, "OK");
+    // Another member's row is not this member's to close.
+    assert_eq!(
+        h.manager.close("tester2", &h.row("rick", "Jump")).await,
+        "CONNECT_FAILED"
+    );
+}
+
+#[tokio::test]
+async fn capacity_is_kept_per_member_and_in_total_and_freed_when_a_session_ends() {
+    let h = harness(2, 1);
+    assert_eq!(h.login("rick", "Jump").await.status, "AUTH_REQUIRED");
+    assert_eq!(h.login("rick", "Lab").await.status, "SESSION_LIMIT");
+    assert_eq!(h.login("tester2", "Lab").await.status, "AUTH_REQUIRED");
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 2);
+    // The total is full for everyone until a worker is gone.
+    let full = harness(1, 1);
+    assert_eq!(full.login("rick", "Jump").await.status, "AUTH_REQUIRED");
+    assert_eq!(full.login("tester2", "Lab").await.status, "SESSION_LIMIT");
+    assert_eq!(
+        full.manager.close("rick", &full.row("rick", "Jump")).await,
+        "OK"
+    );
+    assert_eq!(full.login("tester2", "Lab").await.status, "AUTH_REQUIRED");
+}
+
+#[tokio::test]
+async fn an_endpoint_that_does_not_verify_fails_closed_with_the_workers_code() {
+    for (status, result, expected) in [
+        ("CERTIFICATE_MISMATCH", None, "CERTIFICATE_MISMATCH"),
+        ("CONNECT_TIMEOUT", None, "CONNECT_TIMEOUT"),
+        ("PROTOCOL_REJECTED", None, "PROTOCOL_REJECTED"),
+        ("UNHEARD_OF", None, "CONNECT_FAILED"),
+        ("OK", Some(json!({"state": "idle"})), "CONNECT_FAILED"),
+        ("OK", None, "CONNECT_FAILED"),
+    ] {
+        let h = harness(4, 2);
+        h.fake.script(Script::standard().connect(status, result));
+        assert_eq!(h.login("rick", "Jump").await.status, expected, "{status}");
+        assert_eq!(h.state("rick", "Jump"), ("disconnected", Some(expected)));
+        eventually(|| h.fake.probe(0).gone.load(Ordering::SeqCst)).await;
+        assert_eq!(h.fake.probe(0).secret_count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_worker_that_cannot_start_maps_to_a_fixed_result_and_frees_its_slot() {
+    for (failure, expected) in [
+        (Failure::Refused, "SESSION_LIMIT"),
+        (Failure::Hello, "CONNECT_TIMEOUT"),
+        (Failure::Binary, "CONNECT_FAILED"),
+        (Failure::Launch, "CONNECT_FAILED"),
+    ] {
+        let h = harness(1, 1);
+        *h.fake.refuse.lock().unwrap() = Some(failure);
+        assert_eq!(h.login("rick", "Jump").await.status, expected);
+        assert_eq!(h.state("rick", "Jump"), ("disconnected", Some(expected)));
+        // The failure did not hold the only slot, and starting is not counted as an attempt.
+        assert_eq!(h.login("rick", "Jump").await.status, "AUTH_REQUIRED");
+    }
+}
+
+#[tokio::test]
+async fn credentials_without_a_login_or_with_bad_fields_never_reach_a_worker() {
+    let h = harness(4, 2);
+    assert_eq!(
+        h.submit("rick", "Jump", b"a", b"b").await.status,
+        "NOT_AUTHENTICATING"
+    );
+    h.login("rick", "Jump").await;
+    assert_eq!(
+        h.submit("rick", "Jump", b"a\nb", b"b").await.status,
+        "BAD_SECRET"
+    );
+    assert_eq!(h.fake.probe(0).secret_count(), 0);
+    assert_eq!(
+        h.state("rick", "Jump"),
+        ("disconnected", Some("BAD_SECRET"))
+    );
+    eventually(|| h.fake.probe(0).gone.load(Ordering::SeqCst)).await;
+    // A member cannot hand credentials to another member's session.
+    h.login("rick", "Lab").await;
+    let foreign = h
+        .manager
+        .submit("tester2", &h.row("tester2", "Lab"), credentials(b"a", b"b"))
+        .await;
+    assert_eq!(foreign.status, "NOT_AUTHENTICATING");
+    assert_eq!(h.fake.last().secret_count(), 0);
+    assert_eq!(h.state("rick", "Lab").0, "auth_required");
+}
+
+#[tokio::test]
+async fn an_attempt_that_never_ends_is_reported_as_a_timeout_and_closed() {
+    let h = harness(4, 2);
+    h.fake.script(Script::standard().answering(|_| ()));
+    h.manager.set_auth_wait(Duration::from_millis(300));
+    h.login("rick", "Jump").await;
+    let started = std::time::Instant::now();
+    assert_eq!(
+        h.submit("rick", "Jump", b"a", b"b").await.status,
+        "CONNECT_TIMEOUT"
+    );
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    assert_eq!(
+        h.state("rick", "Jump"),
+        ("disconnected", Some("CONNECT_TIMEOUT"))
+    );
+    eventually(|| h.fake.probe(0).gone.load(Ordering::SeqCst)).await;
+}
+
+#[tokio::test]
+async fn an_idle_session_is_closed_by_the_tick_and_a_busy_one_is_not() {
+    let h = harness(4, 2);
+    h.login("rick", "Jump").await;
+    advance(IDLE - 1);
+    h.manager.tick().await;
+    assert_eq!(h.state("rick", "Jump").0, "auth_required");
+    advance(1);
+    h.manager.tick().await;
+    assert_eq!(h.state("rick", "Jump").0, "disconnected");
+    eventually(|| h.fake.probe(0).gone.load(Ordering::SeqCst)).await;
+    // An active session counts from its last touch (the credential hand-over), not from its start.
+    h.login("rick", "Lab").await;
+    advance(IDLE - 1);
+    h.submit("rick", "Lab", b"a", b"b").await;
+    advance(IDLE - 1);
+    h.manager.tick().await;
+    assert_eq!(h.state("rick", "Lab").0, "active");
+    advance(1);
+    h.manager.tick().await;
+    assert_eq!(h.state("rick", "Lab").0, "disconnected");
+}
+
+#[tokio::test]
+async fn shutdown_ends_every_worker_and_refuses_new_sessions() {
+    let h = harness(4, 2);
+    h.login("rick", "Jump").await;
+    h.login("tester2", "Lab").await;
+    assert!(h.manager.shutdown().await);
+    for index in 0..2 {
+        eventually(|| h.fake.probe(index).gone.load(Ordering::SeqCst)).await;
+    }
+    assert_eq!(h.login("rick", "Lab").await.status, "CONNECT_FAILED");
+    assert_eq!(
+        h.submit("rick", "Jump", b"a", b"b").await.status,
+        "NOT_AUTHENTICATING"
+    );
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn closing_a_member_closes_only_that_members_desktops() {
+    let h = harness(4, 2);
+    h.login("rick", "Lab").await;
+    h.login("tester2", "Lab").await;
+    assert!(h.manager.close_member("rick").await);
+    assert_eq!(h.state("rick", "Lab").0, "disconnected");
+    assert_eq!(h.state("tester2", "Lab").0, "auth_required");
+}
+
+// ---- tools --------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_tools_list_log_in_and_close_a_members_desktops() {
+    let h = harness(4, 2);
+    let listed = h.desktop.tool("rick", "desktop_list", &json!({})).await;
+    assert_eq!(listed["status"], "OK");
+    let rows = listed["desktops"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        rows[0],
+        json!({"target_id": h.row("rick", "Jump").id, "alias": "Jump", "state": "none",
+               "last_result": null, "control": "none"})
+    );
+    assert_eq!(
+        h.desktop.tool("rick", "desktop_list", &Value::Null).await["status"],
+        "OK"
+    );
+    assert_eq!(
+        h.desktop.tool("tester2", "desktop_list", &json!({})).await["desktops"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        h.desktop
+            .tool("rick", "desktop_list", &json!({"extra": 1}))
+            .await,
+        json!({"status": "INVALID_INPUT"})
+    );
+
+    let login = h
+        .desktop
+        .tool("rick", "desktop_login", &json!({"target": "jump"}))
+        .await;
+    assert_eq!(login["status"], "AUTH_REQUIRED");
+    assert_eq!(login["expires_in_s"], 600);
+    let url = login["login_url"].as_str().unwrap();
+    assert!(
+        url.starts_with("https://reach.example/native-login/desktop/"),
+        "{url}"
+    );
+    assert_eq!(
+        url.len(),
+        "https://reach.example/native-login/desktop/".len() + 43
+    );
+    assert_eq!(h.state("rick", "Jump").0, "auth_required");
+    let listed = h.desktop.tool("rick", "desktop_list", &json!({})).await;
+    assert_eq!(listed["desktops"][0]["state"], "auth_required");
+
+    assert_eq!(
+        h.desktop
+            .tool("rick", "desktop_close", &json!({"target": "Jump"}))
+            .await,
+        json!({"status": "OK"})
+    );
+    assert_eq!(h.state("rick", "Jump").0, "disconnected");
+    // The closed session's login link is gone with it.
+    assert_eq!(
+        h.desktop
+            .tool(
+                "rick",
+                "desktop_login",
+                &json!({"target": h.row("rick", "Jump").id})
+            )
+            .await["status"],
+        "AUTH_REQUIRED"
+    );
+}
+
+#[tokio::test]
+async fn the_tools_refuse_bad_input_unknown_targets_and_other_members_desktops() {
+    let h = harness(4, 2);
+    for (name, arguments) in [
+        ("desktop_login", json!({})),
+        ("desktop_login", Value::Null),
+        ("desktop_login", json!({"target": ""})),
+        ("desktop_login", json!({"target": "x".repeat(65)})),
+        ("desktop_login", json!({"target": 5})),
+        ("desktop_login", json!({"target": "Jump", "extra": true})),
+        ("desktop_close", json!({"alias": "Jump"})),
+        ("desktop_close", json!([])),
+    ] {
+        assert_eq!(
+            h.desktop.tool("rick", name, &arguments).await,
+            json!({"status": "INVALID_INPUT"}),
+            "{name} {arguments}"
+        );
+    }
+    for name in ["desktop_login", "desktop_close"] {
+        assert_eq!(
+            h.desktop
+                .tool("rick", name, &json!({"target": "Nowhere"}))
+                .await,
+            json!({"status": "TARGET_UNAVAILABLE"})
+        );
+        // `Jump` exists, but not for this member.
+        assert_eq!(
+            h.desktop
+                .tool("tester2", name, &json!({"target": "Jump"}))
+                .await,
+            json!({"status": "TARGET_UNAVAILABLE"})
+        );
+    }
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_limited_login_reports_when_to_try_again() {
+    let h = harness(4, 2);
+    h.fake.script(
+        Script::standard().answering(|probe| probe.event("error", json!({"code": "AUTH_FAILED"}))),
+    );
+    h.login("rick", "Jump").await;
+    h.submit("rick", "Jump", b"a", b"b").await;
+    let reply = h
+        .desktop
+        .tool("rick", "desktop_login", &json!({"target": "Jump"}))
+        .await;
+    assert_eq!(reply, json!({"status": "RETRY_LATER", "retry_in_s": 300}));
+}
+
+#[tokio::test]
+async fn the_gateway_backend_acts_only_on_the_members_own_desktops() {
+    use desktop_login::Backend as _;
+    let h = harness(4, 2);
+    let backend = super::Backend {
+        targets: h.targets.clone(),
+        manager: h.manager.clone(),
+    };
+    let jump = h.row("rick", "Jump");
+    let shown = desktop_login::Target {
+        id: jump.id.clone(),
+        alias: jump.alias.clone(),
+        fingerprint_prefix: jump.fingerprint_prefix().to_owned(),
+    };
+    assert_eq!(
+        backend.begin("tester2", &shown).await.status,
+        "CONNECT_FAILED"
+    );
+    assert!(!backend.awaiting_credentials("tester2", &shown));
+    assert_eq!(backend.begin("rick", &shown).await.status, "AUTH_REQUIRED");
+    assert!(backend.awaiting_credentials("rick", &shown));
+    assert_eq!(
+        backend
+            .submit("tester2", &shown, credentials(b"a", b"b"))
+            .await
+            .status,
+        "NOT_AUTHENTICATING"
+    );
+    assert_eq!(h.fake.probe(0).secret_count(), 0);
+    assert!(backend.close_member("rick").await);
+    assert!(!backend.awaiting_credentials("rick", &shown));
+}
+
+// ---- real worker processes --------------------------------------------------------------------
+
+fn spawner(root: &Path, script: &str, sha: Option<&str>) -> WorkerSpawner {
+    let worker = root.join("worker.sh");
+    fs::write(&worker, script).unwrap();
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o755)).unwrap();
+    let digest = sha256_file(&worker).unwrap();
+    WorkerSpawner::new(DesktopRuntime {
+        worker,
+        worker_sha256: sha.map_or(digest, str::to_owned),
+        directory: root.join("run"),
+        capacity: 4,
+        member_capacity: 2,
+    })
+    .unwrap()
+    .with_hello(Duration::from_millis(400))
+}
+
+#[test]
+fn a_replaced_or_unreadable_binary_is_refused_before_anything_starts() {
+    let root = tempfile::tempdir().unwrap();
+    let wrong = spawner(root.path(), "#!/bin/sh\nexit 0\n", Some(&"0".repeat(64)));
+    assert_eq!(wrong.spawn("rick").err(), Some(Failure::Binary));
+    assert_eq!(fs::read_dir(root.path().join("run")).unwrap().count(), 0);
+    let good = spawner(root.path(), "#!/bin/sh\nexit 0\n", None);
+    fs::remove_file(root.path().join("worker.sh")).unwrap();
+    assert_eq!(good.spawn("rick").err(), Some(Failure::Binary));
+}
+
+#[test]
+fn a_worker_that_never_connects_times_out_is_killed_and_leaves_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("started");
+    let script = format!("#!/bin/sh\necho $$ > {}\nexec sleep 30\n", marker.display());
+    let spawner = spawner(root.path(), &script, None);
+    assert_eq!(spawner.spawn("rick").err(), Some(Failure::Hello));
+    assert_eq!(fs::read_dir(root.path().join("run")).unwrap().count(), 0);
+    let pid: i32 = fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+    // The process group was killed and reaped, not left to finish its sleep.
+    for _ in 0..100 {
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("the worker is still running");
+}
+
+#[test]
+fn the_worker_gets_an_empty_environment_a_private_socket_and_a_private_spool() {
+    let root = tempfile::tempdir().unwrap();
+    let dump = root.path().join("dump");
+    let script = format!(
+        "#!/bin/sh\n/usr/bin/env > {d}.env\nstat -c '%a' \"$1\" \"$(dirname \"$1\")\" \"$(dirname \"$1\")/frames\" > {d}.modes\nexec sleep 30\n",
+        d = dump.display()
+    );
+    let spawner = spawner(root.path(), &script, None);
+    let _ = spawner.spawn("rick");
+    for _ in 0..100 {
+        if dump.with_extension("modes").exists()
+            && fs::read_to_string(dump.with_extension("modes"))
+                .is_ok_and(|text| text.lines().count() == 3)
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let environment = fs::read_to_string(dump.with_extension("env")).unwrap();
+    assert!(
+        environment.lines().all(|line| line.starts_with("PWD=")
+            || line.starts_with("SHLVL=")
+            || line.starts_with("_=")),
+        "{environment}"
+    );
+    assert_eq!(
+        fs::read_to_string(dump.with_extension("modes"))
+            .unwrap()
+            .trim(),
+        "600\n700\n700"
+    );
+}
+
+#[test]
+fn startup_removes_only_directories_of_launchers_that_are_gone() {
+    let root = tempfile::tempdir().unwrap();
+    let run = root.path().join("run");
+    fs::DirBuilder::new().mode(0o700).create(&run).unwrap();
+    let own = std::process::id();
+    let start = process_start(own).unwrap();
+    let boot = boot_prefix().unwrap();
+    let make = |name: String, mode: u32| {
+        let path = run.join(name);
+        fs::DirBuilder::new().mode(mode).create(&path).unwrap();
+        fs::write(path.join("frames"), b"x").unwrap();
+        path
+    };
+    let live = make(format!("r-{own}-{start}-{boot}-abc123"), 0o700);
+    let other_boot = make(format!("r-{own}-{start}-ffffffff-abc123"), 0o700);
+    let dead = make(format!("r-4194300-1-{boot}-abc123"), 0o700);
+    let reused = make(format!("r-{own}-1-{boot}-abc123"), 0o700);
+    let loose = make(format!("r-4194301-1-{boot}-abc123"), 0o755);
+    let foreign = make("keep-me".to_owned(), 0o700);
+    let file = run.join(format!("r-4194302-1-{boot}-abc123"));
+    fs::write(&file, b"x").unwrap();
+    let runtime = DesktopRuntime {
+        worker: PathBuf::from("/bin/true"),
+        worker_sha256: "0".repeat(64),
+        directory: run.clone(),
+        capacity: 1,
+        member_capacity: 1,
+    };
+    let found = WorkerSpawner::new(runtime.clone()).unwrap();
+    assert!(found
+        .prefix
+        .starts_with(&format!("r-{own}-{start}-{boot}-")));
+    assert!(live.exists() && loose.exists() && foreign.exists() && file.exists());
+    assert!(!other_boot.exists() && !dead.exists() && !reused.exists());
+}
+
+#[test]
+fn directory_names_are_read_strictly() {
+    assert_eq!(
+        directory_identity("r-123-456-0123abcd-Ab12Zz"),
+        Some((123, "456", "0123abcd"))
+    );
+    for name in [
+        "r-0-1-0123abcd-abc123",
+        "r-123-456-0123abcd-abc12",
+        "r-123-456-0123abcd-abc1234",
+        "r-123-456-0123abcg-abc123",
+        "r-123-456-0123abc-abc123",
+        "r-123--0123abcd-abc123",
+        "r-123-456-0123abcd-abc123-x",
+        "x-123-456-0123abcd-abc123",
+        "r-12345678901-456-0123abcd-abc123",
+        "r-123-456-0123abcd-abc_23",
+        "",
+    ] {
+        assert_eq!(directory_identity(name), None, "{name}");
+    }
+}
+
+#[test]
+fn the_runtime_directory_must_be_private() {
+    let root = tempfile::tempdir().unwrap();
+    let run = root.path().join("run");
+    fs::DirBuilder::new().mode(0o755).create(&run).unwrap();
+    let runtime = DesktopRuntime {
+        worker: PathBuf::from("/bin/true"),
+        worker_sha256: "0".repeat(64),
+        directory: run,
+        capacity: 1,
+        member_capacity: 1,
+    };
+    assert!(WorkerSpawner::new(runtime).is_err());
+}

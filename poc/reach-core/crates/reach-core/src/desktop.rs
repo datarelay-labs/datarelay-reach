@@ -1,0 +1,1389 @@
+//! Desktop (RDP) sessions through the pinned IronRDP worker (MS-6E / NR integration).
+//!
+//! The behavioural reference is the Node gateway's `desktop_targets.mjs`, `desktop_manager.mjs`,
+//! `rdp_worker_supervisor.mjs`, `rdp_session.mjs` and `desktop_tools.mjs`:
+//!
+//! * `Targets` validates the roster's `rdp` block (address policy, pins, aliases, members).
+//! * `Spawner` starts one worker per (member, target): the executable is hashed before every start, the worker
+//!   connects to a private socket in a 0700 directory beside a 0700 `frames` spool, with an empty environment.
+//! * `Manager` owns the session state machine, the retry limits, the one-use credential hand-over and cleanup.
+//! * `Desktop` serves `desktop_list`, `desktop_login` and `desktop_close`, and is the login backend.
+//!
+//! There is no fallback path: when the worker cannot be started or verified the session fails closed. RDP
+//! credentials only ever arrive from the human Native Login form and are written once to the worker's private
+//! stream.
+use crate::config::{invalid, private_dir, DesktopRoster, DesktopRuntime};
+use futures_util::future::BoxFuture;
+use reach_gateway::desktop_login::{self, Credentials, DesktopLogin, Issue, Outcome};
+use reach_gateway::member::MemberRecord;
+use reach_netproxy::ip::{any_contains, Cidr, Ip};
+use reach_scheduler::{Limits, LinuxUsageReader, Scheduler};
+use reach_supervisor::{
+    current_uid, process_start, ChildProcess, CloseMode, Launch, ProcessControl, RequestOptions,
+    SpawnError, Supervisor, SupervisorConfig, WorkerHandle, WorkerKind, WorkerLimits,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs, io,
+    os::unix::{
+        fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+        net::UnixListener,
+    },
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::Notify;
+use zeroize::Zeroizing;
+
+const MINUTE: u64 = 60_000;
+const TARGET_COUNT: usize = 2;
+const TARGET_WINDOW: u64 = 15 * MINUTE;
+const MEMBER_COUNT: usize = 6;
+const MEMBER_WINDOW: u64 = 60 * MINUTE;
+const COOLDOWN: u64 = 5 * MINUTE;
+/// A session nobody touched for this long is closed (the Node supervisor's `idleMs`).
+const IDLE: u64 = 5 * MINUTE;
+/// A session older than this is closed (the Node supervisor's `lifetimeMs`).
+const LIFETIME: u64 = 60 * MINUTE;
+const HELLO: Duration = Duration::from_secs(5);
+const CONNECT_DEADLINE_MS: u64 = 30_000;
+const AUTH_WAIT: Duration = Duration::from_secs(120);
+const SECRET_BYTES: usize = 2048;
+
+/// The fixed result vocabulary of a desktop session (`desktopResults`).
+const RESULTS: [&str; 21] = [
+    "AUTH_REQUIRED",
+    "ACTIVE",
+    "AUTH_FAILED",
+    "ACCOUNT_RESTRICTED",
+    "CERTIFICATE_MISMATCH",
+    "CONNECT_FAILED",
+    "CONNECT_TIMEOUT",
+    "PROTOCOL_REJECTED",
+    "SESSION_LIMIT",
+    "DISCONNECTED_BY_SERVER",
+    "CANCELLED",
+    "ADDRESS_REQUIRED",
+    "BAD_FRAME",
+    "BAD_CONTROL",
+    "NOT_READY",
+    "BAD_SECRET",
+    "NOT_AUTHENTICATING",
+    "NOT_IMPLEMENTED",
+    "SESSION_BUSY",
+    "RETRY_LATER",
+    "CLEANUP_FAILED",
+];
+
+/// What the worker may report for a credential attempt (`AUTH_RESULTS`).
+const AUTH_RESULTS: [&str; 10] = [
+    "AUTH_FAILED",
+    "ACCOUNT_RESTRICTED",
+    "SESSION_LIMIT",
+    "DISCONNECTED_BY_SERVER",
+    "CANCELLED",
+    "CONNECT_TIMEOUT",
+    "CONNECT_FAILED",
+    "CERTIFICATE_MISMATCH",
+    "PROTOCOL_REJECTED",
+    "NOT_IMPLEMENTED",
+];
+
+fn fixed(code: &str) -> &'static str {
+    RESULTS
+        .iter()
+        .copied()
+        .find(|known| *known == code)
+        .unwrap_or("CONNECT_FAILED")
+}
+
+pub(crate) fn is_sha256(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn outcome(status: &'static str) -> Outcome {
+    Outcome {
+        status,
+        retry_in_s: None,
+    }
+}
+
+// ---- targets ------------------------------------------------------------------------------------
+
+/// One desktop a member may open. The certificate pin and address never leave Core.
+pub(crate) struct Row {
+    pub(crate) id: String,
+    pub(crate) alias: String,
+    host: String,
+    port: u16,
+    certificate_sha256: String,
+}
+
+impl Row {
+    pub(crate) fn fingerprint_prefix(&self) -> &str {
+        &self.certificate_sha256[..12]
+    }
+}
+
+pub(crate) struct Targets {
+    allowed: Vec<Cidr>,
+    forbidden: Vec<Cidr>,
+    by_member: HashMap<String, Vec<Arc<Row>>>,
+}
+
+/// An address block as the RDP policy reads it: an IPv4-mapped IPv6 block of at least /96 is the IPv4 block.
+fn parse_cidr(text: &str) -> Option<Cidr> {
+    let cidr = Cidr::parse(text)?;
+    let (address, bits) = text.split_once('/')?;
+    let ip = Ip::parse(address)?;
+    let prefix: u8 = bits.parse().ok()?;
+    if ip.is_v6() && prefix >= 96 {
+        if let Ip::V4(_) = ip.normalized() {
+            return Cidr::new(ip.normalized(), prefix - 96);
+        }
+    }
+    Some(cidr)
+}
+
+impl Targets {
+    pub(crate) fn new(roster: &DesktopRoster, members: &[MemberRecord]) -> io::Result<Self> {
+        let bad = || invalid("invalid RDP targets");
+        if roster.targets.len() > 16 || roster.allow_cidrs.is_empty() {
+            return Err(bad());
+        }
+        let allowed = roster
+            .allow_cidrs
+            .iter()
+            .map(|entry| parse_cidr(entry))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(bad)?;
+        let forbidden = [
+            "0.0.0.0/8",
+            "127.0.0.0/8",
+            "169.254.0.0/16",
+            "224.0.0.0/4",
+            "::/128",
+            "::1/128",
+            "fe80::/10",
+            "ff00::/8",
+        ]
+        .iter()
+        .map(|entry| Cidr::parse(entry).expect("static block"))
+        .collect();
+        let mut targets = Targets {
+            allowed,
+            forbidden,
+            by_member: HashMap::new(),
+        };
+        let mut by_member: HashMap<String, Vec<Arc<Row>>> = members
+            .iter()
+            .map(|member| (member.id.clone(), Vec::new()))
+            .collect();
+        for entry in &roster.targets {
+            let mut distinct = entry.members.clone();
+            distinct.sort();
+            distinct.dedup();
+            let alias = entry.alias.trim();
+            let host = entry.host.to_ascii_lowercase();
+            if entry.members.is_empty()
+                || distinct.len() != entry.members.len()
+                || entry.members.iter().any(|id| !by_member.contains_key(id))
+                || entry.alias.chars().any(char::is_control)
+                || alias.is_empty()
+                || alias.encode_utf16().count() > 64
+                || Ip::parse(&host).is_none()
+                || entry.port == 0
+                || !is_sha256(&entry.certificate_sha256)
+                || !targets.address_allowed(&host)
+            {
+                return Err(bad());
+            }
+            let row = Arc::new(Row {
+                id: format!("{:x}", Sha256::digest(alias.to_lowercase())),
+                alias: alias.to_owned(),
+                host,
+                port: entry.port,
+                certificate_sha256: entry.certificate_sha256.clone(),
+            });
+            for id in &entry.members {
+                let rows = by_member.get_mut(id).expect("checked member");
+                if rows.iter().any(|existing| existing.id == row.id) {
+                    return Err(bad());
+                }
+                rows.push(row.clone());
+            }
+        }
+        targets.by_member = by_member;
+        Ok(targets)
+    }
+
+    /// The dial-time address check: not a forbidden range and inside the allow-list.
+    fn address_allowed(&self, host: &str) -> bool {
+        let Some(ip) = Ip::parse(host) else {
+            return false;
+        };
+        let ip = ip.normalized();
+        !any_contains(&self.forbidden, &ip) && any_contains(&self.allowed, &ip)
+    }
+
+    pub(crate) fn for_member(&self, member: &str) -> &[Arc<Row>] {
+        self.by_member.get(member).map_or(&[], Vec::as_slice)
+    }
+
+    fn allows(&self, member: &str, row: &Arc<Row>) -> bool {
+        self.for_member(member)
+            .iter()
+            .any(|candidate| Arc::ptr_eq(candidate, row))
+    }
+
+    /// A target by its ID, or by its alias without regard to case.
+    pub(crate) fn resolve(&self, member: &str, selector: &str) -> Option<Arc<Row>> {
+        let rows = self.for_member(member);
+        let lowered = selector.to_lowercase();
+        rows.iter()
+            .find(|row| row.id == selector)
+            .or_else(|| rows.iter().find(|row| row.alias.to_lowercase() == lowered))
+            .cloned()
+    }
+}
+
+// ---- workers ------------------------------------------------------------------------------------
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// The scheduler or a capacity limit refused.
+    Refused,
+    /// The worker did not complete the capability HELLO in time.
+    Hello,
+    /// The executable is not the pinned build.
+    Binary,
+    Launch,
+}
+
+/// One running worker and the private directory it owns.
+pub(crate) struct Live {
+    handle: WorkerHandle,
+    dir: Option<PathBuf>,
+    outcome: Mutex<Option<bool>>,
+}
+
+impl Live {
+    pub(crate) fn new(handle: WorkerHandle, dir: Option<PathBuf>) -> Arc<Self> {
+        Arc::new(Self {
+            handle,
+            dir,
+            outcome: Mutex::new(None),
+        })
+    }
+
+    fn alive(&self) -> bool {
+        self.handle.status().live
+    }
+
+    fn retired(&self) -> bool {
+        self.outcome.lock().unwrap().is_some()
+    }
+
+    /// Ends the worker and removes its directory. Idempotent: later callers get the first caller's answer.
+    /// `true` only when the worker is confirmed gone and its directory removed.
+    fn retire(&self, disconnect: bool) -> bool {
+        let mut done = self.outcome.lock().unwrap();
+        if let Some(result) = *done {
+            return result;
+        }
+        if disconnect && self.alive() {
+            let _ = self.handle.request(
+                "disconnect",
+                json!({}),
+                RequestOptions {
+                    deadline_ms: 2_000,
+                    cancel: None,
+                },
+            );
+        }
+        let clean = self.handle.close(CloseMode::Immediate);
+        let removed = match &self.dir {
+            Some(dir) => match fs::remove_dir_all(dir) {
+                Ok(()) => true,
+                Err(error) => error.kind() == io::ErrorKind::NotFound,
+            },
+            None => true,
+        };
+        let result = clean && removed;
+        *done = Some(result);
+        result
+    }
+}
+
+pub(crate) trait Spawner: Send + Sync {
+    fn spawn(&self, member: &str) -> Result<Arc<Live>, Failure>;
+}
+
+/// Starts real IronRDP workers.
+pub(crate) struct WorkerSpawner {
+    runtime: DesktopRuntime,
+    prefix: String,
+    hello: Duration,
+}
+
+fn sha256_file(path: &Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut digest = Sha256::new();
+    io::copy(&mut file, &mut digest)?;
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+fn boot_prefix() -> io::Result<String> {
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    boot.get(..8)
+        .map(str::to_owned)
+        .ok_or_else(|| io::Error::other("boot identity unavailable"))
+}
+
+/// Directory names are `r-<pid>-<start>-<boot>-<random>`; the worker proves its parent from the pid.
+fn directory_identity(name: &str) -> Option<(u32, &str, &str)> {
+    let mut parts = name.split('-');
+    let (marker, pid, start, boot, random) = (
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+    );
+    let digits = |text: &str, max: usize| {
+        !text.is_empty() && text.len() <= max && text.bytes().all(|b| b.is_ascii_digit())
+    };
+    if parts.next().is_some()
+        || marker != "r"
+        || !digits(pid, 10)
+        || pid.starts_with('0')
+        || !digits(start, 20)
+        || boot.len() != 8
+        || !boot.bytes().all(|b| b.is_ascii_hexdigit())
+        || random.len() != 6
+        || !random.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    Some((pid.parse().ok()?, start, boot))
+}
+
+impl WorkerSpawner {
+    pub(crate) fn new(runtime: DesktopRuntime) -> io::Result<Self> {
+        private_dir(&runtime.directory)?;
+        let boot = boot_prefix()?;
+        let pid = std::process::id();
+        let start = process_start(pid).ok_or_else(|| io::Error::other("process identity"))?;
+        // Directories of workers whose launcher is gone belong to nobody; the live ones are left alone.
+        for entry in fs::read_dir(&runtime.directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some((owner, owner_start, owner_boot)) = name.to_str().and_then(directory_identity)
+            else {
+                continue;
+            };
+            if owner_boot == boot && process_start(owner).as_deref() == Some(owner_start) {
+                continue;
+            }
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            if metadata.is_dir()
+                && metadata.uid() == current_uid()
+                && metadata.mode() & 0o777 == 0o700
+            {
+                fs::remove_dir_all(&path)?;
+            }
+        }
+        Ok(Self {
+            prefix: format!("r-{pid}-{start}-{boot}-"),
+            runtime,
+            hello: HELLO,
+        })
+    }
+
+    #[cfg(test)]
+    fn with_hello(mut self, hello: Duration) -> Self {
+        self.hello = hello;
+        self
+    }
+
+    fn start(&self, member: &str, dir: &Path) -> Result<Arc<Live>, Failure> {
+        let socket = dir.join("w.sock");
+        // Linux sun_path has 108 bytes including its terminator.
+        if socket.as_os_str().len() > 107 {
+            return Err(Failure::Launch);
+        }
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(dir.join("frames"))
+            .map_err(|_| Failure::Launch)?;
+        let listener = UnixListener::bind(&socket).map_err(|_| Failure::Launch)?;
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))
+            .map_err(|_| Failure::Launch)?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|_| Failure::Launch)?;
+        let launch = Launch {
+            program: self.runtime.worker.clone(),
+            args: vec![socket.into_os_string()],
+            env: BTreeMap::new(),
+            cwd: None,
+        };
+        let (process, _stdout, _stdin) =
+            ChildProcess::spawn(&launch).map_err(|_| Failure::Launch)?;
+        let abandon = |process: &Arc<ChildProcess>| {
+            process.kill();
+            process.wait();
+        };
+        let deadline = Instant::now() + self.hello;
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        abandon(&process);
+                        return Err(Failure::Hello);
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => {
+                    abandon(&process);
+                    return Err(Failure::Launch);
+                }
+            }
+        };
+        // Nobody else may connect once the worker has.
+        drop(listener);
+        if stream.set_nonblocking(false).is_err() {
+            abandon(&process);
+            return Err(Failure::Launch);
+        }
+        let Ok(reader) = stream.try_clone() else {
+            abandon(&process);
+            return Err(Failure::Launch);
+        };
+        // The RDP worker is admitted by the desktop manager's own capacity, not by the browser scheduler, whose one
+        // grant per member would stop a member from holding a browser and a desktop at once.
+        let scheduler = Scheduler::new(
+            Limits {
+                max_workers: 1,
+                min_free_memory_bytes: 0,
+                max_tree_rss_bytes: None,
+                max_open_fds: None,
+                max_spool_bytes: None,
+                retry_after_seconds: 5,
+                cpu: None,
+            },
+            LinuxUsageReader,
+        )
+        .map_err(|_| {
+            abandon(&process);
+            Failure::Launch
+        })?;
+        let supervisor = Supervisor::new(Arc::new(scheduler), SupervisorConfig::default());
+        let attached = supervisor.attach(
+            WorkerKind::Rdp,
+            member,
+            WorkerLimits {
+                hello_timeout: self.hello,
+                ..WorkerLimits::default()
+            },
+            Box::new(reader),
+            Box::new(stream),
+            process.clone(),
+        );
+        match attached {
+            Ok(handle) => Ok(Live::new(handle, Some(dir.to_owned()))),
+            Err(error) => {
+                abandon(&process);
+                Err(match error {
+                    SpawnError::Refused(_) => Failure::Refused,
+                    SpawnError::Hello => Failure::Hello,
+                    _ => Failure::Launch,
+                })
+            }
+        }
+    }
+}
+
+impl Spawner for WorkerSpawner {
+    fn spawn(&self, member: &str) -> Result<Arc<Live>, Failure> {
+        // The file on disk is hashed before every start, so a replaced binary is refused instead of trusted on the
+        // worker's own word.
+        match sha256_file(&self.runtime.worker) {
+            Ok(digest) if digest == self.runtime.worker_sha256 => (),
+            _ => return Err(Failure::Binary),
+        }
+        let name = uuid::Uuid::new_v4().simple().to_string();
+        let dir = self
+            .runtime
+            .directory
+            .join(format!("{}{}", self.prefix, &name[..6]));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|_| Failure::Launch)?;
+        let result = self.start(member, &dir);
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&dir);
+        }
+        result
+    }
+}
+
+// ---- sessions -----------------------------------------------------------------------------------
+
+/// Counts the workers that exist, for the session limits. Dropping a reservation frees its slot; a worker whose
+/// cleanup could not be confirmed keeps it (the reservation is forgotten).
+#[derive(Default)]
+struct Counts(Mutex<(usize, HashMap<String, usize>)>);
+
+struct Reservation {
+    counts: Arc<Counts>,
+    member: String,
+}
+
+impl Counts {
+    fn reserve(
+        self: &Arc<Self>,
+        member: &str,
+        capacity: usize,
+        member_capacity: usize,
+    ) -> Option<Reservation> {
+        let mut counts = self.0.lock().unwrap();
+        let own = counts.1.get(member).copied().unwrap_or(0);
+        if counts.0 >= capacity || own >= member_capacity {
+            return None;
+        }
+        counts.0 += 1;
+        *counts.1.entry(member.to_owned()).or_default() += 1;
+        Some(Reservation {
+            counts: self.clone(),
+            member: member.to_owned(),
+        })
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut counts = self.counts.0.lock().unwrap();
+        counts.0 = counts.0.saturating_sub(1);
+        if let Some(own) = counts.1.get_mut(&self.member) {
+            *own = own.saturating_sub(1);
+            if *own == 0 {
+                counts.1.remove(&self.member);
+            }
+        }
+    }
+}
+
+struct Session {
+    state: &'static str,
+    last_result: Option<&'static str>,
+    live: Option<Arc<Live>>,
+    reservation: Option<Reservation>,
+    cancelled: bool,
+    started: u64,
+    touched: u64,
+    /// How the credential attempt ended, reported by the worker's events.
+    auth: Option<&'static str>,
+}
+
+struct Entry {
+    notify: Notify,
+    state: Mutex<Session>,
+}
+
+impl Entry {
+    fn new(last_result: Option<&'static str>, now: u64) -> Arc<Self> {
+        Arc::new(Self {
+            notify: Notify::new(),
+            state: Mutex::new(Session {
+                state: "connecting",
+                last_result,
+                live: None,
+                reservation: None,
+                cancelled: false,
+                started: now,
+                touched: now,
+                auth: None,
+            }),
+        })
+    }
+
+    fn session(&self) -> std::sync::MutexGuard<'_, Session> {
+        self.state.lock().unwrap()
+    }
+}
+
+fn transition(session: &mut Session, state: &'static str, result: Option<&'static str>) {
+    session.state = state;
+    if result.is_some() {
+        session.last_result = result;
+    }
+}
+
+#[derive(Default)]
+struct Attempts {
+    times: Vec<u64>,
+    until: u64,
+}
+
+#[derive(Default)]
+struct Inner {
+    sessions: HashMap<(String, String), Arc<Entry>>,
+    attempts: HashMap<(String, String), Attempts>,
+    members: HashMap<String, Vec<u64>>,
+    shutdown: bool,
+}
+
+fn monotonic_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+pub(crate) struct Manager {
+    targets: Arc<Targets>,
+    spawner: Arc<dyn Spawner>,
+    capacity: usize,
+    member_capacity: usize,
+    clock: fn() -> u64,
+    auth_wait_ms: std::sync::atomic::AtomicU64,
+    counts: Arc<Counts>,
+    inner: Mutex<Inner>,
+}
+
+impl Manager {
+    pub(crate) fn new(
+        targets: Arc<Targets>,
+        spawner: Arc<dyn Spawner>,
+        capacity: usize,
+        member_capacity: usize,
+    ) -> Arc<Self> {
+        Self::with_clock(targets, spawner, capacity, member_capacity, monotonic_ms)
+    }
+
+    pub(crate) fn with_clock(
+        targets: Arc<Targets>,
+        spawner: Arc<dyn Spawner>,
+        capacity: usize,
+        member_capacity: usize,
+        clock: fn() -> u64,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            targets,
+            spawner,
+            capacity,
+            member_capacity,
+            clock,
+            auth_wait_ms: std::sync::atomic::AtomicU64::new(AUTH_WAIT.as_millis() as u64),
+            counts: Arc::default(),
+            inner: Mutex::default(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_auth_wait(&self, wait: Duration) {
+        self.auth_wait_ms
+            .store(wait.as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap()
+    }
+
+    pub(crate) fn state(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+    ) -> (&'static str, Option<&'static str>) {
+        let entry = self
+            .lock()
+            .sessions
+            .get(&(member.to_owned(), row.id.clone()))
+            .cloned();
+        entry.map_or(("none", None), |entry| {
+            let session = entry.session();
+            (session.state, session.last_result)
+        })
+    }
+
+    /// The limit that applies now to (member, target), if any.
+    fn retry(&self, inner: &mut Inner, member: &str, id: &str) -> Option<Outcome> {
+        let now = (self.clock)();
+        let own = inner.attempts.get_mut(&(member.to_owned(), id.to_owned()));
+        let (target_until, cooldown) = match own {
+            Some(own) => {
+                own.times.retain(|at| at + TARGET_WINDOW > now);
+                let until = if own.times.len() >= TARGET_COUNT {
+                    own.times[0] + TARGET_WINDOW
+                } else {
+                    0
+                };
+                (until, own.until)
+            }
+            None => (0, 0),
+        };
+        let recent = inner.members.entry(member.to_owned()).or_default();
+        recent.retain(|at| at + MEMBER_WINDOW > now);
+        let member_until = if recent.len() >= MEMBER_COUNT {
+            recent[0] + MEMBER_WINDOW
+        } else {
+            0
+        };
+        let until = target_until.max(member_until).max(cooldown);
+        (until > now).then(|| Outcome {
+            status: "RETRY_LATER",
+            retry_in_s: Some((until - now).div_ceil(1000)),
+        })
+    }
+
+    /// Ends the entry's worker (blocking). `true` when nothing is left behind.
+    fn retire_entry(&self, entry: &Entry, disconnect: bool) -> bool {
+        let (live, reservation) = {
+            let mut session = entry.session();
+            (session.live.take(), session.reservation.take())
+        };
+        let Some(live) = live else {
+            return true;
+        };
+        let clean = live.retire(disconnect);
+        match reservation {
+            // An unconfirmed cleanup keeps its slot, so capacity is never handed out twice for one worker.
+            Some(reservation) if !clean => std::mem::forget(reservation),
+            other => drop(other),
+        }
+        clean
+    }
+
+    async fn retire(self: &Arc<Self>, entry: &Arc<Entry>, disconnect: bool) -> bool {
+        let (manager, entry) = (self.clone(), entry.clone());
+        tokio::task::spawn_blocking(move || manager.retire_entry(&entry, disconnect))
+            .await
+            .unwrap_or(false)
+    }
+
+    /// Reads the worker's events for the life of the session and keeps the session in step with them.
+    fn pump(self: Arc<Self>, entry: Arc<Entry>, live: Arc<Live>) {
+        let apply = |event: reach_supervisor::Event| {
+            let code = event.data.get("code").and_then(Value::as_str).unwrap_or("");
+            let state = event
+                .data
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let mut session = entry.session();
+            if !session
+                .live
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &live))
+            {
+                return false;
+            }
+            let mut ended = false;
+            match (session.state, event.name.as_str()) {
+                ("authenticating", "error") => {
+                    // A capture can be refused while the credential attempt is still running.
+                    if code != "NOT_READY" {
+                        session.auth = Some(if AUTH_RESULTS.contains(&code) {
+                            fixed(code)
+                        } else {
+                            "CONNECT_FAILED"
+                        });
+                    }
+                }
+                ("authenticating", "status") => match state {
+                    "active" => session.auth = Some("ACTIVE"),
+                    "disconnected" => session.auth = Some("DISCONNECTED_BY_SERVER"),
+                    "authenticating" => (),
+                    _ => session.auth = Some("CONNECT_FAILED"),
+                },
+                ("active", "error") if code == "DISCONNECTED_BY_SERVER" => {
+                    transition(&mut session, "disconnected", Some("DISCONNECTED_BY_SERVER"));
+                    ended = true;
+                }
+                ("active", "status") if state == "disconnected" => {
+                    transition(&mut session, "disconnected", Some("DISCONNECTED_BY_SERVER"));
+                    ended = true;
+                }
+                _ => (),
+            }
+            drop(session);
+            entry.notify.notify_one();
+            ended
+        };
+        'life: loop {
+            if let Some(event) = live.handle.next_event(Duration::from_millis(250)) {
+                if apply(event) {
+                    break 'life;
+                }
+            }
+            if live.retired() || !live.alive() {
+                break;
+            }
+        }
+        while let Some(event) = live.handle.next_event(Duration::ZERO) {
+            if apply(event) {
+                break;
+            }
+        }
+        {
+            let mut session = entry.session();
+            let current = session
+                .live
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &live));
+            if current {
+                if session.state == "authenticating" && session.auth.is_none() {
+                    session.auth = Some("CONNECT_FAILED");
+                }
+                if session.state != "disconnected" && !session.cancelled {
+                    transition(&mut session, "disconnected", None);
+                }
+            }
+        }
+        entry.notify.notify_one();
+        self.retire_entry(&entry, false);
+    }
+
+    pub(crate) async fn begin_login(self: &Arc<Self>, member: &str, row: &Arc<Row>) -> Outcome {
+        let key = (member.to_owned(), row.id.clone());
+        let (entry, previous) = {
+            let mut inner = self.lock();
+            if inner.shutdown || !self.targets.allows(member, row) {
+                return outcome("CONNECT_FAILED");
+            }
+            let previous = inner.sessions.get(&key).cloned();
+            let previous_state = previous.as_ref().map(|entry| entry.session().state);
+            if previous_state == Some("active") {
+                return outcome("ACTIVE");
+            }
+            if previous_state
+                .is_some_and(|state| !["auth_required", "disconnected"].contains(&state))
+            {
+                return outcome("SESSION_BUSY");
+            }
+            if let Some(wait) = self.retry(&mut inner, member, &row.id) {
+                return wait;
+            }
+            if previous_state == Some("auth_required") {
+                return outcome("AUTH_REQUIRED");
+            }
+            let last = previous
+                .as_ref()
+                .and_then(|entry| entry.session().last_result);
+            let entry = Entry::new(last, (self.clock)());
+            inner.sessions.insert(key.clone(), entry.clone());
+            (entry, previous)
+        };
+        if let Some(previous) = previous {
+            if !self.retire(&previous, false).await {
+                transition(&mut entry.session(), "disconnected", Some("CLEANUP_FAILED"));
+                return outcome("CLEANUP_FAILED");
+            }
+        }
+        let fail = |status: &'static str| {
+            transition(&mut entry.session(), "disconnected", Some(status));
+            outcome(status)
+        };
+        {
+            let mut inner = self.lock();
+            if entry.session().cancelled || inner.shutdown {
+                return outcome("CANCELLED");
+            }
+            if let Some(wait) = self.retry(&mut inner, member, &row.id) {
+                transition(&mut entry.session(), "disconnected", None);
+                return wait;
+            }
+        }
+        let Some(reservation) = self
+            .counts
+            .reserve(member, self.capacity, self.member_capacity)
+        else {
+            return fail("SESSION_LIMIT");
+        };
+        let spawned = {
+            let (spawner, member) = (self.spawner.clone(), member.to_owned());
+            tokio::task::spawn_blocking(move || spawner.spawn(&member))
+                .await
+                .unwrap_or(Err(Failure::Launch))
+        };
+        let live = match spawned {
+            Ok(live) => live,
+            Err(failure) => {
+                drop(reservation);
+                return fail(match failure {
+                    Failure::Refused => "SESSION_LIMIT",
+                    Failure::Hello => "CONNECT_TIMEOUT",
+                    Failure::Binary | Failure::Launch => "CONNECT_FAILED",
+                });
+            }
+        };
+        {
+            let mut session = entry.session();
+            session.live = Some(live.clone());
+            session.reservation = Some(reservation);
+        }
+        let stopping = {
+            let inner = self.lock();
+            entry.session().cancelled || inner.shutdown
+        };
+        if stopping {
+            self.retire(&entry, false).await;
+            return outcome("CANCELLED");
+        }
+        {
+            let (manager, entry, live) = (self.clone(), entry.clone(), live.clone());
+            std::thread::spawn(move || manager.pump(entry, live));
+        }
+        // The address policy is asked again at dial time, as the Node session does.
+        if !self.targets.address_allowed(&row.host) {
+            let status = fail("CONNECT_FAILED");
+            self.retire(&entry, false).await;
+            return status;
+        }
+        let reply = {
+            let (live, row) = (live.clone(), row.clone());
+            tokio::task::spawn_blocking(move || {
+                live.handle.request(
+                    "connect",
+                    json!({"host": row.host, "port": row.port, "certificateSha256": row.certificate_sha256}),
+                    RequestOptions {
+                        deadline_ms: CONNECT_DEADLINE_MS,
+                        cancel: None,
+                    },
+                )
+            })
+            .await
+        };
+        let status = match reply {
+            Ok(reply) if reply.is_ok() => {
+                let waiting = reply
+                    .result
+                    .as_ref()
+                    .and_then(|result| result.get("state"))
+                    .and_then(Value::as_str)
+                    == Some("auth_required");
+                if waiting {
+                    "AUTH_REQUIRED"
+                } else {
+                    "CONNECT_FAILED"
+                }
+            }
+            Ok(reply) if reply.status == "DEADLINE_EXCEEDED" => "CONNECT_TIMEOUT",
+            Ok(reply) => fixed(&reply.status),
+            Err(_) => "CONNECT_FAILED",
+        };
+        let stopping = {
+            let inner = self.lock();
+            entry.session().cancelled || inner.shutdown
+        };
+        if stopping {
+            return outcome("CANCELLED");
+        }
+        {
+            let mut session = entry.session();
+            if status == "AUTH_REQUIRED" && session.state == "connecting" {
+                transition(&mut session, "auth_required", Some(status));
+                session.touched = (self.clock)();
+                return outcome(status);
+            }
+        }
+        let status = if status == "AUTH_REQUIRED" {
+            "CONNECT_FAILED"
+        } else {
+            status
+        };
+        transition(&mut entry.session(), "disconnected", Some(status));
+        self.retire(&entry, false).await;
+        outcome(status)
+    }
+
+    /// Hands the one-use credentials to the worker and waits for the attempt to end.
+    pub(crate) async fn submit(
+        self: &Arc<Self>,
+        member: &str,
+        row: &Arc<Row>,
+        credentials: Credentials,
+    ) -> Outcome {
+        let key = (member.to_owned(), row.id.clone());
+        let (entry, live) = {
+            let mut inner = self.lock();
+            if inner.shutdown || !self.targets.allows(member, row) {
+                return outcome("NOT_AUTHENTICATING");
+            }
+            if let Some(wait) = self.retry(&mut inner, member, &row.id) {
+                return wait;
+            }
+            let Some(entry) = inner.sessions.get(&key).cloned() else {
+                return outcome("NOT_AUTHENTICATING");
+            };
+            let now = (self.clock)();
+            let live = {
+                let mut session = entry.session();
+                if session.state != "auth_required" {
+                    return outcome("NOT_AUTHENTICATING");
+                }
+                transition(&mut session, "authenticating", None);
+                session.auth = None;
+                session.touched = now;
+                session.live.clone()
+            };
+            inner
+                .attempts
+                .entry(key.clone())
+                .or_default()
+                .times
+                .push(now);
+            inner
+                .members
+                .entry(member.to_owned())
+                .or_default()
+                .push(now);
+            (entry, live)
+        };
+        let (username, password, domain) = credentials.fields();
+        let record = secret_record(username, password, domain);
+        drop(credentials);
+        let mut status = match (record, live) {
+            (None, _) => "BAD_SECRET",
+            (Some(mut record), Some(live)) => {
+                // The supervisor owns the bytes from here and wipes them after the write.
+                if live
+                    .handle
+                    .send_secret(std::mem::take(&mut *record))
+                    .is_ok()
+                {
+                    self.await_attempt(&entry).await
+                } else {
+                    "CONNECT_FAILED"
+                }
+            }
+            (Some(_), None) => "CONNECT_FAILED",
+        };
+        if ["AUTH_FAILED", "ACCOUNT_RESTRICTED"].contains(&status) {
+            let until = (self.clock)() + COOLDOWN;
+            self.lock().attempts.entry(key).or_default().until = until;
+        }
+        let stopping = {
+            let inner = self.lock();
+            entry.session().cancelled || inner.shutdown
+        };
+        if stopping {
+            return outcome("CANCELLED");
+        }
+        let activated = {
+            let mut session = entry.session();
+            let activated = status == "ACTIVE" && session.state == "authenticating";
+            if activated {
+                transition(&mut session, "active", Some("ACTIVE"));
+                session.touched = (self.clock)();
+            }
+            activated
+        };
+        if !activated {
+            if status == "ACTIVE" {
+                status = "CONNECT_FAILED";
+            }
+            transition(&mut entry.session(), "disconnected", Some(status));
+            self.retire(&entry, false).await;
+        }
+        outcome(status)
+    }
+
+    async fn await_attempt(&self, entry: &Arc<Entry>) -> &'static str {
+        let wait =
+            Duration::from_millis(self.auth_wait_ms.load(std::sync::atomic::Ordering::SeqCst));
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            {
+                let session = entry.session();
+                if let Some(result) = session.auth {
+                    return result;
+                }
+                if session.cancelled || session.state == "disconnected" {
+                    return "CANCELLED";
+                }
+            }
+            if tokio::time::timeout_at(deadline, entry.notify.notified())
+                .await
+                .is_err()
+            {
+                return "CONNECT_TIMEOUT";
+            }
+        }
+    }
+
+    /// `OK` when nothing is left behind, `CLEANUP_FAILED` otherwise.
+    pub(crate) async fn close(self: &Arc<Self>, member: &str, row: &Arc<Row>) -> &'static str {
+        if !self.targets.allows(member, row) {
+            return "CONNECT_FAILED";
+        }
+        let entry = self
+            .lock()
+            .sessions
+            .get(&(member.to_owned(), row.id.clone()))
+            .cloned();
+        let Some(entry) = entry else {
+            return "OK";
+        };
+        {
+            let mut session = entry.session();
+            session.cancelled = true;
+            transition(&mut session, "disconnected", None);
+        }
+        entry.notify.notify_one();
+        if self.retire(&entry, true).await {
+            "OK"
+        } else {
+            "CLEANUP_FAILED"
+        }
+    }
+
+    /// Closes every desktop the member has open. `false` when a cleanup could not be confirmed.
+    pub(crate) async fn close_member(self: &Arc<Self>, member: &str) -> bool {
+        let rows = self.targets.for_member(member).to_vec();
+        let mut clean = true;
+        for row in rows {
+            clean &= self.close(member, &row).await != "CLEANUP_FAILED";
+        }
+        clean
+    }
+
+    /// Closes sessions that sat idle or lived past their lifetime.
+    pub(crate) async fn tick(self: &Arc<Self>) {
+        let now = (self.clock)();
+        let expired: Vec<Arc<Entry>> = self
+            .lock()
+            .sessions
+            .values()
+            .filter(|entry| {
+                let session = entry.session();
+                session.live.is_some()
+                    && (now.saturating_sub(session.touched) >= IDLE
+                        || now.saturating_sub(session.started) >= LIFETIME)
+            })
+            .cloned()
+            .collect();
+        for entry in expired {
+            {
+                let mut session = entry.session();
+                session.cancelled = true;
+                transition(&mut session, "disconnected", None);
+            }
+            entry.notify.notify_one();
+            self.retire(&entry, true).await;
+        }
+    }
+
+    /// Stops accepting sessions and ends every worker. `true` when all cleanups are confirmed.
+    pub(crate) async fn shutdown(self: &Arc<Self>) -> bool {
+        let entries: Vec<Arc<Entry>> = {
+            let mut inner = self.lock();
+            inner.shutdown = true;
+            inner.sessions.values().cloned().collect()
+        };
+        let mut clean = true;
+        for entry in entries {
+            {
+                let mut session = entry.session();
+                session.cancelled = true;
+                transition(&mut session, "disconnected", None);
+            }
+            entry.notify.notify_one();
+            clean &= self.retire(&entry, false).await;
+        }
+        clean
+    }
+}
+
+/// `u32 length | kind 3 | {"username":"…","password":"…","domain":"…"}` with only quotes and backslashes escaped,
+/// at most 2048 bytes, built in one buffer that is wiped on every refusal.
+fn secret_record(username: &[u8], password: &[u8], domain: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    let mut record = Zeroizing::new(Vec::with_capacity(SECRET_BYTES));
+    record.extend_from_slice(&[0; 4]);
+    record.push(3);
+    for (index, (name, value, min, max)) in [
+        ("username", username, 1, 256),
+        ("password", password, 1, 512),
+        ("domain", domain, 0, 255),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let text = std::str::from_utf8(value).ok()?;
+        if !(min..=max).contains(&value.len()) || text.chars().any(char::is_control) {
+            return None;
+        }
+        record.push(if index == 0 { b'{' } else { b',' });
+        record.push(b'"');
+        record.extend_from_slice(name.as_bytes());
+        record.extend_from_slice(b"\":\"");
+        for byte in value {
+            if *byte == b'"' || *byte == b'\\' {
+                record.push(b'\\');
+            }
+            record.push(*byte);
+        }
+        record.push(b'"');
+        if record.len() >= SECRET_BYTES {
+            return None;
+        }
+    }
+    record.push(b'}');
+    if record.len() > SECRET_BYTES {
+        return None;
+    }
+    let length = (record.len() - 4) as u32;
+    record[..4].copy_from_slice(&length.to_be_bytes());
+    Some(record)
+}
+
+// ---- tools and login ----------------------------------------------------------------------------
+
+pub(crate) fn is_desktop_tool(name: &str) -> bool {
+    matches!(name, "desktop_list" | "desktop_login" | "desktop_close")
+}
+
+/// What the gateway's login page and the tools share: the targets, the session manager and the login tickets.
+#[derive(Clone)]
+pub(crate) struct Desktop {
+    pub(crate) targets: Arc<Targets>,
+    pub(crate) manager: Arc<Manager>,
+    pub(crate) login: DesktopLogin,
+}
+
+struct Backend {
+    targets: Arc<Targets>,
+    manager: Arc<Manager>,
+}
+
+impl Backend {
+    fn row(&self, member: &str, target: &desktop_login::Target) -> Option<Arc<Row>> {
+        self.targets
+            .for_member(member)
+            .iter()
+            .find(|row| row.id == target.id)
+            .cloned()
+    }
+}
+
+impl desktop_login::Backend for Backend {
+    fn begin<'a>(
+        &'a self,
+        member: &'a str,
+        target: &'a desktop_login::Target,
+    ) -> BoxFuture<'a, Outcome> {
+        Box::pin(async move {
+            match self.row(member, target) {
+                Some(row) => self.manager.begin_login(member, &row).await,
+                None => outcome("CONNECT_FAILED"),
+            }
+        })
+    }
+
+    fn awaiting_credentials(&self, member: &str, target: &desktop_login::Target) -> bool {
+        self.row(member, target)
+            .is_some_and(|row| self.manager.state(member, &row).0 == "auth_required")
+    }
+
+    fn submit<'a>(
+        &'a self,
+        member: &'a str,
+        target: &'a desktop_login::Target,
+        credentials: Credentials,
+    ) -> BoxFuture<'a, Outcome> {
+        Box::pin(async move {
+            match self.row(member, target) {
+                Some(row) => self.manager.submit(member, &row, credentials).await,
+                None => outcome("NOT_AUTHENTICATING"),
+            }
+        })
+    }
+
+    fn close_member<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move { self.manager.close_member(member).await })
+    }
+}
+
+impl Desktop {
+    pub(crate) fn new(
+        auth: reach_gateway::member::MemberAuth,
+        targets: Arc<Targets>,
+        manager: Arc<Manager>,
+    ) -> Self {
+        let backend = Arc::new(Backend {
+            targets: targets.clone(),
+            manager: manager.clone(),
+        });
+        Self {
+            targets,
+            manager,
+            login: DesktopLogin::new(auth, backend),
+        }
+    }
+
+    pub(crate) fn has_targets(&self, member: &str) -> bool {
+        !self.targets.for_member(member).is_empty()
+    }
+
+    pub(crate) async fn tool(&self, member: &str, name: &str, arguments: &Value) -> Value {
+        let invalid_input = || json!({"status": "INVALID_INPUT"});
+        let empty = arguments.is_null() || arguments.as_object().is_some_and(|map| map.is_empty());
+        if name == "desktop_list" {
+            if !empty {
+                return invalid_input();
+            }
+            let rows: Vec<Value> = self
+                .targets
+                .for_member(member)
+                .iter()
+                .map(|row| {
+                    let (state, last_result) = self.manager.state(member, row);
+                    json!({"target_id": row.id, "alias": row.alias, "state": state,
+                           "last_result": last_result, "control": "none"})
+                })
+                .collect();
+            return json!({"status": "OK", "desktops": rows});
+        }
+        let selector = arguments
+            .as_object()
+            .filter(|map| map.len() == 1)
+            .and_then(|map| map.get("target"))
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty() && text.encode_utf16().count() <= 64);
+        let Some(selector) = selector else {
+            return invalid_input();
+        };
+        let Some(row) = self.targets.resolve(member, selector) else {
+            return json!({"status": "TARGET_UNAVAILABLE"});
+        };
+        let target = desktop_login::Target {
+            id: row.id.clone(),
+            alias: row.alias.clone(),
+            fingerprint_prefix: row.fingerprint_prefix().to_owned(),
+        };
+        if name == "desktop_login" {
+            return match self.login.issue(member, target).await {
+                Issue::Login { url, expires_in_s } => {
+                    json!({"status": "AUTH_REQUIRED", "login_url": url, "expires_in_s": expires_in_s})
+                }
+                Issue::Status(result) => match result.retry_in_s {
+                    Some(seconds) => json!({"status": result.status, "retry_in_s": seconds}),
+                    None => json!({"status": result.status}),
+                },
+            };
+        }
+        self.login.clear(member, Some(&row.id));
+        json!({"status": self.manager.close(member, &row).await})
+    }
+}
+
+#[cfg(test)]
+mod tests;

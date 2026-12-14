@@ -2,6 +2,7 @@ use reach_gateway::member::MemberRecord;
 use reach_netproxy::PolicyConfig;
 use serde::Deserialize;
 use std::{
+    collections::HashMap,
     env,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read},
@@ -25,7 +26,12 @@ pub struct Config {
     pub(crate) node: PathBuf,
     pub(crate) worker_script: PathBuf,
     pub(crate) openssl: PathBuf,
-    pub(crate) owner: Owner,
+    /// The single-owner channel. Central deployments, which serve members only, leave it out.
+    #[serde(default)]
+    pub(crate) owner: Option<Owner>,
+    /// Extra OAuth callback URLs beyond the built-in clients (exact HTTPS or port-free loopback templates).
+    #[serde(default)]
+    pub(crate) redirects: Vec<String>,
     #[serde(default)]
     pub(crate) network: Network,
     #[serde(default = "idle_ms")]
@@ -33,6 +39,41 @@ pub struct Config {
     pub(crate) max_workers: Option<usize>,
     #[serde(default)]
     pub(crate) headed: bool,
+    /// The RDP worker runtime. Required when the roster defines desktop targets.
+    #[serde(default)]
+    pub(crate) rdp: Option<DesktopRuntime>,
+}
+
+/// Where the pinned IronRDP worker lives and how many sessions it may serve (the Node `rdp` runtime block).
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DesktopRuntime {
+    pub worker: PathBuf,
+    pub worker_sha256: String,
+    /// Private runtime directory for per-worker sockets and frame spools.
+    pub directory: PathBuf,
+    pub capacity: usize,
+    pub member_capacity: usize,
+}
+
+/// The central roster's `rdp` block: the address allow-list and the targets with the members who may use them.
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DesktopRoster {
+    #[serde(rename = "allowCidrs")]
+    pub allow_cidrs: Vec<String>,
+    pub targets: Vec<DesktopTarget>,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DesktopTarget {
+    pub alias: String,
+    pub host: String,
+    pub port: u16,
+    #[serde(rename = "certificateSha256")]
+    pub certificate_sha256: String,
+    pub members: Vec<String>,
 }
 
 fn idle_ms() -> u64 {
@@ -48,7 +89,7 @@ pub(crate) struct Owner {
     pub account: String,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Network {
     allow_cidrs: Vec<String>,
@@ -56,7 +97,7 @@ pub(crate) struct Network {
     approved_pins: Vec<ApprovedPin>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct ApprovedPin {
     address: String,
@@ -68,6 +109,65 @@ struct ApprovedPin {
 struct Member {
     id: String,
     code_hash: String,
+}
+
+/// The roster file the Node gateway's `members.json` tooling maintains (version 1), or the plain member list.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RosterFile {
+    Members(Vec<Member>),
+    Central(Box<Central>),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Central {
+    version: u8,
+    members: Vec<CentralMember>,
+    dp: Dp,
+    #[serde(rename = "captureSurfaces")]
+    capture_surfaces: Vec<String>,
+    /// A retired list that older rosters still carry. Accepted and ignored, as the Node gateway does.
+    #[serde(default, rename = "reviewedBrowserReads")]
+    _reviewed_browser_reads: Option<Vec<serde_json::Value>>,
+    #[serde(default, rename = "genericTargets")]
+    generic_targets: Vec<GenericTarget>,
+    rdp: Option<DesktopRoster>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CentralMember {
+    id: String,
+    #[serde(rename = "codeHash")]
+    code_hash: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Dp {
+    #[serde(default, rename = "allowCidrs")]
+    allow_cidrs: Vec<String>,
+    #[serde(default, rename = "allowHosts")]
+    allow_hosts: Option<Vec<String>>,
+    #[serde(default, rename = "approvedPins")]
+    approved_pins: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GenericTarget {
+    origin: String,
+    #[serde(default)]
+    pin: Option<String>,
+}
+
+/// What the roster file holds. The destination policy is the roster's own when it is the central form.
+pub(crate) struct Roster {
+    pub members: Vec<MemberRecord>,
+    pub policy: Option<PolicyConfig>,
+    /// The central roster's desktop targets.
+    pub desktop: Option<DesktopRoster>,
 }
 
 pub(crate) fn invalid(message: &'static str) -> io::Error {
@@ -100,10 +200,9 @@ impl Config {
                 .into_string()
                 .map_err(|_| invalid("invalid environment configuration"))?;
             let value = match key {
-                "NETWORK" | "OWNER" | "MAX_WORKERS" | "IDLE_MS" | "HEADED" => {
-                    serde_json::from_str(&value)
-                        .map_err(|_| invalid("invalid environment configuration"))?
-                }
+                "NETWORK" | "OWNER" | "MAX_WORKERS" | "IDLE_MS" | "HEADED" | "RDP"
+                | "REDIRECTS" => serde_json::from_str(&value)
+                    .map_err(|_| invalid("invalid environment configuration"))?,
                 _ => serde_json::Value::String(value),
             };
             fields.insert(key.to_ascii_lowercase(), value);
@@ -126,10 +225,13 @@ impl Config {
                 &self.node,
                 &self.worker_script,
                 &self.openssl,
-                &self.owner.secret_file,
-                &self.owner.target_pin_file,
             ]
             .into_iter()
+            .chain(
+                self.owner
+                    .iter()
+                    .flat_map(|owner| [&owner.secret_file, &owner.target_pin_file]),
+            )
             .all(|path| path.is_absolute())
         {
             return Err(invalid("invalid Core listener, limits or paths"));
@@ -140,10 +242,32 @@ impl Config {
         {
             return Err(invalid("Core executable or worker script unavailable"));
         }
+        if let Some(rdp) = &self.rdp {
+            let limit = 1..=2_147_483_647;
+            if !rdp.worker.is_absolute()
+                || !rdp.directory.is_absolute()
+                || !crate::desktop::is_sha256(&rdp.worker_sha256)
+                || !limit.contains(&rdp.capacity)
+                || !limit.contains(&rdp.member_capacity)
+                || rdp.member_capacity > rdp.capacity
+            {
+                return Err(invalid("invalid RDP worker runtime"));
+            }
+        }
         Ok(self)
     }
 
-    pub(crate) fn policy(&self) -> io::Result<PolicyConfig> {
+    /// The destination policy: the central roster's `dp` and `genericTargets` when it has them, otherwise the
+    /// configuration's own `network`. Stating both would leave two sources of truth, so it is refused.
+    pub(crate) fn policy(&self, roster: &Roster) -> io::Result<PolicyConfig> {
+        match &roster.policy {
+            Some(policy) if self.network == Network::default() => Ok(policy.clone()),
+            Some(_) => Err(invalid("network policy is defined by the central roster")),
+            None => self.network_policy(),
+        }
+    }
+
+    fn network_policy(&self) -> io::Result<PolicyConfig> {
         let approved_pins = self
             .network
             .approved_pins
@@ -159,17 +283,57 @@ impl Config {
         })
     }
 
-    pub(crate) fn members(&self) -> io::Result<Vec<MemberRecord>> {
-        let bytes = secret_bytes(&self.members_file, 1 << 20)?;
-        let members: Vec<Member> =
+    pub(crate) fn roster(&self) -> io::Result<Roster> {
+        Self::read_roster(&self.members_file)
+    }
+
+    pub(crate) fn read_roster(members_file: &Path) -> io::Result<Roster> {
+        let bytes = secret_bytes(members_file, 1 << 20)?;
+        let file: RosterFile =
             serde_json::from_slice(&bytes).map_err(|_| invalid("invalid member roster"))?;
-        Ok(members
-            .into_iter()
-            .map(|member| MemberRecord {
-                id: member.id,
-                code_hash: member.code_hash,
-            })
-            .collect())
+        Ok(match file {
+            RosterFile::Members(members) => Roster {
+                members: members
+                    .into_iter()
+                    .map(|member| MemberRecord {
+                        id: member.id,
+                        code_hash: member.code_hash,
+                    })
+                    .collect(),
+                policy: None,
+                desktop: None,
+            },
+            RosterFile::Central(central) => {
+                if central.version != 1
+                    || central.capture_surfaces.len() > 16
+                    || central.generic_targets.len() > 256
+                {
+                    return Err(invalid("invalid member roster"));
+                }
+                Roster {
+                    members: central
+                        .members
+                        .into_iter()
+                        .map(|member| MemberRecord {
+                            id: member.id,
+                            code_hash: member.code_hash,
+                        })
+                        .collect(),
+                    policy: Some(PolicyConfig {
+                        allow_cidrs: central.dp.allow_cidrs,
+                        allow_hosts: central.dp.allow_hosts,
+                        approved_pins: central.dp.approved_pins.into_iter().collect(),
+                        generic_targets: central
+                            .generic_targets
+                            .into_iter()
+                            .map(|target| (target.origin, target.pin))
+                            .collect(),
+                        timeout_ms: 5_000,
+                    }),
+                    desktop: central.rdp,
+                }
+            }
+        })
     }
 }
 
@@ -287,5 +451,187 @@ mod tests {
         assert!(secret_bytes(&symlink, 16).is_err());
         fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
         assert!(secret_bytes(&file, 16).is_err());
+    }
+
+    const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn base() -> serde_json::Value {
+        json!({
+            "listen":"127.0.0.1:0", "origin":"https://reach.example",
+            "state_dir":"/state", "state_key_file":"/key", "members_file":"/members",
+            "node":"/bin/sh", "openssl":"/bin/sh", "worker_script":"/bin/sh"
+        })
+    }
+
+    fn roster_file(dir: &Path, value: &serde_json::Value) -> PathBuf {
+        let path = dir.join("members.json");
+        fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    }
+
+    fn central() -> serde_json::Value {
+        json!({
+            "version": 1,
+            "members": [{"id": "rick", "codeHash": HASH}],
+            "dp": {"allowCidrs": ["10.0.0.0/8"], "allowHosts": ["docs.example"],
+                   "approvedPins": {"docs.example": PIN}},
+            "captureSurfaces": ["https://reach.example"],
+            "reviewedBrowserReads": [{"anything": 1}],
+            "genericTargets": [{"origin": "https://public.example", "pin": PIN}, {"origin": "https://plain.example"}],
+            "rdp": {"allowCidrs": ["10.0.0.0/8"],
+                    "targets": [{"alias": "Jump", "host": "10.0.0.5", "port": 3389,
+                                 "certificateSha256": PIN, "members": ["rick"]}]}
+        })
+    }
+
+    #[test]
+    fn a_plain_member_list_is_a_roster_without_policy_or_desktops() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = roster_file(dir.path(), &json!([{"id": "alice", "code_hash": HASH}]));
+        let roster = Config::read_roster(&path).unwrap();
+        assert_eq!(roster.members.len(), 1);
+        assert_eq!(roster.members[0].id, "alice");
+        assert_eq!(roster.members[0].code_hash, HASH);
+        assert!(roster.policy.is_none() && roster.desktop.is_none());
+    }
+
+    #[test]
+    fn the_central_roster_supplies_members_policy_and_desktops() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = roster_file(dir.path(), &central());
+        let roster = Config::read_roster(&path).unwrap();
+        assert_eq!(roster.members[0].id, "rick");
+        assert_eq!(roster.members[0].code_hash, HASH);
+        let policy = roster.policy.as_ref().unwrap();
+        assert_eq!(policy.allow_cidrs, ["10.0.0.0/8"]);
+        assert_eq!(
+            policy.allow_hosts.as_deref(),
+            Some(&["docs.example".to_owned()][..])
+        );
+        assert_eq!(
+            policy.approved_pins,
+            [("docs.example".to_owned(), PIN.to_owned())]
+        );
+        assert_eq!(policy.generic_targets.len(), 2);
+        assert!(policy
+            .generic_targets
+            .contains(&("https://public.example".to_owned(), Some(PIN.to_owned()))));
+        assert!(policy
+            .generic_targets
+            .contains(&("https://plain.example".to_owned(), None)));
+        let desktop = roster.desktop.as_ref().unwrap();
+        assert_eq!(desktop.targets.len(), 1);
+        assert_eq!(desktop.targets[0].alias, "Jump");
+        assert_eq!(desktop.targets[0].port, 3389);
+        assert_eq!(desktop.targets[0].certificate_sha256, PIN);
+        // The configuration adopts the roster's policy, and refuses a second source of truth.
+        let config: Config = serde_json::from_value(base()).unwrap();
+        assert_eq!(config.policy(&roster).unwrap().allow_cidrs, ["10.0.0.0/8"]);
+        let mut both = base();
+        both["network"] = json!({"allow_cidrs": ["192.0.2.0/24"]});
+        let both: Config = serde_json::from_value(both).unwrap();
+        assert!(both.policy(&roster).is_err());
+    }
+
+    #[test]
+    fn a_central_roster_that_is_unreadable_is_refused_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cases = Vec::new();
+        let mut wrong_version = central();
+        wrong_version["version"] = json!(2);
+        cases.push(wrong_version);
+        let mut surfaces = central();
+        surfaces["captureSurfaces"] = json!(vec!["https://a.example"; 17]);
+        cases.push(surfaces);
+        let mut targets = central();
+        targets["genericTargets"] = json!(vec![json!({"origin": "https://a.example"}); 257]);
+        cases.push(targets);
+        let mut unknown = central();
+        unknown["extra"] = json!(1);
+        cases.push(unknown);
+        let mut member = central();
+        member["members"][0]["code_hash"] = json!(HASH);
+        cases.push(member);
+        let mut missing_dp = central();
+        missing_dp.as_object_mut().unwrap().remove("dp");
+        cases.push(missing_dp);
+        let mut desktop_key = central();
+        desktop_key["rdp"]["targets"][0]["password"] = json!("x");
+        cases.push(desktop_key);
+        for case in cases {
+            let path = roster_file(dir.path(), &case);
+            assert!(Config::read_roster(&path).is_err(), "{case}");
+        }
+        // A roster file that others can read is refused like every secret file.
+        let path = roster_file(dir.path(), &central());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(Config::read_roster(&path).is_err());
+    }
+
+    #[test]
+    fn a_central_deployment_has_no_owner_and_may_list_redirects() {
+        let mut value = base();
+        value["redirects"] = json!(["https://claude.ai/api/mcp/auth_callback"]);
+        let config: Config = serde_json::from_value(value).unwrap();
+        assert!(config.owner.is_none());
+        assert_eq!(
+            config.redirects,
+            ["https://claude.ai/api/mcp/auth_callback"]
+        );
+        assert!(config.validate().is_ok());
+        assert!(serde_json::from_value::<Config>(base())
+            .unwrap()
+            .redirects
+            .is_empty());
+    }
+
+    fn runtime(mutate: impl FnOnce(&mut serde_json::Value)) -> io::Result<Config> {
+        let mut value = base();
+        value["rdp"] = json!({"worker": "/bin/sh", "worker_sha256": PIN,
+                              "directory": "/run/reach-rdp", "capacity": 4, "member_capacity": 2});
+        mutate(&mut value["rdp"]);
+        serde_json::from_value::<Config>(value)
+            .map_err(|_| invalid("unreadable"))?
+            .validate()
+    }
+
+    #[test]
+    fn the_rdp_worker_runtime_is_validated() {
+        let config = runtime(|_| ()).unwrap();
+        let rdp = config.rdp.as_ref().unwrap();
+        assert_eq!((rdp.capacity, rdp.member_capacity), (4, 2));
+        assert_eq!(rdp.worker_sha256, PIN);
+        assert!(serde_json::from_value::<Config>(base())
+            .unwrap()
+            .rdp
+            .is_none());
+        for (name, change) in [
+            ("relative worker", json!({"worker": "worker"})),
+            ("relative directory", json!({"directory": "run"})),
+            ("short digest", json!({"worker_sha256": "abc"})),
+            (
+                "uppercase digest",
+                json!({"worker_sha256": PIN.to_uppercase()}),
+            ),
+            ("zero capacity", json!({"capacity": 0})),
+            ("zero member capacity", json!({"member_capacity": 0})),
+            (
+                "member over total",
+                json!({"capacity": 2, "member_capacity": 3}),
+            ),
+            ("huge capacity", json!({"capacity": 2_147_483_648u64})),
+            ("unknown key", json!({"extra": 1})),
+        ] {
+            let result = runtime(|rdp| {
+                for (key, value) in change.as_object().unwrap() {
+                    rdp[key] = value.clone();
+                }
+            });
+            assert!(result.is_err(), "{name}");
+        }
+        // Equal member and total capacity is allowed.
+        assert!(runtime(|rdp| rdp["member_capacity"] = json!(4)).is_ok());
     }
 }

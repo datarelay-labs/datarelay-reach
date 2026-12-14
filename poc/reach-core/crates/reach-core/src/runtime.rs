@@ -5,7 +5,7 @@
 //! request); the binding is kept with the grant (`persistence_extra`) as the member's id and the fingerprint of the
 //! member's invitation, so a grant survives a restart and ends when the member is removed or the invitation is rotated.
 use crate::{
-    artifacts, pages,
+    artifacts, desktop, pages,
     tools::{self, Plane},
 };
 use futures_util::future::BoxFuture;
@@ -32,6 +32,8 @@ pub(crate) struct CoreRuntime {
     enrollment: OnceLock<Enrollment>,
     /// What the member's tools act on; without it no tool is served.
     plane: Option<Arc<dyn Plane>>,
+    /// The member's desktops, when the deployment serves any.
+    desktop: Option<desktop::Desktop>,
 }
 
 /// The member record a grant carries, in the form the Node gateway wrote (`{"m":member,"f":fingerprint}`), so a
@@ -56,7 +58,13 @@ impl CoreRuntime {
             approved: Mutex::new(HashMap::new()),
             enrollment: OnceLock::new(),
             plane: None,
+            desktop: None,
         }
+    }
+
+    pub(crate) fn with_desktop(mut self, desktop: desktop::Desktop) -> Self {
+        self.desktop = Some(desktop);
+        self
     }
 
     /// Binds the tools to the Core's sites and workers.
@@ -151,7 +159,15 @@ impl BindingRuntime for CoreRuntime {
         self.auth
             .member_fingerprint(&identity.member)
             .map(|_| BindingCapabilities {
-                profile: PROFILE,
+                profile: if self
+                    .desktop
+                    .as_ref()
+                    .is_some_and(|desktop| desktop.has_targets(&identity.member))
+                {
+                    "desktop"
+                } else {
+                    PROFILE
+                },
                 file_staging: false,
             })
     }
@@ -165,6 +181,15 @@ impl BindingRuntime for CoreRuntime {
                 .is_none()
             {
                 return BindingReply::Status(json!({"status": "AUTH_REQUIRED"}));
+            }
+            if desktop::is_desktop_tool(call.name) {
+                if let Some(desktop) = &self.desktop {
+                    return BindingReply::Status(
+                        desktop
+                            .tool(&call.identity.member, call.name, &call.arguments)
+                            .await,
+                    );
+                }
             }
             // The tools bound so far manage the member's sites; the rest reach the member's worker as MS-6C binds
             // them, and until then they are served by nothing and act on nothing.
@@ -367,5 +392,107 @@ mod tests {
             connection: known.connection.clone(),
         };
         assert!(runtime.capabilities(&stranger).is_none());
+    }
+
+    struct NoWorker;
+
+    impl desktop::Spawner for NoWorker {
+        fn spawn(&self, _member: &str) -> Result<Arc<desktop::Live>, desktop::Failure> {
+            Err(desktop::Failure::Launch)
+        }
+    }
+
+    fn with_desktops() -> CoreRuntime {
+        let record = |id: &str, invitation: &str| MemberRecord {
+            id: id.to_owned(),
+            code_hash: hash_invitation(invitation).unwrap(),
+        };
+        let members = [
+            record("alice", INVITATION),
+            record("bob", "another invitation, long enough here"),
+        ];
+        let auth = MemberAuth::new(member::Config::new(ORIGIN.to_owned()), &members).unwrap();
+        let roster: crate::config::DesktopRoster = serde_json::from_value(json!({
+            "allowCidrs": ["10.0.0.0/8"],
+            "targets": [{"alias": "Jump", "host": "10.0.0.5", "port": 3389,
+                         "certificateSha256": "a".repeat(64), "members": ["alice"]}]
+        }))
+        .unwrap();
+        let targets = Arc::new(desktop::Targets::new(&roster, &members).unwrap());
+        let manager = desktop::Manager::new(targets.clone(), Arc::new(NoWorker), 2, 1);
+        CoreRuntime::new(auth.clone()).with_desktop(desktop::Desktop::new(auth, targets, manager))
+    }
+
+    fn identity(member: &str) -> Identity {
+        Identity {
+            member: member.to_owned(),
+            connection: Uuid::new_v4().to_string(),
+        }
+    }
+
+    #[test]
+    fn only_members_with_desktops_get_the_desktop_profile() {
+        let runtime = with_desktops();
+        assert_eq!(
+            runtime.capabilities(&identity("alice")).unwrap().profile,
+            "desktop"
+        );
+        assert_eq!(
+            runtime.capabilities(&identity("bob")).unwrap().profile,
+            PROFILE
+        );
+        assert!(runtime.capabilities(&identity("mallory")).is_none());
+        // Without a desktop service nobody gets it.
+        assert_eq!(
+            CoreRuntime::new(auth(INVITATION))
+                .capabilities(&identity("alice"))
+                .unwrap()
+                .profile,
+            PROFILE
+        );
+    }
+
+    #[tokio::test]
+    async fn desktop_tools_are_served_for_the_calling_member_only() {
+        let runtime = with_desktops();
+        let call = |member: &'static str, name: &'static str, arguments: Value| {
+            let runtime = &runtime;
+            async move {
+                let who = identity(member);
+                let reply = runtime
+                    .tool(ToolCall {
+                        identity: &who,
+                        session: "session",
+                        name,
+                        arguments,
+                        deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+                        cancellation: CancellationToken::new(),
+                    })
+                    .await;
+                match reply {
+                    BindingReply::Status(value) | BindingReply::Result(value) => value,
+                }
+            }
+        };
+        let listed = call("alice", "desktop_list", json!({})).await;
+        assert_eq!(listed["desktops"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["desktops"][0]["alias"], "Jump");
+        // Another member sees no desktop and cannot open this one by name.
+        let other = call("bob", "desktop_list", json!({})).await;
+        assert_eq!(other["desktops"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            call("bob", "desktop_login", json!({"target": "Jump"})).await,
+            json!({"status": "TARGET_UNAVAILABLE"})
+        );
+        // A worker that cannot start is reported with a fixed result.
+        assert_eq!(
+            call("alice", "desktop_login", json!({"target": "Jump"})).await,
+            json!({"status": "CONNECT_FAILED"})
+        );
+        // A member who is no longer on the roster gets nothing.
+        assert_eq!(
+            call("mallory", "desktop_list", json!({})).await,
+            json!({"status": "AUTH_REQUIRED"})
+        );
     }
 }

@@ -38,6 +38,16 @@ pub struct Credentials {
 }
 
 impl Credentials {
+    /// Only for tests of the crates that consume credentials; the login form is the one real source.
+    #[cfg(feature = "testing")]
+    pub fn from_parts(username: &[u8], password: &[u8], domain: &[u8]) -> Self {
+        Self {
+            username: PrivateBytes(username.to_vec()),
+            password: PrivateBytes(password.to_vec()),
+            domain: PrivateBytes(domain.to_vec()),
+        }
+    }
+
     pub fn fields(&self) -> (&[u8], &[u8], &[u8]) {
         (&self.username.0, &self.password.0, &self.domain.0)
     }

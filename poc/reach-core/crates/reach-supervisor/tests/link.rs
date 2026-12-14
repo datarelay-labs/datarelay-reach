@@ -887,3 +887,25 @@ fn a_profile_whose_owner_marker_does_not_match_is_never_trusted() {
     assert!(eventually(2000, || handle.ended().is_some()));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_browser_worker_neither_takes_credentials_nor_forwards_rdp_events() {
+    let sup = supervisor(1);
+    let l = launch(&sup, "m1", Hello::default(), echo_handler(), limits());
+    let handle = ok_handle(&l);
+    l.fake.out.event("status", json!({ "state": "active" }));
+    l.fake.out.event("error", json!({ "code": "AUTH_FAILED" }));
+    // An event that is forwarded after them proves both were read and dropped.
+    l.fake.out.event("diagnostic", json!({}));
+    let event = handle
+        .next_event(Duration::from_millis(1000))
+        .expect("the diagnostic event");
+    assert_eq!(event.name, "diagnostic");
+    assert!(handle.next_event(Duration::from_millis(50)).is_none());
+    // A credential record is refused for any worker but an RDP worker, and nothing is written.
+    let before = l.fake.received.lock().unwrap().len();
+    assert!(handle.send_secret(vec![0, 0, 0, 2, 3, b'{']).is_err());
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(l.fake.received.lock().unwrap().len(), before);
+    assert!(handle.status().live);
+}
