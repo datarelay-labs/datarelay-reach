@@ -816,6 +816,11 @@ mod tests {
             ("site_update", json!({"alias": "x"}), "INVALID_INPUT"),
             ("logout", json!({}), "SITE_REQUIRED"),
             (
+                "site_request_control",
+                json!({"site_id": "nowhere"}),
+                "SITE_UNAVAILABLE",
+            ),
+            (
                 "auth_status",
                 json!({"site_id": "nowhere"}),
                 "SITE_UNAVAILABLE",

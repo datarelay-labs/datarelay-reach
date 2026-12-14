@@ -31,6 +31,7 @@ pub(crate) fn is_site_tool(name: &str) -> bool {
             | "site_remove"
             | "site_close"
             | "site_login"
+            | "site_request_control"
             | "auth_status"
             | "authenticate"
             | "logout"
@@ -629,6 +630,26 @@ async fn managed(
     };
     let id = site.site_id.to_string();
     match name {
+        "site_request_control" => {
+            if !named || !input.is_empty() {
+                return invalid();
+            }
+            let live = plane.live(member).await;
+            match live {
+                Some(live) if live.site == id && !live.ready => {
+                    // The person already has the browser: the answer is the sign-in state they are to continue from.
+                    let mut record = current_status(plane, member, &site).await;
+                    record["status"] = json!("OK");
+                    sign_in_state(plane, record)
+                }
+                // Taking the browser from the AI while it is signed in needs the worker to hand its session over;
+                // the worker protocol has no such operation yet, so the Core says so instead of pretending.
+                Some(live) if live.site == id => {
+                    json!({"status": "CONTROL_UNAVAILABLE", "site_id": id})
+                }
+                _ => json!({"status": "SESSION_REQUIRED", "site_id": id}),
+            }
+        }
         "site_update" => update(plane, member, site, &input).await,
         "site_remove" => match plane.amend(member, site, None).await {
             Ok(_) => json!({"status": "OK", "site_id": id}),
@@ -1863,6 +1884,52 @@ pub(crate) mod tests {
             call(&plane, "logout", json!({})).await["status"],
             "OUTCOME_UNKNOWN"
         );
+    }
+
+    #[tokio::test]
+    async fn control_is_requested_for_a_named_open_site_and_only_when_the_person_does_not_have_it_yet(
+    ) {
+        let docs = site("Docs", "https://docs.example", Kind::Generic, None);
+        let mail = site("Mail", "https://mail.example", Kind::Generic, None);
+        // It needs a site, and nothing else.
+        let plane = Fake::new(vec![docs.clone()]).with_live(false, false, &docs);
+        assert_eq!(
+            call(&plane, "site_request_control", json!({})).await,
+            invalid()
+        );
+        assert_eq!(
+            call(
+                &plane,
+                "site_request_control",
+                json!({"site_id": "Docs", "x": 1})
+            )
+            .await,
+            invalid()
+        );
+        // The person already has the browser: the answer says where to continue.
+        let answer = call(&plane, "site_request_control", json!({"site_id": "Docs"})).await;
+        assert_eq!(answer["status"], "OK", "{answer}");
+        assert_eq!(answer["control"], "human");
+        assert_eq!(answer["control_url"], link(&docs));
+        assert_eq!(answer["login_url"], link(&docs));
+        // The AI has a signed-in browser: handing it over is not available from the worker yet.
+        let ai = Fake::new(vec![docs.clone()]).with_live(true, false, &docs);
+        let answer = call(&ai, "site_request_control", json!({"site_id": "Docs"})).await;
+        assert_eq!(
+            answer,
+            json!({"status": "CONTROL_UNAVAILABLE", "site_id": docs.site_id})
+        );
+        // A site that is not open, or another site's browser, has no session to hand over.
+        let other = Fake::new(vec![docs.clone(), mail.clone()]).with_live(true, false, &mail);
+        for plane in [&other, &Fake::new(vec![docs.clone()])] {
+            let answer = call(plane, "site_request_control", json!({"site_id": "Docs"})).await;
+            assert_eq!(
+                answer,
+                json!({"status": "SESSION_REQUIRED", "site_id": docs.site_id})
+            );
+        }
+        let unknown = call(&ai, "site_request_control", json!({"site_id": "Nowhere"})).await;
+        assert_eq!(unknown["status"], "SITE_UNAVAILABLE");
     }
 
     #[tokio::test]
