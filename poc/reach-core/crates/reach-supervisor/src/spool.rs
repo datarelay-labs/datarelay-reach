@@ -1,0 +1,299 @@
+//! Result spool. A result too large for one frame travels as a file in the worker's
+//! verified tmpfs profile directory plus a small handle in the RESPONSE (`spool`).
+//! Format and checks follow `poc/worker-host/result_spool.mjs`: the handle names a
+//! lower-case UUID file, the generation that wrote it, a digest and an exact length;
+//! the file must be a regular file owned by this UID, opened without following links,
+//! of exactly the stated length and digest. The file is deleted after the read, even on
+//! failure, and a result nobody is waiting for is discarded unread.
+
+use crate::reap::current_uid;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, Read},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+};
+
+pub const MEDIA_TYPE: &str = "application/json";
+pub const MAX_RESULT_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Debug)]
+pub enum SpoolError {
+    InvalidHandle,
+    InvalidFile,
+    InvalidDigest,
+    InvalidResult,
+    Io(io::Error),
+}
+
+fn lower_uuid(id: &str) -> bool {
+    let groups: Vec<&str> = id.split('-').collect();
+    let lengths = [8, 4, 4, 4, 12];
+    groups.len() == 5
+        && groups.iter().zip(lengths).all(|(group, len)| {
+            group.len() == len
+                && group
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+fn canonical_u64(text: &str) -> Option<u64> {
+    let canonical = text == "0"
+        || (!text.is_empty()
+            && text.len() <= 20
+            && !text.starts_with('0')
+            && text.bytes().all(|b| b.is_ascii_digit()));
+    if canonical {
+        text.parse().ok()
+    } else {
+        None
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn digest_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+struct Handle<'a> {
+    id: &'a str,
+    sha256: &'a str,
+    size: u64,
+}
+
+fn parse<'a>(spool: &'a Value, generation: u64) -> Result<Handle<'a>, SpoolError> {
+    let text = |key: &str| spool.get(key).and_then(Value::as_str);
+    let id = text("id").filter(|id| lower_uuid(id));
+    let sha256 = text("sha256").filter(|s| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    let size = text("byteLength")
+        .and_then(canonical_u64)
+        .filter(|n| *n <= MAX_RESULT_BYTES);
+    let owner = text("ownerGeneration") == Some(generation.to_string().as_str());
+    match (id, sha256, size) {
+        (Some(id), Some(sha256), Some(size)) if owner && text("mediaType") == Some(MEDIA_TYPE) => {
+            Ok(Handle { id, sha256, size })
+        }
+        _ => Err(SpoolError::InvalidHandle),
+    }
+}
+
+/// Read (or, with `discard`, only delete) the spooled result. The file is always removed.
+pub fn read_result(
+    directory: &Path,
+    spool: &Value,
+    generation: u64,
+    discard: bool,
+) -> Result<Option<Value>, SpoolError> {
+    let handle = parse(spool, generation)?;
+    let path = directory.join(handle.id);
+    let result = (|| {
+        if discard {
+            return Ok(None);
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+            .map_err(SpoolError::Io)?;
+        let info = file.metadata().map_err(SpoolError::Io)?;
+        if !info.is_file() || info.uid() != current_uid() || info.size() != handle.size {
+            return Err(SpoolError::InvalidFile);
+        }
+        let mut bytes = Vec::with_capacity(handle.size as usize + 1);
+        file.take(handle.size + 1)
+            .read_to_end(&mut bytes)
+            .map_err(SpoolError::Io)?;
+        if bytes.len() as u64 != handle.size || digest_hex(&bytes) != handle.sha256 {
+            return Err(SpoolError::InvalidDigest);
+        }
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| SpoolError::InvalidResult)?;
+        if value.is_object() {
+            Ok(Some(value))
+        } else {
+            Err(SpoolError::InvalidResult)
+        }
+    })();
+    let _ = fs::remove_file(&path);
+    result
+}
+
+/// Producer side (worker or test double): publish `result` as a spool handle when it
+/// does not fit `max_payload`. Used by tests and by a Rust worker.
+pub fn publish_result(
+    directory: &Path,
+    result: &Value,
+    generation: u64,
+    max_payload: usize,
+    id: &str,
+) -> io::Result<Value> {
+    let inline = serde_json::json!({ "status": "OK", "result": result });
+    if serde_json::to_vec(&inline)?.len() <= max_payload {
+        return Ok(inline);
+    }
+    let bytes = serde_json::to_vec(result)?;
+    if bytes.len() as u64 > MAX_RESULT_BYTES {
+        return Err(io::Error::other("Result exceeds spool capacity"));
+    }
+    let response = serde_json::json!({
+        "status": "OK",
+        "spool": {
+            "id": id,
+            "sha256": digest_hex(&bytes),
+            "byteLength": bytes.len().to_string(),
+            "mediaType": MEDIA_TYPE,
+            "ownerGeneration": generation.to_string(),
+        }
+    });
+    if serde_json::to_vec(&response)?.len() > max_payload {
+        return Err(io::Error::other("Result handle exceeds frame limit"));
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(directory.join(id))?;
+    io::Write::write_all(&mut file, &bytes)?;
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const ID: &str = "0b9f3a1e-2c44-4d7a-9a51-6f0f5c2d8e11";
+
+    fn dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("reach-spool-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn big() -> Value {
+        json!({ "rows": (0..1000).map(|n| format!("row-{n}")).collect::<Vec<_>>() })
+    }
+
+    #[test]
+    fn small_results_stay_inline_large_ones_spool_and_are_read_once_then_deleted() {
+        let d = dir("roundtrip");
+        let inline = publish_result(&d, &json!({ "a": 1 }), 5, 4096, ID).unwrap();
+        assert_eq!(inline["result"]["a"], 1);
+        let handle = publish_result(&d, &big(), 5, 4096, ID).unwrap();
+        assert!(handle.get("result").is_none());
+        let spool = &handle["spool"];
+        assert!(d.join(ID).exists());
+        assert_eq!(read_result(&d, spool, 5, false).unwrap().unwrap(), big());
+        assert!(
+            !d.join(ID).exists(),
+            "the spool file is deleted after the read"
+        );
+        assert!(matches!(
+            read_result(&d, spool, 5, false),
+            Err(SpoolError::Io(_))
+        ));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_discarded_result_is_deleted_unread() {
+        let d = dir("discard");
+        let handle = publish_result(&d, &big(), 5, 4096, ID).unwrap();
+        assert!(read_result(&d, &handle["spool"], 5, true)
+            .unwrap()
+            .is_none());
+        assert!(!d.join(ID).exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_handle_from_another_generation_or_with_bad_fields_is_refused() {
+        let d = dir("handle");
+        let handle = publish_result(&d, &big(), 5, 4096, ID).unwrap();
+        let spool = handle["spool"].clone();
+        assert!(matches!(
+            read_result(&d, &spool, 6, false),
+            Err(SpoolError::InvalidHandle)
+        ));
+        for (key, value) in [
+            ("id", json!("../../etc/passwd")),
+            ("id", json!(ID.to_uppercase())),
+            ("sha256", json!("abc")),
+            ("byteLength", json!("0123")),
+            ("byteLength", json!("5000000")),
+            ("mediaType", json!("text/plain")),
+            ("ownerGeneration", json!("05")),
+        ] {
+            let mut bad = spool.clone();
+            bad[key] = value;
+            assert!(
+                matches!(
+                    read_result(&d, &bad, 5, false),
+                    Err(SpoolError::InvalidHandle)
+                ),
+                "{key}"
+            );
+        }
+        assert!(read_result(&d, &json!(null), 5, false).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn tampered_length_digest_links_and_non_objects_are_refused_and_deleted() {
+        let d = dir("tamper");
+        // Digest mismatch.
+        let handle = publish_result(&d, &big(), 5, 4096, ID).unwrap();
+        let mut bytes = fs::read(d.join(ID)).unwrap();
+        bytes[3] ^= 1;
+        fs::write(d.join(ID), &bytes).unwrap();
+        assert!(matches!(
+            read_result(&d, &handle["spool"], 5, false),
+            Err(SpoolError::InvalidDigest)
+        ));
+        assert!(!d.join(ID).exists());
+        // Length mismatch.
+        let handle = publish_result(&d, &big(), 5, 4096, ID).unwrap();
+        fs::write(d.join(ID), b"short").unwrap();
+        assert!(matches!(
+            read_result(&d, &handle["spool"], 5, false),
+            Err(SpoolError::InvalidFile)
+        ));
+        // A symlink in place of the file is never followed.
+        let handle = publish_result(&d, &big(), 5, 4096, ID).unwrap();
+        fs::remove_file(d.join(ID)).unwrap();
+        fs::write(d.join("target"), b"{}").unwrap();
+        std::os::unix::fs::symlink(d.join("target"), d.join(ID)).unwrap();
+        assert!(read_result(&d, &handle["spool"], 5, false).is_err());
+        assert!(d.join("target").exists(), "the link target is untouched");
+        // A valid file whose content is not a JSON object.
+        let array = b"[1,2,3]";
+        fs::write(d.join(ID), array).unwrap();
+        let spool = json!({
+            "id": ID, "sha256": digest_hex(array), "byteLength": array.len().to_string(),
+            "mediaType": MEDIA_TYPE, "ownerGeneration": "5",
+        });
+        assert!(matches!(
+            read_result(&d, &spool, 5, false),
+            Err(SpoolError::InvalidResult)
+        ));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn oversize_results_cannot_be_published() {
+        let d = dir("oversize");
+        let huge = json!({ "blob": "x".repeat(5 * 1024 * 1024) });
+        assert!(publish_result(&d, &huge, 5, 4096, ID).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+}

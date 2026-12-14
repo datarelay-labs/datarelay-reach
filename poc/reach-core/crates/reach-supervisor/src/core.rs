@@ -1124,6 +1124,12 @@ impl Core {
         let mut st = lock(&self.st);
         if !st.pending.contains_key(&id) {
             st.late = st.late.saturating_add(1);
+            // Nobody waits for this result: delete its spool file unread.
+            if let (Some(spool), true, Some(directory)) = (spool, st.profile_ok, st.profile.clone())
+            {
+                drop(st);
+                let _ = crate::spool::read_result(&directory, spool, self.cfg.generation, true);
+            }
             return Ok(());
         }
         if spool.is_some() && !(status == "OK" && st.profile_ok) {

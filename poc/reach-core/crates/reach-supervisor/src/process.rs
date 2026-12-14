@@ -107,6 +107,7 @@ impl ProcessControl for ChildProcess {
 /// harness ends it. Used by tests and by workers that are not child processes.
 #[derive(Default)]
 pub struct VirtualProcess {
+    id: Option<u32>,
     done: Mutex<bool>,
     cv: Condvar,
 }
@@ -114,6 +115,14 @@ pub struct VirtualProcess {
 impl VirtualProcess {
     pub fn new() -> Arc<Self> {
         Arc::default()
+    }
+
+    /// A stand-in that reports `pid` as its process id (profile ownership checks use it).
+    pub fn with_id(pid: u32) -> Arc<Self> {
+        Arc::new(Self {
+            id: Some(pid),
+            ..Self::default()
+        })
     }
 
     pub fn exit(&self) {
@@ -124,7 +133,7 @@ impl VirtualProcess {
 
 impl ProcessControl for VirtualProcess {
     fn id(&self) -> Option<u32> {
-        None
+        self.id
     }
 
     fn kill(&self) {

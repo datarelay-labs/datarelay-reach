@@ -9,4 +9,5 @@ publish.workspace = true
 libc.workspace = true
 reach-scheduler.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 worker-protocol.workspace = true

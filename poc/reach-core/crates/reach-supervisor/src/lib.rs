@@ -19,6 +19,7 @@ mod env;
 mod parked;
 mod process;
 mod reap;
+mod spool;
 
 pub use crate::core::{
     CancelToken, Dispatched, Event, LinkConfig, LinkError, ProcessControl, Reply, RequestOptions,
@@ -37,6 +38,7 @@ pub use crate::{
         reap_browser_processes, sweep_worker_profiles, system_kill, system_reap, OwnerIdentity,
         ProcessRow, ReapError, ReapOps, Sweep, OWNER_MARKER, WORKER_MARKER,
     },
+    spool::{digest_hex, publish_result, read_result, SpoolError, MAX_RESULT_BYTES},
 };
 
 use crate::core::Core;
@@ -262,6 +264,23 @@ impl WorkerHandle {
 
     pub fn status(&self) -> Status {
         self.core.status()
+    }
+
+    /// The result of an OK reply: inline, or read from the spool handle (verified
+    /// profile, matching generation, exact length and digest; the file is deleted).
+    pub fn read_result(&self, reply: &Reply) -> Result<Value, SpoolError> {
+        if let Some(result) = &reply.result {
+            return Ok(result.clone());
+        }
+        let Some(spool) = &reply.spool else {
+            return Ok(Value::Null);
+        };
+        let directory = self
+            .core
+            .verified_profile()
+            .ok_or(SpoolError::InvalidHandle)?;
+        spool::read_result(&directory, spool, self.generation(), false)?
+            .ok_or(SpoolError::InvalidHandle)
     }
 
     /// The worker's tmpfs profile directory once reported and verified.

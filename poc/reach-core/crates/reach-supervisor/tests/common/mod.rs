@@ -208,9 +208,21 @@ pub fn launch(
     handler: Handler,
     limits: reach_supervisor::WorkerLimits,
 ) -> Launched {
+    launch_as(sup, member, hello, handler, limits, VirtualProcess::new())
+}
+
+/// Like `launch`, with a chosen stand-in process (for example one that reports this
+/// test process's pid so a profile directory can be verified).
+pub fn launch_as(
+    sup: &Supervisor<UsageFn>,
+    member: &str,
+    hello: Hello,
+    handler: Handler,
+    limits: reach_supervisor::WorkerLimits,
+    process: Arc<VirtualProcess>,
+) -> Launched {
     let (c2w_r, c2w_w) = io::pipe().unwrap();
     let (w2c_r, w2c_w) = io::pipe().unwrap();
-    let process = VirtualProcess::new();
     let out = Arc::new(Out {
         writer: Mutex::new(Some(w2c_w)),
         generation: AtomicU64::new(0),

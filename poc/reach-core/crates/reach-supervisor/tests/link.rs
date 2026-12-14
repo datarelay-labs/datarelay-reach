@@ -760,3 +760,122 @@ fn heartbeat_pings_an_idle_worker_and_kills_one_that_stops_answering() {
     assert!(eventually(3000, || handle.ended() == Some(true)));
     assert_eq!(sup.scheduler().status().0, 0);
 }
+
+fn profile_fixture(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, String) {
+    use reach_supervisor::process_start;
+    let root = std::env::temp_dir().join(format!("reach-sup-prof-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let name = "isoc-playwright-Zz9Aa1".to_owned();
+    let dir = root.join(&name);
+    std::fs::create_dir(&dir).unwrap();
+    let pid = std::process::id();
+    std::fs::write(
+        dir.join(".isoc-owner"),
+        format!("{pid} {}\n", process_start(pid).unwrap()),
+    )
+    .unwrap();
+    (root, dir, name)
+}
+
+fn spool_supervisor(root: &std::path::Path) -> Supervisor<UsageFn> {
+    let base = supervisor(1);
+    Supervisor::new(
+        Arc::clone(base.scheduler()),
+        SupervisorConfig {
+            profile_root: root.to_owned(),
+            ..SupervisorConfig::default()
+        },
+    )
+}
+
+#[test]
+fn a_spooled_result_is_read_from_the_verified_profile_once() {
+    let (root, dir, name) = profile_fixture("spool");
+    let sup = spool_supervisor(&root);
+    let big = json!({ "rows": (0..1000).map(|n| format!("row-{n}")).collect::<Vec<_>>() });
+    let handler: Handler = {
+        let dir = dir.clone();
+        let big = big.clone();
+        Arc::new(move |out, msg| {
+            let generation = out.generation.load(std::sync::atomic::Ordering::SeqCst);
+            match msg.payload["operation"].as_str().unwrap_or("") {
+                "big" => {
+                    let response = reach_supervisor::publish_result(
+                        &dir,
+                        &big,
+                        generation,
+                        4096,
+                        "0b9f3a1e-2c44-4d7a-9a51-6f0f5c2d8e11",
+                    )
+                    .unwrap();
+                    out.send(Kind::Response, msg.id, &response);
+                }
+                "stray" => {
+                    // A spooled answer for a request nobody waits for.
+                    let response = reach_supervisor::publish_result(
+                        &dir,
+                        &big,
+                        generation,
+                        4096,
+                        "1c0a4b2f-3d55-4e8b-8b62-7a1a6d3e9f22",
+                    )
+                    .unwrap();
+                    out.send(Kind::Response, 999, &response);
+                    out.respond(msg.id, "OK", Some(json!({})));
+                }
+                _ => out.respond(msg.id, "OK", Some(json!({}))),
+            }
+        })
+    };
+    let l = launch_as(
+        &sup,
+        "m1",
+        Hello::default(),
+        handler,
+        limits(),
+        reach_supervisor::VirtualProcess::with_id(std::process::id()),
+    );
+    let out = Arc::clone(&l.fake.out);
+    out.event("profile", json!({ "name": name }));
+    let handle = ok_handle(&l);
+    assert!(eventually(1000, || handle.verified_profile().is_some()));
+    let reply = handle.request("big", json!({}), opts(3000));
+    assert!(reply.is_ok());
+    assert!(reply.result.is_none() && reply.spool.is_some());
+    assert_eq!(handle.read_result(&reply).unwrap(), big);
+    assert!(!dir.join("0b9f3a1e-2c44-4d7a-9a51-6f0f5c2d8e11").exists());
+    // Reading again fails: the file is gone.
+    assert!(handle.read_result(&reply).is_err());
+    // A late spooled answer is deleted unread and counted.
+    assert!(handle.request("stray", json!({}), opts(3000)).is_ok());
+    assert!(eventually(1000, || handle.status().late_responses == 1));
+    assert!(eventually(1000, || !dir
+        .join("1c0a4b2f-3d55-4e8b-8b62-7a1a6d3e9f22")
+        .exists()));
+    drop(l);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_profile_whose_owner_marker_does_not_match_is_never_trusted() {
+    let (root, dir, name) = profile_fixture("mismatch");
+    std::fs::write(dir.join(".isoc-owner"), "1 1\n").unwrap();
+    let sup = spool_supervisor(&root);
+    let l = launch_as(
+        &sup,
+        "m1",
+        Hello::default(),
+        echo_handler(),
+        limits(),
+        reach_supervisor::VirtualProcess::with_id(std::process::id()),
+    );
+    l.fake.out.event("profile", json!({ "name": name }));
+    let handle = ok_handle(&l);
+    thread::sleep(Duration::from_millis(200));
+    assert!(handle.verified_profile().is_none());
+    // A second profile report, and a name outside the pattern, are protocol errors.
+    l.fake.out.event("profile", json!({ "name": "../escape" }));
+    assert!(eventually(2000, || handle.ended().is_some()));
+    let _ = std::fs::remove_dir_all(&root);
+}
