@@ -362,3 +362,66 @@ async fn replay_node_oauth_endpoints_and_inspect_grant_isolation() {
         [GrantEnd::Replay, GrantEnd::ClientRevoked]
     );
 }
+
+#[test]
+fn the_grant_key_is_created_once_and_never_replaced_or_invented_for_existing_grants() {
+    let directory = std::env::temp_dir().join(format!("reach-grant-key-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&directory).unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let state = StateStore::open(directory.join("store")).unwrap();
+        let grants = GrantStore::new(state.clone(), "oauth".to_owned());
+        assert!(grants.load().unwrap().is_none());
+        grants.ensure_key().unwrap();
+        let key = state
+            .begin()
+            .unwrap()
+            .get("oauth", "oauth-grants.key")
+            .unwrap()
+            .unwrap()
+            .to_vec();
+        assert_eq!(key.len(), 32);
+        assert_ne!(key, vec![0u8; 32]);
+        // A second start keeps the key, and the key seals what is saved.
+        grants.ensure_key().unwrap();
+        grants
+            .change(|snapshot| {
+                snapshot.saved_at = 1;
+                Ok(())
+            })
+            .unwrap();
+        let again = GrantStore::new(state.clone(), "oauth".to_owned());
+        again.ensure_key().unwrap();
+        assert_eq!(again.load().unwrap().unwrap().saved_at, 1);
+        let kept = state
+            .begin()
+            .unwrap()
+            .get("oauth", "oauth-grants.key")
+            .unwrap()
+            .unwrap()
+            .to_vec();
+        assert_eq!(kept, key);
+        // Sealed grants whose key is gone are an error, not a reason to make a new key.
+        let orphan = StateStore::open(directory.join("orphan")).unwrap();
+        let mut txn = orphan.begin().unwrap();
+        txn.put(
+            "oauth",
+            "oauth-grants.enc",
+            include_bytes!("../../../contract/state/oauth/oauth-grants.enc").to_vec(),
+        )
+        .unwrap();
+        txn.commit().unwrap();
+        let lost = GrantStore::new(orphan.clone(), "oauth".to_owned());
+        // The refusal is the store's own judgement of the grants, not a side effect of failing to write a key.
+        let refusal = lost.ensure_key().unwrap_err();
+        assert_eq!(refusal.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(refusal.to_string(), "Invalid OAuth grant state");
+        assert!(orphan
+            .begin()
+            .unwrap()
+            .get("oauth", "oauth-grants.key")
+            .unwrap()
+            .is_none());
+    });
+    std::fs::remove_dir_all(&directory).unwrap();
+    result.unwrap();
+}

@@ -357,6 +357,23 @@ impl GrantStore {
         self.read(&self.store.begin()?)
     }
 
+    /// Creates the sealing key on a first start. An existing key is never replaced, and grants without their key
+    /// are an error: a new key would make them unreadable and the service would silently forget its clients.
+    pub fn ensure_key(&self) -> io::Result<()> {
+        let mut txn = self.store.begin()?;
+        if txn.get(&self.namespace, GRANT_KEY)?.is_some() {
+            return Ok(());
+        }
+        if txn.get(&self.namespace, GRANT_DATA)?.is_some() {
+            return Err(invalid_grants());
+        }
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key)
+            .map_err(|_| io::Error::other("random bytes unavailable for the OAuth grant key"))?;
+        txn.put(&self.namespace, GRANT_KEY, key.to_vec())?;
+        txn.commit()
+    }
+
     /// Update a migrated grant file under the same transaction lock used for reading.
     pub fn change<T>(
         &self,

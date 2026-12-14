@@ -34,16 +34,18 @@ pub(crate) struct CoreRuntime {
     plane: Option<Arc<dyn Plane>>,
 }
 
+/// The member record a grant carries, in the form the Node gateway wrote (`{"m":member,"f":fingerprint}`), so a
+/// grant outlives a move between the two gateways in either direction.
 fn record(member: &str, fingerprint: &str) -> String {
-    json!({"member": member, "fingerprint": fingerprint}).to_string()
+    json!({"m": member, "f": fingerprint}).to_string()
 }
 
 fn parse(extra: &str) -> Option<(String, String)> {
     let value: Value = serde_json::from_str(extra).ok()?;
     let object = value.as_object().filter(|object| object.len() == 2)?;
     Some((
-        object.get("member")?.as_str()?.to_owned(),
-        object.get("fingerprint")?.as_str()?.to_owned(),
+        object.get("m")?.as_str()?.to_owned(),
+        object.get("f")?.as_str()?.to_owned(),
     ))
 }
 
@@ -280,6 +282,33 @@ mod tests {
                 })
                 .await
         );
+        // The record is the one the Node gateway writes, key for key.
+        let written: Value = serde_json::from_str(&extra).unwrap();
+        assert_eq!(written.as_object().unwrap().len(), 2);
+        assert_eq!(written["m"], "alice");
+        assert_eq!(written["f"], auth.member_fingerprint("alice").unwrap());
+        // And a record the Node gateway wrote is honoured.
+        let node_written = StoredGrant {
+            extra: Some(format!(
+                "{{\"m\":\"alice\",\"f\":\"{}\"}}",
+                auth.member_fingerprint("alice").unwrap()
+            )),
+            ..grant.clone()
+        };
+        assert!(
+            runtime
+                .validate(&node_written, CancellationToken::new())
+                .await
+        );
+        // This Core's earlier long-key form was never persisted and is not a record.
+        let long_keys = StoredGrant {
+            extra: Some(
+                json!({"member": "alice", "fingerprint": auth.member_fingerprint("alice").unwrap()})
+                    .to_string(),
+            ),
+            ..grant.clone()
+        };
+        assert!(!runtime.validate(&long_keys, CancellationToken::new()).await);
         // A restarted Core (no memory of approvals) honours the grant's own record.
         let restarted = CoreRuntime::new(auth.clone());
         assert!(restarted.validate(&grant, CancellationToken::new()).await);
@@ -291,8 +320,7 @@ mod tests {
         foreign.extra = Some(record("mallory", "00"));
         assert!(!runtime.validate(&foreign, CancellationToken::new()).await);
         let mut loose = grant.clone();
-        loose.extra =
-            Some(json!({"member": "alice", "fingerprint": "x", "admin": true}).to_string());
+        loose.extra = Some(json!({"m": "alice", "f": "x", "admin": true}).to_string());
         assert!(!runtime.validate(&loose, CancellationToken::new()).await);
         let rotated = CoreRuntime::new(self::auth("another invitation entirely different"));
         assert!(!rotated.validate(&grant, CancellationToken::new()).await);

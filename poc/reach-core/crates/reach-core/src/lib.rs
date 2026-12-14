@@ -23,7 +23,7 @@ use reach_gateway::{
     desktop_login::{self, DesktopLogin},
     mcp::{self, Mcp},
     member::{self, console::Console, MemberAuth},
-    oauth::{CallbackPolicy, Discovery, Enrollment, EnrollmentConfig},
+    oauth::{CallbackPolicy, Discovery, Enrollment, EnrollmentConfig, GrantStore},
     owner::{self, OwnerChannel},
     site_ticket::SiteTickets,
     sites::{Registry, SystemResolver},
@@ -233,7 +233,7 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
             registry: registry.clone(),
             auth: auth.clone(),
             viewer: viewer.clone(),
-            store,
+            store: store.clone(),
             state_key,
             artifact_root,
             idle: Duration::from_millis(config.idle_ms),
@@ -269,15 +269,18 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
         .map_err(invalid)?
         .with_sites(registry)
         .with_desktop_login(desktop.clone());
-    // Grants stay in memory until the state migration (MS-6E) provides their sealed store; a restart asks clients to
-    // authorize again until then. Every authorization passes the trusted consent page of the member's console first.
+    // Grants are kept in the sealed file the Node gateway used (`oauth/oauth-grants.enc` with its key), so a restart or
+    // a move between the gateways does not ask clients to authorize again. Every new authorization passes the trusted
+    // consent page of the member's console first.
+    let grants = GrantStore::new(store.clone(), "oauth".to_owned());
+    grants.ensure_key()?;
     let enrollment = Enrollment::new(
         EnrollmentConfig::new(
             Discovery::new(&format!("{}/mcp", config.origin), false).map_err(invalid)?,
             CallbackPolicy::new(&[]).map_err(invalid)?,
         ),
         runtime.clone(),
-        None,
+        Some(grants),
     )?
     .with_browser_consent(console.clone())
     .map_err(invalid)?;
@@ -859,6 +862,77 @@ mod tests {
                 .await
                 .status,
             StatusCode::UNAUTHORIZED
+        );
+
+        // The Core restarts on the same state: the client's refresh token still works and nobody is asked again.
+        let refresh = tokens.json()["refresh_token"].as_str().unwrap().to_owned();
+        drop(application);
+        let restarted = assemble(
+            Config::load(&config).unwrap(),
+            "127.0.0.1:4000".parse().unwrap(),
+        )
+        .unwrap();
+        let again = |method: &'static str,
+                     uri: &'static str,
+                     headers: Vec<(&'static str, String)>,
+                     body: String| {
+            let app = restarted.router.clone();
+            async move {
+                let mut request = Request::builder().method(method).uri(uri);
+                for (name, value) in headers {
+                    request = request.header(name, value);
+                }
+                let reply = app
+                    .oneshot(request.body(Body::from(body)).unwrap())
+                    .await
+                    .unwrap();
+                let status = reply.status();
+                let bytes = to_bytes(reply.into_body(), 1 << 20).await.unwrap();
+                (status, String::from_utf8_lossy(&bytes).into_owned())
+            }
+        };
+        let refreshed = again(
+            "POST",
+            "/token",
+            vec![
+                ("host", "127.0.0.1:4000".to_owned()),
+                (
+                    "content-type",
+                    "application/x-www-form-urlencoded".to_owned(),
+                ),
+            ],
+            form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh.as_str()),
+                ("client_id", client.as_str()),
+                ("resource", resource.as_str()),
+            ]),
+        )
+        .await;
+        assert_eq!(refreshed.0, StatusCode::OK, "{}", refreshed.1);
+        let renewed: Value = serde_json::from_str(&refreshed.1).unwrap();
+        let access = renewed["access_token"].as_str().unwrap().to_owned();
+        let reopened = again(
+            "POST",
+            "/mcp",
+            vec![
+                ("host", "127.0.0.1:4000".to_owned()),
+                ("origin", ORIGIN.to_owned()),
+                ("accept", "application/json, text/event-stream".to_owned()),
+                ("content-type", "application/json".to_owned()),
+                ("authorization", format!("Bearer {access}")),
+            ],
+            initialize.to_string(),
+        )
+        .await;
+        assert_eq!(reopened.0, StatusCode::OK, "{}", reopened.1);
+        // The sealed file and its key are where the Node gateway keeps them.
+        assert!(fs::read(root.path().join("state/metadata/oauth/oauth-grants.enc")).is_ok());
+        assert_eq!(
+            fs::read(root.path().join("state/metadata/oauth/oauth-grants.key"))
+                .unwrap()
+                .len(),
+            32
         );
     }
 
