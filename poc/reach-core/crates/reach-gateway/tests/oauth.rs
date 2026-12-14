@@ -1,0 +1,364 @@
+use axum::{
+    body::{to_bytes, Body},
+    http::Request,
+};
+use reach_gateway::oauth::{verify_s256, CallbackPolicy, Discovery, GrantStore};
+use reach_state::StateStore;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+#[tokio::test]
+async fn node_discovery_and_policy_vectors() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../contract/oauth_vectors.json")).unwrap();
+    let configured = serde_json::from_value::<Vec<String>>(fixture["configured"].clone()).unwrap();
+    let callback = CallbackPolicy::new(&configured).unwrap();
+    for case in fixture["callbacks"].as_array().unwrap() {
+        let requested = case["requested"].as_str().unwrap();
+        let registered = case["registered"].as_str().unwrap().to_owned();
+        assert_eq!(callback.allowed(requested), case["allowed"]);
+        assert_eq!(callback.registered(&[registered], requested), case["bound"]);
+    }
+    for case in fixture["pkce"].as_array().unwrap() {
+        assert_eq!(
+            verify_s256(
+                case["verifier"].as_str().unwrap(),
+                case["challenge"].as_str().unwrap()
+            ),
+            case["valid"]
+        );
+    }
+    for case in fixture["discovery"].as_array().unwrap() {
+        let config = Discovery::new(
+            fixture["resource"].as_str().unwrap(),
+            case["cimd"].as_bool().unwrap(),
+        )
+        .unwrap();
+        let app = config.router();
+        for (path, key) in [
+            ("/.well-known/oauth-protected-resource", "protectedResource"),
+            (
+                "/.well-known/oauth-protected-resource/mcp",
+                "protectedResource",
+            ),
+            ("/.well-known/oauth-authorization-server", "authorization"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header("authorization", "Bearer synthetic-credential")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+            let data: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(data, case[key]);
+            assert!(!String::from_utf8_lossy(&bytes).contains("synthetic-credential"));
+        }
+    }
+}
+
+#[test]
+fn migrated_node_grant_file_survives_transaction_and_rollback() {
+    let directory = std::env::temp_dir().join(format!("reach-oauth-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&directory).unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let state = StateStore::open(directory.join("store")).unwrap();
+        let namespace = "oauth";
+        let key = [42; 32];
+        let original = include_bytes!("../../../contract/state/oauth/oauth-grants.enc");
+        let mut txn = state.begin().unwrap();
+        txn.put(namespace, "oauth-grants.key", key.to_vec())
+            .unwrap();
+        txn.put(namespace, "oauth-grants.enc", original.to_vec())
+            .unwrap();
+        txn.commit().unwrap();
+        let backup = directory.join("backup");
+        state.snapshot_backup(&backup).unwrap();
+        let grants = GrantStore::new(state.clone(), namespace.to_owned());
+        let initial = grants.load().unwrap().unwrap();
+        assert!(!initial.grants.is_empty());
+        let original_value = serde_json::to_value(&initial).unwrap();
+        assert!(original_value.get("access_token").is_none());
+        grants
+            .change(|snapshot| {
+                snapshot.grants.clear();
+                snapshot.refresh.clear();
+                snapshot.spent.clear();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(json!(grants.load().unwrap().unwrap().grants), json!([]));
+        state.restore_backup(&backup).unwrap();
+        assert_eq!(
+            serde_json::to_value(grants.load().unwrap().unwrap()).unwrap(),
+            original_value
+        );
+        assert_eq!(
+            state
+                .begin()
+                .unwrap()
+                .get(namespace, "oauth-grants.enc")
+                .unwrap()
+                .unwrap(),
+            original
+        );
+    });
+    std::fs::remove_dir_all(directory).unwrap();
+    if let Err(cause) = result {
+        std::panic::resume_unwind(cause);
+    }
+}
+
+use futures_util::future::BoxFuture;
+use reach_gateway::oauth::{
+    Approval, ClientMetadata, Enrollment, EnrollmentConfig, EnrollmentRuntime, GrantEnd,
+    StoredGrant,
+};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+};
+use tokio_util::sync::CancellationToken;
+use url::Url;
+use uuid::Uuid;
+
+static CLOCK: AtomicU64 = AtomicU64::new(1_700_000_000_000);
+
+#[derive(Default)]
+struct OAuthRuntime {
+    approve: AtomicBool,
+    revoked: Mutex<Vec<GrantEnd>>,
+}
+
+impl EnrollmentRuntime for OAuthRuntime {
+    fn approve<'a>(&'a self, request: Approval<'a>) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            assert_eq!(request.resource, "https://fixture.invalid/mcp");
+            assert_eq!(request.redirect, "https://client.invalid/callback");
+            assert_eq!(request.scope, "mcp:tools");
+            self.approve.load(Ordering::Relaxed)
+        })
+    }
+
+    fn validate<'a>(
+        &'a self,
+        _grant: &'a StoredGrant,
+        cancellation: CancellationToken,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async move { !cancellation.is_cancelled() })
+    }
+
+    fn abandon(&self, _connection: Uuid) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
+    fn revoked<'a>(&'a self, _grant: &'a StoredGrant, reason: GrantEnd) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.revoked.lock().unwrap().push(reason);
+        })
+    }
+
+    fn client_metadata<'a>(&'a self, _client: &'a str) -> BoxFuture<'a, Option<ClientMetadata>> {
+        Box::pin(async { None })
+    }
+
+    fn persistence_extra(&self, _connection: Uuid) -> Option<String> {
+        None
+    }
+
+    fn persist_grant(&self, _connection: Uuid) -> bool {
+        true
+    }
+}
+
+struct GrantTree(std::path::PathBuf);
+impl Drop for GrantTree {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn replay_node_oauth_endpoints_and_inspect_grant_isolation() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../contract/oauth_flow.json")).unwrap();
+    let resource = fixture["resource"].as_str().unwrap();
+    let callback = fixture["callback"].as_str().unwrap();
+    let mut config = EnrollmentConfig::new(
+        Discovery::new(resource, false).unwrap(),
+        CallbackPolicy::new(&[callback.to_owned()]).unwrap(),
+    );
+    config.clock = || CLOCK.load(Ordering::Relaxed);
+    let runtime = Arc::new(OAuthRuntime::default());
+    let tree = GrantTree(std::env::temp_dir().join(format!("reach-enrollment-{}", Uuid::new_v4())));
+    std::fs::create_dir(&tree.0).unwrap();
+    let state = StateStore::open(tree.0.join("state")).unwrap();
+    let mut txn = state.begin().unwrap();
+    txn.put("oauth", "oauth-grants.key", vec![42; 32]).unwrap();
+    txn.commit().unwrap();
+    let store = GrantStore::new(state, "oauth".to_owned());
+    let mut provider =
+        Enrollment::new(config.clone(), runtime.clone(), Some(store.clone())).unwrap();
+    let mut app = provider.router();
+    let mut bindings: HashMap<String, String> = ["callback", "resource", "verifier", "challenge"]
+        .into_iter()
+        .map(|label| {
+            (
+                label.to_owned(),
+                fixture[label].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    for (step, case) in fixture["vectors"].as_array().unwrap().iter().enumerate() {
+        let method = case["method"].as_str().unwrap();
+        let path = case["path"].as_str().unwrap();
+        if let Some(approved) = case["approval"].as_bool() {
+            runtime.approve.store(approved, Ordering::Relaxed);
+        }
+        if let Some(advance) = case["advance"].as_u64() {
+            CLOCK.fetch_add(advance, Ordering::Relaxed);
+        }
+        let mut fields = case["fields"].clone();
+        if let Some(map) = fields.as_object_mut() {
+            for value in map.values_mut() {
+                if let Some(label) = value.as_str().and_then(|value| value.strip_prefix('$')) {
+                    *value = json!(bindings[label]);
+                }
+            }
+        }
+        let mut builder = Request::builder().method(method);
+        let payload = if case["json"] == true {
+            builder = builder.uri(path).header("content-type", "application/json");
+            fields.to_string()
+        } else {
+            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+            for (key, value) in fields.as_object().unwrap() {
+                serializer.append_pair(key, value.as_str().unwrap());
+            }
+            let serialized = serializer.finish();
+            if method == "GET" {
+                builder = builder.uri(format!("{path}?{serialized}"));
+                String::new()
+            } else {
+                builder = builder
+                    .uri(path)
+                    .header("content-type", "application/x-www-form-urlencoded");
+                serialized
+            }
+        };
+        let response = app
+            .clone()
+            .oneshot(builder.body(Body::from(payload)).unwrap())
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let header = |name| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        let location = header("location").map(|location| Url::parse(&location).unwrap());
+        let target = location.as_ref().map(|url| {
+            let query = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
+            json!({"origin":url.origin().ascii_serialization(),"path":url.path(),"iss":query.get("iss"),
+                "state":query.get("state"),"code":query.contains_key("code")})
+        });
+        let cache = header("cache-control");
+        let retry = header("retry-after");
+        let limiter = (path == "/token")
+            .then(|| header("ratelimit-limit"))
+            .flatten();
+        let bytes = to_bytes(response.into_body(), 16384).await.unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+        let error = value["error"].as_str().map(str::to_owned).or_else(|| {
+            location
+                .as_ref()?
+                .query_pairs()
+                .find(|(key, _)| key == "error")
+                .map(|(_, value)| value.into_owned())
+        });
+        for (key, label) in case["save"].as_object().unwrap() {
+            let token = value[key].as_str().map(str::to_owned).or_else(|| {
+                location
+                    .as_ref()?
+                    .query_pairs()
+                    .find(|(name, _)| name == key.as_str())
+                    .map(|(_, value)| value.into_owned())
+            });
+            bindings.insert(
+                label.as_str().unwrap().to_owned(),
+                token.unwrap_or_else(|| panic!("missing fixture field at step {step}")),
+            );
+        }
+        let actual = json!({"status": status,"error":error,"cacheControl":cache,"retryAfter":retry,
+            "rateLimit":limiter,"location":target,"tokenScope":value["scope"],"grantTypes":value["grant_types"]});
+        assert_eq!(
+            actual, case["stable"],
+            "OAuth flow step {step} {method} {path}"
+        );
+        if status >= 400 {
+            for name in ["verifier", "code", "access", "refresh", "next", "latest"] {
+                if let Some(secret) = bindings.get(name) {
+                    assert!(!bytes
+                        .windows(secret.len())
+                        .any(|window| window == secret.as_bytes()));
+                }
+            }
+        }
+        if step == 9 {
+            assert!(provider.authorize_token(&bindings["access"]).is_some());
+        }
+        if step == 13 {
+            assert_eq!(bindings["next"], bindings["retry"]);
+        }
+        if step == 14 {
+            let snapshot = serde_json::to_string(&store.load().unwrap().unwrap()).unwrap();
+            assert!(!snapshot.contains(&bindings["next"]));
+            assert!(!snapshot.contains(&bindings["access"]));
+            provider =
+                Enrollment::new(config.clone(), runtime.clone(), Some(store.clone())).unwrap();
+            app = provider.router();
+            assert!(provider.authorize_token(&bindings["access"]).is_none());
+            // A retry of the newest spent token after restart is refused, but its successor survives.
+            let mut payload = url::form_urlencoded::Serializer::new(String::new());
+            payload
+                .append_pair("grant_type", "refresh_token")
+                .append_pair("client_id", &bindings["client"])
+                .append_pair("refresh_token", &bindings["refresh"]);
+            let payload = payload.finish();
+            let retry = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/token")
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .body(Body::from(payload))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(retry.status(), 400);
+            assert!(runtime.revoked.lock().unwrap().is_empty());
+        }
+        if step == 16 {
+            assert!(provider.authorize_token(&bindings["access"]).is_none());
+        }
+    }
+    assert_eq!(
+        *runtime.revoked.lock().unwrap(),
+        [GrantEnd::Replay, GrantEnd::ClientRevoked]
+    );
+}

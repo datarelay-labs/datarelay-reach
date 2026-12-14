@@ -36,7 +36,7 @@ async function listTools({server, gateway}) {
       tools.push(...page.tools);
       cursor = page.nextCursor;
     } while (cursor !== undefined);
-    return tools;
+    return {tools, server: client.getServerVersion(), capabilities: client.getServerCapabilities(), instructions: client.getInstructions()};
   } finally {
     gateway.close();
     await Promise.all([client.close(), server.close()]);
@@ -69,8 +69,8 @@ async function workspaceTools({registered = false, publicContext = false, primar
   }
 }
 
-export async function buildSnapshot() {
-  const profiles = {
+export async function listToolProfiles() {
+  return {
     generic: await listTools(createBrowserMcpServer(null, generic)),
     workspace: await workspaceTools(),
     registered_workspace: await workspaceTools({registered: true}),
@@ -86,9 +86,13 @@ export async function buildSnapshot() {
     browser_native_helpers: await listTools(await createReadMcpServer(proof, {...generic, executeNativeOperation,
       browserUi: {...browserUi, ...helperUi}}))
   };
+}
+
+export async function buildSnapshot() {
+  const profiles = await listToolProfiles();
   const tools = new Map();
   for (const [profile, listed] of Object.entries(profiles)) {
-    for (const {name, description, inputSchema, outputSchema, annotations} of listed) {
+    for (const {name, description, inputSchema, outputSchema, annotations} of listed.tools) {
       const schema = {name, inputSchema, ...(outputSchema === undefined ? {} : {outputSchema}),
         ...(annotations === undefined ? {} : {annotations})};
       if (!tools.has(name)) tools.set(name, {});

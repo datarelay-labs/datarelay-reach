@@ -1,0 +1,27 @@
+[package]
+name = "reach-gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "original-uri", "tokio"] }
+base64 = "=0.22.1"
+sha1 = "=0.10.7"
+subtle = "=2.6.1"
+futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
+getrandom = "=0.4.3"
+serde_json.workspace = true
+reach-lease = { path = "../reach-lease" }
+reach-state.workspace = true
+serde.workspace = true
+sha2.workspace = true
+tokio-util = "=0.7.20"
+tokio = { version = "=1.54.2", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+uuid.workspace = true
+url = "=2.5.8"
+
+[dev-dependencies]
+tower = { version = "=0.5.3", features = ["util"] }
+tokio = { version = "=1.54.2", features = ["test-util"] }

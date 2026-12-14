@@ -400,7 +400,7 @@ scenarios:
     timeout_seconds: 360
     agent_default: true
     scope: unit
-    name: Rust Reach Core state, lease and scheduler conformance
+    name: Rust Reach Core kernel and gateway conformance
     level: unit
     domains:
       - core
@@ -409,7 +409,7 @@ scenarios:
       - preflight
     platforms:
       - linux
-    command: "cd poc/reach-core && cargo build --locked && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && node --test contract/gen_vectors.test.mjs contract/gen_netproxy_vectors.test.mjs"
+    command: "cd poc/reach-core && cargo build --locked && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && node --test contract/gen_vectors.test.mjs contract/gen_netproxy_vectors.test.mjs contract/gen_gateway.test.mjs"
     invariants:
       - Legacy file bytes and encryption envelopes round trip, and corrupt state fails closed
       - Concurrent transactions serialize, a killed commit leaves the prior tree, and rollback verifies every backup file
@@ -417,6 +417,9 @@ scenarios:
       - Site ownership survives restart, release is idempotent, revoke clears the member, and expiry preserves busy sessions
       - Scheduler refuses in Node order with all-or-nothing usage and holds grants until cleanup is confirmed
       - CPU accounting is opt-in and checked against the service cgroup counter
+      - Viewer status, security headers, assets, frame framing and owner isolation follow the Node channel fixtures
+      - MCP admission preserves pending work and acknowledged cancellation, and tool schemas match frozen hashes
+      - OAuth callback, PKCE, rotation, replay, revoke, expiry and migrated grant files follow the Node fixtures
     release_gate: false
 
   - id: POC-WORKER-BENCH-001

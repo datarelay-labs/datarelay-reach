@@ -21,7 +21,7 @@ const dir = fileURLToPath(new URL(".", import.meta.url));
 const initialize = {jsonrpc:"2.0",id:1,method:"initialize",
   params:{protocolVersion:"2025-06-18",capabilities:{},clientInfo:{name:"parity",version:"1"}}};
 
-function socketPair() {
+export function socketPair() {
   const endpoint = () => Object.assign(new Duplex({
     read() {},
     write(bytes, encoding, done) { this.peer.push(Buffer.from(bytes)); done(); },

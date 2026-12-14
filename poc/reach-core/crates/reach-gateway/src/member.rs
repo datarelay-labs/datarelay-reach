@@ -1,0 +1,396 @@
+//! Invitation-backed member identity for the Native Login and consent surfaces.
+//! The state here contains invitation digests and console-token digests only.
+use crate::viewer::AuthorizeOwner;
+use axum::http::{header, request::Parts, HeaderMap, HeaderValue};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use futures_util::future::BoxFuture;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use subtle::ConstantTimeEq;
+use url::Url;
+
+const COOKIE: &str = "__Host-isoc_member";
+type Hash = [u8; 32];
+
+#[derive(Clone)]
+pub struct MemberAuth {
+    config: Arc<Config>,
+    state: Arc<Mutex<State>>,
+}
+
+#[derive(Clone)]
+pub struct Config {
+    pub origin: String,
+    pub idle_ms: u64,
+    pub max_consoles_per_member: usize,
+    pub max_failures: u32,
+    pub lockout_ms: u64,
+    pub clock: fn() -> u64,
+}
+
+impl Config {
+    pub fn new(origin: String) -> Self {
+        Self {
+            origin,
+            idle_ms: 86_400_000,
+            max_consoles_per_member: 4,
+            max_failures: 5,
+            lockout_ms: 60_000,
+            clock: now_ms,
+        }
+    }
+}
+
+pub struct MemberRecord {
+    pub id: String,
+    pub code_hash: String,
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct MemberReload {
+    pub added: usize,
+    pub removed: usize,
+    pub rotated: usize,
+    pub ended: Vec<String>,
+}
+
+pub enum SignIn {
+    Accepted(HeaderValue),
+    Denied,
+    RateLimited,
+    Unavailable,
+}
+
+struct State {
+    roster: HashMap<String, Member>,
+    consoles: HashMap<Hash, Console>,
+    unknown: Failures,
+    closed: bool,
+}
+
+struct Member {
+    invitation: Hash,
+    failures: Failures,
+}
+
+struct Console {
+    member: String,
+    expires: u64,
+}
+
+#[derive(Default)]
+struct Failures {
+    count: u32,
+    locked_until: u64,
+}
+
+impl Failures {
+    fn missed(&mut self, max: u32, lockout_ms: u64, now: u64) {
+        self.count += 1;
+        if self.count >= max {
+            self.count = 0;
+            self.locked_until = now.saturating_add(lockout_ms);
+        }
+    }
+}
+
+impl MemberAuth {
+    pub fn new(config: Config, members: &[MemberRecord]) -> Result<Self, &'static str> {
+        if !Url::parse(&config.origin).is_ok_and(|url| {
+            url.scheme() == "https" && url.origin().ascii_serialization() == config.origin
+        }) || !(1..=64).contains(&config.max_consoles_per_member)
+            || !(1..=64).contains(&config.max_failures)
+            || !(1..=2_147_483_647).contains(&config.idle_ms)
+            || !(1..=2_147_483_647).contains(&config.lockout_ms)
+        {
+            return Err("Trusted member channel configuration required");
+        }
+        Ok(Self {
+            config: Arc::new(config),
+            state: Arc::new(Mutex::new(State {
+                roster: roster(members)?,
+                consoles: HashMap::new(),
+                unknown: Failures::default(),
+                closed: false,
+            })),
+        })
+    }
+
+    pub fn same_origin(&self, headers: &HeaderMap) -> bool {
+        let mut origins = headers.get_all(header::ORIGIN).iter();
+        origins
+            .next()
+            .is_some_and(|origin| origin.as_bytes() == self.config.origin.as_bytes())
+            && origins.next().is_none()
+    }
+
+    pub fn sign_in(&self, headers: &HeaderMap, member: &str, invitation: &str) -> SignIn {
+        if !self.same_origin(headers) {
+            return SignIn::Denied;
+        }
+        let now = (self.config.clock)();
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
+            return SignIn::Unavailable;
+        }
+        state.consoles.retain(|_, console| console.expires > now);
+        let max_failures = self.config.max_failures;
+        let lockout = self.config.lockout_ms;
+        let unknown_locked = state.unknown.locked_until;
+        let candidate = state.roster.get_mut(member);
+        if now
+            < candidate
+                .as_ref()
+                .map_or(unknown_locked, |member| member.failures.locked_until)
+        {
+            return SignIn::RateLimited;
+        }
+        if invitation.encode_utf16().count() > 256 {
+            return SignIn::Denied;
+        }
+        let decoy = digest(b"not-a-member");
+        let stored = candidate
+            .as_ref()
+            .map_or(&decoy, |member| &member.invitation);
+        let matches = bool::from(stored.ct_eq(&digest(invitation.as_bytes())));
+        match (matches, candidate) {
+            (true, Some(entry)) => entry.failures.count = 0,
+            (_, Some(entry)) => {
+                entry.failures.missed(max_failures, lockout, now);
+                return SignIn::Denied;
+            }
+            (_, None) => {
+                state.unknown.missed(max_failures * 4, lockout, now);
+                return SignIn::Denied;
+            }
+        }
+        if state
+            .consoles
+            .values()
+            .filter(|console| console.member == member)
+            .count()
+            >= self.config.max_consoles_per_member
+        {
+            return SignIn::RateLimited;
+        }
+        let mut random = [0; 32];
+        if getrandom::fill(&mut random).is_err() {
+            return SignIn::Unavailable;
+        }
+        let token = URL_SAFE_NO_PAD.encode(random);
+        state.consoles.insert(
+            digest(token.as_bytes()),
+            Console {
+                member: member.to_owned(),
+                expires: now.saturating_add(self.config.idle_ms),
+            },
+        );
+        SignIn::Accepted(cookie(&token, self.config.idle_ms))
+    }
+
+    pub fn identify(&self, headers: &HeaderMap) -> Option<String> {
+        self.session(headers, false).map(|(member, _)| member)
+    }
+
+    pub fn renew(&self, headers: &HeaderMap) -> Option<(String, HeaderValue)> {
+        self.session(headers, true)
+    }
+
+    fn session(&self, headers: &HeaderMap, renew: bool) -> Option<(String, HeaderValue)> {
+        let token = console_token(headers)?;
+        let now = (self.config.clock)();
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
+            return None;
+        }
+        state.consoles.retain(|_, console| console.expires > now);
+        let session = state.consoles.get_mut(&digest(token.as_bytes()))?;
+        if renew {
+            session.expires = now.saturating_add(self.config.idle_ms);
+        }
+        Some((session.member.clone(), cookie(token, self.config.idle_ms)))
+    }
+
+    /// The caller revokes the returned member's MCP, viewer and workspace state before completing logout.
+    pub fn logout(&self, headers: &HeaderMap) -> Result<Option<String>, &'static str> {
+        if !self.same_origin(headers) {
+            return Err("Member sign-out requires same origin");
+        }
+        let Some(token) = console_token(headers) else {
+            return Ok(None);
+        };
+        let mut state = self.state.lock().unwrap();
+        let now = (self.config.clock)();
+        if state.closed {
+            return Err("Member channel closed");
+        }
+        let member = state
+            .consoles
+            .get(&digest(token.as_bytes()))
+            .filter(|console| console.expires > now)
+            .map(|console| console.member.clone());
+        if let Some(member) = member.as_ref() {
+            state
+                .consoles
+                .retain(|_, console| &console.member != member);
+        }
+        Ok(member)
+    }
+
+    pub fn clear_cookie() -> HeaderValue {
+        cookie("", 0)
+    }
+
+    pub fn member_fingerprint(&self, member: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let invitation = &state.roster.get(member)?.invitation;
+        let mut hash = Sha256::new();
+        hash.update(b"isoc-member-fingerprint-v1\0");
+        hash.update(invitation);
+        Some(format!("{:x}", hash.finalize()))
+    }
+
+    pub fn reload(&self, members: &[MemberRecord]) -> Result<MemberReload, &'static str> {
+        let mut next = roster(members)?;
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
+            return Err("Member channel closed");
+        }
+        let mut change = MemberReload::default();
+        // Preserve insertion ordering of rotated members, as the Node roster does.
+        for record in members {
+            let Some(past) = state.roster.get(&record.id) else {
+                change.added += 1;
+                continue;
+            };
+            let fresh = next.get_mut(&record.id).unwrap();
+            fresh.failures = Failures {
+                count: past.failures.count,
+                locked_until: past.failures.locked_until,
+            };
+            if !bool::from(past.invitation.ct_eq(&fresh.invitation)) {
+                change.rotated += 1;
+                change.ended.push(record.id.clone());
+            }
+        }
+        let mut removed = state
+            .roster
+            .keys()
+            .filter(|id| !next.contains_key(*id))
+            .cloned()
+            .collect::<Vec<_>>();
+        removed.sort();
+        change.removed = removed.len();
+        change.ended.append(&mut removed);
+        state
+            .consoles
+            .retain(|_, session| !change.ended.contains(&session.member));
+        state.roster = next;
+        Ok(change)
+    }
+
+    pub fn close(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.closed = true;
+        state.consoles.clear();
+    }
+}
+
+impl AuthorizeOwner for MemberAuth {
+    fn authorize_owner<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move { self.identify(&request.headers) })
+    }
+
+    fn authorize_with_cookie<'a>(
+        &'a self,
+        request: &'a Parts,
+    ) -> BoxFuture<'a, Option<(String, Option<HeaderValue>)>> {
+        Box::pin(async move {
+            self.renew(&request.headers)
+                .map(|(owner, cookie)| (owner, Some(cookie)))
+        })
+    }
+}
+
+fn roster(members: &[MemberRecord]) -> Result<HashMap<String, Member>, &'static str> {
+    const INVALID: &str = "Trusted member channel configuration required";
+    if !(1..=64).contains(&members.len()) {
+        return Err(INVALID);
+    }
+    let mut roster = HashMap::new();
+    let mut invitations = HashSet::new();
+    for member in members {
+        if !(1..=64).contains(&member.id.len())
+            || !member
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || member.code_hash.len() != 64
+            || !member
+                .code_hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(INVALID);
+        }
+        let mut invitation = [0; 32];
+        for (index, byte) in invitation.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&member.code_hash[index * 2..index * 2 + 2], 16)
+                .map_err(|_| INVALID)?;
+        }
+        if !invitations.insert(invitation)
+            || roster
+                .insert(
+                    member.id.clone(),
+                    Member {
+                        invitation,
+                        failures: Failures::default(),
+                    },
+                )
+                .is_some()
+        {
+            return Err(INVALID);
+        }
+    }
+    Ok(roster)
+}
+
+fn cookie(token: &str, ttl: u64) -> HeaderValue {
+    let mut value = HeaderValue::from_str(&format!(
+        "{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={}",
+        ttl / 1000
+    ))
+    .expect("fixed cookie alphabet");
+    value.set_sensitive(true);
+    value
+}
+
+fn console_token(headers: &HeaderMap) -> Option<&str> {
+    let token = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find_map(|(key, value)| (key == COOKIE).then_some(value))?;
+    (token.len() == 43
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)))
+    .then_some(token)
+}
+
+fn digest(bytes: &[u8]) -> Hash {
+    Sha256::digest(bytes).into()
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
