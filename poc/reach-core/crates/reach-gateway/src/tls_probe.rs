@@ -22,6 +22,20 @@ pub struct ProbeFacts {
     pub verification_error: i32,
 }
 
+/// The Core proxy reads a pinned peer's certificate through the same bounded `openssl` run.
+impl reach_netproxy::proxy::PeerProbe for OpenSslProber {
+    fn probe(
+        &self,
+        address: IpAddr,
+        hostname: &str,
+        port: u16,
+        timeout: Duration,
+    ) -> Result<(CertificateFacts, i32), Unavailable> {
+        let facts = self.probe_facts(address, hostname, port, timeout)?;
+        Ok((facts.certificate, facts.verification_error))
+    }
+}
+
 impl OpenSslProber {
     pub fn new(executable: PathBuf) -> Result<Self, &'static str> {
         if !executable.is_absolute() {

@@ -8,6 +8,7 @@ pub mod address;
 pub mod ip;
 pub mod pin;
 pub mod policy;
+pub mod proxy;
 pub mod url;
 pub mod verifier;
 
