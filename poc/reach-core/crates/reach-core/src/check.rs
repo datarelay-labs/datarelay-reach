@@ -4,7 +4,7 @@
 //! no lock is taken, no worker is started. A deploy runs it before the Node gateway is stopped, so a configuration the
 //! Core would refuse is found while the gateway is still serving.
 use crate::{
-    config::{invalid, secret_bytes, secret_text, Config},
+    config::{invalid, secret_bytes, secret_text, Config, DesktopRuntime},
     desktop,
 };
 use reach_gateway::{
@@ -22,6 +22,16 @@ pub struct CheckReport {
 
 /// An existing state directory must already be owner-only (the Core refuses to start otherwise); a missing one needs an
 /// existing parent so it can be created.
+/// What `WorkerSpawner::new` needs, read-only, plus the pinned build: a worker binary that is not the one named by its
+/// digest (a stale or replaced build) would be refused at its first session, so it is refused here instead.
+fn desktop_runtime(runtime: &DesktopRuntime) -> io::Result<()> {
+    match desktop::sha256_file(&runtime.worker) {
+        Ok(digest) if digest == runtime.worker_sha256 => (),
+        _ => return Err(invalid("the RDP worker is not the pinned build")),
+    }
+    state_directory(&runtime.directory)
+}
+
 fn state_directory(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
@@ -54,7 +64,7 @@ pub fn check_config(config: &Config) -> io::Result<CheckReport> {
     match (&roster.desktop, &config.rdp) {
         (Some(raw), Some(runtime)) => {
             desktop::Targets::new(raw, &roster.members)?;
-            desktop::WorkerSpawner::new(runtime.clone())?;
+            desktop_runtime(runtime)?;
         }
         (None, None) => (),
         _ => return Err(invalid("desktop targets and the rdp runtime go together")),
@@ -172,6 +182,50 @@ mod tests {
         assert!(fixture.check().is_err(), "world-readable state directory");
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(fixture.check().is_ok());
+    }
+
+    #[test]
+    fn a_desktop_worker_that_is_not_the_pinned_build_is_refused_and_nothing_is_created() {
+        use sha2::{Digest, Sha256};
+        let fixture = Fixture::new();
+        let worker = fixture.file("worker", b"first build", 0o755);
+        let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        let pin = "a".repeat(64);
+        fixture.file(
+            "members",
+            json!({
+                "version": 1,
+                "members": [{"id": "alice", "codeHash": member::hash_invitation("fixture-invitation-1234567890123456").unwrap()}],
+                "dp": {"allowCidrs": [], "approvedPins": {}},
+                "captureSurfaces": ["https://reach.example"],
+                "rdp": {"allowCidrs": ["10.0.0.0/8"],
+                        "targets": [{"alias": "Jump", "host": "10.0.0.5", "port": 3389,
+                                     "certificateSha256": pin, "members": ["alice"]}]}
+            })
+            .to_string()
+            .as_bytes(),
+            0o600,
+        );
+        let run = fixture.root.path().join("run");
+        let mut value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&fixture.config).unwrap()).unwrap();
+        value["rdp"] = json!({"worker": worker, "worker_sha256": digest(b"first build"),
+                              "directory": run, "capacity": 2, "member_capacity": 1});
+        fs::write(&fixture.config, value.to_string()).unwrap();
+        assert_eq!(
+            fixture.check().unwrap(),
+            CheckReport {
+                members: 1,
+                desktop_targets: true,
+                owner_channel: false
+            }
+        );
+        assert!(!run.exists(), "the runtime directory must not be created");
+        fixture.file("worker", b"rebuilt", 0o755);
+        assert!(
+            fixture.check().is_err(),
+            "a rebuilt worker no longer matches its pin"
+        );
     }
 
     #[test]

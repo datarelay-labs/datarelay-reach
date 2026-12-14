@@ -348,7 +348,7 @@ pub(crate) struct WorkerSpawner {
     hello: Duration,
 }
 
-fn sha256_file(path: &Path) -> io::Result<String> {
+pub(crate) fn sha256_file(path: &Path) -> io::Result<String> {
     let mut file = fs::File::open(path)?;
     let mut digest = Sha256::new();
     io::copy(&mut file, &mut digest)?;

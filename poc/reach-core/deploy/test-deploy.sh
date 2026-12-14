@@ -26,8 +26,14 @@ is() { [[ $1 == "$2" ]]; }
 active() { [[ -e $S/active.$1 ]]; }
 inactive() { [[ ! -e $S/active.$1 ]]; }
 
+TEMPS=()
+trap 'rm -rf "${TEMPS[@]}"' EXIT
+WORKER_FILE=""
+
 setup() {
+  WORKER_FILE=""
   T=$(mktemp -d)
+  TEMPS+=("$T")
   S=$T/sys
   mkdir -p "$S" "$T/bin" "$T/legacy/session-state" "$T/legacy/oauth" "$T/etc" "$T/units"
   head -c 32 /dev/zero >"$T/legacy/session-state/state.key"
@@ -134,7 +140,7 @@ run_deploy() { # SHA [binary]
     export PATH="$T/bin:$PATH" SYSTEMCTL=systemctl CURL=curl SS=ss JOURNALCTL=journalctl
     export PORT=18999 LEGACY=$T/legacy CORE_STATE=$T/core-state CONFIG_DIR=$T/etc RELEASE_DIR=$T/rel
     export BACKUPS=$T/bk E2E_MARKER=$T/e2e LOCK_FILE=$T/lock UNIT_DIR=$T/units INSTALL_OWNER= RUN_AS=
-    export READY_TIMEOUT=3 STABLE_SECONDS=2 STOP_TIMEOUT=3 PREBUILT_BINARY=${2:-$T/release-good}
+    export READY_TIMEOUT=3 STABLE_SECONDS=2 STOP_TIMEOUT=3 PREBUILT_BINARY=${2:-$T/release-good} PREBUILT_WORKER=$WORKER_FILE
     export RELEASE_DIR
     bash "$HERE/deploy-core.sh" "$1"
   ) >"$T/out" 2>&1
@@ -245,6 +251,26 @@ run_deploy $SHA2 "$T/release-bad"
 ok "a bad upgrade: exit 4" is "$RC" 4
 ok "the previous release is restored and serving" bash -c "[[ \$(readlink '$T/rel/reach-core') == '$T/rel/reach-core.$SHA1' && -e $S/active.reach-core-dev.service ]]"
 ok "the Node gateway was not started" inactive isoc-mcp-dev.service
+
+echo "== a configured RDP worker is rebuilt from the deployed revision and pinned"
+setup
+printf '{"node":"/bin/true","worker_script":"%s","rdp":{"worker":"/old","worker_sha256":"%s"}}' "$T/worker.mjs" "$(printf 0%.0s {1..64})" >"$T/etc/core.json"
+printf 'WORKER-ONE' >"$T/worker-1"
+printf 'WORKER-TWO' >"$T/worker-2"
+WORKER_FILE=$T/worker-1
+run_deploy $SHA1
+ok "exit status 0 (worker)" is "$RC" 0
+ok "the configuration names this revision's worker" is "$(jq -r .rdp.worker "$T/etc/core.json")" "$T/rel/reach-rdp-worker.$SHA1"
+ok "and pins its digest" is "$(jq -r .rdp.worker_sha256 "$T/etc/core.json")" "$(sha256sum "$T/worker-1" | cut -d' ' -f1)"
+ok "the configuration stays owner-only" is "$(stat -c %a "$T/etc/core.json")" 600
+WORKER_FILE=$T/worker-2
+run_deploy $SHA2 "$T/release-bad"
+ok "a failed upgrade: exit 4 (worker)" is "$RC" 4
+ok "the previous release's worker pin is back" is "$(jq -r .rdp.worker_sha256 "$T/etc/core.json")" "$(sha256sum "$T/worker-1" | cut -d' ' -f1)"
+ok "and its worker path" is "$(jq -r .rdp.worker "$T/etc/core.json")" "$T/rel/reach-rdp-worker.$SHA1"
+WORKER_FILE=$T/worker-2
+run_deploy $SHA2
+ok "a good upgrade pins the new worker" is "$(jq -r .rdp.worker_sha256 "$T/etc/core.json")" "$(sha256sum "$T/worker-2" | cut -d' ' -f1)"
 
 echo "== rollback"
 setup

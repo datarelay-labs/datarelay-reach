@@ -2063,3 +2063,66 @@ fn the_runtime_directory_must_be_private() {
     };
     assert!(WorkerSpawner::new(runtime).is_err());
 }
+
+/// The Core's launcher against the REAL IronRDP worker binary, not a fake: the digest pin, the private directory, the
+/// capability HELLO and the supervisor's RDP rules all meet the actual process. Run it after building the worker
+/// (`cd poc/rdp/worker && cargo build --release --locked`); `REACH_RDP_WORKER` names another build.
+#[test]
+#[ignore = "needs the built IronRDP worker (poc/rdp/worker/target/release/reach-rdp-worker or REACH_RDP_WORKER)"]
+fn the_real_worker_starts_answers_hello_refuses_a_swapped_binary_and_retires_cleanly() {
+    let worker = std::env::var_os("REACH_RDP_WORKER").map_or_else(
+        || {
+            PathBuf::from(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../../rdp/worker/target/release/reach-rdp-worker"
+            ))
+        },
+        PathBuf::from,
+    );
+    let root = tempfile::tempdir().unwrap();
+    let run = root.path().join("run");
+    fs::DirBuilder::new().mode(0o700).create(&run).unwrap();
+    let runtime = |digest: String| DesktopRuntime {
+        worker: worker.clone(),
+        worker_sha256: digest,
+        directory: run.clone(),
+        capacity: 2,
+        member_capacity: 1,
+    };
+
+    // A binary that is not the pinned build is refused before anything starts.
+    let wrong = WorkerSpawner::new(runtime("0".repeat(64))).unwrap();
+    assert!(matches!(wrong.spawn("alice"), Err(Failure::Binary)));
+
+    let spawner = WorkerSpawner::new(runtime(sha256_file(&worker).unwrap())).unwrap();
+    let live = match spawner.spawn("alice") {
+        Ok(live) => live,
+        Err(failure) => panic!("the real worker did not start: {failure:?}"),
+    };
+    assert!(live.alive());
+    assert!(live.pid.is_some());
+    let dir = live.dir.clone().unwrap();
+    assert!(dir.join("frames").is_dir());
+
+    // Before any session exists the worker answers the Core's operations with a refusal and stays up: the operation
+    // names and arguments the Core sends are ones the worker understands.
+    for (operation, args) in [
+        ("capture", json!({"format": "png"})),
+        ("set_controller", json!({"owner": "ai", "epoch": 1})),
+        ("resize", json!({"width": 1280, "height": 720})),
+    ] {
+        let reply = live.handle.request(
+            operation,
+            args,
+            RequestOptions {
+                deadline_ms: 2_000,
+                cancel: None,
+            },
+        );
+        assert_ne!(reply.status, "OK", "{operation} before a session");
+        assert!(live.alive(), "{operation} must not end the worker");
+    }
+
+    assert!(live.retire(true), "the worker must be confirmed gone");
+    assert!(!dir.exists(), "its directory must be removed");
+}

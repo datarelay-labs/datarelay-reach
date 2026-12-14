@@ -33,6 +33,8 @@ WORK=${WORK:-/home/aella/o14-obs}
 BUILD_ROOT=${BUILD_ROOT:-/home/aella/reach-core-build}
 BUILD_TARGET=${BUILD_TARGET:-/home/aella/cargo-target-release}
 PREBUILT_BINARY=${PREBUILT_BINARY:-}
+PREBUILT_WORKER=${PREBUILT_WORKER:-}
+WORKER_TARGET=${WORKER_TARGET:-/home/aella/cargo-target-rdp-worker}
 RUN_AS=${RUN_AS-/usr/sbin/runuser -u aella --}
 as_aella() { $RUN_AS env HOME=/home/aella PATH=/home/aella/.cargo/bin:/usr/local/bin:/usr/bin:/bin "$@"; }
 install_owned() { install ${INSTALL_OWNER:+$INSTALL_OWNER} "$@"; }
@@ -64,6 +66,8 @@ recover() {
   mkdir -p "$BACKUPS" 2>/dev/null
   if [[ $MODE == upgrade && -n $PREVIOUS_RELEASE && -x $PREVIOUS_RELEASE ]]; then
     ln -sfn "$PREVIOUS_RELEASE" "$RELEASE_DIR/reach-core"
+    # The previous release runs with the previous worker pin.
+    [[ ! -e $CONFIG_DIR/core.json.pre-$SHA ]] || mv -f "$CONFIG_DIR/core.json.pre-$SHA" "$CONFIG_DIR/core.json"
     "$SYSTEMCTL" start "$CORE_UNIT"
     if wait_ready "$CORE_UNIT" core_ready; then
       log "the previous Core release is serving again ($PREVIOUS_RELEASE)" >&2
@@ -147,6 +151,23 @@ else
   mv -f "$BIN.new" "$BIN"
 fi
 [[ -x $BIN ]] || die "release binary missing: $BIN" 6
+
+# The Core refuses any RDP worker that is not the build pinned by its digest, so a configured worker is rebuilt from
+# the deployed revision and pinned below (a stale binary from an older protocol cannot even say HELLO).
+RDP_WORKER=""
+if jq -e '.rdp.worker' "$CONFIG_DIR/core.json" >/dev/null 2>&1; then
+  RDP_WORKER=$RELEASE_DIR/reach-rdp-worker.$SHA
+  if [[ -n $PREBUILT_WORKER ]]; then
+    install_owned -m 0755 "$PREBUILT_WORKER" "$RDP_WORKER"
+  else
+    [[ -n $WORKTREE ]] || die "a configured RDP worker needs a source build (or PREBUILT_WORKER)" 6
+    as_aella env CARGO_TARGET_DIR="$WORKER_TARGET" bash -c \
+      "cd '$WORKTREE/poc/rdp/worker' && cargo build --release --locked --offline"
+    install_owned -m 0755 "$WORKER_TARGET/release/reach-rdp-worker" "$RDP_WORKER.new"
+    mv -f "$RDP_WORKER.new" "$RDP_WORKER"
+  fi
+  [[ -x $RDP_WORKER ]] || die "RDP worker missing: $RDP_WORKER" 6
+fi
 (cd "$RELEASE_DIR" && sha256sum "reach-core.$SHA" >"reach-core.$SHA.sha256")
 log "release $BIN ($(cut -c1-12 "$RELEASE_DIR/reach-core.$SHA.sha256"))"
 
@@ -168,6 +189,18 @@ done
 if [[ -e $LEGACY/session-state/state.key ]]; then
   cmp -s "$LEGACY/session-state/state.key" "$CONFIG_DIR/session-state.key" ||
     die "the Core session key differs from the legacy one; saved sign-ins would be unreadable" 6
+fi
+if [[ -n $RDP_WORKER ]]; then
+  # Keep the configuration the previous release runs with; a failed upgrade puts it back.
+  cp -p "$CONFIG_DIR/core.json" "$CONFIG_DIR/core.json.pre-$SHA"
+  digest=$(sha256sum "$RDP_WORKER" | cut -d' ' -f1)
+  pinned=$(mktemp)
+  jq --arg worker "$RDP_WORKER" --arg digest "$digest" '.rdp.worker = $worker | .rdp.worker_sha256 = $digest' \
+    "$CONFIG_DIR/core.json" >"$pinned"
+  install_owned -m 0600 "$pinned" "$CONFIG_DIR/core.json.new"
+  rm -f "$pinned"
+  mv -f "$CONFIG_DIR/core.json.new" "$CONFIG_DIR/core.json"
+  log "RDP worker $RDP_WORKER pinned (${digest:0:12})"
 fi
 as_aella "$BIN" check-config "$CONFIG_DIR/core.json"
 node_bin=$(jq -er '.node' "$CONFIG_DIR/core.json")
