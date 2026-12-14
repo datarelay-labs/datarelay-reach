@@ -310,6 +310,17 @@ POC-REACH-CORE-001 runs the Rust workspace checks and regenerates the Node vecto
 | CORE-GW-05 | Regenerate Member Console, site registry, trusted consent, confirmation and CIMD witnesses from the unchanged Node modules. | `node --test contract/gen_gateway_browser.test.mjs` |
 | CORE-GW-06 | Real loopback Member Console HTTP and Chromium cookie and pending form checks. | `cargo test --locked -p reach-gateway --test browser_contract -- --ignored` on a host with loopback and Playwright Chromium |
 
+#### MS-3c Gateway composition contracts
+
+| ID | Check | Evidence |
+|---|---|---|
+| CORE-GW-07 | Owner proof, lockout, strict cookie flags, cancellation and sign-out. Foreign owners and consoles cannot open pending links or viewer routes. Viewer driver status, Origin checks, readiness headers and parser failures follow the Node exchanges. | `owner_node_exchanges`, `viewer_node_http_status_and_owner_session`, existing viewer/socket tests |
+| CORE-GW-08 | Desktop ticket and CSRF bind credential submission to one member console. Malformed forms and replay never dispatch credentials. Only the desktop credential POST can use the referrerless Origin exception. | `desktop_node_exchanges_and_one_use_console_bound_credentials`, `gateway_limits_null_origin_exception_to_desktop_post` |
+| CORE-GW-09 | Registered direct links preserve the same-site hop, scope, per-member ticket isolation, viewer reuse, fixed failure text and the legacy registered-site POST. Logout during restoration cancels the binding. | `direct_site_node_exchanges_and_member_isolation`, `site_logout_during_restoration_cancels_the_binding` |
+| CORE-GW-10 | Binding readiness and end status match Node. Parked marks require the same member and origin. Operations on one member/site saved record serialize. | `workspace_node_mapping_and_saved_record_serialization` |
+| CORE-GW-11 | Extract the leaf SPKI and validity window using OpenSSL and compare with Node X509. On loopback check name and trust failures while dialing only the numeric address. | `certificate_facts_match_node_x509_fixture`, `openssl_loopback_pins_address_and_checks_original_name` (ignored in the managed sandbox) |
+| CORE-GW-12 | Regenerate owner, viewer, desktop, direct-site, readiness, end-state and certificate facts from the Node references. Exercise real Chromium cookie and desktop form submission and verify one-use ticket isolation. | `node --test contract/gen_gateway_composition.test.mjs`; `gateway_chromium_owner_and_desktop_isolation` (ignored in the managed sandbox) |
+
 ## Case freezing
 Two kinds of case sets, both committed before any measurement:
 - Technical sets CS-A1 (observation, navigation, outcome, mixed credential pages) and CS-A3 (capture, extraction, files) are authored by engineering from a native Chromium walk of Docs and DP and need no Owner input. Each case lists required witnesses (control, state, field, row, label, chart series) taken from the native view with the same role, data, viewport and filters.

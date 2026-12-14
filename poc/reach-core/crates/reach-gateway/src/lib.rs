@@ -1,11 +1,19 @@
+mod browser_redirect;
+mod calendar;
 pub mod catalog;
 pub mod client_metadata;
 pub mod confirmation;
+pub mod desktop_login;
 pub mod mcp;
 pub mod member;
 pub mod oauth;
+pub mod owner;
+mod private_body;
+pub mod site_ticket;
 pub mod sites;
+pub mod tls_probe;
 pub mod viewer;
+pub mod workspace;
 
 use axum::{
     body::Body,
@@ -37,8 +45,32 @@ impl Gateway {
             .layer(middleware::from_fn_with_state(config.mcp, host_origin))
     }
 
+    pub fn router_with_desktop(
+        config: GatewayConfig,
+        desktop: &desktop_login::DesktopLogin,
+    ) -> Router {
+        let desktop_routes = desktop.router().layer(middleware::from_fn_with_state(
+            config.mcp.clone(),
+            desktop_host_origin,
+        ));
+        Self::router(config).merge(desktop_routes)
+    }
+
+    pub async fn serve_with_desktop(
+        config: GatewayConfig,
+        desktop: &desktop_login::DesktopLogin,
+    ) -> io::Result<()> {
+        let listener = Self::listen(&config).await?;
+        axum::serve(listener, Self::router_with_desktop(config, desktop)).await
+    }
+
     /// The private HTTP listener is placed behind the deployment's trusted TLS proxy.
     pub async fn serve(config: GatewayConfig) -> io::Result<()> {
+        let listener = Self::listen(&config).await?;
+        axum::serve(listener, Self::router(config)).await
+    }
+
+    async fn listen(config: &GatewayConfig) -> io::Result<TcpListener> {
         let address = config
             .mcp
             .listener()
@@ -49,22 +81,43 @@ impl Gateway {
                     "Configured loopback address and port required",
                 )
             })?;
-        let listener = TcpListener::bind(address).await?;
-        axum::serve(listener, Self::router(config)).await
+        TcpListener::bind(address).await
     }
 }
 
 async fn host_origin(State(mcp): State<mcp::Mcp>, request: Request<Body>, next: Next) -> Response {
-    if !mcp.trusted_headers(request.headers()) {
-        return Response::builder()
-            .status(StatusCode::FORBIDDEN)
-            .header("cache-control", "no-store")
-            .header("connection", "close")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                r#"{"error":"MCP request rejected","effect":"none"}"#,
-            ))
-            .unwrap();
+    if mcp.trusted_headers(request.headers()) {
+        return next.run(request).await;
     }
-    next.run(request).await
+    rejected_host()
+}
+
+async fn desktop_host_origin(
+    State(mcp): State<mcp::Mcp>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let path = request
+        .uri()
+        .path_and_query()
+        .map_or("", |path| path.as_str());
+    if mcp.trusted_headers(request.headers())
+        || (desktop_login::referrerless(request.method(), path, request.headers())
+            && mcp.trusted_host(request.headers()))
+    {
+        return next.run(request).await;
+    }
+    rejected_host()
+}
+
+fn rejected_host() -> Response {
+    Response::builder()
+        .status(StatusCode::FORBIDDEN)
+        .header("cache-control", "no-store")
+        .header("connection", "close")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"error":"MCP request rejected","effect":"none"}"#,
+        ))
+        .unwrap()
 }

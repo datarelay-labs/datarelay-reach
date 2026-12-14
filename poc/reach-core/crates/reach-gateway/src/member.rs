@@ -207,6 +207,18 @@ impl MemberAuth {
         SignIn::Accepted(cookie(&token, self.config.idle_ms))
     }
 
+    pub(crate) fn clock_ms(&self) -> u64 {
+        (self.config.clock)()
+    }
+
+    pub(crate) fn browser_session(
+        &self,
+        headers: &HeaderMap,
+    ) -> Option<(String, Hash, HeaderValue)> {
+        let (member, cookie) = self.renew(headers)?;
+        Some((member, digest(console_token(headers)?.as_bytes()), cookie))
+    }
+
     pub fn identify(&self, headers: &HeaderMap) -> Option<String> {
         self.session(headers, false).map(|(member, _, _)| member)
     }

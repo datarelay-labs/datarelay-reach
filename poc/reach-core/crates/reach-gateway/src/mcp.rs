@@ -168,9 +168,13 @@ impl Mcp {
         self.config.host.parse().ok()
     }
 
+    pub(crate) fn trusted_host(&self, headers: &HeaderMap) -> bool {
+        single(headers, "host") == Ok(Some(&self.config.host))
+    }
+
     pub(crate) fn trusted_headers(&self, headers: &HeaderMap) -> bool {
         let listener = format!("http://{}", self.config.host);
-        single(headers, "host") == Ok(Some(&self.config.host))
+        self.trusted_host(headers)
             && single(headers, "origin").is_ok_and(|origin| {
                 origin.is_none_or(|origin| {
                     origin == listener

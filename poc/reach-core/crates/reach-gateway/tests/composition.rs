@@ -1,0 +1,979 @@
+use axum::{
+    body::{to_bytes, Body},
+    http::{HeaderMap, Method, Request},
+    Router,
+};
+use futures_util::future::BoxFuture;
+use reach_gateway::{
+    desktop_login::{self as desktop, Backend, Credentials, DesktopLogin, Issue, Outcome},
+    member::{hash_invitation, Config, MemberAuth, MemberRecord, SignIn},
+    owner::{self, OwnerChannel},
+    site_ticket::{self as ticket, Begun, Failure, Open, SiteTickets, Ticket},
+    sites::{Registry, Site},
+    viewer::{AuthorizeOwner, DriverCall, Frame, LeaseOptions, Viewer, ViewerDriver, ViewerStream},
+    workspace::{self, Bookkeeping, MemoryBinding, SavedKey},
+};
+use reach_netproxy::{DpPolicy, Observed, PolicyConfig, Prober, Resolver, Unavailable};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    Arc, Mutex,
+};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const ORIGIN: &str = "https://gateway.example.test";
+const ID: &str = "11111111-2222-3333-4444-555555555555";
+const REQUEST: &str = "22222222-3333-4444-5555-666666666666";
+const SITE: &str = "https://app.example.test";
+const PIN: &str = "sha256//BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+const PASSWORD: &str = "synthetic-remote-password";
+
+fn vectors() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../contract/gateway_composition.vectors.json"
+    ))
+    .unwrap()
+}
+
+struct Exchange {
+    code: u16,
+    headers: HeaderMap,
+    text: String,
+}
+
+impl Exchange {
+    fn cookie(&self) -> &str {
+        self.headers["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+    }
+
+    fn compare(&self, row: &Value) {
+        assert_eq!(self.code, row["status"].as_u64().unwrap() as u16);
+        for (key, value) in row["headers"].as_object().unwrap() {
+            assert_eq!(
+                self.headers[key].to_str().unwrap(),
+                value.as_str().unwrap(),
+                "{key}"
+            );
+        }
+        assert_eq!(self.text, row["body"].as_str().unwrap());
+        assert_eq!(
+            self.headers.get_all("set-cookie").iter().count(),
+            row["cookies"].as_array().unwrap().len()
+        );
+    }
+}
+
+async fn call(
+    router: &Router,
+    path: &str,
+    cookie: Option<&str>,
+    body: Option<&str>,
+    headers: &[(&str, &str)],
+) -> Exchange {
+    let mut request = Request::builder().uri(path);
+    if let Some(cookie) = cookie {
+        request = request.header("cookie", cookie);
+    }
+    if body.is_some() {
+        request = request.method(Method::POST);
+        if !headers.iter().any(|(name, _)| *name == "origin") {
+            request = request.header("origin", ORIGIN);
+        }
+        if !headers.iter().any(|(name, _)| *name == "content-type") {
+            request = request.header("content-type", "application/x-www-form-urlencoded");
+        }
+    }
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request
+        .body(Body::from(body.unwrap_or("").to_owned()))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let (parts, body) = response.into_parts();
+    let text = String::from_utf8(to_bytes(body, 1 << 20).await.unwrap().to_vec()).unwrap();
+    Exchange {
+        code: parts.status.as_u16(),
+        headers: parts.headers,
+        text,
+    }
+}
+
+fn owner_channel(now: Arc<AtomicU64>) -> OwnerChannel {
+    let mut config = owner::Config::new(
+        ORIGIN.into(),
+        "synthetic-owner-secret".repeat(2),
+        owner::Target {
+            origin: SITE.into(),
+            pin: PIN.into(),
+            account: "account".into(),
+            capture_surfaces: vec![],
+        },
+        60_000,
+        60_000,
+    );
+    config.max_failures = 2;
+    config.lockout_ms = 1000;
+    config.console_ttl_ms = 5000;
+    OwnerChannel::with_clock(config, move || now.load(Ordering::Relaxed)).unwrap()
+}
+
+#[tokio::test]
+async fn owner_node_exchanges() {
+    let now = Arc::new(AtomicU64::new(1000));
+    let owner = owner_channel(now.clone());
+    let viewer = Viewer::for_owner_channel(owner.clone(), None, None).unwrap();
+    let app = Router::new().nest("/native-login", viewer.router());
+    let fixture = vectors();
+    let row = &fixture["owner"];
+    let path = "/native-login/owner/";
+    let session = format!("{path}session");
+    let good = format!("secret={}", "synthetic-owner-secret".repeat(2));
+    assert!(owner.admit().is_none());
+    call(&app, path, None, None, &[])
+        .await
+        .compare(&row["anonymous"]);
+    call(
+        &app,
+        &session,
+        None,
+        Some(&good),
+        &[("origin", "https://other.example.test")],
+    )
+    .await
+    .compare(&row["cross_origin"]);
+    for name in ["failure_one", "failure_two", "locked"] {
+        call(
+            &app,
+            &session,
+            None,
+            Some(if name == "locked" {
+                &good
+            } else {
+                "secret=wrong"
+            }),
+            &[],
+        )
+        .await
+        .compare(&row[name]);
+    }
+    now.store(2001, Ordering::Relaxed);
+    call(&app, &session, None, Some(&format!("{good}&extra=1")), &[])
+        .await
+        .compare(&row["parser_failure"]);
+    let mut signed_in = call(&app, &session, None, Some(&good), &[]).await;
+    let cookie = signed_in.cookie().to_owned();
+    let token = cookie.split_once('=').unwrap().1;
+    assert_eq!(token.len(), 43);
+    assert!(signed_in.headers["set-cookie"].is_sensitive());
+    let normalized = signed_in.headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .replace(token, "<opaque>");
+    assert_eq!(normalized, row["signed_in"]["cookies"][0].as_str().unwrap());
+    signed_in
+        .headers
+        .insert("set-cookie", normalized.parse().unwrap());
+    signed_in.compare(&row["signed_in"]);
+    assert!(owner.admit().is_some());
+    let cancel = CancellationToken::new();
+    let url = format!("{ORIGIN}/native-login/{ID}/");
+    assert!(!owner.publish_login("foreign", &url, cancel.clone()));
+    assert!(!owner.publish_login("owner", &format!("{url}?hidden=1"), cancel.clone()));
+    assert!(owner.publish_login("owner", &url, cancel.clone()));
+    let forged = format!("__Host-isoc_owner={}", "A".repeat(43));
+    call(&app, path, Some(&forged), None, &[])
+        .await
+        .compare(&row["foreign_console"]);
+    call(&app, path, Some(&cookie), None, &[])
+        .await
+        .compare(&row["pending"]);
+    cancel.cancel();
+    call(&app, path, Some(&cookie), None, &[])
+        .await
+        .compare(&row["cancelled"]);
+    call(&app, &format!("{path}logout"), Some(&cookie), Some(""), &[])
+        .await
+        .compare(&row["logout"]);
+    call(&app, path, Some(&cookie), None, &[])
+        .await
+        .compare(&row["logged_out"]);
+    owner.close();
+    call(&app, path, None, None, &[])
+        .await
+        .compare(&row["closed"]);
+}
+
+struct Driver(watch::Sender<bool>);
+impl ViewerDriver for Driver {
+    fn lifetime(&self) -> watch::Receiver<bool> {
+        self.0.subscribe()
+    }
+    fn load_issue(&self) -> Value {
+        json!("retry:3")
+    }
+    fn call(&self, call: DriverCall) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            match call {
+                DriverCall::Readiness => json!(false),
+                DriverCall::Input(_, _) => json!({"status":422}),
+                DriverCall::End => {
+                    self.0.send_replace(false);
+                    json!(true)
+                }
+                _ => json!(null),
+            }
+        })
+    }
+    fn open_stream(&self) -> BoxFuture<'_, Result<ViewerStream, u16>> {
+        Box::pin(async { Err(404) })
+    }
+    fn stop_stream<'a>(&'a self, _: &'a watch::Receiver<Option<Frame>>) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+    fn wrote<'a>(&'a self, _: &'a watch::Receiver<Option<Frame>>, _: u32) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn viewer_node_http_status_and_owner_session() {
+    let owner = owner_channel(Arc::new(AtomicU64::new(1000)));
+    let viewer = Viewer::for_owner_channel(owner.clone(), None, None).unwrap();
+    let app = Router::new().nest("/native-login", viewer.router());
+    let ok = call(
+        &app,
+        "/native-login/owner/session",
+        None,
+        Some(&format!("secret={}", "synthetic-owner-secret".repeat(2))),
+        &[],
+    )
+    .await;
+    let cookie = ok.cookie();
+    let request = Request::builder()
+        .header("cookie", cookie)
+        .body(())
+        .unwrap();
+    assert_eq!(
+        owner
+            .authorize_owner(&request.into_parts().0)
+            .await
+            .as_deref(),
+        Some("owner")
+    );
+    let driver = Arc::new(Driver(watch::channel(true).0));
+    let lease = viewer
+        .attach(
+            LeaseOptions {
+                owner: "owner".into(),
+                secondary: false,
+                generic: false,
+                site_origin: None,
+            },
+            driver.clone(),
+        )
+        .unwrap();
+    let foreign = viewer
+        .attach(
+            LeaseOptions {
+                owner: "foreign".into(),
+                secondary: false,
+                generic: false,
+                site_origin: None,
+            },
+            driver,
+        )
+        .unwrap();
+    let path = format!("/native-login/{}", lease.id);
+    let ready = format!("{path}/ready");
+    let input = format!("{path}/input");
+    let v = vectors();
+    let row = &v["viewer"];
+    call(&app, &ready, None, None, &[])
+        .await
+        .compare(&row["foreign"]);
+    call(
+        &app,
+        &format!("/native-login/{}/ready", foreign.id),
+        Some(cookie),
+        None,
+        &[],
+    )
+    .await
+    .compare(&row["foreign"]);
+    call(&app, &ready, Some(cookie), None, &[])
+        .await
+        .compare(&row["not_ready"]);
+    call(
+        &app,
+        &ready,
+        Some(cookie),
+        None,
+        &[("sec-fetch-site", "cross-site")],
+    )
+    .await
+    .compare(&row["cross_site"]);
+    call(
+        &app,
+        &input,
+        Some(cookie),
+        Some("{}"),
+        &[("origin", "null"), ("content-type", "application/json")],
+    )
+    .await
+    .compare(&row["missing_origin"]);
+    call(
+        &app,
+        &input,
+        Some(cookie),
+        Some("false"),
+        &[("content-type", "application/json")],
+    )
+    .await
+    .compare(&row["invalid_body"]);
+    call(
+        &app,
+        &input,
+        Some(cookie),
+        Some("{}"),
+        &[("content-type", "application/json")],
+    )
+    .await
+    .compare(&row["status_forwarded"]);
+    owner.close();
+    call(&app, &ready, Some(cookie), None, &[])
+        .await
+        .compare(&row["closed"]);
+    viewer.close().await;
+}
+
+fn member_auth() -> MemberAuth {
+    let mut config = Config::new(ORIGIN.into());
+    config.idle_ms = 60_000;
+    config.clock = || 1000;
+    MemberAuth::new(
+        config,
+        &["alice", "bobby"].map(|id| MemberRecord {
+            id: id.into(),
+            code_hash: hash_invitation(&invitation(id)).unwrap(),
+        }),
+    )
+    .unwrap()
+}
+
+fn invitation(member: &str) -> String {
+    format!("{}{member}", "synthetic-member-invitation".repeat(2))
+}
+
+fn member_cookie(auth: &MemberAuth, member: &str) -> String {
+    let mut headers = HeaderMap::new();
+    headers.insert("origin", ORIGIN.parse().unwrap());
+    let SignIn::Accepted(cookie) = auth.sign_in(&headers, member, &invitation(member)) else {
+        panic!("fixture sign-in");
+    };
+    cookie
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+#[derive(Default)]
+struct Desktop(AtomicUsize);
+impl Backend for Desktop {
+    fn begin<'a>(&'a self, _: &'a str, _: &'a desktop::Target) -> BoxFuture<'a, Outcome> {
+        Box::pin(async {
+            Outcome {
+                status: "AUTH_REQUIRED",
+                retry_in_s: None,
+            }
+        })
+    }
+    fn awaiting_credentials(&self, _: &str, _: &desktop::Target) -> bool {
+        true
+    }
+    fn submit<'a>(
+        &'a self,
+        member: &'a str,
+        _: &'a desktop::Target,
+        credentials: Credentials,
+    ) -> BoxFuture<'a, Outcome> {
+        Box::pin(async move {
+            assert_eq!(member, "alice");
+            assert!(
+                credentials.fields() == (b"human".as_slice(), PASSWORD.as_bytes(), b"".as_slice())
+            );
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Outcome {
+                status: "ACTIVE",
+                retry_in_s: None,
+            }
+        })
+    }
+    fn close_member<'a>(&'a self, _: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { true })
+    }
+}
+
+#[tokio::test]
+async fn desktop_node_exchanges_and_one_use_console_bound_credentials() {
+    let auth = member_auth();
+    let alice = member_cookie(&auth, "alice");
+    let other_alice = member_cookie(&auth, "alice");
+    let bobby = member_cookie(&auth, "bobby");
+    let backend = Arc::new(Desktop::default());
+    let login = DesktopLogin::new(auth, backend.clone());
+    let app = login.router();
+    let Issue::Login { url, expires_in_s } = login
+        .issue(
+            "alice",
+            desktop::Target {
+                id: "office".into(),
+                alias: "Office <desk>".into(),
+                fingerprint_prefix: "0123456789ab".into(),
+            },
+        )
+        .await
+    else {
+        panic!("fixture issue");
+    };
+    assert_eq!(expires_in_s, 600);
+    let path = url.strip_prefix(ORIGIN).unwrap();
+    let token = path.rsplit('/').next().unwrap();
+    let fixture = vectors();
+    let row = &fixture["desktop"];
+    for (name, cookie, suffix) in [
+        ("bounce", None, ""),
+        ("sign_in_form", None, "?b=1"),
+        ("foreign", Some(bobby.as_str()), ""),
+    ] {
+        let mut response = call(&app, &format!("{path}{suffix}"), cookie, None, &[]).await;
+        response.text = response.text.replace(token, "<opaque>");
+        response.compare(&row[name]);
+    }
+    let mut form = call(&app, path, Some(&alice), None, &[]).await;
+    let csrf = form
+        .text
+        .split_once("name=\"csrf\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    form.text = form
+        .text
+        .replace(token, "<opaque>")
+        .replace(&csrf, "<opaque>");
+    form.compare(&row["credentials"]);
+    let body = format!("csrf={csrf}&username=human&password={PASSWORD}");
+    let post = [("origin", "null"), ("sec-fetch-site", "same-origin")];
+    call(&app, path, Some(&other_alice), Some(&body), &post)
+        .await
+        .compare(&row["foreign_console"]);
+    call(
+        &app,
+        path,
+        Some(&alice),
+        Some(&format!("{body}&password=duplicate")),
+        &post,
+    )
+    .await
+    .compare(&row["bad_form"]);
+    assert_eq!(backend.0.load(Ordering::Relaxed), 0);
+    let (left, right) = tokio::join!(
+        call(&app, path, Some(&alice), Some(&body), &post),
+        call(&app, path, Some(&alice), Some(&body), &post)
+    );
+    let (submitted, replayed) = if left.code == 200 {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    submitted.compare(&row["submitted"]);
+    replayed.compare(&row["replayed"]);
+    assert_eq!(backend.0.load(Ordering::Relaxed), 1);
+}
+
+struct Net;
+impl Resolver for Net {
+    fn resolve(&self, _: &str) -> Result<Vec<String>, Unavailable> {
+        Ok(vec!["104.18.1.1".into()])
+    }
+}
+impl Prober for Net {
+    fn probe(&self, _: &str, _: &str, _: u16, _: u64) -> Result<Observed, Unavailable> {
+        Err(Unavailable)
+    }
+}
+struct Sites(AtomicBool);
+impl ticket::Workspace for Sites {
+    fn activate<'a>(&'a self, _: &'a str, _: &'a Site, scope: Option<Uuid>) -> BoxFuture<'a, Open> {
+        Box::pin(async move {
+            if scope.is_some() {
+                Open::Failed(Failure::NavigationTimeout)
+            } else if self.0.load(Ordering::Relaxed) {
+                Open::Viewer(ID.parse().unwrap())
+            } else {
+                Open::Ticket(REQUEST.parse().unwrap())
+            }
+        })
+    }
+    fn ticket(&self, member: &str, request: Uuid) -> Option<Ticket> {
+        (member == "alice" && request.to_string() == REQUEST && !self.0.load(Ordering::Relaxed))
+            .then(|| Ticket {
+                site_id: ID.parse().unwrap(),
+                origin: SITE.into(),
+                lifetime: CancellationToken::new(),
+            })
+    }
+    fn prepare<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a Site,
+        _: Uuid,
+    ) -> BoxFuture<'a, Result<(), Failure>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn begin<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a Site,
+        _: Uuid,
+        _: CancellationToken,
+    ) -> BoxFuture<'a, Begun> {
+        Box::pin(async {
+            if self.0.swap(true, Ordering::Relaxed) {
+                Begun::Consumed
+            } else {
+                Begun::Launch(ticket::Launch {
+                    binding: Box::pin(async { Ok(true) }),
+                    restoration: Box::pin(async {
+                        Ok(ticket::Restoration::Viewer(ID.parse().unwrap()))
+                    }),
+                })
+            }
+        })
+    }
+}
+
+struct Temp(std::path::PathBuf);
+impl Temp {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("reach-composition-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn site_registry(temp: &Temp) -> Registry {
+    let store = reach_state::StateStore::open(temp.0.join("state")).unwrap();
+    let mut txn = store.begin().unwrap();
+    let key = format!("{:x}.json", Sha256::digest(b"alice"));
+    txn.put(
+        "registered-sites",
+        &key,
+        serde_json::to_vec(&json!([{
+            "site_id":ID,"alias":"Example <app>","origin":SITE,"kind":"generic",
+            "created":"1970-01-01T00:00:01.000Z","updated":"1970-01-01T00:00:01.000Z"
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+    txn.commit().unwrap();
+    Registry::new(
+        store,
+        Arc::new(
+            DpPolicy::new(&PolicyConfig {
+                timeout_ms: 1000,
+                ..Default::default()
+            })
+            .unwrap(),
+        ),
+        Arc::new(Net),
+        Arc::new(Net),
+    )
+}
+
+#[tokio::test]
+async fn direct_site_node_exchanges_and_member_isolation() {
+    let temp = Temp::new();
+    let registry = site_registry(&temp);
+    let auth = member_auth();
+    let alice = member_cookie(&auth, "alice");
+    let bobby = member_cookie(&auth, "bobby");
+    let workspace = Arc::new(Sites(AtomicBool::new(false)));
+    let app = SiteTickets::new(auth, registry, workspace.clone()).router();
+    let fixture = vectors();
+    let row = &fixture["site"];
+    let path = ticket::PATH;
+    let request = format!("{path}?request={REQUEST}");
+    let site = format!("{path}?site_id={ID}");
+    for (name, url, cookie) in [
+        ("bounce", request.clone(), None),
+        ("sign_in_form", format!("{request}&b=1"), None),
+        ("foreign", request.clone(), Some(bobby.as_str())),
+        ("foreign_site", site.clone(), Some(bobby.as_str())),
+        (
+            "transient",
+            format!("{site}&workspace={REQUEST}"),
+            Some(alice.as_str()),
+        ),
+        ("opened", site.clone(), Some(alice.as_str())),
+        ("reused", site.clone(), Some(alice.as_str())),
+        ("consumed", request.clone(), Some(alice.as_str())),
+    ] {
+        let result = call(&app, &url, cookie, None, &[]).await;
+        result.compare(&row[name]);
+        assert!(!result.text.contains(PIN));
+    }
+    assert!(workspace.0.load(Ordering::Relaxed));
+    let post = format!("action=activate&site_id={ID}");
+    let legacy = call(&app, path, Some(&alice), Some(&post), &[]).await;
+    legacy.compare(&row["legacy_post"]);
+    call(&app, path, Some(&alice), Some(&post), &[("origin", "null")])
+        .await
+        .compare(&row["cross_origin"]);
+}
+
+#[tokio::test]
+async fn workspace_node_mapping_and_saved_record_serialization() {
+    let v = vectors();
+    for case in v["readiness"].as_array().unwrap() {
+        let proof = &case[0];
+        assert_eq!(
+            workspace::native_readiness(
+                proof["binding_invalid"] == true,
+                proof["authenticated"].as_bool(),
+                proof["current_user_read"] == true
+            ),
+            case[1].as_bool()
+        );
+    }
+    for case in v["end"].as_array().unwrap() {
+        assert_eq!(
+            workspace::native_site_end_state(case[0].as_str().unwrap()),
+            case[1].as_str().unwrap()
+        );
+    }
+    let binding = MemoryBinding(Mutex::new(Some(true)));
+    let cancel = CancellationToken::new();
+    assert!(workspace::wait_ready(&binding, &cancel, 1000, 1)
+        .await
+        .unwrap());
+    cancel.cancel();
+    assert!(!workspace::wait_ready(&binding, &cancel, 1000, 1)
+        .await
+        .unwrap());
+    let book = Bookkeeping::default();
+    let key = SavedKey {
+        member: "alice".into(),
+        site_id: ID.into(),
+    };
+    let other = SavedKey {
+        member: "bobby".into(),
+        site_id: ID.into(),
+    };
+    book.park(key.clone(), SITE.into());
+    book.park(other.clone(), SITE.into());
+    assert!(book.is_parked(&key, SITE));
+    assert!(!book.is_parked(&key, "https://different.example.test"));
+    book.forget_member("alice");
+    assert!(!book.is_parked(&key, SITE));
+    assert!(book.is_parked(&other, SITE));
+    let finished = AtomicBool::new(false);
+    tokio::join!(
+        book.with_saved_record(&key, || async {
+            tokio::task::yield_now().await;
+            finished.store(true, Ordering::Relaxed);
+        }),
+        book.with_saved_record(&key, || async {
+            assert!(finished.load(Ordering::Relaxed));
+        })
+    );
+    let temp = Temp::new();
+    let store = reach_state::StateStore::open(temp.0.join("saved")).unwrap();
+    book.with_saved_transaction(&key, store.clone(), |mut transaction| {
+        transaction.put("saved", "fixture", b"synthetic record".to_vec())?;
+        transaction.commit()
+    })
+    .await
+    .unwrap();
+    let record = book
+        .with_saved_transaction(&key, store.clone(), |transaction| {
+            transaction
+                .get("saved", "fixture")
+                .map(|record| record.map(<[u8]>::to_vec))
+        })
+        .await
+        .unwrap();
+    assert_eq!(record.as_deref(), Some(b"synthetic record".as_slice()));
+    let manager = reach_lease::LeaseManager::new(store, 2, 1, None).unwrap();
+    let session = manager.open_session("alice", "connection").unwrap();
+    let lease = manager.acquire_site(&session, ID).unwrap();
+    assert!(workspace::release_after_close(&manager, &lease, &binding)
+        .await
+        .unwrap());
+    assert!(manager.snapshot().unwrap().leases().next().is_none());
+    assert!(binding.0.lock().unwrap().is_none());
+}
+
+struct NoMcp;
+impl reach_gateway::mcp::BindingRuntime for NoMcp {
+    fn authorize<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<reach_gateway::mcp::Identity>> {
+        Box::pin(async { None })
+    }
+    fn capabilities(
+        &self,
+        _: &reach_gateway::mcp::Identity,
+    ) -> Option<reach_gateway::mcp::BindingCapabilities> {
+        None
+    }
+    fn tool<'a>(
+        &'a self,
+        _: reach_gateway::mcp::ToolCall<'a>,
+    ) -> BoxFuture<'a, reach_gateway::mcp::BindingReply> {
+        panic!("fixture must never dispatch an MCP tool")
+    }
+}
+
+fn gateway(temp: &Temp, listener: &str, viewer: Viewer) -> reach_gateway::GatewayConfig {
+    let store = reach_state::StateStore::open(temp.0.join("gateway")).unwrap();
+    let leases = reach_lease::LeaseManager::new(store, 4, 1, None).unwrap();
+    let mcp = reach_gateway::mcp::Mcp::new(
+        reach_gateway::mcp::Config {
+            host: listener.into(),
+            allowed_origins: vec![ORIGIN.into()],
+            resource_metadata: None,
+            request_timeout: std::time::Duration::from_secs(2),
+            audit_capacity: 16,
+        },
+        Arc::new(leases),
+        Arc::new(NoMcp),
+    )
+    .unwrap();
+    reach_gateway::GatewayConfig {
+        mcp,
+        viewer,
+        authorization: Router::new(),
+    }
+}
+
+#[tokio::test]
+async fn gateway_limits_null_origin_exception_to_desktop_post() {
+    let temp = Temp::new();
+    let auth = member_auth();
+    let login = DesktopLogin::new(auth, Arc::new(Desktop::default()));
+    let owner = owner_channel(Arc::new(AtomicU64::new(1000)));
+    let viewer = Viewer::for_owner_channel(owner, None, None).unwrap();
+    let listener = "127.0.0.1:1";
+    let config = gateway(&temp, listener, viewer);
+    let app = reach_gateway::Gateway::router_with_desktop(config, &login);
+    let desktop = format!("{}/{}", desktop::PREFIX, "A".repeat(43));
+    let headers = [
+        ("host", listener),
+        ("origin", "null"),
+        ("sec-fetch-site", "same-origin"),
+    ];
+    let request = Some("synthetic-credential=secret");
+    let reply = call(&app, &desktop, None, request, &headers).await;
+    assert_eq!(reply.code, 400);
+    assert!(!reply.text.contains("synthetic-credential"));
+    for path in [
+        format!("{desktop}?b=1"),
+        "/mcp".into(),
+        "/native-login/owner/session".into(),
+    ] {
+        assert_eq!(call(&app, &path, None, request, &headers).await.code, 403);
+    }
+    assert_eq!(
+        call(
+            &app,
+            &desktop,
+            None,
+            request,
+            &[
+                ("host", "other.example.test"),
+                ("origin", "null"),
+                ("sec-fetch-site", "same-origin")
+            ]
+        )
+        .await
+        .code,
+        403
+    );
+}
+
+#[tokio::test]
+#[ignore = "Managed workspace sandbox cannot bind loopback sockets or launch Chromium"]
+async fn gateway_chromium_owner_and_desktop_isolation() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let temp = Temp::new();
+    let auth = member_auth();
+    let alice = member_cookie(&auth, "alice");
+    let bobby = member_cookie(&auth, "bobby");
+    let backend = Arc::new(Desktop::default());
+    let desktop = DesktopLogin::new(auth.clone(), backend.clone());
+    let Issue::Login { url, .. } = desktop
+        .issue(
+            "alice",
+            desktop::Target {
+                id: "office".into(),
+                alias: "Office <desk>".into(),
+                fingerprint_prefix: "0123456789ab".into(),
+            },
+        )
+        .await
+    else {
+        panic!("fixture issue");
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let owner = owner_channel(Arc::new(AtomicU64::new(1000)));
+    let viewer = Viewer::for_owner_channel(owner.clone(), None, None).unwrap();
+    let mut config = gateway(&temp, &address, viewer);
+    config.authorization = SiteTickets::new(
+        auth,
+        site_registry(&temp),
+        Arc::new(Sites(AtomicBool::new(false))),
+    )
+    .router();
+    let app = reach_gateway::Gateway::router_with_desktop(config, &desktop);
+    let good = format!("secret={}", "synthetic-owner-secret".repeat(2));
+    let signed = call(
+        &app,
+        "/native-login/owner/session",
+        None,
+        Some(&good),
+        &[("host", &address)],
+    )
+    .await;
+    assert!(owner.publish_login(
+        "owner",
+        &format!("{ORIGIN}/native-login/{ID}/"),
+        CancellationToken::new()
+    ));
+    let cookies = json!([signed.cookie(), alice, bobby]);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let path = url.strip_prefix(ORIGIN).unwrap().to_owned();
+    let fixture =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/composition_chromium.mjs");
+    let passed = tokio::task::spawn_blocking(move || {
+        let mut child = Command::new("node")
+            .arg(fixture)
+            .arg(format!("http://{address}"))
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{cookies}").unwrap();
+        child.wait().unwrap().success()
+    })
+    .await
+    .unwrap();
+    server.abort();
+    assert!(passed);
+    assert_eq!(backend.0.load(Ordering::Relaxed), 1);
+}
+
+struct PendingRestoration {
+    waiting: Arc<tokio::sync::Notify>,
+    cancel: Mutex<Option<CancellationToken>>,
+}
+
+impl ticket::Workspace for PendingRestoration {
+    fn activate<'a>(&'a self, _: &'a str, _: &'a Site, _: Option<Uuid>) -> BoxFuture<'a, Open> {
+        Box::pin(async { Open::Ticket(REQUEST.parse().unwrap()) })
+    }
+
+    fn ticket(&self, member: &str, request: Uuid) -> Option<Ticket> {
+        (member == "alice" && request.to_string() == REQUEST).then(|| Ticket {
+            site_id: ID.parse().unwrap(),
+            origin: SITE.into(),
+            lifetime: CancellationToken::new(),
+        })
+    }
+
+    fn prepare<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a Site,
+        _: Uuid,
+    ) -> BoxFuture<'a, Result<(), Failure>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn begin<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a Site,
+        _: Uuid,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Begun> {
+        let waiting = self.waiting.clone();
+        *self.cancel.lock().unwrap() = Some(cancel);
+        Box::pin(async move {
+            Begun::Launch(ticket::Launch {
+                binding: Box::pin(async { Ok(true) }),
+                restoration: Box::pin(async move {
+                    waiting.notify_one();
+                    std::future::pending().await
+                }),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn site_logout_during_restoration_cancels_the_binding() {
+    let temp = Temp::new();
+    let auth = member_auth();
+    let cookie = member_cookie(&auth, "alice");
+    let workspace = Arc::new(PendingRestoration {
+        waiting: Arc::default(),
+        cancel: Mutex::new(None),
+    });
+    let app = SiteTickets::new(auth.clone(), site_registry(&temp), workspace.clone()).router();
+    let url = format!("{}?request={REQUEST}", ticket::PATH);
+    let open = call(&app, &url, Some(&cookie), None, &[]);
+    let logout = async {
+        workspace.waiting.notified().await;
+        let mut headers = HeaderMap::new();
+        headers.insert("origin", ORIGIN.parse().unwrap());
+        headers.insert("cookie", cookie.parse().unwrap());
+        assert_eq!(auth.logout(&headers).unwrap().as_deref(), Some("alice"));
+    };
+    let (response, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::join!(open, logout)
+    })
+    .await
+    .unwrap();
+    assert_eq!(response.code, 401);
+    assert!(!response.headers.contains_key("location"));
+    assert!(workspace
+        .cancel
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .is_cancelled());
+}

@@ -81,6 +81,7 @@ pub struct Console {
     max_pending: usize,
     max_sessions: usize,
     desktop: bool,
+    desktop_login: Option<crate::desktop_login::DesktopLogin>,
     sites: Option<crate::sites::Registry>,
     destination: Option<crate::sites::Destination>,
     generic: bool,
@@ -125,6 +126,7 @@ impl Console {
             max_pending,
             max_sessions,
             desktop: false,
+            desktop_login: None,
             sites: None,
             destination: None,
             generic: false,
@@ -182,6 +184,21 @@ impl Console {
     pub fn with_desktop_return(mut self) -> Self {
         self.desktop = true;
         self
+    }
+
+    pub fn with_desktop_login(mut self, login: crate::desktop_login::DesktopLogin) -> Self {
+        self.desktop = true;
+        self.desktop_login = Some(login);
+        self
+    }
+
+    async fn revoke_member(&self, member: &str) -> bool {
+        if let Some(desktop) = &self.desktop_login {
+            let (workspace, desktop) =
+                tokio::join!(self.workspace.revoke(member), desktop.revoke_member(member));
+            return workspace && desktop;
+        }
+        self.workspace.revoke(member).await
     }
 
     pub fn auth(&self) -> &MemberAuth {
@@ -279,7 +296,7 @@ impl Console {
             changed
                 .ended
                 .iter()
-                .map(|member| self.workspace.revoke(member)),
+                .map(|member| self.revoke_member(member)),
         )
         .await;
         if outcomes.contains(&false) {
@@ -391,7 +408,7 @@ fn secured(mut reply: Response, poll: bool) -> Response {
     reply
 }
 
-fn html(code: StatusCode, body: String, poll: bool) -> Response {
+pub(crate) fn html(code: StatusCode, body: String, poll: bool) -> Response {
     secured(
         response(code, "text/html; charset=utf-8", format!("{PAGE}{body}")),
         poll,
@@ -416,7 +433,7 @@ fn redirect(location: &str, secure: bool) -> Response {
     }
 }
 
-fn set_cookie(mut reply: Response, cookie: HeaderValue) -> Response {
+pub(crate) fn set_cookie(mut reply: Response, cookie: HeaderValue) -> Response {
     reply.headers_mut().append(header::SET_COOKIE, cookie);
     reply
 }
@@ -615,7 +632,7 @@ async fn logout(State(console): State<Console>, headers: HeaderMap) -> Response 
                 .lock()
                 .unwrap()
                 .retain(|entry| entry.member != member);
-            if !console.workspace.revoke(&member).await {
+            if !console.revoke_member(&member).await {
                 return status(StatusCode::INTERNAL_SERVER_ERROR);
             }
         }

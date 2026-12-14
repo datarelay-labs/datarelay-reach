@@ -141,6 +141,7 @@ pub struct Viewer {
     authorize: Arc<dyn AuthorizeOwner>,
     leases: Arc<Mutex<Leases>>,
     assets: Arc<Value>,
+    owner_channel: Option<crate::owner::OwnerChannel>,
     diagnostics: Option<Diagnostics>,
 }
 
@@ -180,13 +181,33 @@ impl Viewer {
             authorize,
             leases: Arc::default(),
             assets: Arc::new(assets),
+            owner_channel: None,
             diagnostics,
         })
     }
 
+    pub fn for_owner_channel(
+        channel: crate::owner::OwnerChannel,
+        continuation: Option<&str>,
+        diagnostics: Option<Diagnostics>,
+    ) -> Result<Self, &'static str> {
+        let mut viewer = Self::new(
+            channel.origin().to_owned(),
+            Arc::new(channel.clone()),
+            continuation,
+            diagnostics,
+        )?;
+        viewer.owner_channel = Some(channel);
+        Ok(viewer)
+    }
+
     pub fn router(&self) -> Router {
         // Dispatch in one place to preserve Express middleware ordering across methods.
-        Router::new().fallback(route).with_state(self.clone())
+        let router = Router::new().fallback(route).with_state(self.clone());
+        match &self.owner_channel {
+            Some(channel) => router.merge(channel.router()),
+            None => router,
+        }
     }
 
     pub fn attach(
@@ -234,6 +255,9 @@ impl Viewer {
     }
 
     pub async fn close(&self) {
+        if let Some(channel) = &self.owner_channel {
+            channel.close();
+        }
         let entries = {
             let mut leases = self.leases.lock().unwrap();
             leases.closed = true;
@@ -591,7 +615,7 @@ fn elapsed(began: Instant) -> u64 {
     began.elapsed().as_millis().try_into().unwrap_or(u64::MAX)
 }
 
-fn status(code: u16) -> Response {
+pub(crate) fn status(code: u16) -> Response {
     let code = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
     let phrase = match code.as_u16() {
         422 => "Unprocessable Entity",
@@ -632,7 +656,7 @@ fn empty_unsized() -> Body {
     Body::from_stream(stream::empty::<Result<Bytes, std::io::Error>>())
 }
 
-fn reply(code: u16, content_type: &'static str, body: impl Into<Bytes>) -> Response {
+pub(crate) fn reply(code: u16, content_type: &'static str, body: impl Into<Bytes>) -> Response {
     let body = body.into();
     Response::builder()
         .status(code)
