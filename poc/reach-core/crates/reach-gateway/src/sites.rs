@@ -159,9 +159,9 @@ pub struct Entry {
     pub alias: Option<String>,
 }
 
-pub(crate) struct Change {
-    pub(crate) alias: Option<String>,
-    pub(crate) origin: Option<String>,
+pub struct Change {
+    pub alias: Option<String>,
+    pub origin: Option<String>,
 }
 
 impl Registry {
@@ -186,7 +186,7 @@ impl Registry {
         self.destination.prepare(kind, origin).await
     }
 
-    pub(crate) fn reserve(&self, member: &str, site: Option<Uuid>) -> Result<Reservation, Status> {
+    pub fn reserve(&self, member: &str, site: Option<Uuid>) -> Result<Reservation, Status> {
         let key = (member.to_owned(), site);
         if !self.operations.lock().unwrap().insert(key.clone()) {
             return Err("SITE_BUSY");
@@ -197,7 +197,7 @@ impl Registry {
         })
     }
 
-    pub(crate) async fn prepare_entries(
+    pub async fn prepare_entries(
         &self,
         member: &str,
         entries: Vec<Entry>,
@@ -246,7 +246,7 @@ impl Registry {
         Ok(sites)
     }
 
-    pub(crate) async fn prepare_change(
+    pub async fn prepare_change(
         &self,
         previous: &Site,
         patch: Change,
@@ -266,7 +266,7 @@ impl Registry {
         Ok(site)
     }
 
-    pub(crate) fn add(&self, member: &str, mut added: Vec<Site>) -> Result<(), Status> {
+    pub fn add(&self, member: &str, mut added: Vec<Site>) -> Result<(), Status> {
         let transaction = self.store.begin().map_err(|_| STORAGE)?;
         let key = key(member);
         let mut sites = read(&transaction, &key)?;
@@ -277,12 +277,7 @@ impl Registry {
         save(transaction, &key, &sites)
     }
 
-    pub(crate) fn change(
-        &self,
-        member: &str,
-        previous: &Site,
-        next: Option<Site>,
-    ) -> Result<(), Status> {
+    pub fn change(&self, member: &str, previous: &Site, next: Option<Site>) -> Result<(), Status> {
         let mut transaction = self.store.begin().map_err(|_| STORAGE)?;
         let key = key(member);
         let mut sites = read(&transaction, &key)?;
@@ -315,7 +310,7 @@ impl Registry {
 }
 
 type Operation = (String, Option<Uuid>);
-pub(crate) struct Reservation {
+pub struct Reservation {
     registry: Registry,
     key: Operation,
 }
@@ -348,7 +343,7 @@ fn save(mut transaction: Txn, key: &str, sites: &[Site]) -> Result<(), Status> {
     transaction.commit().map_err(|_| STORAGE)
 }
 
-pub(crate) fn valid_account(account: &str) -> bool {
+pub fn valid_account(account: &str) -> bool {
     (1..=256).contains(&account.chars().count())
         && !account.chars().any(|c| {
             c == '/'

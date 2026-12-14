@@ -4,6 +4,7 @@
 //! that resumes the authorization (the trusted consent page has already put the member's decision in front of that
 //! request); the binding is kept with the grant (`persistence_extra`) as the member's id and the fingerprint of the
 //! member's invitation, so a grant survives a restart and ends when the member is removed or the invitation is rotated.
+use crate::tools::{self, Plane};
 use futures_util::future::BoxFuture;
 use reach_gateway::{
     mcp::{BindingCapabilities, BindingReply, BindingRuntime, Identity, ToolCall},
@@ -13,7 +14,7 @@ use reach_gateway::{
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -26,6 +27,8 @@ pub(crate) struct CoreRuntime {
     /// Connections approved since the start, by connection id; a grant restored after a restart carries its own record.
     approved: Mutex<HashMap<Uuid, String>>,
     enrollment: OnceLock<Enrollment>,
+    /// What the member's tools act on; without it no tool is served.
+    plane: Option<Arc<dyn Plane>>,
 }
 
 fn record(member: &str, fingerprint: &str) -> String {
@@ -47,7 +50,14 @@ impl CoreRuntime {
             auth,
             approved: Mutex::new(HashMap::new()),
             enrollment: OnceLock::new(),
+            plane: None,
         }
+    }
+
+    /// Binds the tools to the Core's sites and workers.
+    pub(crate) fn with_plane(mut self, plane: Arc<dyn Plane>) -> Self {
+        self.plane = Some(plane);
+        self
     }
 
     /// The enrollment whose tokens this runtime authorizes (it is built with this runtime, so it is set afterwards).
@@ -141,9 +151,32 @@ impl BindingRuntime for CoreRuntime {
             })
     }
 
-    fn tool<'a>(&'a self, _: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
-        // Tools reach the member's worker as MS-6C binds them; until then no call is served and none acts.
-        Box::pin(async { BindingReply::Status(json!({"status": "ROUTE_UNAVAILABLE"})) })
+    fn tool<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
+        Box::pin(async move {
+            // A grant outlives neither its member nor the invitation it was approved under.
+            if self
+                .auth
+                .member_fingerprint(&call.identity.member)
+                .is_none()
+            {
+                return BindingReply::Status(json!({"status": "AUTH_REQUIRED"}));
+            }
+            // The tools bound so far manage the member's sites; the rest reach the member's worker as MS-6C binds
+            // them, and until then they are served by nothing and act on nothing.
+            if let Some(plane) = &self.plane {
+                if let Some(result) = tools::site_tool(
+                    plane.as_ref(),
+                    &call.identity.member,
+                    call.name,
+                    call.arguments,
+                )
+                .await
+                {
+                    return BindingReply::Status(result);
+                }
+            }
+            BindingReply::Status(json!({"status": "ROUTE_UNAVAILABLE"}))
+        })
     }
 }
 

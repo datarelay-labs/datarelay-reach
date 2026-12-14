@@ -1,0 +1,1250 @@
+//! The member's site tools: what a connector may do with its registered sites.
+//!
+//! This is the Rust form of the registered-site management tools of `poc/mcp/browser_mcp_server.mjs`
+//! (`site_list`, `site_add`, `site_update`, `site_remove`, `site_close`, `site_login`, `auth_status`,
+//! `authenticate`, `logout`). The tools see the world only through [`Plane`], so every outcome can be exercised
+//! without a browser. A person who still has to sign in is always given the one stable link of the member's
+//! sign-in route, never a viewer address or an internal ticket.
+use crate::workers::{LiveState, Workers};
+use futures_util::future::BoxFuture;
+use reach_gateway::{
+    member::console::{SiteActivation, Workspace},
+    sites::{Change, Entry, Kind, Registry, Site, Status},
+};
+use reach_netproxy::canonical_site_origin;
+use serde_json::{json, Map, Value};
+use std::sync::Arc;
+
+const SITE_LIMIT: usize = 50;
+const ALIAS_LIMIT: usize = 300;
+const RESTORED_NOTE: &str = "Saved sign-in state was restored and no sign-in form appeared, but the application's acceptance is not confirmed. If the page shows a sign-in screen, call site_login with force.";
+
+/// The tools this module answers; any other name is not a site tool.
+pub(crate) fn is_site_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "site_list"
+            | "site_add"
+            | "site_update"
+            | "site_remove"
+            | "site_close"
+            | "site_login"
+            | "auth_status"
+            | "authenticate"
+            | "logout"
+    )
+}
+
+/// What the site tools need from the Core, for one member at a time.
+pub(crate) trait Plane: Send + Sync {
+    fn sites(&self, member: &str) -> Result<Vec<Site>, Status>;
+    fn live<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Option<LiveState>>;
+    fn register<'a>(
+        &'a self,
+        member: &'a str,
+        entries: Vec<Entry>,
+    ) -> BoxFuture<'a, Result<Vec<Site>, Status>>;
+    /// Changes the site (`Some`) or deletes it (`None`); returns the site as changed.
+    fn amend<'a>(
+        &'a self,
+        member: &'a str,
+        site: Site,
+        change: Option<Change>,
+    ) -> BoxFuture<'a, Result<Option<Site>, Status>>;
+    /// Opens the site; `fresh` first drops the saved sign-in so the person signs in again.
+    fn open<'a>(
+        &'a self,
+        member: &'a str,
+        id: &'a str,
+        fresh: bool,
+    ) -> BoxFuture<'a, SiteActivation>;
+    fn close<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, bool>;
+    fn forget_saved_sign_in(&self, member: &str, id: &str) -> bool;
+    fn link(&self, id: &str) -> String;
+}
+
+fn invalid() -> Value {
+    json!({"status": "INVALID_INPUT"})
+}
+
+fn status(status: &str) -> Value {
+    json!({"status": status})
+}
+
+fn alias_length(value: &str) -> usize {
+    value.encode_utf16().count()
+}
+
+/// The status record of one registered site: its sign-in, session and control state.
+fn site_status(plane: &dyn Plane, site: &Site, live: Option<&LiveState>) -> Value {
+    let live = live.filter(|state| state.site == site.site_id.to_string());
+    let (auth_state, session_state, control) = match live {
+        Some(state) if state.ready => ("ready", "open", "ai"),
+        Some(_) => ("login_required", "open", "human"),
+        None => ("none", "none", "none"),
+    };
+    let mut record = json!({
+        "site_id": site.site_id,
+        "alias": site.alias,
+        "origin": site.origin,
+        "kind": site.kind,
+        "auth_state": auth_state,
+        "session_state": session_state,
+        "control": control,
+        "active": live.is_some(),
+        "state": auth_state,
+        "page_ids": [],
+    });
+    match live {
+        Some(state) if state.ready && state.restored => {
+            record["auth_evidence"] = json!("restored_unverified");
+            record["auth_note"] = json!(RESTORED_NOTE);
+        }
+        Some(state) if state.ready => record["auth_evidence"] = json!("signed_in_by_user"),
+        Some(_) => record["login_url"] = json!(plane.link(&site.site_id.to_string())),
+        None => {}
+    }
+    record
+}
+
+/// The sign-in state handed to the person-facing caller: a signed-in site carries no link, any other state carries
+/// the stable link, and a site under human control also names where to return control.
+fn sign_in_state(plane: &dyn Plane, mut record: Value) -> Value {
+    let id = record["site_id"].as_str().unwrap_or_default().to_owned();
+    let object = record.as_object_mut().expect("a status record");
+    object.remove("login_url");
+    if object.get("control") == Some(&json!("human")) {
+        object.insert("control_url".into(), json!(plane.link(&id)));
+    }
+    if object.get("auth_state") != Some(&json!("ready")) {
+        object.insert("login_url".into(), json!(plane.link(&id)));
+    }
+    record
+}
+
+async fn current_status(plane: &dyn Plane, member: &str, site: &Site) -> Value {
+    let live = plane.live(member).await;
+    site_status(plane, site, live.as_ref())
+}
+
+/// Picks a registered site: by identifier, by alias (case-insensitive, when unique), or the only one there is.
+fn select(sites: &[Site], selector: Option<&str>) -> Result<Site, Value> {
+    let Some(value) = selector else {
+        return match sites {
+            [only] => Ok(only.clone()),
+            _ => Err(status("SITE_REQUIRED")),
+        };
+    };
+    if let Some(site) = sites.iter().find(|site| site.site_id.to_string() == value) {
+        return Ok(site.clone());
+    }
+    let matches: Vec<&Site> = sites
+        .iter()
+        .filter(|site| site.alias.to_lowercase() == value.to_lowercase())
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(status("SITE_UNAVAILABLE")),
+        many => Err(json!({
+            "status": "AMBIGUOUS_SITE",
+            "candidates": many.iter().map(|site| json!({
+                "site_id": site.site_id,
+                "alias": site.alias,
+                "origin": site.origin,
+            })).collect::<Vec<_>>(),
+        })),
+    }
+}
+
+fn activation_status(activation: &SiteActivation) -> &'static str {
+    match activation {
+        SiteActivation::Ready | SiteActivation::Login(_) => "OK",
+        SiteActivation::AuthRequired => "AUTH_REQUIRED",
+        SiteActivation::ConnectViaAssistant => "CONNECT_VIA_ASSISTANT",
+        SiteActivation::InvalidInput => "INVALID_INPUT",
+        SiteActivation::LimitExceeded => "LIMIT_EXCEEDED",
+        SiteActivation::OutcomeUnknown => "OUTCOME_UNKNOWN",
+        SiteActivation::ReauthUnavailable => "REAUTH_UNAVAILABLE",
+        SiteActivation::SiteBusy => "SITE_BUSY",
+        SiteActivation::SiteUnavailable => "SITE_UNAVAILABLE",
+        SiteActivation::ViewerUnavailable => "VIEWER_UNAVAILABLE",
+    }
+}
+
+/// The outcome of opening a site: its status record when it is open, otherwise the refusal.
+async fn opened(plane: &dyn Plane, member: &str, site: &Site, activation: SiteActivation) -> Value {
+    let code = activation_status(&activation);
+    if code == "OK" {
+        let mut record = current_status(plane, member, site).await;
+        record["status"] = json!("OK");
+        return record;
+    }
+    let mut refusal = status(code);
+    if matches!(
+        activation,
+        SiteActivation::SiteBusy
+            | SiteActivation::OutcomeUnknown
+            | SiteActivation::ViewerUnavailable
+    ) {
+        refusal["site_id"] = json!(site.site_id);
+    }
+    refusal
+}
+
+fn text<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    object.get(key).and_then(Value::as_str)
+}
+
+/// A registration request: only an origin (and optionally an alias or a DP account) is accepted.
+fn parse_entry(value: &Value) -> Option<(Entry, Option<Kind>)> {
+    let object = value.as_object()?;
+    if object
+        .keys()
+        .any(|key| !matches!(key.as_str(), "kind" | "origin" | "alias" | "account"))
+    {
+        return None;
+    }
+    let origin = text(object, "origin")?.to_owned();
+    let string_field = |key: &str| match object.get(key) {
+        None => Some(None),
+        Some(Value::String(value)) => Some(Some(value.clone())),
+        Some(_) => None,
+    };
+    let alias = string_field("alias")?;
+    let account = string_field("account")?;
+    let kind = match object.get("kind") {
+        None => None,
+        Some(Value::String(kind)) if kind == "generic" => Some(Kind::Generic),
+        Some(Value::String(kind)) if kind == "dp" => Some(Kind::Dp),
+        Some(_) => return None,
+    };
+    // The kind follows the account: a DP site names its account, an ordinary web application has none.
+    match (kind, account.is_some()) {
+        (Some(Kind::Dp), false) | (Some(Kind::Generic), true) => return None,
+        _ => {}
+    }
+    Some((
+        Entry {
+            origin,
+            account,
+            alias,
+        },
+        kind,
+    ))
+}
+
+/// The site already registered for this request, so naming it again never creates a second registration.
+fn find_registered(sites: &[Site], entry: &Entry, kind: Option<Kind>) -> Option<Site> {
+    let kind = if entry.account.is_some() {
+        Some(Kind::Dp)
+    } else {
+        kind
+    };
+    let origin = if kind == Some(Kind::Dp) && is_bare_address(&entry.origin) {
+        format!("https://{}", entry.origin)
+    } else {
+        entry.origin.clone()
+    };
+    let origin = canonical_site_origin(&origin).ok()?;
+    let mut matches = sites.iter().filter(|site| {
+        site.origin == origin
+            && kind.is_none_or(|kind| {
+                site.kind == kind && (kind == Kind::Generic || site.account == entry.account)
+            })
+            && entry
+                .alias
+                .as_ref()
+                .is_none_or(|alias| &site.alias == alias)
+    });
+    let first = matches.next()?;
+    // Without a stated kind an ordinary web application is the registration meant.
+    if kind.is_none() {
+        return std::iter::once(first)
+            .chain(matches)
+            .find(|site| site.kind == Kind::Generic)
+            .or(Some(first))
+            .cloned();
+    }
+    Some(first.clone())
+}
+
+fn is_bare_address(value: &str) -> bool {
+    let (host, port) = value.split_once(':').unwrap_or((value, ""));
+    !host.is_empty()
+        && !host.contains(['/', '?', '#', '@', '\\'])
+        && !host.chars().any(char::is_whitespace)
+        && (port.is_empty() || (port.len() <= 5 && port.chars().all(|c| c.is_ascii_digit())))
+}
+
+fn registration_failure(code: Status) -> Value {
+    if code == "LIMIT_EXCEEDED" {
+        json!({"status": code, "limit": SITE_LIMIT})
+    } else {
+        status(code)
+    }
+}
+
+/// Opens a freshly registered site so its stored sign-in is restored or its sign-in link is ready.
+async fn prepared(plane: &dyn Plane, member: &str, site: &Site) -> Value {
+    let activation = plane.open(member, &site.site_id.to_string(), false).await;
+    let code = activation_status(&activation);
+    let record = sign_in_state(plane, current_status(plane, member, site).await);
+    if code == "OK" || code == "AUTH_REQUIRED" {
+        record
+    } else {
+        let mut record = record;
+        record["prepare_status"] = json!(code);
+        record
+    }
+}
+
+/// Answers a site tool for the member, or `None` when `name` is not one of them.
+pub(crate) async fn site_tool(
+    plane: &dyn Plane,
+    member: &str,
+    name: &str,
+    arguments: Value,
+) -> Option<Value> {
+    if !is_site_tool(name) {
+        return None;
+    }
+    let Value::Object(mut args) = arguments else {
+        return Some(invalid());
+    };
+    Some(match name {
+        "site_list" => list(plane, member, &args).await,
+        "site_add" => add(plane, member, &args).await,
+        "site_login" if args.contains_key("origin") => login_origin(plane, member, args).await,
+        _ => {
+            // A page handle names a page of a site, which site management has none of.
+            if args.contains_key("page_id") {
+                return Some(invalid());
+            }
+            let selector = match args.remove("site_id") {
+                None => None,
+                Some(Value::String(id)) if alias_length(&id) <= ALIAS_LIMIT => Some(id),
+                Some(_) => return Some(invalid()),
+            };
+            managed(plane, member, name, selector, args).await
+        }
+    })
+}
+
+async fn list(plane: &dyn Plane, member: &str, args: &Map<String, Value>) -> Value {
+    if !args.is_empty() {
+        return invalid();
+    }
+    let sites = match plane.sites(member) {
+        Ok(sites) => sites,
+        Err(code) => return status(code),
+    };
+    let live = plane.live(member).await;
+    let sites: Vec<Value> = sites
+        .iter()
+        .map(|site| {
+            let record = site_status(plane, site, live.as_ref());
+            if record.get("login_url").is_some() {
+                sign_in_state(plane, record)
+            } else {
+                record
+            }
+        })
+        .collect();
+    json!({"status": "OK", "sites": sites})
+}
+
+async fn add(plane: &dyn Plane, member: &str, args: &Map<String, Value>) -> Value {
+    let batch = args.contains_key("sites");
+    if batch && args.len() != 1 {
+        return invalid();
+    }
+    let known_sites = match plane.sites(member) {
+        Ok(sites) => sites,
+        Err(code) => return status(code),
+    };
+    let requests: Vec<Value> = if batch {
+        match args["sites"].as_array() {
+            Some(entries) if !entries.is_empty() && entries.len() <= SITE_LIMIT => entries.clone(),
+            _ => return invalid(),
+        }
+    } else {
+        vec![Value::Object(args.clone())]
+    };
+    let Some(parsed) = requests.iter().map(parse_entry).collect::<Option<Vec<_>>>() else {
+        return invalid();
+    };
+    let known = (!batch)
+        .then(|| find_registered(&known_sites, &parsed[0].0, parsed[0].1))
+        .flatten();
+    let added = match known {
+        Some(site) => vec![site],
+        None => {
+            let entries = parsed.into_iter().map(|(entry, _)| entry).collect();
+            match plane.register(member, entries).await {
+                Ok(added) => added,
+                Err(code) => return registration_failure(code),
+            }
+        }
+    };
+    if batch {
+        // A batch stays lazy: each link prepares its own site when the person opens it.
+        let mut sites = Vec::with_capacity(added.len());
+        for site in &added {
+            sites.push(sign_in_state(
+                plane,
+                current_status(plane, member, site).await,
+            ));
+        }
+        return json!({"status": "OK", "sites": sites});
+    }
+    let mut record = prepared(plane, member, &added[0]).await;
+    record["status"] = json!("OK");
+    record
+}
+
+async fn login_origin(plane: &dyn Plane, member: &str, mut args: Map<String, Value>) -> Value {
+    let force = args.remove("force");
+    if args.contains_key("site_id") || force.as_ref().is_some_and(|force| !force.is_boolean()) {
+        return invalid();
+    }
+    let known_sites = match plane.sites(member) {
+        Ok(sites) => sites,
+        Err(code) => return status(code),
+    };
+    let Some((entry, kind)) = parse_entry(&Value::Object(args)) else {
+        return invalid();
+    };
+    let site = match find_registered(&known_sites, &entry, kind) {
+        Some(site) => site,
+        None => match plane.register(member, vec![entry]).await {
+            Ok(mut added) if added.len() == 1 => added.remove(0),
+            Ok(_) => return status("OUTCOME_UNKNOWN"),
+            Err(code) => return registration_failure(code),
+        },
+    };
+    let fresh = force == Some(json!(true));
+    let activation = plane.open(member, &site.site_id.to_string(), fresh).await;
+    let result = opened(plane, member, &site, activation).await;
+    if result["status"] == "OK" {
+        sign_in_state(plane, result)
+    } else {
+        let mut result = result;
+        result["site_id"] = json!(site.site_id);
+        result
+    }
+}
+
+async fn managed(
+    plane: &dyn Plane,
+    member: &str,
+    name: &str,
+    selector: Option<String>,
+    mut input: Map<String, Value>,
+) -> Value {
+    let sites = match plane.sites(member) {
+        Ok(sites) => sites,
+        Err(code) => return status(code),
+    };
+    let named = selector.is_some();
+    if matches!(name, "site_update" | "site_remove") && !named {
+        return invalid();
+    }
+    if name == "site_remove" && !input.is_empty() {
+        return invalid();
+    }
+    let site = match select(&sites, selector.as_deref()) {
+        Ok(site) => site,
+        Err(refusal) => return refusal,
+    };
+    let id = site.site_id.to_string();
+    match name {
+        "site_update" => update(plane, member, site, &input).await,
+        "site_remove" => match plane.amend(member, site, None).await {
+            Ok(_) => json!({"status": "OK", "site_id": id}),
+            Err(code) => status(code),
+        },
+        "site_close" | "logout" => {
+            if !input.is_empty() {
+                return invalid();
+            }
+            let mut clean = plane.close(member, &id).await;
+            // A logout also ends the saved sign-in; closing keeps it for the next opening.
+            if name == "logout" {
+                clean = plane.forget_saved_sign_in(member, &id) && clean;
+            }
+            json!({"status": if clean { "OK" } else { "OUTCOME_UNKNOWN" }, "site_id": id})
+        }
+        "auth_status" => {
+            if !input.is_empty() {
+                return invalid();
+            }
+            let mut record = current_status(plane, member, &site).await;
+            record["status"] = json!("OK");
+            record["authenticated"] = json!(record["auth_state"] == "ready");
+            record
+        }
+        "authenticate" => {
+            let signed_out = input.remove("signed_out");
+            if !input.is_empty()
+                || signed_out
+                    .as_ref()
+                    .is_some_and(|value| *value != json!(true))
+            {
+                return invalid();
+            }
+            let activation = plane.open(member, &id, signed_out.is_some()).await;
+            let mut result = opened(plane, member, &site, activation).await;
+            if result.get("login_url").is_some()
+                || result["status"] == "OK" && result["auth_state"] != "ready"
+            {
+                result["login_url"] = json!(plane.link(&id));
+            }
+            result
+        }
+        _ => {
+            // site_login for a registered site.
+            let force = input.remove("force");
+            if force.as_ref().is_some_and(|force| !force.is_boolean()) || !input.is_empty() {
+                return invalid();
+            }
+            let activation = plane.open(member, &id, force == Some(json!(true))).await;
+            let result = opened(plane, member, &site, activation).await;
+            if result["status"] == "OK" {
+                sign_in_state(plane, result)
+            } else {
+                result
+            }
+        }
+    }
+}
+
+async fn update(plane: &dyn Plane, member: &str, site: Site, patch: &Map<String, Value>) -> Value {
+    if patch.is_empty()
+        || patch
+            .keys()
+            .any(|key| !matches!(key.as_str(), "alias" | "origin"))
+    {
+        return invalid();
+    }
+    let field = |key: &str| match patch.get(key) {
+        None => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(()),
+    };
+    let (Ok(alias), Ok(origin)) = (field("alias"), field("origin")) else {
+        return invalid();
+    };
+    match plane
+        .amend(member, site, Some(Change { alias, origin }))
+        .await
+    {
+        Ok(Some(changed)) => {
+            let mut record = current_status(plane, member, &changed).await;
+            record["status"] = json!("OK");
+            record
+        }
+        Ok(None) => status("OUTCOME_UNKNOWN"),
+        Err(code) => status(code),
+    }
+}
+
+/// The Core's site plane: the member's registered sites and the one worker that may be open for them.
+pub(crate) struct CorePlane {
+    pub(crate) registry: Registry,
+    pub(crate) workers: Arc<Workers>,
+}
+
+impl Plane for CorePlane {
+    fn sites(&self, member: &str) -> Result<Vec<Site>, Status> {
+        self.registry.list(member)
+    }
+
+    fn live<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Option<LiveState>> {
+        Box::pin(self.workers.live_state(member))
+    }
+
+    fn register<'a>(
+        &'a self,
+        member: &'a str,
+        entries: Vec<Entry>,
+    ) -> BoxFuture<'a, Result<Vec<Site>, Status>> {
+        Box::pin(async move {
+            let _reservation = self.registry.reserve(member, None)?;
+            let added = self
+                .registry
+                .prepare_entries(member, entries, crate::now)
+                .await?;
+            // The destination checks take time; the member and the connection must still stand afterwards.
+            if !self.workers.connection_current(member) {
+                return Err("AUTH_REQUIRED");
+            }
+            self.registry.add(member, added.clone())?;
+            Ok(added)
+        })
+    }
+
+    fn amend<'a>(
+        &'a self,
+        member: &'a str,
+        site: Site,
+        change: Option<Change>,
+    ) -> BoxFuture<'a, Result<Option<Site>, Status>> {
+        Box::pin(async move {
+            let _reservation = self.registry.reserve(member, Some(site.site_id))?;
+            let next = match change {
+                Some(change) => Some(
+                    self.registry
+                        .prepare_change(&site, change, crate::now())
+                        .await?,
+                ),
+                None => None,
+            };
+            if !self.workers.connection_current(member) {
+                return Err("SITE_UNAVAILABLE");
+            }
+            // A new destination or a deletion ends the browser first: nothing may keep a session to the old one.
+            if next.as_ref().is_none_or(|next| next.origin != site.origin)
+                && !self
+                    .workers
+                    .close_site(member, &site.site_id.to_string())
+                    .await
+            {
+                return Err("OUTCOME_UNKNOWN");
+            }
+            if !self.workers.connection_current(member) {
+                return Err("SITE_UNAVAILABLE");
+            }
+            self.registry.change(member, &site, next.clone())?;
+            Ok(next)
+        })
+    }
+
+    fn open<'a>(
+        &'a self,
+        member: &'a str,
+        id: &'a str,
+        fresh: bool,
+    ) -> BoxFuture<'a, SiteActivation> {
+        Box::pin(async move {
+            if fresh {
+                // Starting over: end the browser, then forget what it saved.
+                if !self.workers.close_site(member, id).await {
+                    return SiteActivation::OutcomeUnknown;
+                }
+                if !self.workers.forget_saved_sign_in(member, id) {
+                    return SiteActivation::OutcomeUnknown;
+                }
+            }
+            self.workers.open_for_connection(member, id).await
+        })
+    }
+
+    fn close<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(self.workers.close_site(member, id))
+    }
+
+    fn forget_saved_sign_in(&self, member: &str, id: &str) -> bool {
+        self.workers.forget_saved_sign_in(member, id)
+    }
+
+    fn link(&self, id: &str) -> String {
+        self.workers.login_link(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use uuid::Uuid;
+
+    #[derive(Default)]
+    struct World {
+        sites: Vec<Site>,
+        live: Option<LiveState>,
+        opened: Vec<(String, bool)>,
+        closed: Vec<String>,
+        forgotten: Vec<String>,
+        registered: Vec<Entry>,
+        amended: Vec<(Uuid, Option<Change>)>,
+    }
+
+    struct Fake {
+        world: Mutex<World>,
+        activation: Mutex<Option<SiteActivation>>,
+        close_clean: bool,
+        register_error: Option<Status>,
+        forget_clean: bool,
+    }
+
+    impl Fake {
+        fn new(sites: Vec<Site>) -> Self {
+            Fake {
+                world: Mutex::new(World {
+                    sites,
+                    ..World::default()
+                }),
+                activation: Mutex::new(None),
+                close_clean: true,
+                register_error: None,
+                forget_clean: true,
+            }
+        }
+        fn with_live(self, ready: bool, restored: bool, site: &Site) -> Self {
+            self.world.lock().unwrap().live = Some(LiveState {
+                site: site.site_id.to_string(),
+                ready,
+                restored,
+            });
+            self
+        }
+        fn answering(self, activation: SiteActivation) -> Self {
+            *self.activation.lock().unwrap() = Some(activation);
+            self
+        }
+    }
+
+    fn site(alias: &str, origin: &str, kind: Kind, account: Option<&str>) -> Site {
+        Site {
+            site_id: Uuid::new_v4(),
+            alias: alias.into(),
+            origin: origin.into(),
+            kind,
+            account: account.map(Into::into),
+            created: "2026-01-01T00:00:00.000Z".into(),
+            updated: "2026-01-01T00:00:00.000Z".into(),
+        }
+    }
+
+    impl Plane for Fake {
+        fn sites(&self, _: &str) -> Result<Vec<Site>, Status> {
+            Ok(self.world.lock().unwrap().sites.clone())
+        }
+        fn live<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<LiveState>> {
+            Box::pin(async {
+                self.world
+                    .lock()
+                    .unwrap()
+                    .live
+                    .as_ref()
+                    .map(|state| LiveState {
+                        site: state.site.clone(),
+                        ready: state.ready,
+                        restored: state.restored,
+                    })
+            })
+        }
+        fn register<'a>(
+            &'a self,
+            _: &'a str,
+            entries: Vec<Entry>,
+        ) -> BoxFuture<'a, Result<Vec<Site>, Status>> {
+            Box::pin(async move {
+                if let Some(code) = self.register_error {
+                    return Err(code);
+                }
+                let mut world = self.world.lock().unwrap();
+                let added: Vec<Site> = entries
+                    .iter()
+                    .map(|entry| {
+                        site(
+                            entry.alias.as_deref().unwrap_or(&entry.origin),
+                            &format!("https://{}", entry.origin.trim_start_matches("https://")),
+                            if entry.account.is_some() {
+                                Kind::Dp
+                            } else {
+                                Kind::Generic
+                            },
+                            entry.account.as_deref(),
+                        )
+                    })
+                    .collect();
+                world.registered.extend(entries);
+                world.sites.extend(added.clone());
+                Ok(added)
+            })
+        }
+        fn amend<'a>(
+            &'a self,
+            _: &'a str,
+            site: Site,
+            change: Option<Change>,
+        ) -> BoxFuture<'a, Result<Option<Site>, Status>> {
+            Box::pin(async move {
+                let mut world = self.world.lock().unwrap();
+                world.amended.push((
+                    site.site_id,
+                    change.as_ref().map(|change| Change {
+                        alias: change.alias.clone(),
+                        origin: change.origin.clone(),
+                    }),
+                ));
+                match change {
+                    None => {
+                        world.sites.retain(|row| row.site_id != site.site_id);
+                        Ok(None)
+                    }
+                    Some(change) => {
+                        let mut next = site.clone();
+                        if let Some(alias) = change.alias {
+                            next.alias = alias;
+                        }
+                        if let Some(origin) = change.origin {
+                            next.origin = origin;
+                        }
+                        for row in world.sites.iter_mut() {
+                            if row.site_id == site.site_id {
+                                *row = next.clone();
+                            }
+                        }
+                        Ok(Some(next))
+                    }
+                }
+            })
+        }
+        fn open<'a>(
+            &'a self,
+            _: &'a str,
+            id: &'a str,
+            fresh: bool,
+        ) -> BoxFuture<'a, SiteActivation> {
+            Box::pin(async move {
+                self.world
+                    .lock()
+                    .unwrap()
+                    .opened
+                    .push((id.to_owned(), fresh));
+                self.activation
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap_or(SiteActivation::Ready)
+            })
+        }
+        fn close<'a>(&'a self, _: &'a str, id: &'a str) -> BoxFuture<'a, bool> {
+            Box::pin(async move {
+                self.world.lock().unwrap().closed.push(id.to_owned());
+                self.close_clean
+            })
+        }
+        fn forget_saved_sign_in(&self, _: &str, id: &str) -> bool {
+            self.world.lock().unwrap().forgotten.push(id.to_owned());
+            self.forget_clean
+        }
+        fn link(&self, id: &str) -> String {
+            format!("https://reach.example/native-login/site-add?site_id={id}")
+        }
+    }
+
+    async fn call(plane: &Fake, name: &str, arguments: Value) -> Value {
+        site_tool(plane, "alice", name, arguments)
+            .await
+            .expect("a site tool")
+    }
+
+    fn link(site: &Site) -> String {
+        format!(
+            "https://reach.example/native-login/site-add?site_id={}",
+            site.site_id
+        )
+    }
+
+    #[tokio::test]
+    async fn only_site_tools_are_answered_here() {
+        let plane = Fake::new(vec![]);
+        assert!(site_tool(&plane, "alice", "browser_navigate", json!({}))
+            .await
+            .is_none());
+        assert!(is_site_tool("site_list") && !is_site_tool("artifact_list"));
+    }
+
+    #[tokio::test]
+    async fn the_list_carries_each_sites_sign_in_state_and_a_link_only_where_one_is_needed() {
+        let ready = site("Ready", "https://a.example", Kind::Generic, None);
+        let pending = site("Pending", "https://b.example", Kind::Generic, None);
+        let idle = site("Idle", "https://c.example", Kind::Dp, Some("acct"));
+        let plane = Fake::new(vec![ready.clone(), pending.clone(), idle.clone()])
+            .with_live(true, true, &ready);
+        let listed = call(&plane, "site_list", json!({})).await;
+        assert_eq!(listed["status"], "OK");
+        let sites = listed["sites"].as_array().unwrap();
+        assert_eq!(sites[0]["auth_state"], "ready");
+        assert_eq!(sites[0]["control"], "ai");
+        assert_eq!(sites[0]["auth_evidence"], "restored_unverified");
+        assert_eq!(sites[0]["auth_note"], RESTORED_NOTE);
+        assert!(sites[0].get("login_url").is_none());
+        for idle_site in [&sites[1], &sites[2]] {
+            assert_eq!(idle_site["auth_state"], "none");
+            assert_eq!(idle_site["session_state"], "none");
+            assert_eq!(idle_site["control"], "none");
+            assert_eq!(idle_site["active"], false);
+            assert!(idle_site.get("login_url").is_none());
+        }
+        assert_eq!(sites[2]["kind"], "dp");
+        assert!(sites[2].get("account").is_none());
+        // A site waiting for the person to sign in carries the stable link and where to return control.
+        let waiting = Fake::new(vec![pending.clone()]).with_live(false, false, &pending);
+        let listed = call(&waiting, "site_list", json!({})).await;
+        let record = &listed["sites"][0];
+        assert_eq!(record["auth_state"], "login_required");
+        assert_eq!(record["control"], "human");
+        assert_eq!(record["login_url"], link(&pending));
+        assert_eq!(record["control_url"], link(&pending));
+        // Arguments are not part of the list.
+        assert_eq!(
+            call(&plane, "site_list", json!({"site_id": "x"})).await,
+            invalid()
+        );
+        // A signed-in session the person established is not "restored".
+        let signed = Fake::new(vec![ready.clone()]).with_live(true, false, &ready);
+        let listed = call(&signed, "site_list", json!({})).await;
+        assert_eq!(listed["sites"][0]["auth_evidence"], "signed_in_by_user");
+        assert!(listed["sites"][0].get("auth_note").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_site_is_selected_by_identifier_alias_or_as_the_only_one() {
+        let one = site("Docs", "https://docs.example", Kind::Generic, None);
+        let two = site("Mail", "https://mail.example", Kind::Generic, None);
+        let twin = site("mail", "https://mail2.example", Kind::Generic, None);
+        let plane = Fake::new(vec![one.clone(), two.clone(), twin.clone()]);
+        let by_id = call(
+            &plane,
+            "auth_status",
+            json!({"site_id": one.site_id.to_string()}),
+        )
+        .await;
+        assert_eq!(by_id["site_id"], json!(one.site_id));
+        assert_eq!(by_id["authenticated"], false);
+        let by_alias = call(&plane, "auth_status", json!({"site_id": "DOCS"})).await;
+        assert_eq!(by_alias["site_id"], json!(one.site_id));
+        let ambiguous = call(&plane, "auth_status", json!({"site_id": "MAIL"})).await;
+        assert_eq!(ambiguous["status"], "AMBIGUOUS_SITE");
+        assert_eq!(ambiguous["candidates"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            call(&plane, "auth_status", json!({"site_id": "nope"})).await["status"],
+            "SITE_UNAVAILABLE"
+        );
+        assert_eq!(
+            call(&plane, "auth_status", json!({})).await["status"],
+            "SITE_REQUIRED"
+        );
+        let sole = Fake::new(vec![one.clone()]);
+        assert_eq!(
+            call(&sole, "auth_status", json!({})).await["site_id"],
+            json!(one.site_id)
+        );
+        // Handles that site management does not take.
+        assert_eq!(
+            call(&plane, "auth_status", json!({"page_id": "p"})).await,
+            invalid()
+        );
+        assert_eq!(
+            call(&plane, "auth_status", json!({"site_id": 7})).await,
+            invalid()
+        );
+        let long = "x".repeat(301);
+        assert_eq!(
+            call(&plane, "auth_status", json!({"site_id": long})).await,
+            invalid()
+        );
+    }
+
+    #[tokio::test]
+    async fn adding_a_known_site_reuses_it_and_a_new_site_is_prepared_for_sign_in() {
+        let known = site("Docs", "https://docs.example", Kind::Generic, None);
+        let plane = Fake::new(vec![known.clone()]);
+        let again = call(
+            &plane,
+            "site_add",
+            json!({"origin": "https://docs.example"}),
+        )
+        .await;
+        assert_eq!(again["status"], "OK");
+        assert_eq!(again["site_id"], json!(known.site_id));
+        assert!(plane.world.lock().unwrap().registered.is_empty());
+        // The site was opened so a stored session is restored or its sign-in is ready; nobody has signed in.
+        assert_eq!(plane.world.lock().unwrap().opened.len(), 1);
+        // A new origin is registered and prepared; the person gets the link while sign-in is pending.
+        let plane = Fake::new(vec![]).answering(SiteActivation::Login("viewer".into()));
+        let added = call(
+            &plane,
+            "site_add",
+            json!({"origin": "https://new.example", "alias": "New"}),
+        )
+        .await;
+        assert_eq!(added["status"], "OK");
+        assert_eq!(added["alias"], "New");
+        assert!(added["login_url"]
+            .as_str()
+            .unwrap()
+            .contains("/native-login/site-add?site_id="));
+        assert!(added.get("prepare_status").is_none());
+        // A preparation that failed is said so.
+        let plane = Fake::new(vec![]).answering(SiteActivation::SiteBusy);
+        let added = call(
+            &plane,
+            "site_add",
+            json!({"origin": "https://other.example"}),
+        )
+        .await;
+        assert_eq!(added["status"], "OK");
+        assert_eq!(added["prepare_status"], "SITE_BUSY");
+    }
+
+    #[tokio::test]
+    async fn a_batch_registers_lazily_and_rejects_anything_else_alongside_it() {
+        let plane = Fake::new(vec![]);
+        let added = call(
+            &plane,
+            "site_add",
+            json!({"sites": [{"origin": "https://a.example"}, {"origin": "dp.example", "account": "svc"}]}),
+        )
+        .await;
+        assert_eq!(added["status"], "OK");
+        assert_eq!(added["sites"].as_array().unwrap().len(), 2);
+        assert!(plane.world.lock().unwrap().opened.is_empty());
+        assert_eq!(added["sites"][1]["kind"], "dp");
+        for bad in [
+            json!({"sites": [], }),
+            json!({"sites": [{"origin": 1}]}),
+            json!({"sites": [{"origin": "https://a.example"}], "origin": "x"}),
+            json!({"sites": "nope"}),
+            json!({"origin": "https://a.example", "extra": true}),
+            json!({"origin": "https://a.example", "account": 5}),
+            json!({"origin": "https://a.example", "kind": "dp"}),
+            json!({"origin": "https://a.example", "kind": "generic", "account": "x"}),
+            json!({"origin": "https://a.example", "kind": "other"}),
+            json!({}),
+        ] {
+            assert_eq!(
+                call(&plane, "site_add", bad.clone()).await,
+                invalid(),
+                "{bad}"
+            );
+        }
+        let mut full = Fake::new(vec![]);
+        full.register_error = Some("LIMIT_EXCEEDED");
+        let refused = call(&full, "site_add", json!({"origin": "https://a.example"})).await;
+        assert_eq!(refused, json!({"status": "LIMIT_EXCEEDED", "limit": 50}));
+        let mut broken = Fake::new(vec![]);
+        broken.register_error = Some("INVALID_INPUT");
+        assert_eq!(
+            call(&broken, "site_add", json!({"origin": "https://a.example"})).await,
+            invalid()
+        );
+    }
+
+    #[tokio::test]
+    async fn login_by_origin_registers_prepares_and_honours_force_only_as_a_boolean() {
+        let plane = Fake::new(vec![]);
+        let result = call(
+            &plane,
+            "site_login",
+            json!({"origin": "https://new.example", "force": true}),
+        )
+        .await;
+        assert_eq!(result["status"], "OK");
+        assert_eq!(plane.world.lock().unwrap().registered.len(), 1);
+        assert!(
+            plane.world.lock().unwrap().opened[0].1,
+            "force drops the saved sign-in"
+        );
+        assert_eq!(
+            call(
+                &plane,
+                "site_login",
+                json!({"origin": "https://new.example", "force": "yes"})
+            )
+            .await,
+            invalid()
+        );
+        assert_eq!(
+            call(
+                &plane,
+                "site_login",
+                json!({"origin": "https://new.example", "site_id": "x"})
+            )
+            .await,
+            invalid()
+        );
+        // The site is known by now, so naming it again registers nothing more.
+        call(
+            &plane,
+            "site_login",
+            json!({"origin": "https://new.example"}),
+        )
+        .await;
+        assert_eq!(plane.world.lock().unwrap().registered.len(), 1);
+        // A refusal names the site.
+        let busy = Fake::new(vec![]).answering(SiteActivation::SiteBusy);
+        let result = call(&busy, "site_login", json!({"origin": "https://x.example"})).await;
+        assert_eq!(result["status"], "SITE_BUSY");
+        assert!(result["site_id"].is_string());
+    }
+
+    #[tokio::test]
+    async fn login_for_a_registered_site_reports_ready_or_hands_out_the_link() {
+        let docs = site("Docs", "https://docs.example", Kind::Generic, None);
+        // The site opens signed in: no link.
+        let plane = Fake::new(vec![docs.clone()]).with_live(true, false, &docs);
+        let ready = call(&plane, "site_login", json!({"site_id": "Docs"})).await;
+        assert_eq!(ready["status"], "OK");
+        assert_eq!(ready["auth_state"], "ready");
+        assert!(ready.get("login_url").is_none());
+        // It opens waiting for the person.
+        let plane = Fake::new(vec![docs.clone()])
+            .with_live(false, false, &docs)
+            .answering(SiteActivation::Login("viewer".into()));
+        let waiting = call(
+            &plane,
+            "site_login",
+            json!({"site_id": "Docs", "force": true}),
+        )
+        .await;
+        assert_eq!(waiting["status"], "OK");
+        assert_eq!(waiting["login_url"], link(&docs));
+        assert_eq!(waiting["control_url"], link(&docs));
+        assert!(plane.world.lock().unwrap().opened[0].1);
+        // A refusal is passed on, with no link.
+        let plane = Fake::new(vec![docs.clone()]).answering(SiteActivation::LimitExceeded);
+        let refused = call(&plane, "site_login", json!({"site_id": "Docs"})).await;
+        assert_eq!(refused["status"], "LIMIT_EXCEEDED");
+        assert!(refused.get("login_url").is_none());
+        // Anything else in the request is refused before anything opens.
+        let plane = Fake::new(vec![docs.clone()]);
+        assert_eq!(
+            call(
+                &plane,
+                "site_login",
+                json!({"site_id": "Docs", "alias": "x"})
+            )
+            .await,
+            invalid()
+        );
+        assert_eq!(
+            call(&plane, "site_login", json!({"site_id": "Docs", "force": 1})).await,
+            invalid()
+        );
+        assert!(plane.world.lock().unwrap().opened.is_empty());
+    }
+
+    #[tokio::test]
+    async fn authenticate_accepts_only_signed_out_true_and_never_hands_out_a_link_for_a_signed_in_site(
+    ) {
+        let docs = site("Docs", "https://docs.example", Kind::Generic, None);
+        let plane = Fake::new(vec![docs.clone()]).with_live(true, false, &docs);
+        let ready = call(&plane, "authenticate", json!({"site_id": "Docs"})).await;
+        assert_eq!(ready["status"], "OK");
+        assert!(ready.get("login_url").is_none());
+        assert!(!plane.world.lock().unwrap().opened[0].1);
+        for bad in [
+            json!({"signed_out": false}),
+            json!({"signed_out": "true"}),
+            json!({"force": true}),
+        ] {
+            let mut arguments = bad.clone();
+            arguments["site_id"] = json!("Docs");
+            assert_eq!(
+                call(&plane, "authenticate", arguments).await,
+                invalid(),
+                "{bad}"
+            );
+        }
+        // Reporting a signed-out application requests a fresh sign-in and the trusted link.
+        let plane = Fake::new(vec![docs.clone()])
+            .with_live(false, false, &docs)
+            .answering(SiteActivation::Login("viewer".into()));
+        let waiting = call(
+            &plane,
+            "authenticate",
+            json!({"site_id": "Docs", "signed_out": true}),
+        )
+        .await;
+        assert_eq!(waiting["login_url"], link(&docs));
+        assert!(plane.world.lock().unwrap().opened[0].1);
+    }
+
+    #[tokio::test]
+    async fn closing_keeps_the_saved_sign_in_and_logout_discards_it() {
+        let docs = site("Docs", "https://docs.example", Kind::Generic, None);
+        let plane = Fake::new(vec![docs.clone()]);
+        let closed = call(&plane, "site_close", json!({"site_id": "Docs"})).await;
+        assert_eq!(closed, json!({"status": "OK", "site_id": docs.site_id}));
+        assert!(plane.world.lock().unwrap().forgotten.is_empty());
+        let out = call(&plane, "logout", json!({"site_id": "Docs"})).await;
+        assert_eq!(out["status"], "OK");
+        assert_eq!(plane.world.lock().unwrap().closed.len(), 2);
+        assert_eq!(plane.world.lock().unwrap().forgotten.len(), 1);
+        let mut stuck = Fake::new(vec![docs.clone()]);
+        stuck.close_clean = false;
+        assert_eq!(
+            call(&stuck, "site_close", json!({"site_id": "Docs"})).await["status"],
+            "OUTCOME_UNKNOWN"
+        );
+        assert_eq!(
+            call(&stuck, "logout", json!({})).await["status"],
+            "OUTCOME_UNKNOWN"
+        );
+        let mut unforgotten = Fake::new(vec![docs.clone()]);
+        unforgotten.forget_clean = false;
+        assert_eq!(
+            call(&unforgotten, "logout", json!({})).await["status"],
+            "OUTCOME_UNKNOWN"
+        );
+        assert_eq!(
+            call(&plane, "site_close", json!({"site_id": "Docs", "x": 1})).await,
+            invalid()
+        );
+    }
+
+    #[tokio::test]
+    async fn update_and_remove_need_an_explicit_site_and_a_valid_change() {
+        let docs = site("Docs", "https://docs.example", Kind::Generic, None);
+        let plane = Fake::new(vec![docs.clone()]);
+        assert_eq!(
+            call(&plane, "site_update", json!({"alias": "x"})).await,
+            invalid()
+        );
+        assert_eq!(call(&plane, "site_remove", json!({})).await, invalid());
+        assert_eq!(
+            call(
+                &plane,
+                "site_remove",
+                json!({"site_id": "Docs", "alias": "x"})
+            )
+            .await,
+            invalid()
+        );
+        for bad in [
+            json!({}),
+            json!({"kind": "dp"}),
+            json!({"alias": 3}),
+            json!({"origin": []}),
+        ] {
+            let mut arguments = bad.clone();
+            arguments["site_id"] = json!("Docs");
+            assert_eq!(
+                call(&plane, "site_update", arguments).await,
+                invalid(),
+                "{bad}"
+            );
+        }
+        assert!(plane.world.lock().unwrap().amended.is_empty());
+        let updated = call(
+            &plane,
+            "site_update",
+            json!({"site_id": "Docs", "alias": "Manuals"}),
+        )
+        .await;
+        assert_eq!(updated["status"], "OK");
+        assert_eq!(updated["alias"], "Manuals");
+        assert_eq!(updated["site_id"], json!(docs.site_id));
+        let removed = call(&plane, "site_remove", json!({"site_id": "Manuals"})).await;
+        assert_eq!(removed, json!({"status": "OK", "site_id": docs.site_id}));
+        assert!(plane.world.lock().unwrap().sites.is_empty());
+        let (id, change) = plane.world.lock().unwrap().amended.pop().unwrap();
+        assert_eq!(id, docs.site_id);
+        assert!(change.is_none(), "removal is a deletion, not a change");
+    }
+}

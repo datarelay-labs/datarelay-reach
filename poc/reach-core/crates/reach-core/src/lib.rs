@@ -1,6 +1,7 @@
 //! Single-process Reach Core assembly.
 mod config;
 mod runtime;
+mod tools;
 mod workers;
 
 use axum::{
@@ -236,7 +237,12 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
         stopping.clone(),
     );
 
-    let runtime = Arc::new(runtime::CoreRuntime::new(auth.clone()));
+    let runtime = Arc::new(runtime::CoreRuntime::new(auth.clone()).with_plane(Arc::new(
+        tools::CorePlane {
+            registry: registry.clone(),
+            workers: workers.clone(),
+        },
+    )));
     let mcp = Mcp::new(
         mcp::Config {
             host: addr.to_string(),
@@ -787,6 +793,45 @@ mod tests {
             names.contains(&"site_list") && names.contains(&"browser_navigate"),
             "{names:?}"
         );
+        // The member's own site tools are served by the Core; a member with no sites sees none.
+        let mut call_id = 10;
+        let mut tool = |name: &'static str, arguments: Value| {
+            call_id += 1;
+            let body = json!({"jsonrpc":"2.0","id":call_id,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+            (mcp(Some(&access), Some(&session), body), name)
+        };
+        let (reply, _) = tool("site_list", json!({}));
+        let reply = reply.await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+        let result = &reply.json()["result"];
+        assert_eq!(result["isError"], false, "{result}");
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["status"], "OK");
+        assert_eq!(payload["sites"], json!([]));
+        for (name, arguments, expected) in [
+            ("site_update", json!({"alias": "x"}), "INVALID_INPUT"),
+            ("logout", json!({}), "SITE_REQUIRED"),
+            (
+                "auth_status",
+                json!({"site_id": "nowhere"}),
+                "SITE_UNAVAILABLE",
+            ),
+            // The page tools are not bound yet: they are served by nothing and act on nothing.
+            (
+                "browser_navigate",
+                json!({"url": "https://example.org"}),
+                "ROUTE_UNAVAILABLE",
+            ),
+        ] {
+            let reply = tool(name, arguments).0.await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+            let result = &reply.json()["result"];
+            let payload: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["status"], expected, "{name}: {payload}");
+            assert_eq!(result["isError"], true, "{name}");
+        }
         // A token that is not the one issued is refused.
         assert_eq!(
             mcp(Some(&"x".repeat(43)), None, initialize.clone())

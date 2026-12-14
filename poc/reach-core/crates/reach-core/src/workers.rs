@@ -97,6 +97,13 @@ struct Live {
     viewer_url: String,
 }
 
+/// What a connector may learn about a member's open site.
+pub(crate) struct LiveState {
+    pub(crate) site: String,
+    pub(crate) ready: bool,
+    pub(crate) restored: bool,
+}
+
 struct ArtifactSession(Arc<Control>);
 
 impl Env for ArtifactSession {
@@ -113,6 +120,9 @@ impl Env for ArtifactSession {
 
 struct Control {
     ready: AtomicBool,
+    /// The session was restored from saved state and the person has not signed in since: the application's
+    /// acceptance of it is not confirmed.
+    restored: AtomicBool,
     closed: AtomicBool,
     last_activity: Mutex<Instant>,
     return_attempt: Mutex<Option<HeaderMap>>,
@@ -122,6 +132,7 @@ impl Control {
     fn new(ready: bool) -> Self {
         Self {
             ready: AtomicBool::new(ready),
+            restored: AtomicBool::new(ready),
             closed: AtomicBool::new(false),
             last_activity: Mutex::new(Instant::now()),
             return_attempt: Mutex::new(None),
@@ -267,6 +278,7 @@ impl Workers {
         })
     }
 
+    /// Opens a site for the member whose console request is in flight (the trusted sign-in route).
     async fn open(&self, member: &str, id: &str) -> SiteActivation {
         let current = || {
             !self.stopping.load(Ordering::Acquire)
@@ -276,6 +288,24 @@ impl Workers {
                     })
                     .unwrap_or(false)
         };
+        self.open_while(member, id, &current).await
+    }
+
+    /// Opens a site for a connector call: the connection's grant names the member, who must still exist.
+    pub(crate) async fn open_for_connection(&self, member: &str, id: &str) -> SiteActivation {
+        let current = || {
+            !self.stopping.load(Ordering::Acquire)
+                && self.settings.auth.member_fingerprint(member).is_some()
+        };
+        self.open_while(member, id, &current).await
+    }
+
+    async fn open_while(
+        &self,
+        member: &str,
+        id: &str,
+        current: &(dyn Fn() -> bool + Sync),
+    ) -> SiteActivation {
         if !current() {
             return SiteActivation::SiteUnavailable;
         }
@@ -519,6 +549,7 @@ impl Workers {
                         );
                         match outcome {
                             HandBack::Approved => {
+                                control.restored.store(false, Ordering::Release);
                                 control.ready.store(true, Ordering::Release);
                                 control.touch();
                             }
@@ -530,6 +561,49 @@ impl Workers {
                 }
             }
         });
+    }
+
+    /// A connector's member still exists and the Core is not stopping.
+    pub(crate) fn connection_current(&self, member: &str) -> bool {
+        !self.stopping.load(Ordering::Acquire)
+            && self.settings.auth.member_fingerprint(member).is_some()
+    }
+
+    /// The member's open registered site, if one is open and has not ended.
+    pub(crate) async fn live_state(&self, member: &str) -> Option<LiveState> {
+        let live = self.live.lock().await;
+        let entry = live
+            .get(member)
+            .filter(|entry| !entry.control.closed.load(Ordering::Acquire))?;
+        Some(LiveState {
+            site: entry.site.site_id.to_string(),
+            ready: entry.control.ready.load(Ordering::Acquire),
+            restored: entry.control.restored.load(Ordering::Acquire),
+        })
+    }
+
+    /// Drops the member's saved sign-in for the site, so the next opening asks the person to sign in again.
+    pub(crate) fn forget_saved_sign_in(&self, member: &str, id: &str) -> bool {
+        let Ok(sites) = self.settings.registry.list(member) else {
+            return false;
+        };
+        let Some(site) = sites.iter().find(|site| site.site_id.to_string() == id) else {
+            return false;
+        };
+        (|| {
+            let mut tx = self.settings.store.begin()?;
+            tx.delete("session-state", &state_path(member, site))?;
+            tx.commit()
+        })()
+        .is_ok()
+    }
+
+    /// The one stable link that opens a site's own sign-in screen for the member (never a viewer address).
+    pub(crate) fn login_link(&self, id: &str) -> String {
+        format!(
+            "{}/native-login/site-add?site_id={id}",
+            self.settings.auth.origin()
+        )
     }
 
     pub async fn tick(&self) {
