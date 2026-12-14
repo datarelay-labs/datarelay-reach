@@ -271,6 +271,22 @@ POC-REACH-CORE-001 runs the Rust workspace checks and regenerates the Node vecto
 | CORE-LEASE-02 | Fixed-seed transitions preserve site ownership, idempotent release, member revocation and busy-session expiry across restart. | `reach-lease` |
 | CORE-SCHED-01 | C55 replays refusal ordering, configured defaults, strict cgroup paths and cleanup-dependent release. Missing usage refuses. CPU exhaustion is opt-in. | `capacity.vectors.json`, `reach-scheduler` |
 
+#### MS-2 Worker plane
+
+`reach-supervisor` runs under the same POC-REACH-CORE-001 command. Its integration tests drive an in-memory protocol-v1 worker double over pipes and, when `node` is installed, the real Node worker host stack (`poc/worker-host/fake_worker.mjs`) over child-process pipes.
+
+| ID | Check | Evidence |
+|---|---|---|
+| CORE-SUP-01 | The capability HELLO carries versions, worker kind, capability, credit, max payload and the `monotonic-ms` clock; a refused, wrong-version, wrong-clock, wrong-kind, wrong-capability or malformed ACK, and a silent worker, never become a worker and release the scheduler slot after confirmed cleanup. | `reach-supervisor` `link.rs`, `node_worker.rs` |
+| CORE-SUP-02 | Every request resolves exactly once. A worker lost mid-request gives `WORKER_LOST` with `dispatched` `No` only before the frame left Core and `Unknown` afterwards; no partial payload is returned; nothing is replayed. | `link.rs`, `node_worker.rs` |
+| CORE-SUP-03 | A caller cancel or a deadline withdraws a queued request without writing it (`dispatched` No); a sent request is cancelled on the wire (`CANCELLED`, Unknown) and one the worker never answers becomes `WORKER_LOST` after the deadline plus grace and the worker is killed. | `link.rs` |
+| CORE-SUP-04 | Credit back-pressure queues requests in order and writes nothing without credit; the application request limit returns `BUSY` (No); decision and close are exempt. | `link.rs` |
+| CORE-SUP-05 | A malformed frame, bad magic, oversize payload, future generation or an invalid response shape fails the worker with the exact protocol error code; stale generations are dropped and counted; a second answer is a counted late response. | `link.rs` |
+| CORE-SUP-06 | Parked decisions are validated (kind, target, expiry window, correlation order, numeric IPs, site id), bound to the parked deadline, single-use, and fail closed: an invalid registered-origin value sends nothing and the worker denies at its own deadline. A Node worker round-trips a destination decision. | `parked.rs` tests, `link.rs`, `node_worker.rs` |
+| CORE-SUP-07 | Two-phase close runs `snapshot`, `dispose`, GOODBYE; an unresponsive worker is killed within a bounded time; dropping a handle kills the worker; the scheduler grant is released only when the worker is gone and its profile deleted. | `link.rs`, `node_worker.rs` |
+| CORE-SUP-08 | The worker starts with the five-name environment allow-list only; the whole process group dies with the worker. | `env.rs` tests, `node_worker.rs` |
+| CORE-SUP-09 | Reaping kills the browser sessions of a dead worker, never a reused PID, and a profile directory is removed only for a dead owner with the worker marker (never a link, foreign UID, unmarked or young directory). | `reap.rs` tests |
+
 ## Case freezing
 Two kinds of case sets, both committed before any measurement:
 - Technical sets CS-A1 (observation, navigation, outcome, mixed credential pages) and CS-A3 (capture, extraction, files) are authored by engineering from a native Chromium walk of Docs and DP and need no Owner input. Each case lists required witnesses (control, state, field, row, label, chart series) taken from the native view with the same role, data, viewport and filters.
