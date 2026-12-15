@@ -140,11 +140,16 @@
 
   back.addEventListener('click', async () => {
     back.disabled = true;
+    // The answer is shown on the button the person just pressed: the state line sits above a large picture and is out
+    // of sight once the page is scrolled or zoomed.
+    back.textContent = 'Returning control…';
     await chain.catch(() => {});
     let result;
     try { result = await post('/return'); } catch { result = { status: 'VIEWER_UNAVAILABLE' }; }
     ended = true;
-    say(result.status === 'OK' ? 'Control is back with the AI. You can close this page.' : 'Control could not be handed back (' + result.status + '). You can close this page.');
+    const answer = result.status === 'OK' ? 'Control is back with the AI. You can close this page.' : 'Control could not be handed back (' + result.status + '). You can close this page.';
+    say(answer);
+    back.textContent = answer;
   });
 
   async function pull() {

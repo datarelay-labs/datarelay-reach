@@ -278,7 +278,7 @@ impl Manager {
         };
         // The time is read here, on the caller's thread, and handed to the blocking task.
         let (manager, now) = (self.clone(), (self.clock)());
-        tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             let _order = entry.order.lock().unwrap();
             let current = entry.session().gate.controller().ok_or("NOT_READY")?;
             if current.owner == to {
@@ -320,7 +320,22 @@ impl Manager {
             }
         })
         .await
-        .unwrap_or(Err("NOT_READY"))
+        .unwrap_or(Err("NOT_READY"));
+        // Control moving between the AI and the person is something an operator is asked about ("I pressed return and
+        // nothing happened"), so each transfer leaves one line: who, which desktop, to whom and how it ended.
+        observe::event(
+            "desktop_control",
+            &[
+                ("member", &member),
+                ("target", &row.alias),
+                ("to", &to.name()),
+                (
+                    "result",
+                    &result.as_ref().map_or_else(|code| *code, |_| "OK"),
+                ),
+            ],
+        );
+        result
     }
 
     /// Who controls the desktop now, if it takes input.
