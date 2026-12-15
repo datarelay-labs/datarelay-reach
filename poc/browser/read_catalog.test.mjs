@@ -6224,3 +6224,38 @@ test("C02 the DP status and identity probes tell a transient upstream failure fr
   assert.deepEqual(await browserRead(identityArgs),{authenticated:true,identity_match:false});
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("private ATH inventory requires exact tenant and watcher organization scope",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+  binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,identity.cust_id])),strictAthInventory:true};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ let changes={},calls=0;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  if(url==="/auth/build_hash")return json({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return json({data:identity});
+  calls++;assert.equal(options.method,"GET");
+  const watcher=url.startsWith("/api/alert_watchers");
+  const row={id:"item",name:"Fixture",cust_id:"tenant-a",org_id:"org-a",...(watcher?{active:false,tenants:["tenant-a"],tenant_grps:[]}:{type:"query"}),...changes};
+  return json({data:url.endsWith("/item")?row:[row]});
+ };
+ try{
+  for(const [op,path,watcher] of [["query.saved.list","/api/queries",false],["query.saved.detail","/api/queries",false],
+   ["alert.watcher.list","/api/alert_watchers",true],["alert.watcher.detail","/api/alert_watchers",true]]){
+   const request={...args,op:{id:op,path,method:"GET"},parameters:op.endsWith(".detail")?{id:"item"}:null};
+   changes={};assert.equal((await browserRead(request)).status,"OK");
+   for(const change of [{cust_id:"other"},{org_id:"other"},...(watcher?[{org_id:undefined},{tenants:["tenant-a","other"]},{tenant_grps:["other"]}]:[])]){
+    changes=change;assert.deepEqual(await browserRead(request),{status:"FORBIDDEN"});
+   }
+  }
+  changes={};identity.user_role="root";
+  const before=calls;
+  assert.deepEqual(await browserRead({...args,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,identity.cust_id])),
+   op:{id:"alert.watcher.list",path:"/api/alert_watchers",method:"GET"}}),{status:"FORBIDDEN"});
+  assert.equal(calls,before);
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

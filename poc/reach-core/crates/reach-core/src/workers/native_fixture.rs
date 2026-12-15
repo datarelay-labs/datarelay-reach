@@ -439,6 +439,61 @@ async fn run_fixture(mode: Fault) {
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
         let params = fixture_params();
+        if mode == Fault::None {
+            use crate::native::AthRead;
+            let query = json!({"id":"query-1","name":"Fixture query"});
+            let watcher = json!({"id":"watcher-1","name":"Fixture ATH","active":false});
+            for (read, expected) in [
+                (
+                    AthRead::SavedQueries,
+                    json!({"items":[query.clone()],"completeness":"unverified"}),
+                ),
+                (AthRead::SavedQuery("query-1"), query),
+                (
+                    AthRead::Watchers,
+                    json!({"items":[watcher.clone()],"completeness":"unverified"}),
+                ),
+                (AthRead::Watcher("watcher-1"), watcher),
+                (
+                    AthRead::RunHistory {
+                        id: "watcher-1",
+                        manual: true,
+                    },
+                    json!({"id":"watcher-1","kind":"manual","start_ts":1000,"end_ts":2000,"stages":{"input":"success","action":"skipped"}}),
+                ),
+                (
+                    AthRead::RunHistory {
+                        id: "watcher-1",
+                        manual: false,
+                    },
+                    json!({"id":"watcher-1","kind":"scheduled","start_ts":900,"end_ts":2000,"stages":{"input":"success","action":"skipped"}}),
+                ),
+            ] {
+                let actual = workers
+                    .read_native_ath(member, &id, &page, read, bounds())
+                    .await;
+                assert_eq!(actual, json!({"status":"OK","data":expected}));
+            }
+            assert_eq!(
+                workers
+                    .read_native_ath(member, &id, &page, AthRead::Watcher("../bad"), bounds())
+                    .await["status"],
+                "INVALID_INPUT"
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"writes":0,"validWrites":0,"minutes":5})
+            );
+        }
         let (original_worker, _, original_lease, _) =
             workers.native_route(member, &id).await.unwrap();
         let answer = if held {

@@ -27,8 +27,17 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/auth/build_hash"&&req.method==="GET")return json({data:build});
  if(!authenticated)return json({},401);
  if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
- if(req.url==="/api/queries/query-1"&&req.method==="GET")
-   return json({data:{id:"query-1",name:"Fixture query",type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions}});
+ const query={id:"query-1",name:"Fixture query",type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions};
+ const watcher={id:"watcher-1",name:"Fixture ATH",cust_id:identity.cust_id,org_id:identity.org_id,
+     tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes))};
+ if(req.url==="/api/queries?cust_id="+identity.cust_id&&req.method==="GET")return json({data:[query]});
+ if(req.url==="/api/queries/query-1"&&req.method==="GET")return json({data:query});
+ if(req.url==="/api/alert_watchers"&&req.method==="GET")return json({data:[watcher]});
+ if(req.url==="/api/watch_status?cust_id="+identity.cust_id&&req.method==="GET"){
+   const run={track_rule_id:watcher.id,track_rule_name:watcher.name,org_id:identity.org_id,
+     start_ts:1000,end_ts:2000,stages:{input:{summary:{status:"success"}},action:{summary:{status:"skipped"}}}};
+   return json({data:{run_history:[{...run,last_manual:run,history:[{...run,start_ts:900}]}]}});
+ }
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="GET"){
    if(fault&&validWrites>0)return json({},503);
    return json({data:{id:"watcher-1",name:"Fixture ATH",cust_id:identity.cust_id,org_id:identity.org_id,

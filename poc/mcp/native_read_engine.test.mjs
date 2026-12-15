@@ -4,7 +4,7 @@ import Ajv from "ajv";
 import {nativeOperationRegistry as registry,createPublicNativeDispatcher} from "./public_native_operations.mjs";
 import {compileNativeContracts,createNativeReadExecutor} from "../native-api/read_executor.mjs";
 import {queryReadHandlers} from "../native-api/query_reads.mjs";
-import {createQueryReadEngine} from "./native_read_engine.mjs";
+import {createQueryReadEngine,createAthReadEngine} from "./native_read_engine.mjs";
 
 const id="ath.query.preview",args={id:"ath-1",start:1000,end:2000};
 const response=()=>({status:"OK",data:{id:"ath-1",window_start:1000,window_end:2000,reported_total:4,match_observed:true,
@@ -87,4 +87,34 @@ test("public native dispatcher uses the same verified read path; no extra calls 
  assert.deepEqual(await denied(id,args),{status:"AUTH_REQUIRED"});
  const wrong=createPublicNativeDispatcher({inspectInventoryCandidate:async()=>({status:"OK",data:{...response().data,id:"another"}})});
  assert.deepEqual(await wrong(id,args),{status:"NOT_OBSERVED"});
+});
+
+test("private ATH lifecycle reads use immutable schemas and never promote candidates or writes",async()=>{
+ const calls=[];
+ const data={id:"ath-1",kind:"manual",start_ts:1000,end_ts:2000,stages:{input:"success",action:"skipped"}};
+ const engine=createAthReadEngine(async(op,args)=>{calls.push([op,args]);return {status:"OK",data};});
+ assert.equal((await engine.execute("ath.run.history",{id:"ath-1",kind:"manual"},engine.revision)).status,"OK");
+ for(const input of [{id:"../bad",kind:"manual"},{id:"ath-1",kind:"all"},{id:"ath-1",kind:"manual",tenant:"other"}])
+  assert.equal((await engine.execute("ath.run.history",input,engine.revision)).status,"INVALID_INPUT");
+ assert.equal((await engine.execute("ath.run.history",{id:"ath-1",kind:"manual"},"stale")).status,"REVISION_CHANGED");
+ assert.equal((await engine.execute("ath.run.manual",{id:"ath-1"},engine.revision)).status,"UNVERIFIED_OPERATION");
+ assert.equal(calls.length,1);
+ assert.equal(registry.operation("ath.run.history",registry.revision),undefined);
+ assert.equal(registry.operations.length,66);
+ for(const [change,status] of [[{id:"other"},"NOT_OBSERVED"],[{kind:"scheduled"},"NOT_OBSERVED"],
+  [{end_ts:999},"NOT_OBSERVED"],[{stages:{}},"UPSTREAM_ERROR"],[{stages:{action:"unknown"}},"UPSTREAM_ERROR"],
+  [{stages:{action:"success",secret:"discard"}},"UPSTREAM_ERROR"],[{extra:"discard"},"UPSTREAM_ERROR"]]){
+  const e=createAthReadEngine(async()=>({status:"OK",data:{...data,...change}}));
+  assert.equal((await e.execute("ath.run.history",{id:"ath-1",kind:"manual"},e.revision)).status,status);
+ }
+ const rows=[{id:"ath-1",name:"Ath",active:false}];
+ const list=createAthReadEngine(async(op,args)=>{
+  assert.equal(op,"alert.watcher.list");assert.equal(args,null);
+  return {status:"OK",data:{items:rows,completeness:"unverified"}};
+ });
+ assert.equal((await list.execute("alert.watcher.list",{},list.revision)).status,"OK");
+ rows.push({...rows[0]});
+ assert.equal((await list.execute("alert.watcher.list",{},list.revision)).status,"NOT_OBSERVED");
+ const denied=createAthReadEngine(async()=>({status:"FORBIDDEN",data:{secret:"discard"}}));
+ assert.deepEqual(await denied.execute("query.saved.list",{},denied.revision),{status:"FORBIDDEN"});
 });

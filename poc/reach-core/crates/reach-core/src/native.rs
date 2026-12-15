@@ -35,6 +35,33 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// Private typed inventory route, not the public MCP operation catalog.
+#[allow(dead_code)]
+pub(crate) enum AthRead<'a> {
+    SavedQueries,
+    SavedQuery(&'a str),
+    Watchers,
+    Watcher(&'a str),
+    RunHistory { id: &'a str, manual: bool },
+}
+impl AthRead<'_> {
+    #[allow(dead_code)]
+    pub(crate) fn input(self) -> Option<Value> {
+        let (operation, parameters) = match self {
+            Self::SavedQueries => ("query.saved.list", json!({})),
+            Self::SavedQuery(id) if valid_id(id) => ("query.saved.detail", json!({"id":id})),
+            Self::Watchers => ("alert.watcher.list", json!({})),
+            Self::Watcher(id) if valid_id(id) => ("alert.watcher.detail", json!({"id":id})),
+            Self::RunHistory { id, manual } if valid_id(id) => (
+                "ath.run.history",
+                json!({"id":id,"kind":if manual {"manual"} else {"scheduled"}}),
+            ),
+            _ => return None,
+        };
+        Some(json!({"operation":operation,"parameters":parameters}))
+    }
+}
+
 pub(crate) async fn preview(
     plane: &dyn Plane,
     member: &str,

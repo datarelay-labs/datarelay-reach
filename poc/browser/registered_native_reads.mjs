@@ -4,6 +4,8 @@ import {isDeepStrictEqual} from "node:util";
 import {browserRead,buildDigest,createReadProof} from "./read_catalog.mjs";
 import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {createPublicNativeDispatcher,nativeOperationRegistry} from "../mcp/public_native_operations.mjs";
+import {createAthReadEngine} from "../mcp/native_read_engine.mjs";
+import {athReadRegistry} from "../native-api/ath_reads.mjs";
 import {inactiveAthBody} from "./planned_body_permit.mjs";
 
 const allowed=new Set(["query.saved.test","ath.query.preview"]);
@@ -123,7 +125,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   };
   try{
    // Read-only inspection does not enable a native write method.
-   const raw=makeProof(fixedPage,origin,{allowAthInspection:true});
+   const raw=makeProof(fixedPage,origin,{allowAthInspection:true,strictAthInventory:true});
    const pin=fingerprint(await raw.identityBinding(account,null));
    if(!pin||!live()||phase()!=="VERIFYING")return false;
    const bound=bindIdentity({...raw,identityBinding:async(expected,prior)=>{
@@ -133,7 +135,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     return prior===null&&v?.authenticated===true&&v.identity_match===true&&v.current_user_read===true?
      {...v,binding:pin}:v;
    }},account);
-   current={page,live,dispatch:makeDispatcher(bound),raw,bound,pin,plan:null};
+   current={page,live,dispatch:makeDispatcher(bound),athReads:createAthReadEngine((id,args)=>bound.inspectInventoryCandidate(id,args)),raw,bound,pin,plan:null};
    return true;
   }catch{return false;}
  }
@@ -141,7 +143,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   if(!input||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).length!==2||
      !Object.hasOwn(input,"operation")||!Object.hasOwn(input,"parameters"))return fail("INVALID_INPUT");
   const internal=input.operation===planOperation||input.operation===recoveryOperation;
-  if(!internal&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  const athRead=athReadRegistry.operation(input.operation,athReadRegistry.revision)!==undefined;
+  if(!internal&&!athRead&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
@@ -151,7 +154,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   if(input.operation===planOperation)active.plan=null;
   try{
    let result;
-   if(!internal)result=await active.dispatch(input.operation,input.parameters);
+   if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
+   else if(!internal)result=await active.dispatch(input.operation,input.parameters);
    else{
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const {parameters,query_revision}=inspection;

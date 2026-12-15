@@ -1050,6 +1050,56 @@ impl Workers {
         Some((worker, control, lease, record))
     }
 
+    /// Private typed ATH inventory using the same registered page and
+    /// original allocation fences as every native read. No write or login.
+    #[allow(dead_code)]
+    pub(crate) async fn read_native_ath(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        read: crate::native::AthRead<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(input) = read.input() else {
+            return crate::tools::status("INVALID_INPUT");
+        };
+        let remaining = bounds
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        if remaining <= 1100 || bounds.cancellation.is_cancelled() {
+            return crate::tools::status("DEADLINE_REACHED");
+        }
+        let outcome = self
+            .page_call(
+                member,
+                site,
+                PageCall {
+                    operation: "native_read".into(),
+                    page: page.into(),
+                    input,
+                    deadline_ms: remaining - 1100,
+                    cancellation: bounds.cancellation.clone(),
+                },
+            )
+            .await;
+        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+            return crate::tools::status("DEADLINE_REACHED");
+        }
+        match outcome {
+            PageOutcome::Done { body, pages } if pages.iter().any(|id| id == page) => body,
+            PageOutcome::Bare(body) if body["status"] != "OK" => {
+                crate::tools::status(body["status"].as_str().unwrap_or("UPSTREAM_ERROR"))
+            }
+            PageOutcome::Timeout | PageOutcome::Cancelled => {
+                crate::tools::status("DEADLINE_REACHED")
+            }
+            PageOutcome::Busy => crate::tools::status("BROWSER_BUSY"),
+            _ => crate::tools::status("ROUTE_UNAVAILABLE"),
+        }
+    }
+
     /// Private execution candidate. Public Native API write registration stays
     /// disabled until the integrated recovery and real-DP gates are met.
     #[allow(dead_code)]
