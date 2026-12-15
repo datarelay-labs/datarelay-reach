@@ -909,7 +909,7 @@ impl ScheduleExecution<'_> {
             {
                 return status("CONFLICT");
             }
-            if r.dispatched && r.quiesced {
+            if !r.dispatched || r.quiesced {
                 return self.child(request, parameters).recover(transport).await;
             }
         }
@@ -3404,6 +3404,118 @@ mod tests {
             assert_eq!(pending.len(), 1);
             assert!(pending[0].dispatched && !pending[0].quiesced);
         }
+    }
+
+    #[tokio::test]
+    async fn workflow_child_cancels_abandoned_reservation_without_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::open(dir.path()).unwrap();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let manager = LeaseManager::new(store.clone(), 5, 5, None).unwrap();
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let session = manager.open_session("member", "conn").unwrap();
+        let lease = manager
+            .acquire_site(&session, &dp.site_id.to_string())
+            .unwrap();
+        let parent = Uuid::new_v4();
+        let parameters = json!({"name":"Fixture query","event_type":"dns"});
+        let mut evidence = plan();
+        evidence["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("query_revision");
+        evidence["data"]["body"] = json!({"name":"Fixture query","cust_id":"tenant-1","conditions":{"modifier":"or","conditions":[{"modifier":"and","conditions":[{"field":"event_type","type":"string","op":"==","value":["dns"]}]}]}});
+        evidence["data"]["body_json"] = json!(evidence["data"]["body"].to_string());
+        let original =
+            WritePlan::parse(WriteKind::QueryCreate, &dp, &parameters, &evidence).unwrap();
+        let scope = original.workflow_scope().unwrap();
+        let checkpoint = manager
+            .bind_native_workflow(
+                &key,
+                &lease,
+                parent,
+                &json!({"parameters":parameters,"scope":scope}),
+            )
+            .unwrap();
+        let execution = |l, request, parameters| ScheduleExecution {
+            store: &store,
+            leases: &manager,
+            key: &key,
+            lease: l,
+            site: &dp,
+            page: "p1",
+            request,
+            parameters,
+            bounds: Bounds {
+                deadline: Instant::now() + std::time::Duration::from_secs(30),
+                cancellation: tokio_util::sync::CancellationToken::new(),
+            },
+        };
+        let (_, admission) = original
+            .reserve_workflow(
+                &execution(&lease, checkpoint.create, parameters.clone()),
+                parent,
+            )
+            .unwrap();
+        let Admission::Reserved(permit) = admission else {
+            panic!("expected reservation")
+        };
+        let other = manager.open_session("member", "replacement").unwrap();
+        let replacement = manager
+            .acquire_site(&other, &dp.site_id.to_string())
+            .unwrap();
+        let transport = FixtureTransport {
+            manager: &manager,
+            key: &key,
+            lease: &replacement,
+            request: checkpoint.create,
+            responses: std::sync::Mutex::new(Default::default()),
+            calls: std::sync::Mutex::new(vec![]),
+            fences: std::sync::atomic::AtomicUsize::new(0),
+            stale_at: usize::MAX,
+        };
+        assert_eq!(
+            execution(&replacement, parent, Value::Null)
+                .workflow_child(
+                    &transport,
+                    checkpoint.create,
+                    parameters.clone(),
+                    WriteKind::QueryCreate,
+                    &scope
+                )
+                .await["status"],
+            "PENDING"
+        );
+        manager.release(&lease).unwrap();
+        assert_eq!(
+            execution(&replacement, parent, Value::Null)
+                .workflow_child(
+                    &transport,
+                    checkpoint.create,
+                    parameters.clone(),
+                    WriteKind::QueryCreate,
+                    &scope
+                )
+                .await["status"],
+            "CANCELLED"
+        );
+        assert_eq!(
+            execution(&replacement, parent, Value::Null)
+                .workflow_child(
+                    &transport,
+                    checkpoint.create,
+                    parameters,
+                    WriteKind::QueryCreate,
+                    &scope
+                )
+                .await["status"],
+            "CANCELLED"
+        );
+        assert!(transport.calls.lock().unwrap().is_empty());
+        assert!(!manager
+            .begin_native_dispatch(&key, &replacement, permit)
+            .unwrap());
     }
 
     #[tokio::test]

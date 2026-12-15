@@ -491,8 +491,8 @@ scenarios:
 
   - id: POC-NATIVE-CONDITION-WORKFLOW-001
     cost: medium
-    estimated_seconds: 120
-    timeout_seconds: 300
+    estimated_seconds: 300
+    timeout_seconds: 480
     agent_default: false
     scope: integration
     name: Private Native condition workflow resume
@@ -509,6 +509,8 @@ scenarios:
       - "Single and reviewed compound query workflows retain immutable owner-bound parent and child IDs after an interrupted preview and a replacement browser allocation"
       - "Reordered Boolean branches and predicates are semantically equivalent; operand order, multiplicity, unknown fields and exact preview revision remain fenced"
       - "Exactly one create POST and one replacement PUT, no manual-run POST, unchanged original shared query, changed-input refusal and terminal replay without extra effects"
+      - "Isolated Core subprocess loss at a committed create POST, in-flight read-only preview and committed replacement PUT: unknown effects stay pending without replay, a verified creation followed by interrupted preview resumes across a fresh Core, original child IDs preserved"
+      - "Parent checkpoint, child receipts and v8 history survive reopening; older backups cannot erase or rewind them, admission limit preserves original checkpoints"
     release_gate: false
 
   - id: POC-WORKER-BENCH-001

@@ -19,7 +19,8 @@ function definition(minutes,name="Fixture ATH",queryId="query-1",hits=2){
 let minutes=5,writes=0,validWrites=0,creationWrites=0,validCreations=0;
 const edit=process.argv.includes("--definition-edit"),replace=process.argv.includes("--query-replacement"),manualDispatch=process.argv.includes("--manual-dispatch")||process.argv.includes("--manual-lost"),manualLost=process.argv.includes("--manual-lost"),manual=process.argv.includes("--manual-plan")||manualDispatch;
 const workflow=process.argv.includes("--condition-workflow");
-let workflowPreviewBlocked=workflow;
+let workflowHoldCreate=process.argv.includes("--workflow-hold-create"),workflowHoldPreview=process.argv.includes("--workflow-hold-preview"),workflowHoldReplace=process.argv.includes("--workflow-hold-replace");
+let workflowPreviewBlocked=workflow&&!workflowHoldCreate&&!workflowHoldPreview&&!workflowHoldReplace;
 let dependencyMode=false,dependencyDrift=false,dependencyReads=0;
 let renameWrites=0,validRenames=0,queryName="Fixture query",renameFault=process.argv.includes("--rename-lost"),renameDrift=process.argv.includes("--rename-drift");
 let manualWrites=0,validManualWrites=0,previewRequests=0,validPreviews=0,previewDrift=false,queryDrift=false,previewWrongHit=false;
@@ -91,6 +92,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
    const chunks=[];for await(const chunk of req)chunks.push(chunk);
    let body;try{body=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
    const expected={type:"query",cust_id:identity.cust_id,data_source:["aella-ser-*"],time_range:{type:"absolute",from:1,to:2},conditions,limit:1};
+   if(workflowHoldPreview)return;
    if(workflowPreviewBlocked)return json({},503);
    const workflowConditions=structuredClone(created.get("query-created")?.conditions);
    const workflowCompound=workflow&&created.get("query-created")?.name==="New fixture compound query";
@@ -138,7 +140,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
    if(req.headers["x-isoc-native-effect"]!==undefined||req.headers["content-type"]!=="application/json"||!isDeepStrictEqual(body,expected)||created.has(id))return json({},400);
    validCreations++;
    created.set(id,{...body,id,org_id:identity.org_id,...(queryCreate?{type:"query"}:{})});
-   if(holdCreation)return; // fixture-owned committed POST with deliberately held response
+   if(holdCreation||workflowHoldCreate)return; // fixture-owned committed POST with deliberately held response
    return creationResponseLost||competing?json({},503):json({data:{id}},201);
  }
  if(req.url==="/api/queries/query-1"&&req.method==="PUT"){
@@ -158,7 +160,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
       Buffer.concat(chunks).toString()===JSON.stringify(expected)&&minutes===5&&watcherName==="Fixture ATH";
    if(!valid)return json({},400);
    validWrites++;if(workflow){watcherQuery="query-created";}else if(replace){watcherQuery="query-compound";}else if(edit){watcherName="Edited fixture ATH";minimumHits=7;}else minutes=8;
-   if(hold&&fault)return; // committed but no response; test owns the connection
+   if((hold&&fault)||workflowHoldReplace)return; // committed but no response; test owns the connection
    return fault?json({},503):json({data:{id:"watcher-1"}});
  }
  return json({},404);
@@ -184,6 +186,6 @@ commands.on("line",line=>{
  if(line==="creation-count")process.stdout.write(JSON.stringify({creationWrites,validCreations})+"\n");
  if(line==="count")process.stdout.write(JSON.stringify({writes,validWrites,minutes})+"\n");
  if(line==="workflow-preview-ready"){workflowPreviewBlocked=false;process.stdout.write(JSON.stringify({ready:true})+"\n");}
- if(line==="healthy"){fault=false;holdCreation=false;creationResponseLost=false;creationReadbackLost=false;process.stdout.write(JSON.stringify({healthy:true})+"\n");}
+ if(line==="healthy"){workflowHoldCreate=false;workflowHoldPreview=false;workflowHoldReplace=false;workflowPreviewBlocked=false;fault=false;holdCreation=false;creationResponseLost=false;creationReadbackLost=false;process.stdout.write(JSON.stringify({healthy:true})+"\n");}
 });
 commands.on("close",()=>process.exit(0));

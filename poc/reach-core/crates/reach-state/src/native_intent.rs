@@ -1956,9 +1956,26 @@ mod tests {
         let owner = ("member-a", "site-a");
         let request = Uuid::new_v4();
         let input = json!({"name":"fixture","window":[1,2]});
+        let pre_workflow = lab.0.join("pre-workflow");
+        store.snapshot_backup(&pre_workflow).unwrap();
         let checkpoint = key
             .bind_workflow(&store, request, owner, &input, |_| Ok(()))
             .unwrap();
+        assert!(store.restore_backup(&pre_workflow).is_err());
+        let before_preview = lab.0.join("before-preview");
+        store.snapshot_backup(&before_preview).unwrap();
+        let bytes = store
+            .begin()
+            .unwrap()
+            .get(NS, FILE)
+            .unwrap()
+            .unwrap()
+            .to_vec();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["version"],
+            8
+        );
+        assert!(!String::from_utf8(bytes).unwrap().contains("fixture"));
         assert_eq!(checkpoint.input, input);
         assert_ne!(checkpoint.create, checkpoint.replace);
         assert_eq!(checkpoint.sequence, 0);
@@ -2059,6 +2076,112 @@ mod tests {
             next
         );
         assert!(key.verify(&reopened.begin().unwrap()).is_ok());
+        assert!(reopened.restore_backup(&before_preview).is_err());
+        let exact = lab.0.join("exact-v8");
+        reopened.snapshot_backup(&exact).unwrap();
+        reopened.restore_backup(&exact).unwrap();
+        assert_eq!(
+            key.recover_workflow(&reopened, request, owner, |_| Ok(()))
+                .unwrap(),
+            Some(next)
+        );
+    }
+
+    #[test]
+    fn workflow_capacity_preserves_existing_parent_and_preview_headroom() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let owner = ("member-a", "site-a");
+        let request = Uuid::new_v4();
+        let input = json!({"name":"original"});
+        let first = key
+            .bind_workflow(&store, request, owner, &input, |_| Ok(()))
+            .unwrap();
+        // Seed exact authenticated records in a single transaction.
+        let txn = store.begin().unwrap();
+        let mut rows = stored_workflows(&txn).unwrap();
+        for _ in 1..MAX_WORKFLOWS {
+            let checkpoint = WorkflowCheckpoint {
+                create: Uuid::new_v4(),
+                replace: Uuid::new_v4(),
+                sequence: 0,
+                input: input.clone(),
+                preview: None,
+            };
+            rows.push(
+                key.seal_workflow(Uuid::new_v4(), owner, &checkpoint)
+                    .unwrap(),
+            );
+        }
+        let bytes = with_workflows(encode(&[]).unwrap(), &rows).unwrap();
+        assert!(fits_admission(&[], bytes.len() + workflow_headroom(&rows)));
+        write_history(txn, bytes.clone(), Some(&key), || Ok(())).unwrap();
+        assert!(key
+            .bind_workflow(&store, Uuid::new_v4(), owner, &input, |_| Ok(()))
+            .is_err());
+        assert_eq!(
+            key.bind_workflow(&store, request, owner, &input, |_| Ok(()))
+                .unwrap(),
+            first
+        );
+        assert_eq!(
+            store.begin().unwrap().get(NS, FILE).unwrap().unwrap(),
+            bytes
+        );
+        let child = key
+            .derive(
+                &store.begin().unwrap(),
+                first.create,
+                &IntentMaterial {
+                    operation: "query.saved.create",
+                    ..keyed_material("actor", &["build"], b"fixture")
+                },
+            )
+            .unwrap();
+        let permit = match key
+            .reserve_workflow_child(&store, &child, owner, "lease-a", request, |_| Ok(()))
+            .unwrap()
+        {
+            Admission::Reserved(p) => p,
+            other => panic!("{other:?}"),
+        };
+        assert!(key
+            .begin_dispatch(&store, permit, "lease-a", |_| Ok(()))
+            .unwrap());
+        assert!(key
+            .mark_creation_receipt(
+                &store,
+                &child,
+                owner,
+                "lease-a",
+                "query-created",
+                |_| Ok(())
+            )
+            .unwrap());
+        assert_eq!(
+            key.confirm(&store, &child, owner, &hash('a'), |_| Ok(()))
+                .unwrap(),
+            Settlement::Verified
+        );
+        let preview = json!({"id":"query-created","padding":"x".repeat(MAX_WORKFLOW_PREVIEW-64)});
+        let next = key
+            .checkpoint_workflow_preview(&store, request, owner, &first, &preview, |_| Ok(()))
+            .unwrap();
+        assert_eq!(next.sequence, 1);
+        assert_eq!(
+            key.recover_workflow(&store, request, owner, |_| Ok(()))
+                .unwrap(),
+            Some(next)
+        );
+        assert!(key
+            .bind_workflow(&store, Uuid::new_v4(), owner, &input, |_| Ok(()))
+            .is_err());
+        assert_eq!(
+            stored_workflows(&store.begin().unwrap()).unwrap().len(),
+            MAX_WORKFLOWS
+        );
     }
 
     #[test]

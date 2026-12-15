@@ -789,7 +789,20 @@ mod tests {
         let store = reach_state::StateStore::open(&metadata).unwrap();
         let key = reach_state::native_intent::NativeIntentKey::from_state_key(&[42; 32]);
         key.provision_new(&store).unwrap();
+        super::check_native_history(&config).unwrap();
+        key.bind_workflow(
+            &store,
+            uuid::Uuid::new_v4(),
+            ("fixture-member", "fixture-site"),
+            &serde_json::json!({"name":"v8 compatibility"}),
+            |_| Ok(()),
+        )
+        .unwrap();
         let before = fs::read(metadata.join("native-intents/ledger.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&before).unwrap()["version"],
+            8
+        );
         super::check_native_history(&config).unwrap();
         assert_eq!(
             fs::read(metadata.join("native-intents/ledger.json")).unwrap(),

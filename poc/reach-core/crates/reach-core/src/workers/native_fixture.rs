@@ -204,6 +204,14 @@ async fn private_native_condition_workflow_resume_compound() {
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_condition_workflow_resume_core_loss() {
+    for stage in 0..3 {
+        run_fixture(Fault::WorkflowCoreLoss(stage)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_creation_revision_pinned_clone() {
     run_fixture(Fault::DefinitionClone).await;
 }
@@ -263,6 +271,42 @@ async fn native_core_loss_child() {
                     &page,
                     request,
                     (operation, parameters),
+                    fixture_bounds(),
+                )
+                .await
+        }
+        Ok("workflow") => {
+            let q = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    crate::native::AthRead::SavedDefinition("query-1"),
+                    fixture_bounds(),
+                )
+                .await;
+            let w = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    crate::native::AthRead::WatcherDefinition("watcher-1"),
+                    fixture_bounds(),
+                )
+                .await;
+            assert_eq!(q["status"], "OK", "{q}");
+            assert_eq!(w["status"], "OK", "{w}");
+            let parameters = json!({"id":"watcher-1","name":"Fixture ATH","query_id":"query-1",
+                "definition_revision":w["data"]["definition_revision"],"query_revision":q["data"]["definition_revision"],
+                "interval_minutes":5,"minimum_hits":2,"new_query":{"name":"New fixture query","event_type":"dns"},
+                "start":1000,"end":2000});
+            workers
+                .execute_native_condition_workflow(
+                    member,
+                    &id,
+                    &page,
+                    request,
+                    parameters,
                     fixture_bounds(),
                 )
                 .await
@@ -332,6 +376,7 @@ enum Fault {
     QueryReplacement,
     ConditionWorkflow,
     CompoundConditionWorkflow,
+    WorkflowCoreLoss(u8),
     ManualPlan,
     ManualDispatch(bool),
     QueryRename(u8),
@@ -339,7 +384,11 @@ enum Fault {
 
 async fn run_fixture(mode: Fault) {
     let compound_workflow = mode == Fault::CompoundConditionWorkflow;
-    let workflow = mode == Fault::ConditionWorkflow || compound_workflow;
+    let workflow_loss = match mode {
+        Fault::WorkflowCoreLoss(stage) => Some(stage),
+        _ => None,
+    };
+    let workflow = mode == Fault::ConditionWorkflow || compound_workflow || workflow_loss.is_some();
     let compound = mode == Fault::CompoundCreation;
     let replace = mode == Fault::QueryReplacement;
     let edit = mode == Fault::DefinitionEdit || replace;
@@ -369,12 +418,20 @@ async fn run_fixture(mode: Fault) {
         Fault::CreationCoreLoss(_) => Fault::CoreLoss,
         mode => mode,
     };
-    let count_command: &[u8] = if creation.is_some() {
+    let count_command: &[u8] = if workflow_loss.is_some() {
+        b"preview-count\n"
+    } else if creation.is_some() {
         b"creation-count\n"
     } else {
         b"count\n"
     };
-    let valid_count = if creation.is_some() {
+    let valid_count = if let Some(stage) = workflow_loss {
+        match stage {
+            0 => "creationWrites",
+            1 => "previewRequests",
+            _ => "writes",
+        }
+    } else if creation.is_some() {
         "validCreations"
     } else {
         "validWrites"
@@ -390,6 +447,11 @@ async fn run_fixture(mode: Fault) {
     let mut fixture = Fixture(
         Command::new("node")
             .arg(project.join("tests/support/native_dp.mjs"))
+            .args(workflow_loss.map(|stage| match stage {
+                0 => "--workflow-hold-create",
+                1 => "--workflow-hold-preview",
+                _ => "--workflow-hold-replace",
+            }))
             .args(if workflow {
                 Some("--condition-workflow")
             } else if rename {
@@ -522,7 +584,7 @@ async fn run_fixture(mode: Fault) {
     };
     let request = Uuid::new_v4();
     let bounds = fixture_bounds;
-    if mode == Fault::CoreLoss {
+    if mode == Fault::CoreLoss || workflow_loss.is_some() {
         // Release the parent instance lock before the independent child Core.
         drop(app);
         let mut child = Fixture(
@@ -538,17 +600,22 @@ async fn run_fixture(mode: Fault) {
                 .env("REACH_NATIVE_CORE_LOSS_REQUEST", request.to_string())
                 .env(
                     "REACH_NATIVE_CORE_LOSS_CREATION",
-                    match creation {
-                        Some(true) => "ath",
-                        Some(false) => "query",
-                        None => "schedule",
+                    if workflow_loss.is_some() {
+                        "workflow"
+                    } else {
+                        match creation {
+                            Some(true) => "ath",
+                            Some(false) => "query",
+                            None => "schedule",
+                        }
                     },
                 )
                 .stdout(Stdio::null())
                 .spawn()
                 .unwrap(),
         );
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline =
+            Instant::now() + Duration::from_secs(if workflow_loss.is_some() { 45 } else { 15 });
         loop {
             assert!(
                 child.0.try_wait().unwrap().is_none(),
@@ -642,6 +709,78 @@ async fn run_fixture(mode: Fault) {
                 SiteActivation::Ready
             ));
             let page = workers.pages(member, &id).await.unwrap().remove(0);
+            if let Some(stage) = workflow_loss {
+                let (_, _, lease, _) = workers.native_route(member, &id).await.unwrap();
+                let checkpoint = workers
+                    .settings
+                    .leases
+                    .recover_native_workflow(&key, &lease, request)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(checkpoint.sequence, if stage == 2 { 1 } else { 0 });
+                let pending = workers.discover_native_pending(member, &id).await.unwrap();
+                if stage == 1 {
+                    assert!(pending.is_empty());
+                } else {
+                    assert_eq!(pending.len(), 1);
+                    assert_eq!(
+                        pending[0].request,
+                        if stage == 0 {
+                            checkpoint.create
+                        } else {
+                            checkpoint.replace
+                        }
+                    );
+                    assert!(pending[0].dispatched && !pending[0].quiesced);
+                }
+                let result = workers
+                    .execute_native_condition_workflow(
+                        member,
+                        &id,
+                        &page,
+                        request,
+                        Value::Null,
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(
+                    result["status"],
+                    if stage == 1 { "VERIFIED" } else { "PENDING" },
+                    "{result}"
+                );
+                let replay = workers
+                    .execute_native_condition_workflow(
+                        member,
+                        &id,
+                        &page,
+                        request,
+                        Value::Null,
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(replay, result);
+                fixture
+                    .0
+                    .stdin
+                    .as_mut()
+                    .unwrap()
+                    .write_all(b"preview-count\n")
+                    .unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    match stage {
+                        0 =>
+                            json!({"previewRequests":0,"validPreviews":0,"manualWrites":0,"writes":0,"creationWrites":1}),
+                        1 =>
+                            json!({"previewRequests":2,"validPreviews":1,"manualWrites":0,"writes":1,"creationWrites":1}),
+                        _ =>
+                            json!({"previewRequests":1,"validPreviews":1,"manualWrites":0,"writes":1,"creationWrites":1}),
+                    }
+                );
+                return;
+            }
             let pending = workers.discover_native_pending(member, &id).await.unwrap();
             assert_eq!(pending.len(), 1);
             assert_eq!(pending[0].request, request);
