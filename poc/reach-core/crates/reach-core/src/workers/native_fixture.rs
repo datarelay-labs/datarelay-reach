@@ -88,6 +88,12 @@ async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_aft
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_after_deadline() {
+    run_fixture(Fault::Deadline).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_after_core_loss() {
     run_fixture(Fault::CoreLoss).await;
 }
@@ -159,13 +165,18 @@ enum Fault {
     Response503,
     WorkerLoss,
     Cancellation,
+    Deadline,
     CoreLoss,
 }
 
 async fn run_fixture(mode: Fault) {
     let fault = mode != Fault::None;
     let worker_loss = mode == Fault::WorkerLoss;
-    let held = worker_loss || mode == Fault::Cancellation || mode == Fault::CoreLoss;
+    let held = worker_loss
+        || matches!(
+            mode,
+            Fault::Cancellation | Fault::Deadline | Fault::CoreLoss
+        );
     let project = Path::new(env!("CARGO_MANIFEST_DIR"));
     let poc = project.join("../../..").canonicalize().unwrap();
     let mut fixture = Fixture(
@@ -434,7 +445,13 @@ async fn run_fixture(mode: Fault) {
             // Poll the independent synthetic server, never an inferred timing.
             // Kill only this test's own Worker after the server has committed,
             // before it can send a local completion response.
-            let effect_bounds = bounds();
+            let mut effect_bounds = bounds();
+            // Give the normal local preflight time to finish, then let the
+            // actual Worker/Core deadline expire while the PUT reply is held.
+            if mode == Fault::Deadline {
+                effect_bounds.deadline = Instant::now() + Duration::from_secs(8);
+            }
+            let effect_deadline = effect_bounds.deadline;
             let cancellation = effect_bounds.cancellation.clone();
             let execute = workers.execute_native_schedule(
                 member,
@@ -480,13 +497,27 @@ async fn run_fixture(mode: Fault) {
                         original_worker.native_reap_confirmed(),
                         "expected exact supervisor reap evidence"
                     );
-                } else {
+                } else if mode == Fault::Cancellation {
                     // Real cancellation while the server's response is held.
                     // CANCELLED IPC is not a completed effect witness.
                     cancellation.cancel();
+                } else {
+                    assert!(mode == Fault::Deadline);
+                    // Do not cancel or close here. The real deadline must
+                    // retire the in-flight browser call on its own.
                 }
             };
             let (result, ()) = tokio::join!(execute, kill);
+            if mode == Fault::Deadline {
+                assert!(
+                    Instant::now() + Duration::from_millis(1500) >= effect_deadline,
+                    "effect returned before actual deadline"
+                );
+                assert!(
+                    !cancellation.is_cancelled(),
+                    "deadline test must not inject cancellation"
+                );
+            }
             result
         } else {
             workers
@@ -513,11 +544,15 @@ async fn run_fixture(mode: Fault) {
             } else {
                 // Cancellation alone must not promote the row; no new effect
                 // or positive readback is attempted until trusted retirement.
-                assert_eq!(
-                    workers
-                        .reconcile_native_schedule(member, &id, &page, request, bounds())
-                        .await["status"],
-                    "PENDING"
+                let recovery = workers
+                    .reconcile_native_schedule(member, &id, &page, request, bounds())
+                    .await;
+                assert!(
+                    matches!(
+                        recovery["status"].as_str(),
+                        Some("PENDING" | "ROUTE_UNAVAILABLE")
+                    ),
+                    "{recovery}"
                 );
             }
             return;

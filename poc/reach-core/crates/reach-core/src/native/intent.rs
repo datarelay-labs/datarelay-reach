@@ -1162,6 +1162,107 @@ mod tests {
         }
     }
 
+    // Both executions are forced past the fresh-plan stage together.
+    // Admission and the actual durable dispatch marker, not a lucky
+    // ordering of preflight reads, must select exactly one effect.
+    #[tokio::test]
+    async fn concurrent_schedule_execution_grants_one_durable_effect() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct RacingTransport<'a> {
+            barrier: &'a tokio::sync::Barrier,
+            effects: &'a AtomicUsize,
+            manager: &'a LeaseManager,
+            key: &'a NativeIntentKey,
+            lease: &'a Lease,
+            request: Uuid,
+        }
+        impl NativeScheduleTransport for RacingTransport<'_> {
+            fn current(&self) -> BoxFuture<'_, bool> {
+                Box::pin(async { true })
+            }
+            fn call(&self, call: PageCall) -> BoxFuture<'_, PageOutcome> {
+                Box::pin(async move {
+                    match call.input["operation"].as_str() {
+                        Some(PLAN) => {
+                            self.barrier.wait().await;
+                            done(plan())
+                        }
+                        Some(SCHEDULE) => {
+                            assert_eq!(call.operation, "native_effect");
+                            assert!(
+                                self.manager
+                                    .recover_native(self.key, self.lease, self.request)
+                                    .unwrap()
+                                    .unwrap()
+                                    .dispatched
+                            );
+                            self.effects.fetch_add(1, Ordering::SeqCst);
+                            // Simulate a lost response after dispatch. The
+                            // target must stay excluded through the race.
+                            PageOutcome::Timeout
+                        }
+                        _ => panic!("unexpected operation"),
+                    }
+                })
+            }
+        }
+        for same_id in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = StateStore::open(dir.path()).unwrap();
+            let key = NativeIntentKey::from_state_key(&[42; 32]);
+            key.provision_new(&store).unwrap();
+            let manager = LeaseManager::new(store.clone(), 5, 5, None).unwrap();
+            let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+            let session = manager.open_session("member", "conn").unwrap();
+            let lease = manager
+                .acquire_site(&session, &dp.site_id.to_string())
+                .unwrap();
+            let first = Uuid::new_v4();
+            let second = if same_id { first } else { Uuid::new_v4() };
+            let barrier = tokio::sync::Barrier::new(2);
+            let effects = AtomicUsize::new(0);
+            let transport = |request| RacingTransport {
+                barrier: &barrier,
+                effects: &effects,
+                manager: &manager,
+                key: &key,
+                lease: &lease,
+                request,
+            };
+            let left = transport(first);
+            let right = transport(second);
+            let execution = |request| ScheduleExecution {
+                store: &store,
+                leases: &manager,
+                key: &key,
+                lease: &lease,
+                site: &dp,
+                page: "p1",
+                request,
+                parameters: params(),
+                bounds: Bounds {
+                    deadline: Instant::now() + std::time::Duration::from_secs(30),
+                    cancellation: tokio_util::sync::CancellationToken::new(),
+                },
+            };
+            let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(execution(first).run(&left), execution(second).run(&right))
+            })
+            .await
+            .unwrap();
+            assert_eq!(effects.load(Ordering::SeqCst), 1);
+            let statuses = [a["status"].as_str().unwrap(), b["status"].as_str().unwrap()];
+            if same_id {
+                assert_eq!(statuses, ["PENDING", "PENDING"]);
+            } else {
+                assert!(statuses.contains(&"PENDING") && statuses.contains(&"TARGET_BUSY"));
+            }
+            let pending = manager.discover_native(&key, &lease).unwrap();
+            assert_eq!(pending.len(), 1);
+            assert!(pending[0].dispatched && !pending[0].quiesced);
+        }
+    }
+
     #[tokio::test]
     async fn abandoned_pre_dispatch_recovery_cancels_without_ipc() {
         let dir = tempfile::tempdir().unwrap();
