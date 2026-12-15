@@ -54,3 +54,27 @@ test("a call in flight, read or action, keeps the sign-in hand-back waiting", as
   hold.done();await read;
   assert.equal(g.active(),false);
 });
+
+test("registered Native operations share one exclusive gate with all Browser calls",async()=>{
+  const g=gate(),hold=later();
+  const read=g.wrap(A,"observe",async()=>{await hold.wait;return {status:"OK"};})();
+  let entered=0;
+  const native=()=>g.exclusive(async()=>{entered++;return {status:"OK"};});
+  assert.equal((await native()).status,"BROWSER_BUSY");
+  assert.equal(entered,0);
+  hold.done();await read;
+  const block=later();
+  const effect=g.exclusive(async()=>{entered++;await block.wait;return {status:"OK"};});
+  assert.equal(g.active(),true);
+  for(const page of [A,B]){
+    for(const op of ["observe","act_ref"]){
+      assert.equal((await g.wrap(page,op,async()=>{throw Error("overlap");})()).status,"BROWSER_BUSY");
+    }
+  }
+  assert.equal((await native()).status,"BROWSER_BUSY");
+  block.done();assert.equal((await effect).status,"OK");
+  assert.equal(entered,1);
+  await assert.rejects(g.exclusive(async()=>{throw Error("fixture");}));
+  assert.equal(g.active(),false);
+  assert.equal((await native()).status,"OK");
+});
