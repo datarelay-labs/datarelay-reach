@@ -25,6 +25,30 @@ pub use config::Config;
 use config::{invalid, private_dir, secret_bytes, secret_text};
 use futures_util::future::BoxFuture;
 pub use migrate::{backup_state, migrate_state, restore_state};
+
+/// Offline compatibility check for the exact binary and existing native history.
+/// Never provisions, rewrites or restores an intent namespace.
+pub fn check_native_history(config: &Config) -> std::io::Result<()> {
+    let metadata = config.state_dir.join("metadata");
+    if !std::fs::symlink_metadata(&metadata)?.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid native metadata directory",
+        ));
+    }
+    let store = reach_state::StateStore::open(&metadata)?;
+    let key = config::secret_bytes(&config.state_key_file, 32)?;
+    let mut state_key = zeroize::Zeroizing::new([0u8; 32]);
+    if key.len() != 32 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid state key length",
+        ));
+    }
+    state_key.copy_from_slice(&key);
+    let native = reach_state::native_intent::NativeIntentKey::from_state_key(&state_key);
+    native.verify(&store.begin()?)
+}
 use reach_compose::CoreDecisions;
 use reach_gateway::{
     client_metadata::{CurlFetch, Fetch, MetadataResolver},
@@ -742,6 +766,42 @@ async fn shutdown_in_order<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn compatibility_check_authenticates_history_without_provisioning_or_rewriting() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let metadata = state.join("metadata");
+        fs::create_dir_all(&metadata).unwrap();
+        fs::set_permissions(&metadata, fs::Permissions::from_mode(0o700)).unwrap();
+        let key_path = root.path().join("key");
+        fs::write(&key_path, [42u8; 32]).unwrap();
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let config_path = root.path().join("core.json");
+        fs::write(&config_path,serde_json::json!({
+            "listen":"127.0.0.1:0","origin":"https://reach.example","state_dir":state,
+            "state_key_file":key_path,"members_file":root.path().join("members"),"node":"/bin/sh",
+            "openssl":"/bin/sh","worker_script":"/bin/sh"
+        }).to_string()).unwrap();
+        let config = super::Config::load(&config_path).unwrap();
+        assert!(super::check_native_history(&config).is_err());
+        assert!(!metadata.join("native-intents").exists());
+        let store = reach_state::StateStore::open(&metadata).unwrap();
+        let key = reach_state::native_intent::NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let before = fs::read(metadata.join("native-intents/ledger.json")).unwrap();
+        super::check_native_history(&config).unwrap();
+        assert_eq!(
+            fs::read(metadata.join("native-intents/ledger.json")).unwrap(),
+            before
+        );
+        fs::write(&key_path, [43u8; 32]).unwrap();
+        assert!(super::check_native_history(&config).is_err());
+        assert_eq!(
+            fs::read(metadata.join("native-intents/ledger.json")).unwrap(),
+            before
+        );
+    }
     use super::*;
     use std::cell::RefCell;
 

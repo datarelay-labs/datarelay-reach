@@ -40,7 +40,7 @@ setup() {
   chmod 600 "$T/legacy/session-state/state.key"
   echo '{"grant":1}' >"$T/legacy/oauth/grants.json"
   echo 'export {}' >"$T/worker.mjs"
-  printf '{"node":"/bin/true","worker_script":"%s"}' "$T/worker.mjs" >"$T/etc/core.json"
+  printf '{"node":"/bin/true","worker_script":"%s","state_dir":"%s"}' "$T/worker.mjs" "$T/core-state/state" >"$T/etc/core.json"
   chmod 600 "$T/etc/core.json"
   touch "$S/active.isoc-mcp-dev.service"
 
@@ -129,6 +129,7 @@ EOF
 #!/bin/bash
 case $1 in
   check-config) [[ -e $T/fail_check ]] && { echo refused >&2; exit 1; }; echo "Configuration OK" ;;
+  check-native-history) [[ -e $T/reject_history ]] && exit 1; [[ -e $T/reject_previous_history && $0 == *1111111111111111111111111111111111111111 ]] && exit 1; echo "Native intent history compatible and authenticated" ;;
   migrate-state) [[ -e $T/fail_migrate ]] && exit 1; mkdir -p "$4"; echo migrated ;;
   backup-state) [[ -e $T/fail_backup ]] && exit 1; mkdir -p "$3"; echo backed-up ;;
 esac
@@ -294,7 +295,7 @@ ok "and the previous release keeps serving" bash -c "[[ \$(readlink '$T/rel/reac
 
 echo "== a configured RDP worker is rebuilt from the deployed revision and pinned"
 setup
-printf '{"node":"/bin/true","worker_script":"%s","rdp":{"worker":"/old","worker_sha256":"%s"}}' "$T/worker.mjs" "$(printf 0%.0s {1..64})" >"$T/etc/core.json"
+printf '{"node":"/bin/true","worker_script":"%s","state_dir":"%s","rdp":{"worker":"/old","worker_sha256":"%s"}}' "$T/worker.mjs" "$T/core-state/state" "$(printf 0%.0s {1..64})" >"$T/etc/core.json"
 printf 'WORKER-ONE' >"$T/worker-1"
 printf 'WORKER-TWO' >"$T/worker-2"
 WORKER_FILE=$T/worker-1
@@ -333,6 +334,32 @@ run_deploy $SHA1
 touch "$S/start_fails.isoc-mcp-dev.service"
 run_rollback
 ok "a Node gateway that does not start: exit 1 and the Core state is still kept" bash -c "[[ $RC != 0 && -d $T/core-state ]]"
+
+echo "== native intent rollback boundary"
+setup
+run_deploy $SHA1
+mkdir -p "$T/core-state/state/metadata/native-intents"
+printf 'fixture history' > "$T/core-state/state/metadata/native-intents/ledger.json"
+run_rollback
+ok "native history blocks Node rollback before stopping Core" is "$RC" 6
+ok "the Core keeps serving" active reach-core-dev.service
+ok "Node remains stopped" inactive isoc-mcp-dev.service
+ok "the ledger is preserved" is "$(cat "$T/core-state/state/metadata/native-intents/ledger.json")" "fixture history"
+touch "$T/reject_history"
+run_deploy $SHA2
+ok "incompatible new Core is refused in preflight" test "$RC" -ne 0
+ok "previous Core remains running" active reach-core-dev.service
+rm -f "$T/reject_history"
+run_deploy $SHA2 "$T/release-bad"
+ok "compatible previous release can recover failed upgrade" is "$RC" 4
+ok "Node remains stopped after compatible recovery" inactive isoc-mcp-dev.service
+touch "$T/reject_previous_history"
+run_deploy $SHA2 "$T/release-bad"
+ok "incompatible previous Core cannot recover or fall back to Node" is "$RC" 6
+ok "Node remains stopped after incompatible recovery" inactive isoc-mcp-dev.service
+ok "Core remains stopped rather than serving an incompatible ledger" inactive reach-core-dev.service
+ok "incompatible rollback does not select the old binary" is "$(readlink "$T/rel/reach-core")" "$T/rel/reach-core.$SHA2"
+ok "history was not discarded" is "$(cat "$T/core-state/state/metadata/native-intents/ledger.json")" "fixture history"
 
 echo "== backup verification"
 setup

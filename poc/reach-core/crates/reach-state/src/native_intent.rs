@@ -1770,6 +1770,8 @@ mod tests {
         assert!(key
             .mark_manual_ack(&store, &intent, owner, "lease-a", 500, |_| Ok(()))
             .is_err());
+        let before_ack = lab.0.join("before-ack");
+        store.snapshot_backup(&before_ack).unwrap();
         assert!(key
             .mark_manual_ack(&store, &intent, owner, "lease-a", 200, |_| Ok(()))
             .unwrap());
@@ -1779,6 +1781,10 @@ mod tests {
         assert!(!key
             .mark_manual_ack(&store, &intent, owner, "lease-a", 202, |_| Ok(()))
             .unwrap());
+        let ack_backup = lab.0.join("after-ack");
+        store.snapshot_backup(&ack_backup).unwrap();
+        assert!(store.restore_backup(&before_ack).is_err());
+        store.restore_backup(&ack_backup).unwrap();
         let reopened = lab.store();
         let recovered = key
             .recover(&reopened, request, owner, |_| Ok(()))

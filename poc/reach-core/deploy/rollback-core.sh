@@ -15,6 +15,11 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$HERE/deploy-lib.sh"
 
 take_lock
+# Never knowingly stop a healthy service to switch to a runtime which does
+# not share the durable intent history.
+if native_history_present; then
+  die "refusing Node rollback: native intent history exists or cannot be excluded" 6
+fi
 connections=$(port_connections)
 [[ $connections -eq 0 ]] || log "warning: $connections connection(s) on port $PORT will be cut"
 [[ ! -e $E2E_MARKER ]] || log "warning: an E2E marker exists ($E2E_MARKER)"
@@ -53,6 +58,17 @@ if [[ -s $RELEASE_DIR/legacy.manifest && -d $LEGACY ]]; then
   else
     log "WARNING: the Node state differs from the one the switch left (the pre-deploy backups are in $BACKUPS)" >&2
   fi
+fi
+
+# Recheck after shutdown: a late reservation could have been written after
+# the first check. Keep the backup and restore the same compatible Core only.
+if native_history_present; then
+  log "refusing Node rollback: native intent history appeared during shutdown" >&2
+  if [[ -x $RELEASE_DIR/reach-core ]] && "$RELEASE_DIR/reach-core" check-native-history "$CONFIG_DIR/core.json"; then
+    "$SYSTEMCTL" start "$CORE_UNIT"
+    wait_ready "$CORE_UNIT" core_ready || die "compatible Core did not become ready" 5
+  fi
+  exit 6
 fi
 
 # 4. Start the Node gateway and require the same readiness a client needs, held for a few seconds.

@@ -35,6 +35,21 @@ die() {
   exit "${2:-1}"
 }
 
+# Presence is a conservative rollback boundary, including empty, malformed
+# or partially missing history. Do not inspect JSON to infer that it is safe.
+# A configured custom state root is also checked. Invalid configuration is
+# treated as possible history, not permission to switch to a legacy runtime.
+native_history_present() {
+  local namespace="$CORE_STATE/state/metadata/native-intents" state
+  [[ -e $namespace || -L $namespace ]] && return 0
+  if [[ -e $CONFIG_DIR/core.json || -L $CONFIG_DIR/core.json ]]; then
+    state=$(jq -er '.state_dir | select(type=="string" and startswith("/"))' "$CONFIG_DIR/core.json" 2>/dev/null) || return 0
+    namespace="$state/metadata/native-intents"
+    [[ -e $namespace || -L $namespace ]] && return 0
+  fi
+  return 1
+}
+
 # ---- Readiness -----------------------------------------------------------------------------------------------------
 # `/health` alone proves nothing (the Core answers it unconditionally and the Node gateway has none), so a gateway
 # counts as ready only when the whole client path answers: OAuth discovery, the MCP endpoint refusing an anonymous call
