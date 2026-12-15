@@ -118,7 +118,14 @@ pub(crate) struct Workers {
     pub settings: Settings,
     pub stopping: Arc<AtomicBool>,
     /// The open registered sites, one browser each, by (member, site).
+    ///
+    /// This lock guards the map and nothing else: it is held for a lookup, an insert or a removal, never across a browser
+    /// starting, a sign-in being saved or a session being closed. Every tool call of every member routes through it, and so does
+    /// the health check, so a slow opening must not be able to hold it.
     live: tokio::sync::Mutex<HashMap<(String, String), Live>>,
+    /// One opening at a time per member (the member's capacity and room are decided by it), so that two openings of the same site
+    /// cannot both start a browser. Routing never waits for it.
+    opening: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Sites closed to make room for another, with whether their sign-in was saved first; kept until the site is
     /// opened or closed again.
     evicted: std::sync::Mutex<HashMap<(String, String), bool>>,
@@ -176,7 +183,8 @@ struct Live {
     proxy: Arc<Proxy>,
     worker: Arc<WorkerHandle>,
     control: Arc<Control>,
-    artifacts: ArtifactStore<ArtifactSession>,
+    /// Shared so that a transfer holds the session's own store, not the map of all sessions.
+    artifacts: Arc<std::sync::Mutex<ArtifactStore<ArtifactSession>>>,
     spool: PathBuf,
     viewer_url: String,
 }
@@ -443,6 +451,7 @@ impl Workers {
             settings,
             stopping,
             live: Default::default(),
+            opening: Default::default(),
             evicted: Default::default(),
             ended: Default::default(),
             made_room: Default::default(),
@@ -482,21 +491,31 @@ impl Workers {
         if !current() {
             return SiteActivation::SiteUnavailable;
         }
-        let mut live = self.live.lock().await;
+        let gate = self
+            .opening
+            .lock()
+            .unwrap()
+            .entry(member.to_owned())
+            .or_default()
+            .clone();
+        let _opening = gate.lock().await;
         if !current() {
             return SiteActivation::SiteUnavailable;
         }
         let key = (member.to_owned(), id.to_owned());
-        if let Some(entry) = live.get(&key) {
-            if entry.control.closed.load(Ordering::Acquire) {
-                return SiteActivation::SiteBusy;
+        {
+            let live = self.live.lock().await;
+            if let Some(entry) = live.get(&key) {
+                if entry.control.closed.load(Ordering::Acquire) {
+                    return SiteActivation::SiteBusy;
+                }
+                entry.control.touch();
+                return if entry.control.ready.load(Ordering::Acquire) {
+                    SiteActivation::Ready
+                } else {
+                    SiteActivation::Login(entry.viewer_url.clone())
+                };
             }
-            entry.control.touch();
-            return if entry.control.ready.load(Ordering::Acquire) {
-                SiteActivation::Ready
-            } else {
-                SiteActivation::Login(entry.viewer_url.clone())
-            };
         }
         let Ok(sites) = self.settings.registry.list(member) else {
             return SiteActivation::SiteUnavailable;
@@ -518,7 +537,7 @@ impl Workers {
         if target.origin != site.origin || !current() {
             return SiteActivation::SiteUnavailable;
         }
-        if let Some(refusal) = self.make_room(&mut live, member, id).await {
+        if let Some(refusal) = self.make_room(member, id).await {
             return refusal;
         }
         let settings = &self.settings;
@@ -534,7 +553,9 @@ impl Workers {
         };
         match self.launch(lease.clone(), site, target).await {
             Ok(entry) => {
+                let mut live = self.live.lock().await;
                 if !current() {
+                    drop(live);
                     self.close(entry, false).await;
                     return SiteActivation::SiteUnavailable;
                 }
@@ -556,12 +577,7 @@ impl Workers {
     /// Closes the member's least recently used browser, with its sign-in saved, while opening one more would pass the
     /// member's site capacity. A browser the person holds (a sign-in or a hand-over) is never taken from them; when
     /// every browser is held that way, nothing is closed and the opening is refused.
-    async fn make_room(
-        &self,
-        live: &mut HashMap<(String, String), Live>,
-        member: &str,
-        id: &str,
-    ) -> Option<SiteActivation> {
+    async fn make_room(&self, member: &str, id: &str) -> Option<SiteActivation> {
         self.made_room.lock().unwrap().remove(member);
         self.evicted
             .lock()
@@ -572,26 +588,31 @@ impl Workers {
             .unwrap()
             .remove(&(member.to_owned(), id.to_owned()));
         loop {
-            let mine = live.keys().filter(|(owner, _)| owner == member).count();
-            if mine < self.settings.site_capacity {
-                return None;
-            }
-            let victim =
-                eviction_victim(live.iter().filter(|((owner, _), _)| owner == member).map(
-                    |(key, entry)| {
-                        (
-                            key.clone(),
-                            entry.control.closed.load(Ordering::Acquire),
-                            entry.control.ready.load(Ordering::Acquire),
-                            *entry.control.last_activity.lock().unwrap(),
-                        )
-                    },
-                ));
-            let Some(victim) = victim else {
-                return Some(SiteActivation::LimitExceeded);
-            };
-            let Some(entry) = live.remove(&victim) else {
-                return Some(SiteActivation::OutcomeUnknown);
+            // The victim leaves the map under the lock; its sign-in is saved and its browser closed after the lock is let go.
+            let (victim, entry) = {
+                let mut live = self.live.lock().await;
+                let mine = live.keys().filter(|(owner, _)| owner == member).count();
+                if mine < self.settings.site_capacity {
+                    return None;
+                }
+                let victim =
+                    eviction_victim(live.iter().filter(|((owner, _), _)| owner == member).map(
+                        |(key, entry)| {
+                            (
+                                key.clone(),
+                                entry.control.closed.load(Ordering::Acquire),
+                                entry.control.ready.load(Ordering::Acquire),
+                                *entry.control.last_activity.lock().unwrap(),
+                            )
+                        },
+                    ));
+                let Some(victim) = victim else {
+                    return Some(SiteActivation::LimitExceeded);
+                };
+                let Some(entry) = live.remove(&victim) else {
+                    return Some(SiteActivation::OutcomeUnknown);
+                };
+                (victim, entry)
             };
             let signed_in = entry.control.ready.load(Ordering::Acquire)
                 && !entry.control.closed.load(Ordering::Acquire);
@@ -810,7 +831,7 @@ impl Workers {
         }
         let spool = settings.artifact_root.join(&lease.id);
         private_dir(&spool).map_err(|_| SiteActivation::OutcomeUnknown)?;
-        let artifacts = ArtifactStore::new(
+        let artifacts = Arc::new(std::sync::Mutex::new(ArtifactStore::new(
             ArtifactSession(control.clone()),
             StoreConfig {
                 origin: site.origin.clone(),
@@ -819,7 +840,7 @@ impl Workers {
                 limits: Default::default(),
                 shared: self.artifact_usage.clone(),
             },
-        );
+        )));
         self.events(worker.clone(), control.clone(), lease.clone(), site.clone());
         Ok(Live {
             lease,
@@ -1416,13 +1437,11 @@ impl Workers {
 
     pub async fn tick(&self) {
         self.tick_public().await;
-        let Ok(mut live) = self.live.try_lock() else {
-            return;
-        };
+        let mut live = self.live.lock().await;
         let expired: Vec<_> = live
             .iter_mut()
             .filter_map(|(member, entry)| {
-                entry.artifacts.tick();
+                entry.artifacts.lock().unwrap().tick();
                 let reason = if entry.control.closed.load(Ordering::Acquire) {
                     Some(
                         entry
@@ -1450,6 +1469,7 @@ impl Workers {
                 reason.map(|reason| (member.clone(), reason))
             })
             .collect();
+        let mut ending = Vec::new();
         for (member, reason) in expired {
             if let Some(entry) = live.remove(&member) {
                 crate::observe::event(
@@ -1463,7 +1483,7 @@ impl Workers {
                     ],
                 );
                 self.ended.lock().unwrap().insert(member, reason);
-                let _ = self.close(entry, true).await;
+                ending.push(entry);
             }
         }
         let periodic = Duration::from_millis(self.settings.session_periodic_ms);
@@ -1474,6 +1494,11 @@ impl Workers {
             {
                 self.save_in_background(entry);
             }
+        }
+        // The sessions that ended are saved and closed once the map is free again.
+        drop(live);
+        for entry in ending {
+            let _ = self.close(entry, true).await;
         }
     }
 
@@ -1507,7 +1532,7 @@ impl Workers {
     }
 
     /// Closes the session; whether everything was released, and whether a sign-in was written for it.
-    async fn close_saved(&self, mut entry: Live, save: bool) -> (bool, bool) {
+    async fn close_saved(&self, entry: Live, save: bool) -> (bool, bool) {
         entry.control.closed.store(true, Ordering::Release);
         let store = self.settings.store.clone();
         let key = self.settings.state_key.clone();
@@ -1538,7 +1563,7 @@ impl Workers {
             } else {
                 Ok(Save::Skipped("not_signed_in"))
             };
-            let preserved = matches!(saved, Ok(Save::Written));
+            let preserved = matches!(saved, Ok(Save::Written | Save::WrittenPartial));
             let dispose = request(
                 &entry.worker,
                 "close",
@@ -1558,7 +1583,7 @@ impl Workers {
                 entry.proxy.close();
                 false
             };
-            entry.artifacts.close();
+            entry.artifacts.lock().unwrap().close();
             let spool_clean = fs::remove_dir_all(entry.spool).is_ok();
             let released = clean
                 && (manager.close_session(&entry.lease.session).is_ok()
@@ -1607,55 +1632,71 @@ impl Workers {
         site: &str,
         operation: ArtifactOp,
     ) -> Option<ArtifactAnswer> {
-        let mut live = self.live.lock().await;
-        let entry = live
-            .get_mut(&(member.to_owned(), site.to_owned()))
-            .filter(|entry| !entry.control.closed.load(Ordering::Acquire))?;
-        entry.control.touch();
+        // The map is only asked which session this is; the transfer holds that session's own store, so one member's download
+        // (bounded by the worker's 60 s take deadline) never holds up another member's call or the health check.
+        let (worker, artifacts) = {
+            let live = self.live.lock().await;
+            let entry = live
+                .get(&(member.to_owned(), site.to_owned()))
+                .filter(|entry| !entry.control.closed.load(Ordering::Acquire))?;
+            entry.control.touch();
+            (entry.worker.clone(), entry.artifacts.clone())
+        };
+        let mut store = artifacts.lock().unwrap();
         Some(match operation {
-            ArtifactOp::List => ArtifactAnswer::Reply(entry.artifacts.list()),
-            ArtifactOp::Read { id, options } => {
-                ArtifactAnswer::Read(entry.artifacts.read(&id, &options))
-            }
+            ArtifactOp::List => ArtifactAnswer::Reply(store.list()),
+            ArtifactOp::Read { id, options } => ArtifactAnswer::Read(store.read(&id, &options)),
             ArtifactOp::Acknowledge {
                 ticket,
                 start,
                 length,
             } => {
-                entry.artifacts.acknowledge(&ticket, start, length);
+                store.acknowledge(&ticket, start, length);
                 ArtifactAnswer::Done
             }
             ArtifactOp::Adopt { worker_artifact } => ArtifactAnswer::Reply(
                 tokio::task::block_in_place(|| {
-                    adopt_artifact(&*entry.worker, &mut entry.artifacts, &worker_artifact)
+                    adopt_artifact(&*worker, &mut store, &worker_artifact)
                 })
                 .reply,
             ),
-            ArtifactOp::Put { input } => ArtifactAnswer::Reply(entry.artifacts.put(&input)),
+            ArtifactOp::Put { input } => ArtifactAnswer::Reply(store.put(&input)),
             ArtifactOp::Lend { ids } => {
                 ArtifactAnswer::Lending(tokio::task::block_in_place(|| {
-                    lend_artifacts(&*entry.worker, &mut entry.artifacts, &ids)
+                    lend_artifacts(&*worker, &mut *store, &ids)
                 }))
             }
             ArtifactOp::Return { lent } => {
                 // Copies the browser cannot release go with their own expiry or its close.
-                tokio::task::block_in_place(|| return_lent(&*entry.worker, &lent));
+                tokio::task::block_in_place(|| return_lent(&*worker, &lent));
                 ArtifactAnswer::Returned
             }
         })
     }
 
     pub async fn drain_admission(&self) {
+        // An opening that is still starting a browser finishes (or closes it, the Core being stopped) before admission is drained.
+        let gates: Vec<_> = self.opening.lock().unwrap().values().cloned().collect();
+        for gate in gates {
+            drop(gate.lock().await);
+        }
         drop(self.live.lock().await);
         drop(self.public.lock().await);
     }
 
     pub async fn close_all(&self) -> bool {
         let public = self.close_all_public().await;
-        let mut live = self.live.lock().await;
-        let results =
-            futures_util::future::join_all(live.drain().map(|(_, entry)| self.close(entry, true)))
-                .await;
+        let entries: Vec<_> = self
+            .live
+            .lock()
+            .await
+            .drain()
+            .map(|(_, entry)| entry)
+            .collect();
+        let results = futures_util::future::join_all(
+            entries.into_iter().map(|entry| self.close(entry, true)),
+        )
+        .await;
         public && results.into_iter().all(|result| result)
     }
 }
@@ -1664,17 +1705,18 @@ impl Workspace for Workers {
     fn revoke<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             let public = self.close_public(member).await;
-            let mut live = self.live.lock().await;
-            let mine: Vec<_> = live
-                .keys()
-                .filter(|(owner, _)| owner == member)
-                .cloned()
-                .collect();
+            let mine: Vec<Live> = {
+                let mut live = self.live.lock().await;
+                let keys: Vec<_> = live
+                    .keys()
+                    .filter(|(owner, _)| owner == member)
+                    .cloned()
+                    .collect();
+                keys.iter().filter_map(|key| live.remove(key)).collect()
+            };
             let mut clean = public;
-            for key in mine {
-                if let Some(entry) = live.remove(&key) {
-                    clean = self.close(entry, false).await && clean;
-                }
+            for entry in mine {
+                clean = self.close(entry, false).await && clean;
             }
             self.evicted
                 .lock()
@@ -1708,10 +1750,10 @@ impl Workspace for Workers {
     fn close_site<'a>(&'a self, member: &'a str, site: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             let key = (member.to_owned(), site.to_owned());
-            let mut live = self.live.lock().await;
+            let entry = self.live.lock().await.remove(&key);
             self.evicted.lock().unwrap().remove(&key);
             self.ended.lock().unwrap().remove(&key);
-            if let Some(entry) = live.remove(&key) {
+            if let Some(entry) = entry {
                 return self.close(entry, true).await;
             }
             true
@@ -2009,22 +2051,55 @@ fn save_state(
 ) -> io::Result<Save> {
     let snapshot = request(worker, "close", json!({"phase":"snapshot"}), 10_000);
     if !snapshot.is_ok() {
-        return Err(io::Error::other("browser snapshot unavailable"));
+        // Why the browser gave nothing is the one thing a journal line has to say: a worker that did not answer in time, one
+        // that is gone and one that refused are three different faults.
+        let word = match snapshot.status.as_str() {
+            "DEADLINE_EXCEEDED" => "snapshot_timeout",
+            "WORKER_LOST" => "worker_lost",
+            _ => "snapshot_refused",
+        };
+        return Err(io::Error::other(word));
     }
     let result = worker
         .read_result(&snapshot)
-        .map_err(|_| io::Error::other("browser snapshot unavailable"))?;
-    let registered = registry.list(&lease.member).map_err(io::Error::other)?;
+        .map_err(|_| io::Error::other("snapshot_unreadable"))?;
+    let registered = registry
+        .list(&lease.member)
+        .map_err(|_| io::Error::other("registry_unreadable"))?;
     if !registered.contains(site) {
         return Ok(Save::Skipped("site_not_registered"));
     }
     persist_state(store, key, &lease.member, site, result)
+        .map_err(|error| io::Error::other(known_word(&error, "persist_failed")))
+}
+
+/// The reason words a failed save may carry into the journal; anything else is reported as `fallback`.
+const SAVE_WORDS: [&str; 7] = [
+    "snapshot_timeout",
+    "worker_lost",
+    "snapshot_refused",
+    "snapshot_unreadable",
+    "registry_unreadable",
+    "persist_failed",
+    "snapshot_failed",
+];
+
+fn known_word(error: &io::Error, fallback: &'static str) -> &'static str {
+    let text = error.to_string();
+    SAVE_WORDS
+        .iter()
+        .copied()
+        .find(|word| *word == text)
+        .unwrap_or(fallback)
 }
 
 /// What saving a session's state came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Save {
     Written,
+    /// The sign-in was saved without its localStorage, which the page did not hand over in time; the localStorage of the last
+    /// good save was kept in its place.
+    WrittenPartial,
     /// Nothing was written, for one reason: `no_state` (the browser had nothing to hand over), `session_end_passed`
     /// (the session's own end or the application's has passed or is not a time) or `site_not_registered`.
     Skipped(&'static str),
@@ -2042,8 +2117,9 @@ fn note_save(
 ) {
     let word: &'static str = match saved {
         Ok(Save::Written) => "saved",
+        Ok(Save::WrittenPartial) => "saved_partial",
         Ok(Save::Skipped(reason)) => reason,
-        Err(_) => "snapshot_failed",
+        Err(error) => known_word(error, "snapshot_failed"),
     };
     let mut last = control.save_note.lock().unwrap();
     if !always && *last == word {
@@ -2051,7 +2127,7 @@ fn note_save(
     }
     *last = word;
     crate::observe::event(
-        if word == "saved" {
+        if word == "saved" || word == "saved_partial" {
             "session_saved"
         } else {
             "session_not_saved"
@@ -2114,7 +2190,10 @@ fn persist(
     site: &Site,
     result: Value,
 ) -> io::Result<bool> {
-    Ok(persist_state(store, key, member, site, result)? == Save::Written)
+    Ok(matches!(
+        persist_state(store, key, member, site, result)?,
+        Save::Written | Save::WrittenPartial
+    ))
 }
 
 fn persist_state(
@@ -2126,18 +2205,48 @@ fn persist_state(
 ) -> io::Result<Save> {
     let mut state = result["state"].take();
     if !state.is_object() {
-        return Ok(Save::Skipped("no_state"));
+        // The browser says why it had nothing to hand over, in a fixed word; a bare "no state" is only the answer of a browser
+        // that gave no reason.
+        return Ok(Save::Skipped(
+            match result["reason"].as_str().unwrap_or_default() {
+                "not_ai_phase" => "not_ai_phase",
+                "state_timeout" => "state_timeout",
+                "state_error" => "state_error",
+                "superseded" => "superseded",
+                _ => "no_state",
+            },
+        ));
     }
     state["nativeExpiresAt"] = result["sessionExpiresAt"].take();
     if !valid_expiry(&state) {
         return Ok(Save::Skipped("session_end_passed"));
     }
     let aad = legacy::saved_sign_in_aad(member, &site.site_id.to_string(), &site.origin)?;
-    let ciphertext = legacy::seal_envelope(key, &aad, &json!({"savedAt":now(), "state":state}))?;
     let mut tx = store.begin()?;
-    tx.put("session-state", &state_path(member, site), ciphertext)?;
+    let path = state_path(member, site);
+    let partial = result["partial"].as_str() == Some("origins_unreadable");
+    if partial {
+        // The pages did not hand over their localStorage. The cookies are fresh; the localStorage is what the last good save held,
+        // which is more of the sign-in than none. Without an earlier save there is nothing to complete, and the cookies stand alone.
+        let earlier = match tx.get("session-state", &path)? {
+            Some(bytes) => legacy::open_envelope(key, &aad, bytes).ok(),
+            None => None,
+        };
+        if let Some(origins) = earlier
+            .as_ref()
+            .and_then(|record| record["state"]["origins"].as_array())
+        {
+            state["origins"] = Value::Array(origins.clone());
+        }
+    }
+    let ciphertext = legacy::seal_envelope(key, &aad, &json!({"savedAt":now(), "state":state}))?;
+    tx.put("session-state", &path, ciphertext)?;
     tx.commit()?;
-    Ok(Save::Written)
+    Ok(if partial {
+        Save::WrittenPartial
+    } else {
+        Save::Written
+    })
 }
 
 #[cfg(test)]
@@ -2249,6 +2358,69 @@ mod tests {
                 }
             ),
             HandBack::Retire
+        );
+    }
+
+    #[test]
+    fn a_page_that_cannot_hand_over_its_storage_keeps_the_last_good_origins() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        let site = Site {
+            site_id: Uuid::new_v4(),
+            alias: "fixture".into(),
+            origin: "https://site.example".into(),
+            kind: reach_gateway::sites::Kind::Generic,
+            account: None,
+            created: String::new(),
+            updated: String::new(),
+        };
+        let key = [94; 32];
+        let origins =
+            json!([{"origin":"https://site.example","localStorage":[{"name":"k","value":"v"}]}]);
+        let first = json!({
+            "state":{"cookies":[{"value":"one"}],"origins":origins},
+            "sessionExpiresAt":now() + 30_000
+        });
+        assert_eq!(
+            persist_state(&store, &key, "alice", &site, first).unwrap(),
+            Save::Written
+        );
+        // Fresh cookies, no origins: the page did not answer. The earlier origins stand and the save says it was partial.
+        let second = json!({
+            "state":{"cookies":[{"value":"two"}],"origins":[]},
+            "partial":"origins_unreadable",
+            "sessionExpiresAt":now() + 30_000
+        });
+        assert_eq!(
+            persist_state(&store, &key, "alice", &site, second).unwrap(),
+            Save::WrittenPartial
+        );
+        let restored = restore(&store, &key, "alice", &site, 86_400_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored["cookies"][0]["value"], "two");
+        assert_eq!(restored["origins"], origins);
+        // Nothing handed over says why, in the browser's fixed word; an unknown word is only "no_state".
+        let nothing = |reason: &str| {
+            persist_state(
+                &store,
+                &key,
+                "alice",
+                &site,
+                json!({"state":null,"reason":reason}),
+            )
+            .unwrap()
+        };
+        assert_eq!(nothing("state_timeout"), Save::Skipped("state_timeout"));
+        assert_eq!(nothing("anything else"), Save::Skipped("no_state"));
+        // A failed save names its cause when it is one of the known ones.
+        assert_eq!(
+            known_word(&io::Error::other("snapshot_timeout"), "snapshot_failed"),
+            "snapshot_timeout"
+        );
+        assert_eq!(
+            known_word(&io::Error::other("something odd"), "snapshot_failed"),
+            "snapshot_failed"
         );
     }
 
