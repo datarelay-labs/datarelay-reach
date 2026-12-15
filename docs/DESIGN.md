@@ -284,6 +284,19 @@ Scenarios: first connection without a site; multi-site batch registration; indep
 ## Resource topology
 MEASURED (E4, fixture, not a workload): summed RSS overstates memory about 4.5× against PSS; one process with ten contexts used about 60% of the PSS of ten processes; per-context proxies work. The earlier synthetic ten-binding RSS sum (about 7.1 GiB against 1.8 GiB idle) is not a capacity statement. VERIFIED constraints: `--ignore-certificate-errors-spki-list` is process-wide, so a site using an operator-pinned private certificate needs its own process and unlike trust modes must not share one; storageState-based sessions (above) no longer force a process per profile.
 
+#### Server sizing (derived 2026-12-15; Browser measured, RDP bounded by budgets, not yet measured concurrently)
+
+Measured on an 8 vCPU, about 30 GB host with the Rust Core and one Node Browser Worker per member (TEST_PLAN, C54 and the 5-member x 100-round soak): about 0.5 GB PSS per active browsing member (2.43 GB for five; summed RSS overstates it about 1.9x), about 8 processes and 200 file descriptors per member, about 0.3 core per member under continuous work (five members 2.0 cores, ten members 2.9 cores), Core idle RSS 24 MB, `/dev/shm` about 10 MB per member, no growth of memory, processes or `/dev/shm` over 14 minutes of continuous load, and 1.0-1.3 s of CPU per worker start (the Node process imports `playwright`).
+
+Per RDP session the Core and worker are bounded, not yet measured with many sessions: the worker is held to 512 MiB of memory, 64 files and an 80 MiB spool (frames plus pictures; the store's own share is capped at 32 MiB), a 40 MiB frame at most, one UHD capture is a burst of up to four cores for well under a second, and the idle worker was about 10 MB with about 154 MB active in the earlier agent PoC. The artifact spool is a tmpfs: its server limit of 1 GiB is memory, not disk.
+
+| Concurrent members | Minimum (works, no headroom) | Recommended |
+| --- | --- | --- |
+| up to 5 (operating target) | 4 vCPU, 8 GB RAM, 40 GB SSD | 8 vCPU, 16 GB RAM, 100 GB SSD |
+| up to 10 (scalability limit) | 8 vCPU, 16 GB RAM, 60 GB SSD | 16 vCPU, 32 GB RAM, 200 GB SSD |
+
+Disk holds the Core state (small), encrypted saved sign-ins, deploy backups (one per upgrade), logs and the downloaded Chromium; it is not driven by captures. CPU and memory are driven by Chromium; reserve the RDP bursts and the 1 GiB spool on top of the browsing figures. These are planning figures; they are replaced by measurements after the 1/5/10 RDP and mixed runs on dedicated Windows targets.
+
 Start with the existing process per binding (no refactor needed for A1 and A2 persistence). Keep the launch code so that a process may host several contexts. EXPERIMENT (A2), ten authorized users on the mixed workload defined in TEST_PLAN: (1) process per binding, (2) one process per member with a context per CA-trusted site and a separate process for pinned-certificate sites, (3) a small shared pool only if (1) and (2) miss the budget. Record per candidate: CPU, PSS per context and total, process count, start time, p50/p95 latency per tool, error rate, cleanup (processes, tmp and state files after close). Decision rule: choose the simplest candidate that meets the budgets fixed at the baseline review; do not fix limits before it.
 
 ## Content, files and Web MCP reuse (O-08)
