@@ -1262,7 +1262,7 @@ impl Workers {
             } else {
                 Ok(Save::Skipped("not_signed_in"))
             };
-            let preserved = matches!(saved, Ok(Save::Written));
+            let preserved = matches!(saved, Ok(Save::Written | Save::WrittenPartial));
             let dispose = request(
                 &entry.worker,
                 "close",
@@ -1704,22 +1704,55 @@ fn save_state(
 ) -> io::Result<Save> {
     let snapshot = request(worker, "close", json!({"phase":"snapshot"}), 10_000);
     if !snapshot.is_ok() {
-        return Err(io::Error::other("browser snapshot unavailable"));
+        // Why the browser gave nothing is the one thing a journal line has to say: a worker that did not answer in time, one
+        // that is gone and one that refused are three different faults.
+        let word = match snapshot.status.as_str() {
+            "DEADLINE_EXCEEDED" => "snapshot_timeout",
+            "WORKER_LOST" => "worker_lost",
+            _ => "snapshot_refused",
+        };
+        return Err(io::Error::other(word));
     }
     let result = worker
         .read_result(&snapshot)
-        .map_err(|_| io::Error::other("browser snapshot unavailable"))?;
-    let registered = registry.list(&lease.member).map_err(io::Error::other)?;
+        .map_err(|_| io::Error::other("snapshot_unreadable"))?;
+    let registered = registry
+        .list(&lease.member)
+        .map_err(|_| io::Error::other("registry_unreadable"))?;
     if !registered.contains(site) {
         return Ok(Save::Skipped("site_not_registered"));
     }
     persist_state(store, key, &lease.member, site, result)
+        .map_err(|error| io::Error::other(known_word(&error, "persist_failed")))
+}
+
+/// The reason words a failed save may carry into the journal; anything else is reported as `fallback`.
+const SAVE_WORDS: [&str; 7] = [
+    "snapshot_timeout",
+    "worker_lost",
+    "snapshot_refused",
+    "snapshot_unreadable",
+    "registry_unreadable",
+    "persist_failed",
+    "snapshot_failed",
+];
+
+fn known_word(error: &io::Error, fallback: &'static str) -> &'static str {
+    let text = error.to_string();
+    SAVE_WORDS
+        .iter()
+        .copied()
+        .find(|word| *word == text)
+        .unwrap_or(fallback)
 }
 
 /// What saving a session's state came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Save {
     Written,
+    /// The sign-in was saved without its localStorage, which the page did not hand over in time; the localStorage of the last
+    /// good save was kept in its place.
+    WrittenPartial,
     /// Nothing was written, for one reason: `no_state` (the browser had nothing to hand over), `session_end_passed`
     /// (the session's own end or the application's has passed or is not a time) or `site_not_registered`.
     Skipped(&'static str),
@@ -1737,8 +1770,9 @@ fn note_save(
 ) {
     let word: &'static str = match saved {
         Ok(Save::Written) => "saved",
+        Ok(Save::WrittenPartial) => "saved_partial",
         Ok(Save::Skipped(reason)) => reason,
-        Err(_) => "snapshot_failed",
+        Err(error) => known_word(error, "snapshot_failed"),
     };
     let mut last = control.save_note.lock().unwrap();
     if !always && *last == word {
@@ -1746,7 +1780,7 @@ fn note_save(
     }
     *last = word;
     crate::observe::event(
-        if word == "saved" {
+        if word == "saved" || word == "saved_partial" {
             "session_saved"
         } else {
             "session_not_saved"
@@ -1809,7 +1843,10 @@ fn persist(
     site: &Site,
     result: Value,
 ) -> io::Result<bool> {
-    Ok(persist_state(store, key, member, site, result)? == Save::Written)
+    Ok(matches!(
+        persist_state(store, key, member, site, result)?,
+        Save::Written | Save::WrittenPartial
+    ))
 }
 
 fn persist_state(
@@ -1821,18 +1858,48 @@ fn persist_state(
 ) -> io::Result<Save> {
     let mut state = result["state"].take();
     if !state.is_object() {
-        return Ok(Save::Skipped("no_state"));
+        // The browser says why it had nothing to hand over, in a fixed word; a bare "no state" is only the answer of a browser
+        // that gave no reason.
+        return Ok(Save::Skipped(
+            match result["reason"].as_str().unwrap_or_default() {
+                "not_ai_phase" => "not_ai_phase",
+                "state_timeout" => "state_timeout",
+                "state_error" => "state_error",
+                "superseded" => "superseded",
+                _ => "no_state",
+            },
+        ));
     }
     state["nativeExpiresAt"] = result["sessionExpiresAt"].take();
     if !valid_expiry(&state) {
         return Ok(Save::Skipped("session_end_passed"));
     }
     let aad = legacy::saved_sign_in_aad(member, &site.site_id.to_string(), &site.origin)?;
-    let ciphertext = legacy::seal_envelope(key, &aad, &json!({"savedAt":now(), "state":state}))?;
     let mut tx = store.begin()?;
-    tx.put("session-state", &state_path(member, site), ciphertext)?;
+    let path = state_path(member, site);
+    let partial = result["partial"].as_str() == Some("origins_unreadable");
+    if partial {
+        // The pages did not hand over their localStorage. The cookies are fresh; the localStorage is what the last good save held,
+        // which is more of the sign-in than none. Without an earlier save there is nothing to complete, and the cookies stand alone.
+        let earlier = match tx.get("session-state", &path)? {
+            Some(bytes) => legacy::open_envelope(key, &aad, bytes).ok(),
+            None => None,
+        };
+        if let Some(origins) = earlier
+            .as_ref()
+            .and_then(|record| record["state"]["origins"].as_array())
+        {
+            state["origins"] = Value::Array(origins.clone());
+        }
+    }
+    let ciphertext = legacy::seal_envelope(key, &aad, &json!({"savedAt":now(), "state":state}))?;
+    tx.put("session-state", &path, ciphertext)?;
     tx.commit()?;
-    Ok(Save::Written)
+    Ok(if partial {
+        Save::WrittenPartial
+    } else {
+        Save::Written
+    })
 }
 
 #[cfg(test)]
@@ -1944,6 +2011,69 @@ mod tests {
                 }
             ),
             HandBack::Retire
+        );
+    }
+
+    #[test]
+    fn a_page_that_cannot_hand_over_its_storage_keeps_the_last_good_origins() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        let site = Site {
+            site_id: Uuid::new_v4(),
+            alias: "fixture".into(),
+            origin: "https://site.example".into(),
+            kind: reach_gateway::sites::Kind::Generic,
+            account: None,
+            created: String::new(),
+            updated: String::new(),
+        };
+        let key = [94; 32];
+        let origins =
+            json!([{"origin":"https://site.example","localStorage":[{"name":"k","value":"v"}]}]);
+        let first = json!({
+            "state":{"cookies":[{"value":"one"}],"origins":origins},
+            "sessionExpiresAt":now() + 30_000
+        });
+        assert_eq!(
+            persist_state(&store, &key, "alice", &site, first).unwrap(),
+            Save::Written
+        );
+        // Fresh cookies, no origins: the page did not answer. The earlier origins stand and the save says it was partial.
+        let second = json!({
+            "state":{"cookies":[{"value":"two"}],"origins":[]},
+            "partial":"origins_unreadable",
+            "sessionExpiresAt":now() + 30_000
+        });
+        assert_eq!(
+            persist_state(&store, &key, "alice", &site, second).unwrap(),
+            Save::WrittenPartial
+        );
+        let restored = restore(&store, &key, "alice", &site, 86_400_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored["cookies"][0]["value"], "two");
+        assert_eq!(restored["origins"], origins);
+        // Nothing handed over says why, in the browser's fixed word; an unknown word is only "no_state".
+        let nothing = |reason: &str| {
+            persist_state(
+                &store,
+                &key,
+                "alice",
+                &site,
+                json!({"state":null,"reason":reason}),
+            )
+            .unwrap()
+        };
+        assert_eq!(nothing("state_timeout"), Save::Skipped("state_timeout"));
+        assert_eq!(nothing("anything else"), Save::Skipped("no_state"));
+        // A failed save names its cause when it is one of the known ones.
+        assert_eq!(
+            known_word(&io::Error::other("snapshot_timeout"), "snapshot_failed"),
+            "snapshot_timeout"
+        );
+        assert_eq!(
+            known_word(&io::Error::other("something odd"), "snapshot_failed"),
+            "snapshot_failed"
         );
     }
 

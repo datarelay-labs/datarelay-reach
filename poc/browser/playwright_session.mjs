@@ -559,21 +559,41 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     return await returnControl(page,true)||refuse(handbackRefusal??"handback_refused");
   }
   const sessionExpiresAt=()=>absoluteEnd;
-  async function captureState(){
-    if(phase!=="AI")return null;
+  // The saved sign-in is cookies and localStorage. Cookies belong to the browser process and are always readable; localStorage is read
+  // through the pages, so a page whose main thread is busy cannot hand it over. Waiting for such a page is no answer (the Core's own
+  // deadline ends first and says nothing), so the read has a deadline of its own, and when it passes the cookies are still taken and
+  // the capture says `origins_unreadable`: the caller keeps what it saved before for the origins rather than losing the sign-in.
+  const STATE_READ_MS=5000,COOKIE_READ_MS=3000;
+  const within=(promise,ms)=>{
+    let timer;
+    return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),ms);})]).finally(()=>clearTimeout(timer));
+  };
+  // `{state}` or `{state:null,reason}`; `partial` is set when the origins could not be read. Reasons are fixed words.
+  async function captureStateExplained(){
+    if(phase!=="AI")return {state:null,reason:"not_ai_phase"};
     const epoch=clientEpoch;
+    let state,partial=null;
+    try{state=await within(context.storageState(),STATE_READ_MS);}
+    catch(error){
+      if(error?.message!=="timeout")return {state:null,reason:"state_error"};
+      try{
+        state={cookies:await within(context.cookies(),COOKIE_READ_MS),origins:[]};
+        partial="origins_unreadable";
+      }catch{return {state:null,reason:"state_timeout"};}
+    }
+    if(phase!=="AI"||epoch!==clientEpoch)return {state:null,reason:"superseded"};
     try{
-      const state=await context.storageState();
-      if(phase!=="AI"||epoch!==clientEpoch)return null;
       const {cookies,items}=prepareRestore(state,siteMatcher,origin);
       const origins=new Map();
       for(const {origin,name,value} of items){
         if(!origins.has(origin))origins.set(origin,[]);
         origins.get(origin).push({name,value});
       }
-      return {cookies,...(registeredSite?{upstreamExpiresAt}:{}),origins:[...origins].map(([origin,localStorage])=>({origin,localStorage}))};
-    }catch{return null;}
+      return {state:{cookies,...(registeredSite?{upstreamExpiresAt}:{}),origins:[...origins].map(([origin,localStorage])=>({origin,localStorage}))},
+        ...(partial?{partial}:{})};
+    }catch{return {state:null,reason:"state_error"};}
   }
+  async function captureState(){return (await captureStateExplained()).state;}
   // What the browser holds that a restore cannot bring back: the saved state carries cookies and localStorage, not sessionStorage or
   // IndexedDB. Counts only; no name, key or value leaves this function. Null when the page cannot be read in time.
   async function storageUsage(){
@@ -649,7 +669,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
       endBrowserScope();
       return lifecycle.nativeClosed("revoked");
     },
-    ...(!publicContext?{returnControl,restoreSession,restoreFailure,captureLoginBaseline,captureState,storageUsage}:{}),dispose,
+    ...(!publicContext?{returnControl,restoreSession,restoreFailure,captureLoginBaseline,captureState,captureStateExplained,storageUsage}:{}),dispose,
     ...(!publicContext?{sessionExpiresAt,preserveSession:()=>{if(phase==="AI")preserve=true;}}:{}),
     logoutCurrent:async()=>{
     preserve=false;

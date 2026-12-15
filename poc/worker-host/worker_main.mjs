@@ -218,10 +218,13 @@ async function operation(name,args,signal){
      // A public allocation is fresh and has no restorable state. A registered one reports what the Core may save.
      if(!registered)return {status:"OK"};
      if(!binding||retired)return {status:"OK",state:null};
-     const state=await binding.captureState();
-     const storage=state?await binding.storageUsage().catch(()=>null):null;
+     const captured=typeof binding.captureStateExplained==="function"?await binding.captureStateExplained():{state:await binding.captureState()};
+     const state=captured.state??null;
+     const storage=state&&!captured.partial?await binding.storageUsage().catch(()=>null):null;
      const expires=binding.sessionExpiresAt();
-     return {status:"OK",state,storage,sessionExpiresAt:Number.isFinite(expires)?expires:null};
+     return {status:"OK",state,storage,sessionExpiresAt:Number.isFinite(expires)?expires:null,
+       ...(state===null&&FIXED_WORD.test(captured.reason??"")?{reason:captured.reason}:{}),
+       ...(state&&FIXED_WORD.test(captured.partial??"")?{partial:captured.partial}:{})};
    }
    if(args.phase==="dispose"){
      if(registered&&typeof args.preserve==="boolean")preserveFlag=args.preserve;
@@ -292,6 +295,7 @@ let lastDiagnostic=0n,lastExplained=0n;
 // The few diagnostics that explain a refusal leave the worker with their cause: short lowercase words and counters, never
 // page text, addresses or values. The Core validates the same vocabulary again before it writes a journal line.
 const DIAGNOSTIC_WORD=/^[a-z_]{1,32}$/u;
+const FIXED_WORD=DIAGNOSTIC_WORD;
 const NAMED_ATTRIBUTES=new Set(["class","style","aria","data"]);
 function explained(event){
  if(!event||typeof event!=="object")return null;
