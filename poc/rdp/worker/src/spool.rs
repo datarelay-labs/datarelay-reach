@@ -240,22 +240,19 @@ fn cost(filtered: &[u8]) -> u64 {
 /// Filters `row` (the row above is `previous`, empty for the first row) four ways, leaves the cheapest in
 /// `scratch[index]` with its filter type in front, and returns `index`.
 fn filter_row(row: &[u8], previous: &[u8], scratch: &mut [Vec<u8>; 2]) -> usize {
-    let up = |i: usize| previous.get(i).copied().unwrap_or(0);
-    let left = |i: usize| if i >= BPP { row[i - BPP] } else { 0 };
-    let upper_left = |i: usize| if i >= BPP { up(i - BPP) } else { 0 };
+    let zeros;
+    let above = if previous.is_empty() {
+        zeros = vec![0u8; row.len()];
+        &zeros[..]
+    } else {
+        previous
+    };
     let mut best = (u64::MAX, 0usize);
     let mut work = 0usize;
     for kind in [0u8, 1, 2, 4] {
         let target = &mut scratch[work];
         target[0] = kind;
-        for (i, byte) in row.iter().enumerate() {
-            target[i + 1] = byte.wrapping_sub(match kind {
-                0 => 0,
-                1 => left(i),
-                2 => up(i),
-                _ => paeth(left(i), up(i), upper_left(i)),
-            });
-        }
+        filter_into(kind, row, above, &mut target[1..]);
         let score = cost(target);
         if score < best.0 {
             best = (score, work);
@@ -263,6 +260,34 @@ fn filter_row(row: &[u8], previous: &[u8], scratch: &mut [Vec<u8>; 2]) -> usize 
         }
     }
     best.1
+}
+
+/// One row filtered one way, each kind in a loop of its own so that nothing is decided per byte.
+fn filter_into(kind: u8, row: &[u8], above: &[u8], out: &mut [u8]) {
+    match kind {
+        0 => out.copy_from_slice(row),
+        1 => {
+            let head = BPP.min(row.len());
+            out[..head].copy_from_slice(&row[..head]);
+            for ((out, byte), left) in out[head..].iter_mut().zip(&row[head..]).zip(row) {
+                *out = byte.wrapping_sub(*left);
+            }
+        }
+        2 => {
+            for ((out, byte), up) in out.iter_mut().zip(row).zip(above) {
+                *out = byte.wrapping_sub(*up);
+            }
+        }
+        _ => {
+            let head = BPP.min(row.len());
+            for i in 0..head {
+                out[i] = row[i].wrapping_sub(paeth(0, above[i], 0));
+            }
+            for i in head..row.len() {
+                out[i] = row[i].wrapping_sub(paeth(row[i - BPP], above[i], above[i - BPP]));
+            }
+        }
+    }
 }
 
 pub(crate) fn encode_png(
@@ -331,6 +356,122 @@ pub(crate) fn unfilter(kind: u8, data: &[u8], above: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The filter choice as it was written first, a decision per byte: the reference the faster one must equal.
+    fn filter_row_reference(row: &[u8], previous: &[u8], scratch: &mut [Vec<u8>; 2]) -> usize {
+        let up = |i: usize| previous.get(i).copied().unwrap_or(0);
+        let left = |i: usize| if i >= BPP { row[i - BPP] } else { 0 };
+        let upper_left = |i: usize| if i >= BPP { up(i - BPP) } else { 0 };
+        let mut best = (u64::MAX, 0usize);
+        let mut work = 0usize;
+        for kind in [0u8, 1, 2, 4] {
+            let target = &mut scratch[work];
+            target[0] = kind;
+            for (i, byte) in row.iter().enumerate() {
+                target[i + 1] = byte.wrapping_sub(match kind {
+                    0 => 0,
+                    1 => left(i),
+                    2 => up(i),
+                    _ => paeth(left(i), up(i), upper_left(i)),
+                });
+            }
+            let score = cost(target);
+            if score < best.0 {
+                best = (score, work);
+                work = 1 - work;
+            }
+        }
+        best.1
+    }
+
+    #[test]
+    fn the_filtered_rows_are_the_ones_the_first_version_chose() {
+        // A deterministic mix of flat runs, gradients and noise, in rows of several widths (and the first row, which
+        // has nothing above it).
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 24) as u8
+        };
+        for width in [1usize, 2, 3, 17, 64] {
+            let stride = width * BPP;
+            let mut previous: Vec<u8> = Vec::new();
+            for line in 0..40 {
+                let row: Vec<u8> = (0..stride)
+                    .map(|i| match line % 4 {
+                        0 => 200,
+                        1 => (i * 3) as u8,
+                        2 => next(),
+                        _ => previous
+                            .get(i)
+                            .map_or(7, |above| above.wrapping_add(next() % 4)),
+                    })
+                    .collect();
+                let mut fast = [vec![0u8; stride + 1], vec![0u8; stride + 1]];
+                let mut slow = fast.clone();
+                let (a, b) = (
+                    filter_row(&row, &previous, &mut fast),
+                    filter_row_reference(&row, &previous, &mut slow),
+                );
+                assert_eq!(fast[a], slow[b], "width {width} line {line}");
+                previous = row;
+            }
+        }
+    }
+
+    /// Where the time of one capture goes, on a desktop-like picture; run with `--release --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_the_encoder_on_a_photo_like_desktop() {
+        let (width, height) = (2560u16, 1440u16);
+        let mut seed = 99u32;
+        let mut pixels = Vec::with_capacity(usize::from(width) * usize::from(height) * BPP);
+        for y in 0..usize::from(height) {
+            for x in 0..usize::from(width) {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (seed >> 28) as u8;
+                let base = ((x / 3 + y / 2) % 200) as u8;
+                pixels.extend_from_slice(&[
+                    base.wrapping_add(noise),
+                    base / 2 + noise,
+                    90u8.wrapping_add(noise),
+                    255,
+                ]);
+            }
+        }
+        let frame = Frame {
+            width,
+            height,
+            pixels: &pixels,
+            revision: 1,
+            damage: [0, 0, width, height],
+        };
+        let started = std::time::Instant::now();
+        let encoded = encode_png(&frame, || false).unwrap();
+        let total = started.elapsed();
+        let stride = usize::from(width) * BPP;
+        let started = std::time::Instant::now();
+        let mut scratch = [vec![0u8; stride + 1], vec![0u8; stride + 1]];
+        let mut previous: &[u8] = &[];
+        for row in pixels.chunks_exact(stride) {
+            filter_row(row, previous, &mut scratch);
+            previous = row;
+        }
+        let filtering = started.elapsed();
+        let started = std::time::Instant::now();
+        let mut previous: &[u8] = &[];
+        for row in pixels.chunks_exact(stride) {
+            filter_row_reference(row, previous, &mut scratch);
+            previous = row;
+        }
+        let reference = started.elapsed();
+        eprintln!(
+            "encode_png {total:?}; filtering now {filtering:?}, as first written {reference:?}; png {} bytes",
+            encoded.png.len()
+        );
+    }
 
     fn image() -> EncodedCapture {
         encode_png(
