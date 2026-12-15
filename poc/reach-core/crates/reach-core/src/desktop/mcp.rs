@@ -24,7 +24,7 @@
 //! ten minutes, for the last eight observations, until the desktop changes size, or until control has moved.
 use super::control::{Actor, Controller, Input, Rejection};
 use super::drive::{CaptureRequest, Captured, Delivery};
-use super::frame::Frame;
+use super::frame::{Frame, Rect};
 use super::*;
 use crate::{
     artifacts,
@@ -42,6 +42,16 @@ const REVISION_TTL_MS: u64 = 10 * 60 * 1000;
 /// The wheel units one scrolled pixel is worth (one notch is 120 units, a notch is about a hundred pixels).
 const WHEEL_UNITS_PER_100_PIXELS: i64 = 120;
 const MAX_WHEEL_STEP: i64 = 255;
+/// The longest side of a desktop preview.
+const PREVIEW_EDGE: u16 = 1280;
+/// A region whose longest side is shorter than this is enlarged so that it reaches about it, at most four times.
+const REGION_READABLE_EDGE: u64 = 640;
+
+/// How many times a region of the given longest side is enlarged; `None` when it is left at its own size.
+fn region_zoom(longest: u64) -> Option<u8> {
+    let times = (REGION_READABLE_EDGE / longest.max(1)).min(4);
+    (times >= 2).then_some(times as u8)
+}
 
 /// The tools that may name a desktop, and what each does is above. The tools that answer `ROUTE_UNAVAILABLE` are listed
 /// so that a desktop named in them is not looked up as a browser site.
@@ -364,6 +374,7 @@ impl Desktop {
             "browser_observe" | "browser_snapshot" => {
                 self.observe_tool(member, &row, name, &rest).await
             }
+            "browser_preview" => self.preview_tool(member, &row, &rest).await,
             "browser_act_point" => self.point_tool(member, &row, &rest).await,
             "browser_act_ref" => self.ref_tool(member, &row, &rest).await,
             "browser_scroll" => self.scroll_tool(member, &row, &rest).await,
@@ -493,11 +504,16 @@ impl Desktop {
 
     /// Takes a frame, keeps it as an artifact and says what the AI saw.
     async fn frame(&self, member: &str, row: &Arc<Row>) -> Result<(Value, String), BindingReply> {
-        match self
-            .manager
-            .capture(member, row, CaptureRequest::default())
-            .await
-        {
+        self.frame_of(member, row, CaptureRequest::default()).await
+    }
+
+    async fn frame_of(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        request: CaptureRequest,
+    ) -> Result<(Value, String), BindingReply> {
+        match self.manager.capture(member, row, request).await {
             Captured::Stored {
                 frame,
                 stored,
@@ -529,7 +545,13 @@ impl Desktop {
         row: &Arc<Row>,
         rest: &Map<String, Value>,
     ) -> BindingReply {
-        if !only(rest, &["kind", "resolution"]) || rest.get("kind") != Some(&json!("viewport")) {
+        let region = rest.get("kind") == Some(&json!("region"));
+        if !only(rest, &["kind", "resolution", "rect"])
+            || !(rest.get("kind") == Some(&json!("viewport")) || region)
+            // A region is named by its rect and is taken at the desktop's own size; a viewport has no rect.
+            || region != rest.contains_key("rect")
+            || (region && rest.contains_key("resolution"))
+        {
             return status("INVALID_INPUT");
         }
         let size = match rest.get("resolution").map(Value::as_str) {
@@ -552,6 +574,9 @@ impl Desktop {
                 return status(public(code));
             }
         }
+        if region {
+            return self.region_tool(member, row, rest, controller).await;
+        }
         match self.frame(member, row).await {
             Ok((data, revision)) => BindingReply::Status(annotate(
                 json!({"status": "OK", "revision": revision,
@@ -561,6 +586,111 @@ impl Desktop {
             )),
             Err(refused) => refused,
         }
+    }
+
+    /// A part of the desktop, taken at its own size; a small one is enlarged so that its detail can be read, and the answer
+    /// says by how much and where the part lies, so that a point in the picture is a point on the desktop again.
+    async fn region_tool(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        rest: &Map<String, Value>,
+        controller: Controller,
+    ) -> BindingReply {
+        let Some(wanted) = rest
+            .get("rect")
+            .and_then(Value::as_object)
+            .filter(|rect| only(rect, &["x", "y", "width", "height"]))
+            .and_then(|rect| {
+                Some(Rect {
+                    x: coordinate(rect.get("x"))?,
+                    y: coordinate(rect.get("y"))?,
+                    width: coordinate(rect.get("width"))?,
+                    height: coordinate(rect.get("height"))?,
+                })
+            })
+        else {
+            return status("INVALID_INPUT");
+        };
+        // The size of the desktop is known from its first frame.
+        if self.manager.size(member, row).is_none() {
+            if let Err(refused) = self.frame(member, row).await {
+                return refused;
+            }
+        }
+        let Some((width, height)) = self.manager.size(member, row) else {
+            return status("NOT_READY");
+        };
+        if wanted.width == 0
+            || wanted.height == 0
+            || wanted.x.saturating_add(wanted.width) > u64::from(width)
+            || wanted.y.saturating_add(wanted.height) > u64::from(height)
+        {
+            return status("INVALID_INPUT");
+        }
+        let zoom = region_zoom(wanted.width.max(wanted.height));
+        let request = CaptureRequest {
+            region: Some(wanted),
+            zoom,
+            ..CaptureRequest::default()
+        };
+        match self.frame_of(member, row, request).await {
+            Ok((mut data, revision)) => {
+                let times = zoom.map_or(1, u64::from);
+                if let Some(fields) = data.as_object_mut() {
+                    fields.insert(
+                        "region".into(),
+                        json!({"x": wanted.x, "y": wanted.y, "width": wanted.width, "height": wanted.height}),
+                    );
+                    fields.insert("zoom".into(), json!(times));
+                    // desktop_x = origin_x + picture_x / divisor
+                    fields.insert(
+                        "picture_to_desktop".into(),
+                        json!({"origin_x": wanted.x, "origin_y": wanted.y, "divisor": times}),
+                    );
+                }
+                BindingReply::Status(annotate(
+                    json!({"status": "OK", "revision": revision,
+                           "control": controller.owner.name(), "data": data}),
+                    &row.id,
+                    None,
+                ))
+            }
+            Err(refused) => refused,
+        }
+    }
+
+    /// The desktop as a picture the model can look at: the whole desktop reduced to a size that is read in one glance, taken
+    /// back to the desktop by the factor the answer gives.
+    async fn preview_tool(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        rest: &Map<String, Value>,
+    ) -> BindingReply {
+        if !rest.is_empty() {
+            return status("INVALID_INPUT");
+        }
+        if let Err(refused) = self.active(member, row) {
+            return refused;
+        }
+        let request = CaptureRequest {
+            max_edge: Some(PREVIEW_EDGE),
+            ..CaptureRequest::default()
+        };
+        let (data, _revision) = match self.frame_of(member, row, request).await {
+            Ok(frame) => frame,
+            Err(refused) => return refused,
+        };
+        let Some(id) = data.get("id").and_then(Value::as_str) else {
+            return status("BAD_FRAME");
+        };
+        let source = SessionArtifacts {
+            manager: &self.manager,
+            row,
+        };
+        let view: Map<String, Value> = [("id".to_owned(), json!(id))].into_iter().collect();
+        artifacts::serve(&source, member, Some(row.id.clone()), "artifact_view", view).await
     }
 
     async fn observe_tool(

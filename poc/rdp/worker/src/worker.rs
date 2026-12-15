@@ -223,6 +223,8 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         wanted_revision: Option<u64>,
         since_revision: Option<u64>,
         damage_only: bool,
+        region: Option<[u16; 4]>,
+        scale: spool::Scale,
     ) -> io::Result<bool> {
         let Some(frame) = session.frame().filter(|frame| {
             wanted_revision.is_none_or(|revision| revision == frame.revision)
@@ -268,7 +270,23 @@ impl<W: AsyncWrite + Unpin> Control<W> {
             self.error(ErrorCode::BadFrame).await?;
             return Ok(false);
         }
-        let [x, y, png_width, png_height] = if damage_only { damage } else { full };
+        let [x, y, png_width, png_height] = match (region, damage_only) {
+            (Some(region), _) => region,
+            (None, true) => damage,
+            (None, false) => full,
+        };
+        // A region that is not wholly on the desktop, or a picture that could not be encoded, is refused before any pixel is read.
+        let Some((out_width, out_height)) = spool::scaled_size(png_width, png_height, scale)
+            .filter(|_| {
+                png_width > 0
+                    && png_height > 0
+                    && x.saturating_add(png_width) <= width
+                    && y.saturating_add(png_height) <= height
+            })
+        else {
+            self.error(ErrorCode::BadFrame).await?;
+            return Ok(false);
+        };
         let stride = usize::from(width) * 4;
         let left = usize::from(x) * 4;
         let right = left + usize::from(png_width) * 4;
@@ -284,13 +302,20 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         let stop = cancelled.clone();
         let job = tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            let shaped = spool::resample(
+                &snapshot,
+                usize::from(png_width),
+                usize::from(png_height),
+                usize::from(out_width),
+                usize::from(out_height),
+            );
             spool::encode_png(
                 &Frame {
-                    width: png_width,
-                    height: png_height,
+                    width: out_width,
+                    height: out_height,
                     revision,
                     damage,
-                    pixels: &snapshot,
+                    pixels: &shaped,
                 },
                 || stop.load(std::sync::atomic::Ordering::Relaxed) || request.expired(),
             )
@@ -327,8 +352,14 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                     "capturedAt":captured_at, "revision":revision,
                     "damage":{"x":x,"y":y,"width":damage_width,"height":damage_height},
                 });
-                if damage_only {
+                if let Some([rx, ry, rw, rh]) = region {
+                    result["region"] = json!({"x":rx,"y":ry,"width":rw,"height":rh});
+                } else if damage_only {
                     result["region"] = result["damage"].clone();
+                }
+                if (out_width, out_height) != (png_width, png_height) {
+                    // What the picture itself measures, when it is not the region's own size.
+                    result["image"] = json!({"width":out_width,"height":out_height});
                 }
                 self.terminal("OK", Some(result), Some(spool)).await?;
             }
@@ -593,10 +624,22 @@ async fn active(
                             revision,
                             since_revision,
                             damage_only,
+                            region,
+                            max_edge,
+                            zoom,
                             ..
                         }) => {
+                            let region = region.map(|r| [r.x, r.y, r.width, r.height]);
+                            let scale = spool::Scale { max_edge, zoom };
                             if control
-                                .capture(&mut session, revision, since_revision, damage_only)
+                                .capture(
+                                    &mut session,
+                                    revision,
+                                    since_revision,
+                                    damage_only,
+                                    region,
+                                    scale,
+                                )
                                 .await?
                             {
                                 session.close().await;

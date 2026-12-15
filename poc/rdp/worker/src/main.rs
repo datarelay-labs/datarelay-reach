@@ -222,7 +222,25 @@ enum Command {
         since_revision: Option<u64>,
         #[serde(default)]
         damage_only: bool,
+        /// Only this part of the desktop, in desktop pixels.
+        #[serde(default)]
+        region: Option<Region>,
+        /// The picture is reduced so that its longest side is at most this many pixels (a preview).
+        #[serde(default)]
+        max_edge: Option<u16>,
+        /// The picture is enlarged this many times, pixel for pixel (a closer look at a small region).
+        #[serde(default)]
+        zoom: Option<u8>,
     },
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Region {
+    x: u16,
+    y: u16,
+    width: u16,
+    height: u16,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -319,6 +337,9 @@ fn valid_digest(value: &str) -> bool {
 }
 
 /// Mirrors the Node wire codec: the worker must refuse what the supervisor would never send.
+/// The most a region may be enlarged.
+const MAX_ZOOM: u8 = 4;
+
 fn valid_input(command: &Command) -> bool {
     match command {
         Command::InputPointer {
@@ -353,11 +374,21 @@ fn valid_input(command: &Command) -> bool {
         Command::Capture {
             revision,
             since_revision,
+            damage_only,
+            region,
+            max_edge,
+            zoom,
             ..
         } => {
             revision.is_none_or(|id| (1..=1 << 53).contains(&id))
                 && since_revision.is_none_or(|id| id <= 1 << 53)
                 && (revision.is_none() || since_revision.is_none())
+                // A region is the crop; the damage is another crop, and a picture is made smaller or larger, not both.
+                && (region.is_none() || !*damage_only)
+                && region.is_none_or(|region| region.width > 0 && region.height > 0)
+                && max_edge.is_none_or(|edge| (64..=3840).contains(&edge))
+                && zoom.is_none_or(|times| (2..=MAX_ZOOM).contains(&times))
+                && (max_edge.is_none() || zoom.is_none())
         }
         _ => false,
     }

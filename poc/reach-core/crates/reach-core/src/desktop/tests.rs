@@ -276,11 +276,30 @@ fn well_behaved(probe: &Probe, operation: &str, args: &Value, id: u64) -> Option
 
 /// The picture a capture of `args` holds: the damaged corner when cropped, the whole desktop otherwise.
 fn png_bytes_for(args: &Value) -> Vec<u8> {
-    if args.get("damage_only") == Some(&json!(true)) {
-        png_bytes(64, 32)
-    } else {
-        png_bytes(1920, 1080)
+    let (width, height) = picture_of(args);
+    png_bytes(width, height)
+}
+
+/// What the worker's picture measures for `args`: the region (or the damaged corner, or the desktop), then enlarged by `zoom`
+/// or reduced so that its longest side is at most `max_edge`.
+fn picture_of(args: &Value) -> (u32, u32) {
+    let side = |region: &Value, name: &str| region[name].as_u64().unwrap() as u32;
+    let (mut width, mut height) = match args.get("region") {
+        Some(region) => (side(region, "width"), side(region, "height")),
+        None if args.get("damage_only") == Some(&json!(true)) => (64, 32),
+        None => (1920, 1080),
+    };
+    if let Some(times) = args.get("zoom").and_then(Value::as_u64) {
+        (width, height) = (width * times as u32, height * times as u32);
     }
+    if let Some(edge) = args.get("max_edge").and_then(Value::as_u64) {
+        let longest = u64::from(width.max(height));
+        if longest > edge {
+            width = (u64::from(width) * edge / longest).max(1) as u32;
+            height = (u64::from(height) * edge / longest).max(1) as u32;
+        }
+    }
+    (width, height)
 }
 
 impl Script {
@@ -361,6 +380,13 @@ impl Probe {
             "damage": damage});
         if cropped {
             result["region"] = damage;
+        }
+        if let Some(region) = args.get("region") {
+            result["region"] = region.clone();
+        }
+        if args.get("zoom").is_some() || args.get("max_edge").is_some() {
+            let (picture_width, picture_height) = picture_of(args);
+            result["image"] = json!({"width": picture_width, "height": picture_height});
         }
         Answer {
             status: "OK".into(),
@@ -2776,7 +2802,12 @@ async fn a_capture_is_a_frame_kept_as_an_artifact_the_artifact_tools_read() {
     // Only a viewport, only what the tool's schema allows.
     for bad in [
         json!({"site_id": "Jump", "kind": "full_page"}),
-        json!({"site_id": "Jump", "kind": "region", "rect": {"x": 0, "y": 0, "width": 5, "height": 5}}),
+        json!({"site_id": "Jump", "kind": "region"}),
+        json!({"site_id": "Jump", "kind": "region", "rect": {"x": 1900, "y": 0, "width": 50, "height": 5}}),
+        json!({"site_id": "Jump", "kind": "region", "rect": {"x": 0, "y": 0, "width": 0, "height": 5}}),
+        json!({"site_id": "Jump", "kind": "region", "rect": {"x": 0, "y": 0, "width": 5, "height": 5, "z": 1}}),
+        json!({"site_id": "Jump", "kind": "region", "resolution": "fhd", "rect": {"x": 0, "y": 0, "width": 5, "height": 5}}),
+        json!({"site_id": "Jump", "kind": "viewport", "rect": {"x": 0, "y": 0, "width": 5, "height": 5}}),
         json!({"site_id": "Jump", "kind": "viewport", "resolution": "8k"}),
         json!({"site_id": "Jump", "kind": "viewport", "page_id": "x"}),
         json!({"site_id": "Jump"}),
@@ -2789,6 +2820,103 @@ async fn a_capture_is_a_frame_kept_as_an_artifact_the_artifact_tools_read() {
     }
     assert_eq!(requests_of(&probe, "capture").len(), 1);
     assert_eq!(requests_of(&probe, "resize").len(), 0);
+}
+
+#[tokio::test]
+async fn a_region_is_taken_at_its_own_size_and_a_small_one_is_enlarged_with_the_way_back_to_the_desktop(
+) {
+    let h = harness(4, 2);
+    let _ = active(&h, "Jump").await;
+    let probe = h.fake.probe(0);
+    // The desktop's size is known from its first frame.
+    let whole = drive(
+        &h,
+        "browser_capture",
+        json!({"site_id": "Jump", "kind": "viewport"}),
+    )
+    .await;
+    assert_eq!(whole["status"], "OK", "{whole}");
+    // A large region is taken as it is.
+    let large = drive(
+        &h,
+        "browser_capture",
+        json!({"site_id": "Jump", "kind": "region",
+               "rect": {"x": 100, "y": 200, "width": 800, "height": 600}}),
+    )
+    .await;
+    assert_eq!(large["status"], "OK", "{large}");
+    assert_eq!(large["data"]["width"], 800);
+    assert_eq!(large["data"]["height"], 600);
+    assert_eq!(large["data"]["zoom"], 1);
+    assert_eq!(
+        large["data"]["picture_to_desktop"],
+        json!({"origin_x": 100, "origin_y": 200, "divisor": 1})
+    );
+    // A small one is enlarged so that its detail can be read, and the answer says by how much and where it lies.
+    let small = drive(
+        &h,
+        "browser_capture",
+        json!({"site_id": "Jump", "kind": "region",
+               "rect": {"x": 1000, "y": 500, "width": 160, "height": 90}}),
+    )
+    .await;
+    assert_eq!(small["status"], "OK", "{small}");
+    assert_eq!(small["data"]["zoom"], 4);
+    assert_eq!(small["data"]["width"], 640);
+    assert_eq!(small["data"]["height"], 360);
+    assert_eq!(
+        small["data"]["region"],
+        json!({"x": 1000, "y": 500, "width": 160, "height": 90})
+    );
+    assert_eq!(
+        small["data"]["picture_to_desktop"],
+        json!({"origin_x": 1000, "origin_y": 500, "divisor": 4})
+    );
+    let requests = requests_of(&probe, "capture");
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests[2]["region"],
+        json!({"x": 1000, "y": 500, "width": 160, "height": 90})
+    );
+    assert_eq!(requests[2]["zoom"], 4);
+    assert!(requests[1].get("zoom").is_none());
+    // The revision the region answer gives is one an action accepts, in desktop pixels.
+    let revision = small["revision"].as_str().unwrap();
+    assert_eq!(
+        drive(
+            &h,
+            "browser_act_point",
+            json!({"site_id": "Jump", "revision": revision, "x": 1080, "y": 545, "kind": "hover"})
+        )
+        .await["status"],
+        "OK"
+    );
+}
+
+#[tokio::test]
+async fn a_desktop_preview_is_the_whole_desktop_reduced_to_a_picture_read_at_a_glance() {
+    let h = harness(4, 2);
+    let _ = active(&h, "Jump").await;
+    let probe = h.fake.probe(0);
+    let preview = routed(&h, "rick", "browser_preview", json!({"site_id": "Jump"}))
+        .await
+        .unwrap();
+    assert_eq!(preview["content"][0]["type"], "image", "{preview}");
+    assert_eq!(preview["content"][0]["mimeType"], "image/png");
+    let requests = requests_of(&probe, "capture");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["max_edge"], 1280);
+    assert!(requests[0].get("region").is_none());
+    // A preview takes no arguments.
+    assert_eq!(
+        drive(
+            &h,
+            "browser_preview",
+            json!({"site_id": "Jump", "page_id": "x"})
+        )
+        .await["status"],
+        "INVALID_INPUT"
+    );
 }
 
 #[tokio::test]
@@ -3046,7 +3174,6 @@ async fn the_tools_a_desktop_has_no_use_for_say_so_and_taking_control_hands_the_
         "browser_ready",
         "browser_inspect_ref",
         "browser_dialog",
-        "browser_preview",
         "browser_batch",
         "file_put",
         "site_update",
