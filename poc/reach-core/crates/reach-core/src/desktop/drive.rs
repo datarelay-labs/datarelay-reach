@@ -26,7 +26,13 @@ const RESIZE_SPACING_MS: u64 = 1_000;
 #[cfg(not(test))]
 const RESIZE_SETTLE_MS: u64 = 10_000;
 #[cfg(test)]
-const RESIZE_SETTLE_MS: u64 = 400;
+const RESIZE_SETTLE_MS: u64 = 1_000;
+/// How long the desktop must have gone without a new picture, after it has the size, for it to count as painted:
+/// the server repaints the whole screen after a resize over a second or so, and RDP does not say when it is done.
+#[cfg(not(test))]
+const RESIZE_QUIET_MS: u64 = 500;
+#[cfg(test)]
+const RESIZE_QUIET_MS: u64 = 100;
 const MAX_REVISION: u64 = 1 << 53;
 /// The longest side of the small look that waits for a resized desktop; a look is not reported as a capture.
 const LOOK_EDGE: u16 = 64;
@@ -639,6 +645,9 @@ impl Manager {
         height: u32,
     ) -> Result<bool, &'static str> {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(RESIZE_SETTLE_MS);
+        // The revision the desktop was last seen at, once it had the size, and since when it has stayed there.
+        let mut seen: Option<(u64, tokio::time::Instant)> = None;
+        let mut sized = false;
         loop {
             let Some((entry, live)) = self.active(member, row) else {
                 return Err("NOT_READY");
@@ -654,13 +663,30 @@ impl Manager {
                     .map_err(|_| "NOT_READY")?;
             match grabbed {
                 Grabbed::Frame(frame, _) if (frame.width, frame.height) == (width, height) => {
-                    return Ok(true);
+                    sized = true;
+                    let now = tokio::time::Instant::now();
+                    match seen {
+                        Some((revision, since))
+                            if revision == frame.revision
+                                && now - since >= Duration::from_millis(RESIZE_QUIET_MS) =>
+                        {
+                            return Ok(true);
+                        }
+                        Some((revision, _)) if revision == frame.revision => (),
+                        _ => seen = Some((frame.revision, now)),
+                    }
                 }
-                Grabbed::Frame(..) | Grabbed::NotModified | Grabbed::Failed("NOT_READY") => (),
+                Grabbed::Frame(..) => {
+                    sized = false;
+                    seen = None;
+                }
+                Grabbed::NotModified | Grabbed::Failed("NOT_READY") => (),
                 Grabbed::Failed(code) => return Err(code),
             }
             if tokio::time::Instant::now() >= deadline {
-                return Ok(false);
+                // Still painting at the time given is told as it is: the size is the desktop's, the picture may be
+                // incomplete. Without the size, the server kept its own.
+                return Ok(sized);
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }

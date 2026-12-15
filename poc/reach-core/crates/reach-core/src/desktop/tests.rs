@@ -3166,6 +3166,50 @@ async fn a_capture_after_a_resolution_waits_for_the_desktop_to_have_it() {
 }
 
 #[tokio::test]
+async fn a_capture_after_a_resolution_waits_for_the_server_to_have_painted_the_new_desktop() {
+    // After a resize the server repaints the whole screen over a moment: the desktop has its size at once, and the
+    // picture keeps changing (its revision moves) until the repaint is done. The capture comes after that.
+    // Looks 1 to 3 see revisions 8, 9 and 10; look 4 sees 10 again a quiet time after look 3: four looks at least.
+    let h = harness(4, 2);
+    let looks = Arc::new(AtomicU64::new(0));
+    let counted = looks.clone();
+    h.fake.script(
+        Script::standard().handling(move |probe, operation, args, id| {
+            if operation == "resize" {
+                let (width, height) = (
+                    args["width"].as_u64().unwrap() as u32,
+                    args["height"].as_u64().unwrap() as u32,
+                );
+                *probe.desktop_handle().lock().unwrap() = (width, height);
+                return Some(Answer::bare("OK"));
+            }
+            let mut answer = well_behaved(probe, operation, args, id);
+            if operation == "capture" && args.get("max_edge").is_some() {
+                // The look number n sees revision 7 + min(n, 3): still painting for three looks, then still.
+                let n = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                if let Some(result) = answer.as_mut().and_then(|answer| answer.result.as_mut()) {
+                    result["revision"] = json!(7 + n.min(3));
+                }
+            }
+            answer
+        }),
+    );
+    let _ = active(&h, "Jump").await;
+    let capture = drive(
+        &h,
+        "browser_capture",
+        json!({"site_id": "Jump", "kind": "viewport", "resolution": "qhd"}),
+    )
+    .await;
+    assert_eq!(capture["data"]["resolution_applied"], true, "{capture}");
+    assert!(
+        looks.load(Ordering::SeqCst) >= 4,
+        "the capture did not wait for the repaint: {} looks",
+        looks.load(Ordering::SeqCst)
+    );
+}
+
+#[tokio::test]
 async fn a_desktop_that_keeps_its_size_is_told_as_it_is_not_made_to_wait_for_ever() {
     let h = harness(4, 2);
     h.fake
