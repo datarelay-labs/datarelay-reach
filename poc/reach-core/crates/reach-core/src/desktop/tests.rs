@@ -3195,6 +3195,7 @@ async fn a_capture_after_a_resolution_waits_for_the_desktop_to_have_it() {
     assert_eq!(capture["data"]["desktop_width"], 2560, "{capture}");
     assert_eq!(capture["data"]["desktop_height"], 1440, "{capture}");
     assert_eq!(capture["data"]["resolution_applied"], true, "{capture}");
+    assert_eq!(capture["data"]["resolution_painted"], true, "{capture}");
 }
 
 #[tokio::test]
@@ -3234,6 +3235,7 @@ async fn a_capture_after_a_resolution_waits_for_the_server_to_have_painted_the_n
     )
     .await;
     assert_eq!(capture["data"]["resolution_applied"], true, "{capture}");
+    assert_eq!(capture["data"]["resolution_painted"], true, "{capture}");
     assert!(
         looks.load(Ordering::SeqCst) >= 4,
         "the capture did not wait for the repaint: {} looks",
@@ -3262,6 +3264,47 @@ async fn a_desktop_that_keeps_its_size_is_told_as_it_is_not_made_to_wait_for_eve
     assert_eq!(capture["status"], "OK", "{capture}");
     assert_eq!(capture["data"]["desktop_width"], 1920, "{capture}");
     assert_eq!(capture["data"]["resolution_applied"], false, "{capture}");
+    assert_eq!(capture["data"]["resolution_painted"], false, "{capture}");
+}
+
+#[tokio::test]
+async fn a_desktop_that_is_still_being_repainted_when_the_time_is_over_says_so() {
+    // The server has the size but never stops painting (every look sees a new revision): the capture does not wait
+    // for ever, and it says the picture may be incomplete instead of presenting it as settled.
+    let h = harness(4, 2);
+    let looks = Arc::new(AtomicU64::new(0));
+    let counted = looks.clone();
+    h.fake.script(
+        Script::standard().handling(move |probe, operation, args, id| {
+            if operation == "resize" {
+                let (width, height) = (
+                    args["width"].as_u64().unwrap() as u32,
+                    args["height"].as_u64().unwrap() as u32,
+                );
+                *probe.desktop_handle().lock().unwrap() = (width, height);
+                return Some(Answer::bare("OK"));
+            }
+            let mut answer = well_behaved(probe, operation, args, id);
+            if operation == "capture" && args.get("max_edge").is_some() {
+                let n = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                if let Some(result) = answer.as_mut().and_then(|answer| answer.result.as_mut()) {
+                    result["revision"] = json!(7 + n);
+                }
+            }
+            answer
+        }),
+    );
+    let _ = active(&h, "Jump").await;
+    let capture = drive(
+        &h,
+        "browser_capture",
+        json!({"site_id": "Jump", "kind": "viewport", "resolution": "qhd"}),
+    )
+    .await;
+    assert_eq!(capture["status"], "OK", "{capture}");
+    assert_eq!(capture["data"]["desktop_width"], 2560, "{capture}");
+    assert_eq!(capture["data"]["resolution_applied"], true, "{capture}");
+    assert_eq!(capture["data"]["resolution_painted"], false, "{capture}");
 }
 
 #[tokio::test]

@@ -214,6 +214,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   if(!Number.isInteger(readConcurrency)||readConcurrency<1||readConcurrency>32)
     throw Error("Invalid readConcurrency");
   let busy=null,batchReservation=null,clientGeneration=0,mainDocumentStatus;
+  // What holds the page and for how long, said in a refusal so that a held operation can be told from short overlapping calls.
+  let busySince=null,busyKind=null,batchSince=null;
   let responseSequence=0,textResponseCandidate=null,textResponse=null,documentResponded=false;
   // The navigation timing URL survives same-document route changes. Match it to the response.
   const documentResponses=new Map();
@@ -312,7 +314,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   function budget(limit,reservation){
     return reservation===null?limit:Math.max(1,Math.min(limit,Math.ceil(reservation.expires-performance.now())));
   }
-  const browserBusy=()=>({status:"BROWSER_BUSY",data:{hint:"Wait for the current operation, then reobserve the page before acting."}});
+  const browserBusy=()=>{
+    const holder=batchReservation?{since:batchSince,kind:"batch"}:busy?{since:busySince,kind:busyKind}:null;
+    return {status:"BROWSER_BUSY",data:{hint:"Wait for the current operation, then reobserve the page before acting.",
+      ...(holder&&holder.since!==null?{busy_ms:Math.max(0,Math.round(performance.now()-holder.since)),busy_by:holder.kind}:{})}};
+  };
   async function run(action,reservation=null,trackFiles=false,allowNavigationRecovery=false,overview=false,readOnly=false,scanWaitMs=undefined){
     const generation=reservation?.generation??clientGeneration;
     const deadline=performance.now()+timeout;
@@ -329,7 +335,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
     const authorized=async()=>(await verify()).authenticated===true&&generation===clientGeneration;
-    busy=Promise.withResolvers();expectNewPage=false;effectStarted=false;
+    busy=Promise.withResolvers();busySince=performance.now();busyKind=readOnly?"read":"action";expectNewPage=false;effectStarted=false;
     let stopWatchingPopups,result,prior;
     const freshPages=()=>openedPages().filter(entry=>!prior.has(entry.id));
     const includeOpened=async(fresh)=>{
@@ -450,7 +456,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }catch{
       if(page.isClosed?.())return await onClosed();
       return await authorized()?{status:"BROWSER_UNAVAILABLE"}:{status:"AUTH_REQUIRED"};
-    }finally{stopWatchingPopups?.();busy.resolve();busy=null;}
+    }finally{stopWatchingPopups?.();busy.resolve();busy=null;busySince=null;busyKind=null;}
   }
   // Pages the action opened. Only what is known is reported: a page that has not started loading has no address
   // or title yet and is reported as loading, never guessed; a page that closed again is not reported. The wait for a
@@ -1641,7 +1647,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return invalid();
     if(busy||batchReservation)return browserBusy();
     const reservation={expires:performance.now()+batchDeadlineMs,expect:null,generation:clientGeneration,done:Promise.withResolvers()};
-    batchReservation=reservation;
+    batchReservation=reservation;batchSince=performance.now();
     const results=[],complete=new WeakSet();
     try{
       for(const step of input.steps){
@@ -1670,7 +1676,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           not_executed:input.steps.length-results.length,recovery:recoveryHint(step.op,reason,marker.dispatched),results}};
       }
       return {status:"OK",data:{complete:true,results}};
-    }finally{batchReservation=null;reservation.done.resolve();}
+    }finally{batchReservation=null;batchSince=null;reservation.done.resolve();}
   }
   // Answers or reads the dialogs of this page. The dialog_id is only known to this page's session.
   async function dialogTool(input){

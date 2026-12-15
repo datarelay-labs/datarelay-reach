@@ -37,6 +37,17 @@ const MAX_REVISION: u64 = 1 << 53;
 /// The longest side of the small look that waits for a resized desktop; a look is not reported as a capture.
 const LOOK_EDGE: u16 = 64;
 
+/// How far a desktop got after a resize, within the time given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Settled {
+    /// It has the size and the picture has stayed unchanged for the quiet time: the server has repainted.
+    Painted,
+    /// It has the size but was still being repainted when the time was over: the picture may be incomplete.
+    Sized,
+    /// It has not the size that was asked for (the server kept its own).
+    Kept,
+}
+
 /// What became of one input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Delivery {
@@ -641,18 +652,19 @@ impl Manager {
         .unwrap_or(Err("NOT_READY"))
     }
 
-    /// Waits until the desktop has the size that was asked for. A resize is taken when the worker has sent it; the
+    /// Waits until the desktop has the size that was asked for and has been painted. A resize is taken when the worker has sent it; the
     /// server then deactivates and reactivates the session at the new size, and until that is done the desktop still
-    /// has the old size (or none, while it is being reactivated). `Ok(true)` once the desktop has the size,
-    /// `Ok(false)` when the time given is over and it still has not (the server may keep its own size), and the
-    /// session's refusal when it ended meanwhile. The looks it takes are small and are not kept.
+    /// has the old size (or none, while it is being reactivated). `Painted` once the desktop has the size and its
+    /// picture has stopped changing, `Sized` when the time given is over while it was still being painted, `Kept` when
+    /// it still has not the size (the server may keep its own), and the session's refusal when it ended meanwhile. The
+    /// looks it takes are small and are not kept.
     pub(crate) async fn settle(
         self: &Arc<Self>,
         member: &str,
         row: &Arc<Row>,
         width: u32,
         height: u32,
-    ) -> Result<bool, &'static str> {
+    ) -> Result<Settled, &'static str> {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(RESIZE_SETTLE_MS);
         // The revision the desktop was last seen at, once it had the size, and since when it has stayed there.
         let mut seen: Option<(u64, tokio::time::Instant)> = None;
@@ -679,7 +691,7 @@ impl Manager {
                             if revision == frame.revision
                                 && now - since >= Duration::from_millis(RESIZE_QUIET_MS) =>
                         {
-                            return Ok(true);
+                            return Ok(Settled::Painted);
                         }
                         Some((revision, _)) if revision == frame.revision => (),
                         _ => seen = Some((frame.revision, now)),
@@ -695,7 +707,7 @@ impl Manager {
             if tokio::time::Instant::now() >= deadline {
                 // Still painting at the time given is told as it is: the size is the desktop's, the picture may be
                 // incomplete. Without the size, the server kept its own.
-                return Ok(sized);
+                return Ok(if sized { Settled::Sized } else { Settled::Kept });
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
