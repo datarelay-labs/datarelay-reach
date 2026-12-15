@@ -23,7 +23,7 @@
 //! A revision is what the AI saw: the latest frame, the size of the desktop and who controlled it. It stays good for
 //! ten minutes, for the last eight observations, until the desktop changes size, or until control has moved.
 use super::control::{Actor, Controller, Input, Rejection};
-use super::drive::{CaptureRequest, Captured, Delivery};
+use super::drive::{CaptureRequest, Captured, Delivery, Settled};
 use super::frame::{Frame, Rect};
 use super::*;
 use crate::{
@@ -610,8 +610,14 @@ impl Desktop {
             Ok((mut data, revision)) => BindingReply::Status(annotate(
                 {
                     // Whether the desktop has the size that was asked for: the server may keep its own.
+                    // and whether it had stopped changing: a picture taken while the server was still repainting may
+                    // be incomplete.
                     if let (Some(applied), Some(fields)) = (applied, data.as_object_mut()) {
-                        fields.insert("resolution_applied".into(), json!(applied));
+                        fields.insert("resolution_applied".into(), json!(applied != Settled::Kept));
+                        fields.insert(
+                            "resolution_painted".into(),
+                            json!(applied == Settled::Painted),
+                        );
                     }
                     json!({"status": "OK", "revision": revision,
                            "control": controller.owner.name(), "data": data})
