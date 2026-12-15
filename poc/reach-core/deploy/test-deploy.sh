@@ -128,6 +128,7 @@ EOF
 case $1 in
   check-config) [[ -e $T/fail_check ]] && { echo refused >&2; exit 1; }; echo "Configuration OK" ;;
   migrate-state) [[ -e $T/fail_migrate ]] && exit 1; mkdir -p "$4"; echo migrated ;;
+  backup-state) [[ -e $T/fail_backup ]] && exit 1; mkdir -p "$3"; echo backed-up ;;
 esac
 EOF
   sed 's/^#!\/bin\/bash$/#!\/bin\/bash\n# BADRELEASE/' "$T/release-good" >"$T/release-bad"
@@ -243,7 +244,8 @@ echo "state-after-switch" >"$T/core-state/marker"
 run_deploy $SHA2
 ok "a good upgrade: exit 0" is "$RC" 0
 ok "the release link moved" is "$(readlink "$T/rel/reach-core")" "$T/rel/reach-core.$SHA2"
-ok "the Core state was backed up first" is "$(backups 'reach-core-state-*-preupgrade-*')" 1
+ok "the Core state was backed up first" is "$(backups 'reach-core-state-*-preupgrade-???????')" 1
+ok "and in the form restore-state reads" is "$(backups 'reach-core-state-*-preupgrade-*-native')" 1
 ok "the Core state is still there" test -e "$T/core-state/marker"
 setup
 run_deploy $SHA1
@@ -251,6 +253,13 @@ run_deploy $SHA2 "$T/release-bad"
 ok "a bad upgrade: exit 4" is "$RC" 4
 ok "the previous release is restored and serving" bash -c "[[ \$(readlink '$T/rel/reach-core') == '$T/rel/reach-core.$SHA1' && -e $S/active.reach-core-dev.service ]]"
 ok "the Node gateway was not started" inactive isoc-mcp-dev.service
+setup
+run_deploy $SHA1
+touch "$T/fail_backup"
+run_deploy $SHA2
+rm -f "$T/fail_backup"
+ok "an upgrade whose native backup fails is not switched: exit 4" is "$RC" 4
+ok "and the previous release keeps serving" bash -c "[[ \$(readlink '$T/rel/reach-core') == '$T/rel/reach-core.$SHA1' && -e $S/active.reach-core-dev.service ]]"
 
 echo "== a configured RDP worker is rebuilt from the deployed revision and pinned"
 setup

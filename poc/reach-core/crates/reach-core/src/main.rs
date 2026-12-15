@@ -1,4 +1,4 @@
-use reach_core::{check_config, migrate_state, restore_state, run, Config};
+use reach_core::{backup_state, check_config, migrate_state, restore_state, run, Config};
 use std::{io, path::Path, process::ExitCode};
 use tokio::signal::unix::{signal, SignalKind};
 
@@ -40,6 +40,18 @@ fn restore(arguments: &[std::ffi::OsString]) -> io::Result<()> {
     Ok(())
 }
 
+fn backup(arguments: &[std::ffi::OsString]) -> io::Result<()> {
+    let [config, backup] = arguments else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: reach-core backup-state CONFIG NEW_BACKUP_DIR",
+        ));
+    };
+    backup_state(&Config::load(Path::new(config))?, Path::new(backup))?;
+    println!("State backed up to {}", Path::new(backup).display());
+    Ok(())
+}
+
 fn check(arguments: &[std::ffi::OsString]) -> io::Result<()> {
     let [config] = arguments else {
         return Err(io::Error::new(
@@ -70,6 +82,9 @@ async fn serve() -> io::Result<()> {
         .is_some_and(|name| name == "restore-state")
     {
         return restore(&arguments[1..]);
+    }
+    if arguments.first().is_some_and(|name| name == "backup-state") {
+        return backup(&arguments[1..]);
     }
     if arguments.first().is_some_and(|name| name == "check-config") {
         return check(&arguments[1..]);
@@ -107,7 +122,10 @@ async fn main() -> ExitCode {
         Err(error) => {
             // The migration command is run by the operator and its errors name what to fix; serving stays generic.
             if std::env::args_os().nth(1).is_some_and(|name| {
-                name == "migrate-state" || name == "restore-state" || name == "check-config"
+                name == "migrate-state"
+                    || name == "restore-state"
+                    || name == "backup-state"
+                    || name == "check-config"
             }) {
                 eprintln!("State command refused: {error}");
             } else {

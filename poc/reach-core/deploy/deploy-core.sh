@@ -241,6 +241,8 @@ else
   }
   # The Core is stopped, so this copy is quiet; it is what a failed upgrade or a later rollback keeps.
   backup_verified "$CORE_STATE" "$BACKUP"
+  # The same state in the form `reach-core restore-state` reads, so a failed upgrade can put it back.
+  as_aella "$BIN" backup-state "$CONFIG_DIR/core.json" "$BACKUP-native"
   ln -sfn "$BIN" "$RELEASE_DIR/reach-core"
 fi
 "$SYSTEMCTL" start "$CORE_UNIT"

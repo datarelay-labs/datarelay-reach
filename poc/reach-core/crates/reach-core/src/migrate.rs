@@ -32,6 +32,17 @@ pub fn restore_state(config: &Config, backup: &Path) -> io::Result<()> {
     StateStore::open(&metadata)?.restore_backup(backup)
 }
 
+/// Takes a verified backup of the Core's state into `backup` (a directory that does not exist yet, outside the state
+/// root), in the form `restore_state` reads. The Core must be stopped: its instance lock is taken here, so a running
+/// Core makes this fail instead of copying a state that is changing. This is what a deploy takes before an upgrade.
+pub fn backup_state(config: &Config, backup: &Path) -> io::Result<()> {
+    private_dir(&config.state_dir)?;
+    let _instance = lock_state(&config.state_dir)?;
+    let metadata = config.state_dir.join("metadata");
+    private_dir(&metadata)?;
+    StateStore::open(&metadata)?.snapshot_backup(backup)
+}
+
 fn check_session_key(sessions: &Path, configured: &[u8]) -> io::Result<()> {
     match fs::read(sessions.join("state.key")) {
         Ok(key) => {
@@ -247,6 +258,37 @@ mod tests {
         // A backup that does not exist is refused and changes nothing.
         let missing = fixture.root.path().join("missing");
         assert!(restore_state(&fixture.config, &missing).is_err());
+        assert_eq!(fs::read(&grants).unwrap(), GRANTS);
+    }
+
+    #[test]
+    fn a_state_backup_taken_by_the_core_restores_what_a_failed_upgrade_damaged() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        migrate_state(
+            &fixture.config,
+            &fixture.legacy,
+            &fixture.root.path().join("first"),
+        )
+        .unwrap();
+        let grants = fixture
+            .root
+            .path()
+            .join("state/metadata/oauth/oauth-grants.enc");
+        let taken = fixture.root.path().join("before-upgrade");
+        // A running Core is not copied while it changes, and nothing is left behind by the refusal.
+        let running = lock_state(&fixture.config.state_dir).unwrap();
+        assert!(backup_state(&fixture.config, &taken).is_err());
+        assert!(!taken.exists());
+        drop(running);
+        backup_state(&fixture.config, &taken).unwrap();
+        // The backup is never written over, and never lands inside the state it protects.
+        assert!(backup_state(&fixture.config, &taken).is_err());
+        let inside = fixture.config.state_dir.join("metadata/inside");
+        assert!(backup_state(&fixture.config, &inside).is_err());
+        assert!(!inside.exists());
+        // The upgrade damages a sealed file; the backup puts it back byte for byte.
+        fs::write(&grants, b"damaged by the upgrade").unwrap();
+        restore_state(&fixture.config, &taken).unwrap();
         assert_eq!(fs::read(&grants).unwrap(), GRANTS);
     }
 }

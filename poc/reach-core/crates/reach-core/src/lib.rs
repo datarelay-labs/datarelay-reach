@@ -22,7 +22,7 @@ pub use check::{check_config, CheckReport};
 pub use config::Config;
 use config::{invalid, private_dir, secret_bytes, secret_text};
 use futures_util::future::BoxFuture;
-pub use migrate::{migrate_state, restore_state};
+pub use migrate::{backup_state, migrate_state, restore_state};
 use reach_compose::CoreDecisions;
 use reach_gateway::{
     client_metadata::{CurlFetch, Fetch, MetadataResolver},
