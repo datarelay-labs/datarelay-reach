@@ -1044,6 +1044,7 @@ impl Manager {
 
     /// Reads the worker's events for the life of the session and keeps the session in step with them.
     fn pump(self: Arc<Self>, entry: Arc<Entry>, live: Arc<Live>) {
+        let last = Mutex::new(String::from("none"));
         let apply = |event: reach_supervisor::Event| {
             let code = event.data.get("code").and_then(Value::as_str).unwrap_or("");
             let state = event
@@ -1060,6 +1061,14 @@ impl Manager {
                 return false;
             }
             let mut ended = false;
+            // The last thing the worker said, in the worker's own fixed words, for the line that records how the session ended.
+            if matches!(event.name.as_str(), "error" | "status") {
+                *last.lock().unwrap() = format!(
+                    "{}:{}",
+                    event.name,
+                    if code.is_empty() { state } else { code }
+                );
+            }
             match (session.state, event.name.as_str()) {
                 ("authenticating", "error") => {
                     // A capture can be refused while the credential attempt is still running.
@@ -1116,6 +1125,24 @@ impl Manager {
                 if session.state == "authenticating" && session.auth.is_none() {
                     session.auth = Some("CONNECT_FAILED");
                 }
+                // A session that ends leaves one line saying how: by the worker's word, or with the worker gone and nothing
+                // said, which is what an operator needs to tell a host that hung up from a worker that failed.
+                let how = if session.state == "disconnected" {
+                    session.last_result.unwrap_or("none")
+                } else if session.cancelled {
+                    "cancelled"
+                } else {
+                    "worker_gone_without_status"
+                };
+                observe::event(
+                    "desktop_ended",
+                    &[
+                        ("state", &session.state),
+                        ("how", &how),
+                        ("last", &*last.lock().unwrap()),
+                        ("worker_alive", &live.alive()),
+                    ],
+                );
                 if session.state != "disconnected" && !session.cancelled {
                     transition(&mut session, "disconnected", None);
                 }
