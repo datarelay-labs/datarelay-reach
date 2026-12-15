@@ -509,3 +509,17 @@ Use the outcome-based rules in ROADMAP. Do not change a frozen witness or thresh
 
 ## Evidence discipline
 Use IMPLEMENTED, SYNTHETIC_TEST_PASS, REAL_BROWSER_PASS, REAL_CLIENT_PASS, FAIL, PARTIAL, NOT_RUN or BLOCKED with candidate, client, inputs, native comparison and actual result. Formal [SURFACE_RECONCILIATION](SURFACE_RECONCILIATION.md) and [FULL_USER_E2E](FULL_USER_E2E.md) keep canonical exact-candidate authority; Stage A is not a formal PASS.
+
+## L3 live run, 2026-12-15 (dev service at 72eb542, one login session)
+
+RDP target: customer jumphost (read-only actions only: capture, preview, hover).
+
+| ID | Result | Evidence |
+|---|---|---|
+| CORE-RDP-RES-01 (L3) | PASS | FHD -> QHD -> UHD -> FHD -> QHD in one session; every change answered `resolution_applied: true`, `resolution_painted: true`; session stayed active. Capture rounds (full frame): FHD 134-253 ms, QHD 228-326 ms, UHD 515-657 ms (encode 465-626 ms; 1.02 s before the resolution work). Public tool offers only fhd/qhd/uhd; HD (1280x720) is not selectable, so it stays L1 only. |
+| Region capture, 3 sizes | PASS | `region` + `picture_to_desktop` (divisor 1-3, origin) correct at FHD, QHD, UHD; the zoomed crop shows the window buttons right after a size change. Region round 4-8 ms. |
+| Pointer coordinates | PASS (hover only) | hover at the window close button at UHD, QHD and FHD: the button is highlighted in a region capture taken afterwards (the "Close" tooltip also shows at UHD). Click and keyboard input were not run (customer system). |
+| AL-08 / AL-12 (L3) | PASS | 6 unread UHD captures in a row (~14.2 MB each, ~85 MB in total): no `ARTIFACT_LIMIT`, no `SESSION_LIMIT`, session active; `/health.artifacts` held 28.4 MB (<= 32 MiB), `reclaimed_items` 5 -> 13, `reclaimed_bytes` 71 MB. Identical screen -> identical SHA-256 on every repeat. |
+| Browser read-only checks | PASS | AIO (`/home`, `/cases`: row 2487 matches `listCases`), Docs (`/7.1.xs/Home.htm`), POC APAC (`/investigate/threat-hunting/search`): all signed in with no credential field and no new login. |
+| Observation | OPEN | On AIO, `browser_navigate` without `page_id` answered `BROWSER_BUSY` for more than 30 s while `browser_observe` said READY on `/home`; with the same `page_id` it succeeded and its `url_before` was `/respond/automation` (the page had moved on its own). No Core event was logged for the refused calls. Not reproduced yet; next step is a Worker-side trace of `busy` / `batchReservation` for a page that redirects. |
+| Not run | NOT_RUN | Gmail (closed for capacity, needs `site_login`; test mail needs an explicit recipient), MCP-13 dense page, Word/PPT report writing, DPI/scale, RDP 1/5/10 concurrency (needs separate Windows targets). |
