@@ -16,13 +16,13 @@ export function createQueryCompiler(profile){
  const {branches,leaves}=profile.limits,byField=new Map(),definitions=[];
  for(const f of profile.fields){
   if(!exact(f,['name','kind','nativeType','operators'])||!text(f.name,256)||!['string','number','boolean'].includes(f.kind)||!text(f.nativeType,64)||!list(f.operators,1,32)||byField.has(f.name))fail();
-  const ops=new Map(),nativeIds=new Set(),operators=[];
+  const ops=new Map(),nativeOps=new Map(),operators=[];
   for(const o of f.operators){
-   if(!exact(o,['id','native','min','max'])||!text(o.id,64)||!text(o.native,64)||!integer(o.min,0,64)||!integer(o.max,o.min,64)||ops.has(o.id)||nativeIds.has(o.native))fail();
-   const def=Object.freeze({id:o.id,native:o.native,min:o.min,max:o.max});ops.set(o.id,def);nativeIds.add(o.native);operators.push(def);
+   if(!exact(o,['id','native','min','max'])||!text(o.id,64)||!text(o.native,64)||!integer(o.min,0,64)||!integer(o.max,o.min,64)||ops.has(o.id)||nativeOps.has(o.native))fail();
+   const def=Object.freeze({id:o.id,native:o.native,min:o.min,max:o.max});ops.set(o.id,def);nativeOps.set(o.native,def);operators.push(def);
   }
   const def=Object.freeze({name:f.name,kind:f.kind,nativeType:f.nativeType,operators:Object.freeze(operators)});
-  definitions.push(def);byField.set(f.name,{def,ops});
+  definitions.push(def);byField.set(f.name,{def,ops,nativeOps});
  }
  const revision=createHash('sha256').update(JSON.stringify({build:profile.build,evidenceRevision:profile.evidenceRevision,fields:definitions,limits:{branches,leaves}})).digest('hex');
  function compile(expr,pinned){
@@ -58,5 +58,26 @@ export function createQueryCompiler(profile){
   const groups=bounded(expand(expr,0));
   return Object.freeze({modifier:'or',conditions:Object.freeze(groups.map(g=>Object.freeze({modifier:'and',conditions:Object.freeze(g)})))});
  }
- return Object.freeze({revision,compile});
+ // Compare all predicates, preserving operand order and multiplicity. Only
+ // boolean branch/leaf order is irrelevant; no inference about unknown forms.
+ const canonical=conditions=>JSON.stringify(conditions.conditions.map(branch=>
+  JSON.stringify(branch.conditions.map(leaf=>JSON.stringify([leaf.field,leaf.type,leaf.op,leaf.value])).sort())).sort());
+ function verifyReadback(expr,observed,pinned){
+  const expected=compile(expr,pinned);
+  const result=status=>Object.freeze({status,revision});
+  if(!exact(observed,['modifier','conditions'])||observed.modifier!=='or'||!list(observed.conditions,1,branches))return result('unverified');
+  let count=0;
+  for(const branch of observed.conditions){
+   if(!exact(branch,['modifier','conditions'])||branch.modifier!=='and'||!list(branch.conditions,1,leaves))return result('unverified');
+   count+=branch.conditions.length;
+   if(count>leaves)return result('unverified');
+   for(const leaf of branch.conditions){
+    if(!exact(leaf,['field','type','op','value']))return result('unverified');
+    const f=byField.get(leaf.field),o=f?.nativeOps.get(leaf.op);
+    if(!o||leaf.type!==f.def.nativeType||!list(leaf.value,o.min,o.max)||!leaf.value.every(v=>scalar(f.def.kind,v)))return result('unverified');
+   }
+  }
+  return result(canonical(expected)===canonical(observed)?'match':'mismatch');
+ }
+ return Object.freeze({revision,compile,verifyReadback});
 }

@@ -42,3 +42,38 @@ test('immutable capability snapshot and revision pinning; no implicit capability
 test('duplicate capabilities and invalid operator declarations fail closed',()=>{
  for(const input of [profile([event,event]),profile([field('x','unknown','string',[op('eq','==')])]),profile([field('x','string','string',[op('eq','=='),op('eq','!=')])]),profile([field('x','string','string',[op('eq','==',2,1)])]),profile([event],{branches:0,leaves:1})])assert.throws(()=>createQueryCompiler(input));
 });
+
+test('readback compares complete native conditions independent of AND/OR ordering',()=>{
+ const c=createQueryCompiler(profile([event,score],{branches:4,leaves:4}));
+ const expr=all(any(p('event_type','eq','dns'),p('event_type','eq','http')),p('score','gte',70));
+ const observed=structuredClone(compile(c,expr));
+ observed.conditions.reverse();for(const branch of observed.conditions)branch.conditions.reverse();
+ assert.deepEqual(c.verifyReadback(expr,observed,c.revision),{status:'match',revision:c.revision});
+ observed.conditions[0].conditions.find(leaf=>leaf.field==='score').value=[71];
+ assert.equal(c.verifyReadback(expr,observed,c.revision).status,'mismatch');
+});
+test('readback detects missing branches, missing predicates and changed operand values',()=>{
+ const c=createQueryCompiler(profile([event,score],{branches:4,leaves:4}));
+ const expr=all(any(p('event_type','eq','dns'),p('event_type','eq','http')),p('score','gte',70));
+ for(const change of [x=>x.conditions.pop(),x=>x.conditions[0].conditions.pop(),x=>{x.conditions[0].conditions[0].value=['smtp'];}]){
+  const observed=structuredClone(compile(c,expr));change(observed);
+  assert.equal(c.verifyReadback(expr,observed,c.revision).status,'mismatch');
+ }
+});
+test('readback unknown field/operator/type/shape is explicitly unverified',()=>{
+ const c=createQueryCompiler(profile());const expr=p('event_type','eq','dns');
+ for(const change of [x=>{x.conditions[0].conditions[0].field='unknown';},x=>{x.conditions[0].conditions[0].op='!=';},x=>{x.conditions[0].conditions[0].type='number';},x=>{x.conditions[0].conditions[0].value=[3];},x=>{x.conditions[0].extra=true;},x=>{x.conditions.push(structuredClone(x.conditions[0]));},x=>{x.modifier='and';}]){
+  const observed=structuredClone(compile(c,expr));change(observed);
+  assert.equal(c.verifyReadback(expr,observed,c.revision).status,'unverified');
+ }
+ assert.equal(c.verifyReadback(expr,null,c.revision).status,'unverified');
+ assert.throws(()=>c.verifyReadback(expr,compile(c,expr),'stale'));
+});
+test('readback does not equate order-sensitive operand sequences or erase duplicates',()=>{
+ const f=field('x','string','string',[op('range','between',2,2)]);
+ const c=createQueryCompiler(profile([f],{branches:3,leaves:4}));const expr=p('x','range','a','z');
+ const swapped=structuredClone(compile(c,expr));swapped.conditions[0].conditions[0].value.reverse();
+ assert.equal(c.verifyReadback(expr,swapped,c.revision).status,'mismatch');
+ const repeated=structuredClone(compile(c,expr));repeated.conditions[0].conditions.push(structuredClone(repeated.conditions[0].conditions[0]));
+ assert.equal(c.verifyReadback(expr,repeated,c.revision).status,'mismatch');
+});
