@@ -314,8 +314,14 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
  const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
    {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
  ]}]};
- const definition={input:{search:{indices:["aella-ser-*"],reference:"query-1",aggs:{},time_range:{range:{}}}},
-   condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},actions:{}};
+ const definition=minutes=>{
+   const interval=minutes+"m",scheduled="{{ctx.trigger.scheduled_time}}";
+   return {input:{search:{indices:["aella-ser-*"],reference:"query-1",aggs:{},
+     time_range:{range:{write_time:{gte:scheduled+"||-"+interval,lte:scheduled}}}}},
+     trigger:{schedule:{interval}},condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},
+     actions:{},metadata:{name:"Fixture ATH",query_id:"query-1",interval:{type:"m",value:minutes},actions:{}}};
+ };
+ let fixtureMinutes=5;
  let logins=0,queries=0,foreign=false,mutations=0;
  const server=https.createServer({key,cert},async(req,res)=>{
    const json=(data,status=200)=>res.writeHead(status,{"content-type":"application/json"}).end(JSON.stringify(data));
@@ -334,7 +340,7 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
      return json({data:{id:"query-1",name:"Fixture query",type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions}});
    if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="GET")
      return json({data:{id:"watcher-1",name:"Fixture ATH",cust_id:identity.cust_id,org_id:identity.org_id,
-       tenants:[identity.cust_id],tenant_grps:[],conf:JSON.stringify(definition)}});
+       tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(fixtureMinutes))}});
    if(req.url==="/api/queries/_test"&&req.method==="POST"){
      const chunks=[];for await(const chunk of req)chunks.push(chunk);
      let received;try{received=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
@@ -380,8 +386,27 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
    const preview=await binding.executeRegisteredNativeRead(page.id,ath);
    assert.deepEqual(preview,{status:"OK",data:{id:"watcher-1",window_start:start,window_end:end,
      reported_total:3,match_observed:true,completeness:"unverified",minimum_hits:2,threshold_met:true}});
+   const parameters={id:"watcher-1",name:"Fixture ATH",query_id:"query-1",expected_minutes:5,interval_minutes:8,minimum_hits:2};
+   const plan=await binding.executeRegisteredNativeRead(page.id,{operation:"internal.ath.schedule.plan",parameters});
+   assert.equal(plan.status,"NATIVE_PLAN");
+   assert.match(plan.data.query_revision,/^[a-f0-9]{64}$/);
+   assert.match(plan.data.identity_binding,/^[a-f0-9]{64}$/);
+   assert.equal(plan.data.body.conf,JSON.stringify(definition(8)));
+   const recover={operation:"internal.ath.schedule.reconcile",parameters:{...parameters,query_revision:plan.data.query_revision}};
+   assert.equal((await binding.executeRegisteredNativeRead(page.id,recover)).status,"NOT_OBSERVED");
+   // Simulate an already committed effect at the fixture server; no request
+   // from this carrier may change it.
+   fixtureMinutes=8;
+   const witness=await binding.executeRegisteredNativeRead(page.id,recover);
+   assert.equal(witness.status,"OK");
+   assert.equal(witness.data.identity_binding,plan.data.identity_binding);
+   assert.equal(witness.data.registry_revision,plan.data.registry_revision);
+   assert.equal(witness.data.query_revision,plan.data.query_revision);
+   assert.equal(witness.data.interval_minutes,8);
+   assert.equal((await binding.executeRegisteredNativeRead(page.id,{operation:"ath.definition.schedule",parameters})).status,"UNVERIFIED_OPERATION");
    assert.equal((await binding.executeRegisteredNativeRead(page.id,{...ath,operation:"ath.run.manual"})).status,"UNVERIFIED_OPERATION");
    foreign=true;
+   assert.equal((await binding.executeRegisteredNativeRead(page.id,recover)).status,"AUTH_REQUIRED");
    assert.equal((await binding.executeRegisteredNativeRead(page.id,ath)).status,"AUTH_REQUIRED");
    assert.deepEqual([logins,queries,mutations],[1,2,0]);
  }finally{
