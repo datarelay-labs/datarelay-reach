@@ -1101,6 +1101,37 @@ impl Workers {
         transport.current().await.then_some(pending)
     }
 
+    /// Historical receipt; this cannot establish the current upstream state.
+    #[allow(dead_code)]
+    pub(crate) async fn native_schedule_receipt(
+        &self,
+        member: &str,
+        site: &str,
+        request: Uuid,
+    ) -> Option<reach_state::native_intent::TerminalReceipt> {
+        use crate::native::NativeScheduleTransport;
+        let (worker, control, lease, record) = self.native_route(member, site).await?;
+        let generation = worker.generation();
+        let transport = PinnedNative {
+            workers: self,
+            member,
+            site,
+            worker,
+            control,
+            lease,
+            record,
+            generation,
+        };
+        let key =
+            reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
+        let receipt = self
+            .settings
+            .leases
+            .native_receipt(&key, &transport.lease, request)
+            .ok()??;
+        transport.current().await.then_some(receipt)
+    }
+
     /// No plan or effect IPC: recover the original durable plan and verify
     /// its positive readback only after persisted local quiescence.
     #[allow(dead_code)]

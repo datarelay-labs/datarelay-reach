@@ -464,6 +464,20 @@ impl LeaseManager {
         )
     }
 
+    /// Historical terminal status, scoped to the current original owner.
+    pub fn native_receipt(
+        &self,
+        key: &NativeIntentKey,
+        lease: &Lease,
+        request: Uuid,
+    ) -> Result<Option<native_intent::TerminalReceipt>, Error> {
+        Ok(
+            key.terminal_receipt(&self.store, request, (&lease.member, &lease.site), |txn| {
+                self.check_native_lease(txn, lease)
+            })?,
+        )
+    }
+
     /// Record trusted local completion evidence on the original current lease.
     pub fn mark_native_quiesced(
         &self,

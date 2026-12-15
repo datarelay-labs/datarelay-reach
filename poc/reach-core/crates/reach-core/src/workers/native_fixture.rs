@@ -188,14 +188,26 @@ async fn run_fixture(fault: bool) {
         } else {
             assert!(inventory.is_empty());
         }
-        // The same operation cannot change again; the upstream precondition
-        // no longer holds. Test server counts all actual writes separately.
+        assert_eq!(
+            workers.native_schedule_receipt(member, &id, request).await,
+            if fault {
+                None
+            } else {
+                Some(reach_state::native_intent::TerminalReceipt::Verified)
+            }
+        );
+        // A terminal ID is consumed before upstream planning, and pending
+        // replay cannot dispatch. Test server counts all actual writes.
         let replay = workers
             .execute_native_schedule(member, &id, &page, request, params, bounds())
             .await;
         assert_eq!(
             replay["status"],
-            if fault { "PENDING" } else { "CONFLICT" },
+            if fault {
+                "PENDING"
+            } else {
+                "REQUEST_ID_IN_USE"
+            },
             "{replay}"
         );
         fixture
@@ -266,6 +278,10 @@ async fn run_fixture(fault: bool) {
                 .await
                 .unwrap()
                 .is_empty());
+            assert_eq!(
+                workers.native_schedule_receipt(member, &id, request).await,
+                Some(reach_state::native_intent::TerminalReceipt::Verified)
+            );
             fixture
                 .0
                 .stdin

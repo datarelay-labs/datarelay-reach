@@ -315,6 +315,13 @@ pub struct PendingIntent {
     pub quiesced: bool,
 }
 
+/// Historical terminal outcome, not a fresh native state observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalReceipt {
+    Verified,
+    Cancelled,
+}
+
 const KEY_FILE: &str = "key-v1";
 const KEY_LABEL: &[u8] = b"reach/native-intent/key/v1";
 const ANCHOR_LABEL: &[u8] = b"reach/native-intent/anchor/v1";
@@ -549,6 +556,29 @@ impl NativeIntentKey {
                 quiesced: r.quiesced,
             })
             .collect())
+    }
+
+    /// A receipt contains no native data or proof digest. It is historical
+    /// and owner-scoped; unknown, foreign and unresolved IDs return None.
+    pub fn terminal_receipt(
+        &self,
+        store: &StateStore,
+        request: Uuid,
+        owner: (&str, &str),
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<Option<TerminalReceipt>> {
+        let txn = store.begin()?;
+        self.verify(&txn)?;
+        check(&txn)?;
+        let tag = self.owner_tag(owner)?;
+        Ok(load(&txn)?
+            .iter()
+            .find(|r| r.intent.request == request && r.owner_tag.as_ref() == Some(&tag))
+            .and_then(|r| match r.phase {
+                Phase::Verified => Some(TerminalReceipt::Verified),
+                Phase::Cancelled => Some(TerminalReceipt::Cancelled),
+                _ => None,
+            }))
     }
 
     fn recovery_key(&self) -> zeroize::Zeroizing<[u8; 32]> {
@@ -1336,6 +1366,18 @@ mod tests {
             .recover(&reopened, request, owner, |_| Ok(()))
             .unwrap()
             .is_none());
+        assert_eq!(
+            key.terminal_receipt(&reopened, request, owner, |_| Ok(()))
+                .unwrap(),
+            Some(TerminalReceipt::Verified)
+        );
+        assert!(key
+            .terminal_receipt(&reopened, request, ("other", "site-a"), |_| Ok(()))
+            .unwrap()
+            .is_none());
+        assert!(key
+            .terminal_receipt(&reopened, request, owner, |_| Err(invalid("revoked")))
+            .is_err());
         let txn = reopened.begin().unwrap();
         assert!(load(&txn).unwrap()[0].recovery.is_none());
         assert!(key.verify(&txn).is_ok());

@@ -424,6 +424,17 @@ impl ScheduleExecution<'_> {
         if !self.current(transport).await {
             return status("ROUTE_UNAVAILABLE");
         }
+        // Terminal IDs are consumed permanently, regardless of new input.
+        // Historical results are queried separately and never represented as
+        // success of a new execution or a fresh upstream observation.
+        match self
+            .leases
+            .native_receipt(self.key, self.lease, self.request)
+        {
+            Ok(Some(_)) => return status("REQUEST_ID_IN_USE"),
+            Ok(None) => {}
+            Err(_) => return status("OUTCOME_UNKNOWN"),
+        }
         // A pending intent is never replayed. Recover its original plan before
         // consulting current upstream state, which may already have changed.
         match self
@@ -474,8 +485,7 @@ impl ScheduleExecution<'_> {
         let permit = match admission {
             Admission::Reserved(permit) => permit,
             Admission::Pending => return status("PENDING"),
-            Admission::Verified => return status("ALREADY_VERIFIED"),
-            Admission::Cancelled => return status("CANCELLED"),
+            Admission::Verified | Admission::Cancelled => return status("REQUEST_ID_IN_USE"),
             Admission::Conflict => return status("CONFLICT"),
             Admission::TargetBusy => return status("TARGET_BUSY"),
             Admission::Capacity => return status("CAPACITY"),
@@ -1079,6 +1089,37 @@ mod tests {
                 expected_admission,
                 "{name}"
             );
+            if expected == "VERIFIED" || expected == "CANCELLED" {
+                let replay = FixtureTransport {
+                    manager: &manager,
+                    key: &key,
+                    lease: &lease,
+                    request,
+                    responses: std::sync::Mutex::new(Default::default()),
+                    calls: std::sync::Mutex::new(vec![]),
+                    fences: std::sync::atomic::AtomicUsize::new(0),
+                    stale_at: usize::MAX,
+                };
+                assert_eq!(
+                    execution(params()).run(&replay).await["status"],
+                    "REQUEST_ID_IN_USE"
+                );
+                let mut changed = params();
+                changed["interval_minutes"] = json!(9);
+                assert_eq!(
+                    execution(changed).run(&replay).await["status"],
+                    "REQUEST_ID_IN_USE"
+                );
+                assert!(replay.calls.lock().unwrap().is_empty());
+                assert_eq!(
+                    manager.native_receipt(&key, &lease, request).unwrap(),
+                    Some(if expected == "VERIFIED" {
+                        reach_state::native_intent::TerminalReceipt::Verified
+                    } else {
+                        reach_state::native_intent::TerminalReceipt::Cancelled
+                    })
+                );
+            }
             if expected == "PENDING" {
                 assert!(
                     manager
