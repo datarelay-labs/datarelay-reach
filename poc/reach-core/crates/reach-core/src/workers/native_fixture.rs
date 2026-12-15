@@ -192,6 +192,12 @@ async fn private_native_query_replacement() {
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_soc_investigation() {
+    run_fixture(Fault::SocRead).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_condition_workflow_resume() {
     run_fixture(Fault::ConditionWorkflow).await;
 }
@@ -378,6 +384,7 @@ enum Fault {
     CompoundConditionWorkflow,
     WorkflowCoreLoss(u8),
     ManualPlan,
+    SocRead,
     ManualDispatch(bool),
     QueryRename(u8),
 }
@@ -397,8 +404,15 @@ async fn run_fixture(mode: Fault) {
     let manual_dispatch = matches!(mode, Fault::ManualDispatch(_));
     let manual_lost = mode == Fault::ManualDispatch(true);
     let manual = mode == Fault::ManualPlan || manual_dispatch;
-    let fault =
-        mode != Fault::None && !compound && !edit && !clone && !manual && !rename && !workflow;
+    let soc = mode == Fault::SocRead;
+    let fault = mode != Fault::None
+        && !soc
+        && !compound
+        && !edit
+        && !clone
+        && !manual
+        && !rename
+        && !workflow;
     let creation = match mode {
         Fault::CreationResponseLost(ath)
         | Fault::CreationReadbackLost(ath)
@@ -452,7 +466,9 @@ async fn run_fixture(mode: Fault) {
                 1 => "--workflow-hold-preview",
                 _ => "--workflow-hold-replace",
             }))
-            .args(if workflow {
+            .args(if soc {
+                Some("--soc-read")
+            } else if workflow {
                 Some("--condition-workflow")
             } else if rename {
                 Some(match mode {
@@ -921,6 +937,66 @@ async fn run_fixture(mode: Fault) {
             _ => panic!("fixture worker activation refused"),
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
+        if soc {
+            use crate::native::SocRead;
+            let list = workers
+                .read_native_soc(member, &id, &page, SocRead::Cases, bounds())
+                .await;
+            assert_eq!(list["status"], "OK", "{list}");
+            assert_eq!(list["data"]["observed_count"], 1);
+            assert!(list["data"].get("reported_total").is_none());
+            let analysis = workers
+                .read_native_soc(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::Investigation {
+                        case_id: "case-1",
+                        alert: ("alert-1", "aella-ser-fixture"),
+                        start: 1000,
+                        end: 2000,
+                        limit: 5,
+                        min_score: Some(70.0),
+                    },
+                    bounds(),
+                )
+                .await;
+            assert_eq!(analysis["status"], "OK", "{analysis}");
+            assert_eq!(analysis["data"]["relationship"], "observed");
+            assert_eq!(analysis["data"]["snapshot"], "non_atomic");
+            assert_eq!(analysis["data"]["timeline"]["items"][0]["event_count"], 1);
+            assert_eq!(
+                analysis["data"]["events"]["items"][0]["alert"]["id"],
+                "alert-1"
+            );
+            let wrong = workers
+                .read_native_soc(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::Case {
+                        id: "case-1",
+                        alert: Some(("other-alert", "aella-ser-fixture")),
+                    },
+                    bounds(),
+                )
+                .await;
+            assert_eq!(wrong["status"], "NOT_OBSERVED", "{wrong}");
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"preview-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let counts: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(counts["writes"], 0);
+            assert_eq!(counts["creationWrites"], 0);
+            assert_eq!(counts["manualWrites"], 0);
+            return;
+        }
         if rename {
             use crate::native::AthRead;
             let before = workers

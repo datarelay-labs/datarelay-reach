@@ -1,0 +1,414 @@
+//! Private tenant-bound SOC reads, shared registered Worker transport.
+use super::{valid_id, valid_preview_window};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+const MAX_SAFE: u64 = 9_007_199_254_740_991;
+#[allow(dead_code)]
+pub(crate) enum SocRead<'a> {
+    Cases,
+    Case {
+        id: &'a str,
+        alert: Option<(&'a str, &'a str)>,
+    },
+    Alert {
+        id: &'a str,
+        index: &'a str,
+    },
+    Events {
+        start: u64,
+        end: u64,
+        limit: u64,
+        offset: u64,
+        min_score: Option<f64>,
+    },
+    Timeline {
+        start: u64,
+        end: u64,
+        min_score: Option<f64>,
+    },
+    Investigation {
+        case_id: &'a str,
+        alert: (&'a str, &'a str),
+        start: u64,
+        end: u64,
+        limit: u64,
+        min_score: Option<f64>,
+    },
+}
+fn fields(v: &Value, required: &[&str], optional: &[&str]) -> bool {
+    v.as_object().is_some_and(|o| {
+        required.iter().all(|k| o.contains_key(*k))
+            && o.keys()
+                .all(|k| required.contains(&k.as_str()) || optional.contains(&k.as_str()))
+    })
+}
+fn index(v: &Value) -> bool {
+    v.as_str()
+        .and_then(|s| s.strip_prefix("aella-ser-"))
+        .is_some_and(|s| {
+            !s.is_empty()
+                && s.len() <= 123
+                && s.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-')
+                })
+        })
+}
+fn id(v: &Value) -> bool {
+    v.as_str().is_some_and(valid_id)
+}
+fn reference(v: &Value) -> bool {
+    fields(v, &["id", "index"], &[]) && id(&v["id"]) && index(&v["index"])
+}
+fn time(v: &Value) -> bool {
+    v.as_u64().is_some_and(|n| n <= MAX_SAFE)
+}
+fn num(v: &Value) -> bool {
+    v.as_f64()
+        .is_some_and(|n| n.is_finite() && n.abs() <= MAX_SAFE as f64)
+}
+fn text(v: &Value) -> bool {
+    v.as_str()
+        .is_some_and(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+}
+fn state(v: &Value) -> bool {
+    matches!(
+        v.as_str(),
+        Some("New" | "In Progress" | "Escalated" | "Resolved" | "Cancelled")
+    )
+}
+fn severity(v: &Value) -> bool {
+    matches!(v.as_str(), Some("Low" | "Medium" | "High" | "Critical"))
+}
+fn window(p: &Value) -> bool {
+    p["start"]
+        .as_u64()
+        .zip(p["end"].as_u64())
+        .is_some_and(|(s, e)| valid_preview_window(s, e))
+        && p.get("min_score")
+            .is_none_or(|v| v.as_f64().is_some_and(|n| (0.0..=100.0).contains(&n)))
+}
+fn page(p: &Value) -> bool {
+    p["limit"]
+        .as_u64()
+        .zip(p["offset"].as_u64())
+        .is_some_and(|(l, o)| (1..=50).contains(&l) && o <= 499 && o + l <= 500)
+}
+fn input_ok(op: &str, p: &Value) -> bool {
+    match op {
+        "case.list" => fields(p, &[], &[]),
+        "case.detail" => {
+            fields(p, &["id"], &["alert"]) && id(&p["id"]) && p.get("alert").is_none_or(reference)
+        }
+        "alert.detail" => reference(p),
+        "event.search" => {
+            fields(p, &["start", "end", "limit", "offset"], &["min_score"]) && window(p) && page(p)
+        }
+        "event.count_by_minute" => fields(p, &["start", "end"], &["min_score"]) && window(p),
+        "internal.soc.investigation" => {
+            fields(
+                p,
+                &["case_id", "alert", "start", "end", "limit"],
+                &["min_score"],
+            ) && id(&p["case_id"])
+                && reference(&p["alert"])
+                && window(p)
+                && p["limit"].as_u64().is_some_and(|n| (1..=50).contains(&n))
+        }
+        _ => false,
+    }
+}
+pub(super) fn operation(op: &str) -> bool {
+    matches!(
+        op,
+        "case.list"
+            | "case.detail"
+            | "alert.detail"
+            | "event.search"
+            | "event.count_by_minute"
+            | "internal.soc.investigation"
+    )
+}
+impl SocRead<'_> {
+    #[allow(dead_code)]
+    pub(crate) fn input(self) -> Option<Value> {
+        let (op, mut p, score) = match self {
+            Self::Cases => ("case.list", json!({}), None),
+            Self::Case { id, alert } => {
+                let mut p = json!({"id":id});
+                if let Some((id, index)) = alert {
+                    p["alert"] = json!({"id":id,"index":index});
+                }
+                ("case.detail", p, None)
+            }
+            Self::Alert { id, index } => ("alert.detail", json!({"id":id,"index":index}), None),
+            Self::Events {
+                start,
+                end,
+                limit,
+                offset,
+                min_score,
+            } => (
+                "event.search",
+                json!({"start":start,"end":end,"limit":limit,"offset":offset}),
+                min_score,
+            ),
+            Self::Timeline {
+                start,
+                end,
+                min_score,
+            } => (
+                "event.count_by_minute",
+                json!({"start":start,"end":end}),
+                min_score,
+            ),
+            Self::Investigation {
+                case_id,
+                alert: (id, index),
+                start,
+                end,
+                limit,
+                min_score,
+            } => (
+                "internal.soc.investigation",
+                json!({"case_id":case_id,"alert":{"id":id,"index":index},"start":start,"end":end,"limit":limit}),
+                min_score,
+            ),
+        };
+        if let Some(n) = score {
+            if !n.is_finite() {
+                return None;
+            }
+            p["min_score"] = json!(n);
+        }
+        input_ok(op, &p).then(|| json!({"operation":op,"parameters":p}))
+    }
+}
+fn detail(p: &Value, d: &Value) -> bool {
+    fields(
+        d,
+        &["id", "cust_id", "status", "severity", "alert_count"],
+        &["related_alert"],
+    ) && d["id"] == p["id"]
+        && id(&d["cust_id"])
+        && d["cust_id"] != "all-tenants"
+        && state(&d["status"])
+        && severity(&d["severity"])
+        && time(&d["alert_count"])
+        && match p.get("alert") {
+            Some(r) => d["related_alert"] == *r && d["alert_count"].as_u64().is_some_and(|n| n > 0),
+            None => d.get("related_alert").is_none(),
+        }
+}
+fn alert(p: &Value, d: &Value) -> bool {
+    fields(d, &["id", "index", "timestamp"], &["score", "severity"])
+        && d["id"] == p["id"]
+        && d["index"] == p["index"]
+        && time(&d["timestamp"])
+        && ["score", "severity"]
+            .iter()
+            .all(|k| d.get(*k).is_none_or(num))
+}
+fn events(p: &Value, d: &Value) -> bool {
+    let (Some(start), Some(mut prev), Some(limit)) =
+        (p["start"].as_u64(), p["end"].as_u64(), p["limit"].as_u64())
+    else {
+        return false;
+    };
+    let mut refs = HashSet::new();
+    fields(
+        d,
+        &[
+            "items",
+            "window_start",
+            "window_end",
+            "completeness",
+            "offset",
+            "limit",
+            "pagination",
+        ],
+        &[],
+    ) && d["window_start"] == p["start"]
+        && d["window_end"] == p["end"]
+        && d["offset"] == p["offset"]
+        && d["limit"] == p["limit"]
+        && d["completeness"] == "unverified"
+        && d["pagination"] == "unstable_snapshot"
+        && d["items"].as_array().is_some_and(|rows| {
+            rows.len() <= limit as usize
+                && rows.iter().all(|r| {
+                    let Some(t) = r["timestamp"].as_u64() else {
+                        return false;
+                    };
+                    let valid = fields(
+                        r,
+                        &["timestamp"],
+                        &["event_name", "event_type", "score", "severity", "alert"],
+                    ) && (start..=prev).contains(&t)
+                        && ["event_name", "event_type"]
+                            .iter()
+                            .all(|k| r.get(*k).is_none_or(text))
+                        && ["score", "severity"]
+                            .iter()
+                            .all(|k| r.get(*k).is_none_or(num))
+                        && p["min_score"]
+                            .as_f64()
+                            .is_none_or(|n| r["score"].as_f64().is_some_and(|v| v >= n))
+                        && r.get("alert").is_none_or(|a| {
+                            reference(a)
+                                && refs.insert((
+                                    a["index"].as_str().unwrap(),
+                                    a["id"].as_str().unwrap(),
+                                ))
+                        });
+                    prev = t;
+                    valid
+                })
+        })
+}
+fn timeline(p: &Value, d: &Value) -> bool {
+    let (Some(start), Some(end)) = (p["start"].as_u64(), p["end"].as_u64()) else {
+        return false;
+    };
+    let mut prev = None;
+    fields(
+        d,
+        &["items", "window_start", "window_end", "completeness"],
+        &[],
+    ) && d["window_start"] == p["start"]
+        && d["window_end"] == p["end"]
+        && d["completeness"] == "unverified"
+        && d["items"].as_array().is_some_and(|rows| {
+            rows.len() <= 61
+                && rows.iter().all(|r| {
+                    let Some(t) = r["minute_start"].as_u64() else {
+                        return false;
+                    };
+                    let valid = fields(r, &["minute_start", "event_count"], &[])
+                        && t % 60000 == 0
+                        && (start / 60000 * 60000..=end / 60000 * 60000).contains(&t)
+                        && prev.is_none_or(|n| t > n)
+                        && r["event_count"]
+                            .as_u64()
+                            .is_some_and(|n| (1..=MAX_SAFE).contains(&n));
+                    prev = Some(t);
+                    valid
+                })
+        })
+}
+pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
+    if !input_ok(op, p) || !fields(body, &["status", "data"], &[]) || body["status"] != "OK" {
+        return false;
+    }
+    let d = &body["data"];
+    match op {
+        "case.list" => {
+            let mut ids = HashSet::new();
+            fields(d, &["items", "observed_count", "completeness"], &[])
+                && d["completeness"] == "unverified"
+                && d["items"].as_array().is_some_and(|rows| {
+                    rows.len() <= 50
+                        && d["observed_count"] == json!(rows.len())
+                        && rows.iter().all(|r| {
+                            fields(
+                                r,
+                                &["_id", "name", "status", "severity", "score", "created_at"],
+                                &[],
+                            ) && id(&r["_id"])
+                                && ids.insert(r["_id"].as_str().unwrap())
+                                && text(&r["name"])
+                                && state(&r["status"])
+                                && severity(&r["severity"])
+                                && num(&r["score"])
+                                && time(&r["created_at"])
+                        })
+                })
+        }
+        "case.detail" => detail(p, d),
+        "alert.detail" => alert(p, d),
+        "event.search" => events(p, d),
+        "event.count_by_minute" => timeline(p, d),
+        "internal.soc.investigation" => {
+            let mut event = p.clone();
+            event["offset"] = json!(0);
+            fields(
+                d,
+                &[
+                    "case",
+                    "alert",
+                    "events",
+                    "timeline",
+                    "relationship",
+                    "snapshot",
+                    "completeness",
+                ],
+                &[],
+            ) && d["relationship"] == "observed"
+                && d["snapshot"] == "non_atomic"
+                && d["completeness"] == "unverified"
+                && detail(&json!({"id":p["case_id"],"alert":p["alert"]}), &d["case"])
+                && alert(&p["alert"], &d["alert"])
+                && d["alert"]["timestamp"].as_u64().is_some_and(|t| {
+                    (p["start"].as_u64().unwrap()..=p["end"].as_u64().unwrap()).contains(&t)
+                })
+                && events(&event, &d["events"])
+                && timeline(p, &d["timeline"])
+        }
+        _ => false,
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn typed_requests_and_semantic_result_denials() {
+        let input = SocRead::Investigation {
+            case_id: "case-1",
+            alert: ("alert-1", "aella-ser-fixture"),
+            start: 1000,
+            end: 2000,
+            limit: 10,
+            min_score: Some(70.0),
+        }
+        .input()
+        .unwrap();
+        let p = &input["parameters"];
+        let mut data = json!({"status":"OK","data":{"case":{"id":"case-1","cust_id":"tenant-1","status":"New","severity":"High","alert_count":1,"related_alert":p["alert"]},
+      "alert":{"id":"alert-1","index":"aella-ser-fixture","timestamp":1500},"events":{"items":[{"timestamp":1600,"score":80},{"timestamp":1400,"score":72}],"window_start":1000,"window_end":2000,"offset":0,"limit":10,"pagination":"unstable_snapshot","completeness":"unverified"},
+      "timeline":{"items":[{"minute_start":0,"event_count":2}],"window_start":1000,"window_end":2000,"completeness":"unverified"},"relationship":"observed","snapshot":"non_atomic","completeness":"unverified"}});
+        let op = input["operation"].as_str().unwrap();
+        assert!(valid_result(op, p, &data));
+        for (field, bad) in [
+            ("relationship", json!("inferred")),
+            ("snapshot", json!("atomic")),
+            ("completeness", json!("complete")),
+        ] {
+            let mut invalid = data.clone();
+            invalid["data"][field] = bad;
+            assert!(!valid_result(op, p, &invalid));
+        }
+        data["data"]["events"]["items"][1]["score"] = json!(69);
+        assert!(!valid_result(op, p, &data));
+        assert!(SocRead::Events {
+            start: 1,
+            end: 2,
+            limit: 50,
+            offset: 499,
+            min_score: None
+        }
+        .input()
+        .is_none());
+        assert!(SocRead::Alert {
+            id: "alert",
+            index: "aella-ser-*"
+        }
+        .input()
+        .is_none());
+        assert!(SocRead::Timeline {
+            start: 1,
+            end: 2,
+            min_score: Some(f64::NAN)
+        }
+        .input()
+        .is_none());
+    }
+}

@@ -492,6 +492,28 @@ scenarios:
       - "Private query dependency analysis classifies known references, other observed references and unresolved definitions; original query and watcher revisions rechecked; no completeness assertion or effect"
     release_gate: false
 
+  - id: POC-NATIVE-SOC-001
+    cost: medium
+    estimated_seconds: 75
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Private Native SOC case alert investigation
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_soc_investigation -- --ignored --test-threads=1"
+    invariants:
+      - "Private typed case list/detail, exact SER alert reference, bounded event search and per-minute counts share the same registered member/site/page/lease and native login"
+      - "Case list rows require tenant/organization scope, aggregate total not projected; exact case-alert membership and alert read verified, both re-read after event collection"
+      - "No inferred relationship or complete/atomic snapshot claim; invalid/foreign reference denied; fixture independently checks tenant filter, time/score, limits and zero mutation effects"
+    release_gate: false
+
   - id: POC-NATIVE-CONDITION-WORKFLOW-001
     cost: medium
     estimated_seconds: 300

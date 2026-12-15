@@ -56,6 +56,28 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/auth/build_hash"&&req.method==="GET")return json({data:build});
  if(!authenticated)return json({},401);
  if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
+ if(process.argv.includes("--soc-read")){
+   const row={_id:"case-1",name:"Fixture case",status:"New",severity:"High",score:85,created_at:1000,size:1,cust_id:identity.cust_id,org_id:identity.org_id};
+   const ref={_id:"alert-1",_index:"aella-ser-fixture"};
+   if(req.url==="/api/cases?limit=50&include_details=false"&&req.method==="GET")return json({data:{cases:[row],total:3}});
+   if(req.url==="/api/cases/case-1"&&req.method==="GET")return json({data:row});
+   if(req.url==="/api/cases/case-1/alerts"&&req.method==="GET")return json({data:[ref]});
+   if(req.url==="/api/asset_events"&&req.method==="POST"){
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     let q;try{q=JSON.parse(Buffer.concat(chunks)).query;}catch{return json({},400);}
+     const must=q?.query?.constant_score?.filter?.bool?.must;
+     if(!Array.isArray(must)||!must.some(v=>v.term?.["tenantid.keyword"]===identity.cust_id))return json({},400);
+     const d={timed_out:false,_shards:{failed:0}};
+     if(q.size===1&&must.some(v=>isDeepStrictEqual(v.ids?.values,["alert-1"]))&&must.some(v=>v.term?._index==="aella-ser-fixture"))
+       return json({data:{...d,hits:{hits:[{...ref,_source:{tenantid:identity.cust_id,timestamp:1500,score:85}}]}}});
+     if(!must.some(v=>isDeepStrictEqual(v.range?.timestamp,{gte:1000,lte:2000}))||!must.some(v=>v.range?.score?.gte===70))return json({},400);
+     if(q.size===0&&q.aggs?.events_by_minute?.date_histogram?.fixed_interval==="1m")
+       return json({data:{...d,aggregations:{events_by_minute:{buckets:[{key:0,doc_count:1}]}}}});
+     if(q.size===5&&q.from===0&&isDeepStrictEqual(q.sort,[{timestamp:{order:"desc"}}]))
+       return json({data:{...d,hits:{hits:[{...ref,_source:{tenantid:identity.cust_id,timestamp:1500,score:85,event_type:"fixture-event"}}]}}});
+     return json({},400);
+   }
+ }
  const query={id:"query-1",name:queryDrift?"Changed fixture query":queryName,type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions};
  const watcher={id:"watcher-1",name:watcherName,cust_id:identity.cust_id,org_id:identity.org_id,
      tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes,watcherName,watcherQuery,minimumHits)),...((manual||workflow)?{query_ids:[watcherQuery]}:{})};

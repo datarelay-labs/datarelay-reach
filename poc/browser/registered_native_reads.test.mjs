@@ -55,3 +55,48 @@ test("registered browser passes its own query compiler to the public dispatcher"
  assert.equal(await carrier.attach(page),true);phase="AI";
  assert.equal((await carrier.execute(page,input)).status,"OK");
 });
+
+test("SOC investigation binds exact reference and returns only observed non-atomic context",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="ok",calls=[],caseReads=0;
+ const ref={id:"alert-1",index:"aella-ser-fixture"},window={start:1000,end:2000};
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:(_page,_origin,opts)=>{
+   assert.equal(opts.strictSocInventory,true);
+   return {identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})};
+  },
+  bindIdentity:()=>({inspectInventoryCandidate:async(op,args)=>{
+   calls.push(op);
+   if(op==="case.list")return {status:"OK",data:{items:[{_id:"case-1",name:"Fixture",status:"New",severity:"High",score:80,created_at:1000}],reported_total:200,completeness:"unverified"}};
+   if(op==="case.detail"){
+    assert.deepEqual(args,{id:"case-1",alert:ref});caseReads++;
+    return {status:"OK",data:{id:"case-1",cust_id:"tenant-a",status:mode==="drift"&&caseReads===2?"Resolved":"New",severity:"High",alert_count:1,related_alert:ref}};
+   }
+   if(op==="alert.detail")return {status:"OK",data:{...ref,timestamp:1500,score:85}};
+   if(op==="event.search"){
+    if(mode==="forbidden")return {status:"FORBIDDEN"};
+    if(mode==="expired"){phase="HUMAN";return {status:"OK",data:{}};}
+    const row={timestamp:1600,score:80,alert:ref};
+    return {status:"OK",data:{items:mode==="duplicate"?[row,row]:[row],window_start:1000,window_end:2000,offset:0,limit:5,pagination:"unstable_snapshot",completeness:"unverified"}};
+   }
+   if(op==="event.count_by_minute")return {status:"OK",data:{items:[{minute_start:0,event_count:2}],window_start:1000,window_end:2000,completeness:"unverified"}};
+   throw Error("unreviewed");
+  }})
+ });
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const run=(op,p)=>carrier.execute(page,{operation:op,parameters:p});
+ const list=await run("case.list",{});
+ assert.equal(list.status,"OK");assert.equal(list.data.observed_count,1);assert.equal(list.data.reported_total,undefined);
+ const p={case_id:"case-1",alert:ref,...window,limit:5,min_score:70};
+ const before=calls.length;
+ for(const invalid of [{...p,tenant:"foreign"},{...p,alert:{...ref,index:"aella-ser-*"}},{...p,end:3602000},{...p,limit:51}]){
+   assert.equal((await run("internal.soc.investigation",invalid)).status,"INVALID_INPUT");
+ }
+ assert.equal(calls.length,before);
+ const result=await run("internal.soc.investigation",p);
+ assert.equal(result.status,"OK");assert.equal(result.data.relationship,"observed");
+ assert.equal(result.data.snapshot,"non_atomic");assert.equal(result.data.completeness,"unverified");
+ assert.deepEqual(calls.slice(before),["case.detail","alert.detail","event.search","event.count_by_minute","case.detail","alert.detail"]);
+ for(const [m,status] of [["duplicate","NOT_OBSERVED"],["forbidden","FORBIDDEN"],["drift","REVISION_CHANGED"],["expired","AUTH_REQUIRED"]]){
+   mode=m;caseReads=0;assert.equal((await run("internal.soc.investigation",p)).status,status);
+ }
+});

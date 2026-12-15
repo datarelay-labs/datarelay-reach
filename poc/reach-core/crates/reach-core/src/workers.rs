@@ -1117,6 +1117,34 @@ impl Workers {
         let Some(input) = read.input() else {
             return crate::tools::status("INVALID_INPUT");
         };
+        self.read_native_candidate(member, site, page, input, bounds)
+            .await
+    }
+
+    #[allow(dead_code)]
+    pub(crate) async fn read_native_soc(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        read: crate::native::SocRead<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(input) = read.input() else {
+            return crate::tools::status("INVALID_INPUT");
+        };
+        self.read_native_candidate(member, site, page, input, bounds)
+            .await
+    }
+
+    async fn read_native_candidate(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        input: Value,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
         let remaining = bounds
             .deadline
             .saturating_duration_since(Instant::now())

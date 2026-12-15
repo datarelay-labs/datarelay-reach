@@ -2355,6 +2355,12 @@ pub(crate) fn validate_inspection(
             exact_page() && eligible(site) && valid_query_dependencies(&input["parameters"], body)
         }
         (Some("internal.query.dependencies"), Some("UNCHANGED")) => false,
+        (Some(op), Some("OK")) if super::soc::operation(op) => {
+            exact_page()
+                && eligible(site)
+                && super::soc::valid_result(op, &input["parameters"], body)
+        }
+        (Some(op), Some("UNCHANGED")) if super::soc::operation(op) => false,
         (_, Some("NATIVE_PLAN")) => false,
         (Some(PLAN), Some("OK")) => false,
         _ => true,

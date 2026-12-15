@@ -6276,3 +6276,38 @@ test("private ATH inventory requires exact tenant and watcher organization scope
   assert.equal(calls,before);
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("strict SOC case inventory and detail refuse missing or foreign tenant scope before projection",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),strictSocInventory:true};
+ const binding=()=>sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,identity.cust_id]));
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ let mode="ok",calls=0;
+ const row={_id:"case-1",name:"Fixture Case",status:"New",severity:"High",score:80,created_at:1000,size:1,cust_id:"tenant-a",org_id:"org-a"};
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  assert.equal(options.method,"GET");
+  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return response({data:identity});
+  calls++;
+  const value={...row};
+  if(mode==="foreign")value.cust_id="tenant-b";
+  if(mode==="missing")delete value.cust_id;
+  if(mode==="org")value.org_id="org-b";
+  if(url==="/api/cases?limit=50&include_details=false")return response({data:{cases:[value],total:1}});
+  assert.equal(url,"/api/cases/case-1");return response({data:value});
+ };
+ try{
+  const list=()=>browserRead({...args,binding:binding(),op:{id:"case.list",path:"/api/cases?limit=50&include_details=false",method:"GET"}});
+  const detail=()=>browserRead({...args,binding:binding(),op:{id:"case.detail",path:"/api/cases",method:"GET"},parameters:{id:"case-1"}});
+  assert.equal((await list()).status,"OK");assert.equal((await detail()).status,"OK");
+  for(const m of ["foreign","missing","org"]){mode=m;assert.equal((await list()).status,"FORBIDDEN");assert.notEqual((await detail()).status,"OK");}
+  identity.user_role="root";const before=calls;
+  assert.equal((await list()).status,"FORBIDDEN");assert.equal((await detail()).status,"FORBIDDEN");assert.equal(calls,before);
+  identity.user_role="tenant";identity.cust_id="all-tenants";
+  assert.equal((await list()).status,"FORBIDDEN");assert.equal(calls,before);
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

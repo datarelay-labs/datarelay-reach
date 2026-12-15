@@ -6,11 +6,12 @@ import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {createPublicNativeDispatcher,nativeOperationRegistry} from "../mcp/public_native_operations.mjs";
 import Ajv from "ajv";
 import {composeReadEngines} from "../native-api/read_engines.mjs";
+import {socReadRegistry} from "../native-api/soc_reads.mjs";
 import {athReadRegistry} from "../native-api/ath_reads.mjs";
 import {inactiveAthBody,savedQueryCreateBody} from "./planned_body_permit.mjs";
 import {compileCreationQuery,verifyCreationQuery,compileHistoricalQuery} from "../native-api/query_creation_profiles.mjs";
 
-const {createAthReadEngine,createQueryReadEngine}=composeReadEngines(Ajv);
+const {createAthReadEngine,createQueryReadEngine,createSocReadEngine}=composeReadEngines(Ajv);
 
 const allowed=new Set(["query.saved.test","ath.query.preview"]);
 const planOperation="internal.ath.schedule.plan",recoveryOperation="internal.ath.schedule.reconcile";
@@ -185,7 +186,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   };
   try{
    // Read-only inspection does not enable a native write method.
-   const raw=makeProof(fixedPage,origin,{allowAthInspection:true,allowCreationInspection:true,strictAthInventory:true});
+   const raw=makeProof(fixedPage,origin,{allowAthInspection:true,allowCreationInspection:true,strictAthInventory:true,strictSocInventory:true});
    const pin=fingerprint(await raw.identityBinding(account,null));
    if(!pin||!live()||phase()!=="VERIFYING")return false;
    const bound=bindIdentity({...raw,identityBinding:async(expected,prior)=>{
@@ -265,7 +266,40 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     return value;
    });
-   current={page,live,dispatch:makeDispatcher(bound,{createQueryReadEngine}),athReads,raw,bound,pin,plan:null};
+   const socReads=createSocReadEngine(async(id,args)=>{
+    if(id!=="internal.soc.investigation"){
+      const value=await bound.inspectInventoryCandidate(id,args);
+      // The list endpoint's total is not independently tenant-scoped.
+      if(id==="case.list"&&value?.status==="OK"){
+        const items=value.data?.items;
+        return {status:"OK",data:{items,observed_count:items?.length,completeness:"unverified"}};
+      }
+      return value;
+    }
+    const leaf=async(operation,parameters)=>{
+      if(!live()||phase()!=="AI")return fail("AUTH_REQUIRED");
+      return socReads.execute(operation,parameters,socReadRegistry.revision);
+    };
+    const caseArgs={id:args.case_id,alert:args.alert};
+    const window={start:args.start,end:args.end,...(Object.hasOwn(args,"min_score")?{min_score:args.min_score}:{})};
+    const first=await leaf("case.detail",caseArgs);
+    if(first.status!=="OK")return first;
+    const alert=await leaf("alert.detail",args.alert);
+    if(alert.status!=="OK")return alert;
+    if(alert.data.timestamp<args.start||alert.data.timestamp>args.end)return fail("NOT_OBSERVED");
+    const events=await leaf("event.search",{...window,limit:args.limit,offset:0});
+    if(events.status!=="OK")return events;
+    const timeline=await leaf("event.count_by_minute",window);
+    if(timeline.status!=="OK")return timeline;
+    const last=await leaf("case.detail",caseArgs);
+    if(last.status!=="OK")return last;
+    const lastAlert=await leaf("alert.detail",args.alert);
+    if(lastAlert.status!=="OK")return lastAlert;
+    if(!isDeepStrictEqual(first.data,last.data)||!isDeepStrictEqual(alert.data,lastAlert.data))return fail("REVISION_CHANGED");
+    return {status:"OK",data:{case:last.data,alert:lastAlert.data,events:events.data,timeline:timeline.data,
+      relationship:"observed",snapshot:"non_atomic",completeness:"unverified"}};
+   });
+   current={page,live,dispatch:makeDispatcher(bound,{createQueryReadEngine}),athReads,socReads,raw,bound,pin,plan:null};
    return true;
   }catch{return false;}
  }
@@ -288,6 +322,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   if(creation&&!creationParameters)return fail("INVALID_INPUT");
   const internal=input.operation===planOperation||input.operation===recoveryOperation;
   const athRead=athReadRegistry.operation(input.operation,athReadRegistry.revision)!==undefined;
+  const socRead=socReadRegistry.operation(input.operation,socReadRegistry.revision)!==undefined;
   const rename=input.operation===renamePlan||input.operation===renameReconcile;
   const renameRecovery=input.operation===renameReconcile;
   let renameParameters=null,renameScope=null;
@@ -304,7 +339,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const manual=input.operation===manualPlanOperation;
   const m=input.parameters;
   if(manual&&!manualInput(m))return fail("INVALID_INPUT");
-  if(!creation&&!reconcile&&!internal&&!athRead&&!manual&&!rename&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  if(!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
@@ -315,6 +350,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   try{
    let result;
    if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
+   else if(socRead)result=await active.socReads.execute(input.operation,input.parameters,socReadRegistry.revision);
    else if(rename){
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(renameRecovery&&(renameScope.identity_binding!==active.pin||renameScope.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
