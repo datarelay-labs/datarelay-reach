@@ -338,13 +338,12 @@ fn assemble_with(
         stopping.clone(),
     );
 
-    let mut core_runtime =
-        runtime::CoreRuntime::new(auth.clone())
-            .with_plane(Arc::new(tools::CorePlane {
-                registry: registry.clone(),
-                workers: workers.clone(),
-            }))
-            .with_native_reads(config.native_reads);
+    let mut core_runtime = runtime::CoreRuntime::new(auth.clone())
+        .with_plane(Arc::new(tools::CorePlane {
+            registry: registry.clone(),
+            workers: workers.clone(),
+        }))
+        .with_native_reads(config.native_reads);
     if let Some(service) = &desktop_service {
         core_runtime = core_runtime.with_desktop(service.clone());
     }

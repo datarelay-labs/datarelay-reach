@@ -643,7 +643,8 @@ impl Workers {
         )
         .map_err(|_| SiteActivation::OutcomeUnknown)?;
         let headless = settings.headless;
-        let native_account = if settings.native_reads && site.kind == reach_gateway::sites::Kind::Dp {
+        let native_account = if settings.native_reads && site.kind == reach_gateway::sites::Kind::Dp
+        {
             site.account.clone()
         } else {
             None

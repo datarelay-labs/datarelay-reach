@@ -19,19 +19,19 @@ fn preview_tools(base: &str) -> Vec<Value> {
         .unwrap()
         .clone();
     let schema = &mut preview["inputSchema"];
-    schema["properties"]["site_id"] =
-        json!({"type":"string","maxLength":36,"description":"Registered DP site ID from site_list"});
-    schema["properties"]["page_id"] =
-        json!({"type":"string","maxLength":128,"description":"Page ID, required if more than one page is open"});
-    schema["required"].as_array_mut().unwrap().push(json!("site_id"));
+    schema["properties"]["site_id"] = json!({"type":"string","maxLength":36,"description":"Registered DP site ID from site_list"});
+    schema["properties"]["page_id"] = json!({"type":"string","maxLength":128,"description":"Page ID, required if more than one page is open"});
+    schema["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("site_id"));
     tools.push(preview);
     tools
 }
 
 static PREVIEW: LazyLock<Vec<Value>> =
     LazyLock::new(|| preview_tools("registered_workspace_with_public_context"));
-static DESKTOP_PREVIEW: LazyLock<Vec<Value>> =
-    LazyLock::new(|| preview_tools("desktop"));
+static DESKTOP_PREVIEW: LazyLock<Vec<Value>> = LazyLock::new(|| preview_tools("desktop"));
 
 pub fn tools(profile: &str) -> Option<&'static [Value]> {
     match profile {
@@ -140,7 +140,10 @@ mod tests {
                 .unwrap()
                 .contains(&json!("site_id")));
             assert_eq!(preview["inputSchema"]["additionalProperties"], false);
-            assert_eq!(initialize(Some(base), "2025-06-18"), initialize(Some(extended), "2025-06-18"));
+            assert_eq!(
+                initialize(Some(base), "2025-06-18"),
+                initialize(Some(extended), "2025-06-18")
+            );
         }
     }
 

@@ -174,9 +174,9 @@ impl BindingRuntime for CoreRuntime {
             .is_some_and(|desktop| desktop.has_targets(&identity.member));
         let native = self.native_reads
             && self.plane.as_ref().is_some_and(|plane| {
-                plane.sites(&identity.member).is_ok_and(|sites| {
-                    sites.iter().any(crate::native::eligible)
-                })
+                plane
+                    .sites(&identity.member)
+                    .is_ok_and(|sites| sites.iter().any(crate::native::eligible))
             });
         Some(BindingCapabilities {
             profile: match (desktop, native) {

@@ -13,7 +13,11 @@ use std::time::Instant;
 use uuid::Uuid;
 
 pub(crate) fn eligible(site: &Site) -> bool {
-    site.kind == Kind::Dp && site.account.as_ref().is_some_and(|account| !account.is_empty())
+    site.kind == Kind::Dp
+        && site
+            .account
+            .as_ref()
+            .is_some_and(|account| !account.is_empty())
 }
 
 fn status(code: &str) -> BindingReply {
@@ -62,7 +66,8 @@ pub(crate) async fn preview(
     let (Some(start), Some(end)) = (args["start"].as_u64(), args["end"].as_u64()) else {
         return status("INVALID_INPUT");
     };
-    if end <= start || end - start > 3_600_000 || end > crate::now() || end > 9_007_199_254_740_991 {
+    if end <= start || end - start > 3_600_000 || end > crate::now() || end > 9_007_199_254_740_991
+    {
         return status("INVALID_INPUT");
     }
     let requested_page = match object.get("page_id") {
@@ -196,7 +201,8 @@ mod tests {
             .with_live(true, false, &dp)
             .with_pages(&["p1"])
             .with_public(&["w1"]);
-        let args = json!({"site_id":dp.site_id,"kind":"saved_query","id":"query","start":1000,"end":2000});
+        let args =
+            json!({"site_id":dp.site_id,"kind":"saved_query","id":"query","start":1000,"end":2000});
         for patch in [
             json!({"site_id":web.site_id}),
             json!({"site_id":PUBLIC}),
