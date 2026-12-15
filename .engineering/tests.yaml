@@ -481,6 +481,7 @@ scenarios:
       - "Revision-pinned inactive actionless ATH clone rejects stale source or divergent threshold, independently reads new ID and unchanged source, records one POST and zero PUTs, and refuses replay or duplicate destination name"
       - "Inactive ATH query replacement validates old query reference and whole-object revision, pins destination query revision, reads exact new reference without changing other fields, and refuses wrong baseline and replay with exactly one PUT"
       - "Private manual ATH run inspection pins original definition and query revisions, builds exact candidate body, rejects stale revision, and emits zero POST/PUT requests; no effect grant or causal history settlement"
+      - "Private durable manual run uses exact one-shot POST; normal acknowledgement persists unverified, lost response with advanced history remains pending, no replay or competing watcher effect; mixed creation/manual ledger records remain recoverable"
     release_gate: false
 
   - id: POC-WORKER-BENCH-001

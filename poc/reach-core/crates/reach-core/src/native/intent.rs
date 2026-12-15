@@ -396,6 +396,7 @@ enum WriteKind {
     Schedule,
     AthCreate,
     QueryCreate,
+    Manual,
 }
 impl WriteKind {
     fn from_effect(op: &str) -> Option<Self> {
@@ -403,6 +404,7 @@ impl WriteKind {
             SCHEDULE => Some(Self::Schedule),
             "ath.definition.create" => Some(Self::AthCreate),
             "query.saved.create" => Some(Self::QueryCreate),
+            "ath.run.manual" => Some(Self::Manual),
             _ => None,
         }
     }
@@ -411,12 +413,14 @@ impl WriteKind {
             Self::Schedule => PLAN,
             Self::AthCreate => CREATE_ATH_PLAN,
             Self::QueryCreate => CREATE_QUERY_PLAN,
+            Self::Manual => "internal.ath.manual.plan",
         }
     }
     fn valid(self, parameters: &Value) -> bool {
         match self {
             Self::Schedule => serde_json::from_value::<Schedule>(parameters.clone())
                 .is_ok_and(|p| p.valid() && p.changed()),
+            Self::Manual => valid_manual_input(parameters),
             _ => valid_creation_input(self.plan(), parameters),
         }
     }
@@ -424,11 +428,13 @@ impl WriteKind {
 enum WritePlan {
     Schedule(AthPlan),
     Creation(CreationPlan),
+    Manual(ManualPlan),
 }
 impl WritePlan {
     fn parse(kind: WriteKind, site: &Site, parameters: &Value, body: &Value) -> io::Result<Self> {
         match kind {
             WriteKind::Schedule => AthPlan::parse(site, parameters, body).map(Self::Schedule),
+            WriteKind::Manual => ManualPlan::parse(site, parameters, body).map(Self::Manual),
             _ => CreationPlan::parse(site, kind.plan(), parameters, body).map(Self::Creation),
         }
     }
@@ -440,6 +446,9 @@ impl WritePlan {
         ) {
             Some(WriteKind::Schedule) => {
                 AthPlan::restore(site, lease, recovered).map(Self::Schedule)
+            }
+            Some(WriteKind::Manual) => {
+                ManualPlan::restore(site, lease, recovered).map(Self::Manual)
             }
             Some(_) => CreationPlan::restore(site, lease, recovered).map(Self::Creation),
             None => Err(denied()),
@@ -454,12 +463,14 @@ impl WritePlan {
             Self::Creation(p) => {
                 WriteKind::from_effect(p.operation) == Some(kind) && &p.parameters == parameters
             }
+            Self::Manual(p) => kind == WriteKind::Manual && &p.parameters == parameters,
         }
     }
     fn reserve(&self, e: &ScheduleExecution<'_>) -> io::Result<(KeyedNativeIntent, Admission)> {
         match self {
             Self::Schedule(p) => p.reserve(e.store, e.leases, e.lease, e.key, e.request),
             Self::Creation(p) => p.reserve(e.store, e.leases, e.lease, e.key, e.request),
+            Self::Manual(p) => p.reserve(e),
         }
     }
     fn effect(&self) -> Value {
@@ -469,6 +480,9 @@ impl WritePlan {
             }
             Self::Creation(p) => {
                 json!({"operation":p.operation,"parameters":p.parameters,"plan":p.evidence})
+            }
+            Self::Manual(p) => {
+                json!({"operation":"ath.run.manual","parameters":p.parameters,"plan":p.evidence})
             }
         }
     }
@@ -618,6 +632,9 @@ impl ScheduleExecution<'_> {
         }
     }
 
+    pub(crate) async fn run_manual(self, transport: &dyn NativeScheduleTransport) -> Value {
+        self.run_kind(transport, WriteKind::Manual).await
+    }
     async fn run_kind(self, transport: &dyn NativeScheduleTransport, kind: WriteKind) -> Value {
         let status = tools::status;
         if self.request.is_nil()
@@ -650,7 +667,13 @@ impl ScheduleExecution<'_> {
         {
             Ok(Some(recovered)) => {
                 return match WritePlan::restore(self.site, self.lease, &recovered) {
-                    Ok(plan) if plan.matches(kind, &self.parameters) => status("PENDING"),
+                    Ok(plan) if plan.matches(kind, &self.parameters) => {
+                        if kind == WriteKind::Manual {
+                            manual_ack_status(recovered.manual_ack)
+                        } else {
+                            status("PENDING")
+                        }
+                    }
                     _ => status("CONFLICT"),
                 };
             }
@@ -726,6 +749,30 @@ impl ScheduleExecution<'_> {
             return status("PENDING");
         }
         let data = &effect["data"];
+        if matches!(&plan, WritePlan::Manual(_)) {
+            // A response to the exact admitted request proves acknowledgement,
+            // never execution or attribution of any later history row.
+            let code = data["response_code"]
+                .as_u64()
+                .filter(|v| (200..=299).contains(v))
+                .map(|v| v as u16);
+            if data.as_object().is_some_and(|o| o.len() == 3)
+                && data["evaluator_status"] == "NATIVE_MANUAL_ACK"
+            {
+                if let Some(code) = code {
+                    if self.current(transport).await
+                        && matches!(
+                            self.leases
+                                .mark_native_manual_ack(self.key, self.lease, &intent, code),
+                            Ok(true)
+                        )
+                    {
+                        return manual_ack_status(Some(code));
+                    }
+                }
+            }
+            return status("PENDING");
+        }
         let assigned_id = match &plan {
             WritePlan::Schedule(_)
                 if data.as_object().is_some_and(|o| o.len() == 2)
@@ -813,6 +860,9 @@ impl ScheduleExecution<'_> {
         let Ok(plan) = WritePlan::restore(self.site, self.lease, &recovered) else {
             return status("PENDING");
         };
+        if matches!(&plan, WritePlan::Manual(_)) {
+            return manual_ack_status(recovered.manual_ack);
+        }
         self.settle(
             transport,
             &plan,
@@ -1303,6 +1353,94 @@ impl CreationPlan {
 
 /// Keep the private plan evidence behind the same Worker/lease/site/page
 /// fence as native reads. Public preview remains unchanged.
+fn valid_manual_input(params: &Value) -> bool {
+    params.as_object().is_some_and(|p| p.len() == 3)
+        && params["id"].as_str().is_some_and(valid_id)
+        && params["expected_name"].as_str().is_some_and(valid_name)
+        && params["definition_revision"].as_str().is_some_and(revision)
+}
+fn manual_ack_status(code: Option<u16>) -> Value {
+    match code {
+        Some(code) => json!({"status":"ACKNOWLEDGED_UNVERIFIED","data":{"response_code":code}}),
+        None => tools::status("PENDING"),
+    }
+}
+
+struct ManualPlan {
+    site_id: Uuid,
+    origin: String,
+    parameters: Value,
+    evidence: Value,
+}
+impl ManualPlan {
+    fn parse(site: &Site, parameters: &Value, result: &Value) -> io::Result<Self> {
+        if result["status"] != "NATIVE_PLAN" || !valid_manual_plan(site, parameters, result) {
+            return Err(denied());
+        }
+        Ok(Self {
+            site_id: site.site_id,
+            origin: reach_netproxy::canonical_site_origin(&site.origin).map_err(|_| denied())?,
+            parameters: parameters.clone(),
+            evidence: result["data"].clone(),
+        })
+    }
+    fn with_material<T>(
+        &self,
+        f: impl FnOnce(&IntentMaterial<'_>) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let d = &self.evidence;
+        let field = |k: &str| d[k].as_str().ok_or_else(denied);
+        let canonical =
+            serde_json::to_vec(&json!({"parameters":self.parameters,"evidence":self.evidence}))?;
+        f(&IntentMaterial {
+            origin: &self.origin,
+            actor: field("identity_binding")?,
+            partition: &[field("tenant_id")?],
+            resource_kind: "ath.definition",
+            resource_id: self.parameters["id"].as_str().ok_or_else(denied)?,
+            operation: "ath.run.manual",
+            revisions: &[
+                field("build_revision")?,
+                field("registry_revision")?,
+                field("query_revision")?,
+                field("definition_revision")?,
+            ],
+            canonical_input: &canonical,
+        })
+    }
+    fn reserve(&self, e: &ScheduleExecution<'_>) -> io::Result<(KeyedNativeIntent, Admission)> {
+        if e.lease.site != self.site_id.to_string() {
+            return Err(denied());
+        }
+        let intent = self.with_material(|m| e.key.derive(&e.store.begin()?, e.request, m))?;
+        let admission = e
+            .leases
+            .reserve_native(e.key, e.lease, &intent)
+            .map_err(io::Error::other)?;
+        Ok((intent, admission))
+    }
+    fn restore(site: &Site, lease: &Lease, recovered: &RecoveredIntent) -> io::Result<Self> {
+        if lease.site != site.site_id.to_string() || recovered.assigned_id.is_some() {
+            return Err(denied());
+        }
+        let material = &recovered.material;
+        let input: Vec<u8> =
+            serde_json::from_value(material["canonical_input"].clone()).map_err(|_| denied())?;
+        let saved: Value = serde_json::from_slice(&input).map_err(|_| denied())?;
+        let plan = Self::parse(
+            site,
+            &saved["parameters"],
+            &json!({"status":"NATIVE_PLAN","data":saved["evidence"]}),
+        )?;
+        plan.with_material(|m|{
+            if material!=&json!({"origin":m.origin,"actor":m.actor,"partition":m.partition,"resource_kind":m.resource_kind,
+              "resource_id":m.resource_id,"operation":m.operation,"revisions":m.revisions,"canonical_input":m.canonical_input}){return Err(denied());}
+            Ok(())
+        })?;
+        Ok(plan)
+    }
+}
+
 // Manual execution is not a desired-state mutation. This evidence is only
 // a read-only candidate plan; it cannot reserve, dispatch, or settle a run.
 fn valid_manual_plan(site: &Site, params: &Value, result: &Value) -> bool {
@@ -1559,7 +1697,7 @@ mod tests {
         let mut wrong = candidate.clone();
         wrong["data"]["definition_revision"] = json!("f".repeat(64));
         assert!(!valid_manual_plan(&dp, &params, &wrong));
-        assert!(WriteKind::from_effect("ath.run.manual").is_none());
+        assert!(WriteKind::Manual.valid(&params));
     }
 
     #[test]

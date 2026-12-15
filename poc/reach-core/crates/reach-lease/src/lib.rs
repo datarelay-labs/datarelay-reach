@@ -512,6 +512,24 @@ impl LeaseManager {
         )?)
     }
 
+    /// Record an acknowledged manual request without claiming execution.
+    pub fn mark_native_manual_ack(
+        &self,
+        key: &NativeIntentKey,
+        lease: &Lease,
+        intent: &KeyedNativeIntent,
+        code: u16,
+    ) -> Result<bool, Error> {
+        Ok(key.mark_manual_ack(
+            &self.store,
+            intent,
+            (&lease.member, &lease.site),
+            &lease.id,
+            code,
+            |txn| self.check_native_lease(txn, lease),
+        )?)
+    }
+
     pub fn native_creation_receipt(
         &self,
         key: &NativeIntentKey,

@@ -14,7 +14,7 @@ const {createAthReadEngine,createQueryReadEngine}=composeReadEngines(Ajv);
 
 const allowed=new Set(["query.saved.test","ath.query.preview"]);
 const planOperation="internal.ath.schedule.plan",recoveryOperation="internal.ath.schedule.reconcile";
-const manualPlanOperation="internal.ath.manual.plan";
+const manualPlanOperation="internal.ath.manual.plan",manualOperation="ath.run.manual";
 const creationOperations=Object.freeze({"internal.ath.create.plan":"ath.definition.create","internal.query.create.plan":"query.saved.create"});
 const creationReconciliations=Object.freeze({"internal.ath.create.reconcile":"ath.definition.create","internal.query.create.reconcile":"query.saved.create"});
 const creationPath=id=>id==="ath.definition.create"?"/api/alert_watchers":id==="query.saved.create"?"/api/queries":null;
@@ -50,6 +50,9 @@ const plain=value=>value!==null&&typeof value==="object"&&Object.getPrototypeOf(
 const nativeScope=value=>hex(value?.build_revision)&&identifier(value?.tenant_id)&&
  typeof value?.organization_id==="string"&&value.organization_id.length>0&&value.organization_id.length<=256&&
  !/[\x00-\x1f\x7f-\x9f]/u.test(value.organization_id);
+function manualInput(m){
+ return plain(m)&&Reflect.ownKeys(m).length===3&&identifier(m.id)&&hex(m.definition_revision)&&typeof m.expected_name==="string"&&m.expected_name.trim()&&m.expected_name===m.expected_name.trim()&&Buffer.byteLength(m.expected_name)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(m.expected_name)?Object.freeze(structuredClone(m)):null;
+}
 const failure=new Set(["AUTH_REQUIRED","FORBIDDEN","CONFLICT","NOT_OBSERVED","REVISION_CHANGED","INVALID_INPUT","UPSTREAM_ERROR"]);
 function scheduleInput(value,recovery){
  const edit=plain(value)&&Object.hasOwn(value,"expected_definition");
@@ -128,6 +131,8 @@ async function runExactEffect(page,{url,method="PUT",bodyJson,live,signal,run}){
  if(method==="POST"&&admitted&&forwarded&&status==="NATIVE_CREATION_RECEIPT"&&plain(outcome)&&
     Reflect.ownKeys(outcome).length===2&&plain(outcome.data)&&Reflect.ownKeys(outcome.data).length===1&&identifier(outcome.data.id))
    return {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:status,assigned_id:outcome.data.id}};
+ if(method==="POST"&&admitted&&forwarded&&status==="NATIVE_MANUAL_ACK"&&plain(outcome)&&Reflect.ownKeys(outcome).length===2&&plain(outcome.data)&&Reflect.ownKeys(outcome.data).length===1&&Number.isInteger(outcome.data.response_code)&&outcome.data.response_code>=200&&outcome.data.response_code<=299)
+   return {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:status,response_code:outcome.data.response_code}};
  const evaluator_status=["OK","FORBIDDEN","AUTH_REQUIRED","CONFLICT","REVISION_CHANGED","NOT_OBSERVED",
    "UNCHANGED","INVALID_INPUT","OUTCOME_UNKNOWN","UPSTREAM_ERROR"].includes(status)?status:"OUTCOME_UNKNOWN";
  // This describes local evaluator/route quiescence only, not a remote commit
@@ -214,7 +219,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const athRead=athReadRegistry.operation(input.operation,athReadRegistry.revision)!==undefined;
   const manual=input.operation===manualPlanOperation;
   const m=input.parameters;
-  if(manual&&(!plain(m)||Reflect.ownKeys(m).length!==3||!identifier(m.id)||!hex(m.definition_revision)||typeof m.expected_name!=="string"||!m.expected_name.trim()||m.expected_name!==m.expected_name.trim()||Buffer.byteLength(m.expected_name)>256||/[\x00-\x1f\x7f-\x9f]/u.test(m.expected_name)))return fail("INVALID_INPUT");
+  if(manual&&!manualInput(m))return fail("INVALID_INPUT");
   if(!creation&&!reconcile&&!internal&&!athRead&&!manual&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
@@ -222,7 +227,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   if(!active||active.page!==page||!active.live()||phase()!=="AI")return fail("AUTH_REQUIRED");
   if(busy)return fail("BROWSER_BUSY");
   busy=true;
-  if(input.operation===planOperation||creation)active.plan=null;
+  if(input.operation===planOperation||creation||manual)active.plan=null;
   try{
    let result;
    if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
@@ -235,7 +240,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(!plain(d)||Reflect.ownKeys(d).length!==7||!nativeScope(d)||!hex(d.query_revision)||d.definition_revision!==m.definition_revision||
        !(d.previous_start===null||Number.isSafeInteger(d.previous_start)&&d.previous_start>0)||!plain(b)||b.id!==m.id||b.name!==m.expected_name||b.active!==false||b.cust_id!==d.tenant_id||b.org_id!==d.organization_id||
        !identifier(b.query_id)||typeof b.query_name!=="string"||b.disp_status!=="Inactive"||b.last_checked!==""||b.last_triggered!==""||b.is_using_built_in_detection!==false||JSON.stringify(b).length>32768)return fail("UPSTREAM_ERROR");
-    // No active.plan cache entry: this inspection cannot grant dispatch.
+    // Cache exact evidence; only the fenced private effect IPC can consume it after durable admission.
     result={status:"NATIVE_PLAN",data:{...d,body_json:JSON.stringify(b),identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
    }
    else if(reconcile){
@@ -311,6 +316,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     // supersedes it; recovery and public previews never create a grant.
     active.plan={operation:scheduleOperation,parameters:structuredClone(inspection.parameters),data:structuredClone(result.data)};
    }
+   if(manual&&result.status==="NATIVE_PLAN")active.plan={operation:manualOperation,parameters:structuredClone(m),data:structuredClone(result.data)};
    if(creation&&result.status==="NATIVE_PLAN")
     active.plan={operation:creation,parameters:structuredClone(creationParameters),data:structuredClone(result.data)};
    return result;
@@ -319,10 +325,11 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
  }
  // Private Core IPC only; never reachable from execute()/native_read.
  async function executeEffect(page,input,signal){
-  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||creationPath(input.operation))||
+  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||input.operation===manualOperation||creationPath(input.operation))||
      !Object.hasOwn(input,"parameters")||!Object.hasOwn(input,"plan"))return fail("INVALID_INPUT");
   const creation=creationPath(input.operation);
-  const parametersInput=creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
+  const manual=input.operation===manualOperation;
+  const parametersInput=manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
   if(!parametersInput||!plain(input.plan))return fail("INVALID_INPUT");
   const active=current;
   const live=()=>current===active&&active?.page===page&&active.live()&&phase()==="AI";
@@ -335,6 +342,15 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   try{
    if((await active.bound.status()).authenticated!==true||!live()||signal?.aborted)return fail("AUTH_REQUIRED");
    const data=planned.data,parameters=planned.parameters;
+   if(manual){
+    const {definition_revision,query_revision,build_revision,tenant_id,organization_id,previous_start}=data;
+    return await runExactEffect(page,{
+      url:origin+"/api/alert_watchers/run_playbook/"+encodeURIComponent(parameters.id),method:"POST",bodyJson:data.body_json,live,signal,
+      run:marker=>page.evaluate(browserRead,{origin,op:{id:manualOperation,path:"/api/alert_watchers/run_playbook",method:"POST"},
+        field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,nativeEffect:marker,
+        nativeManualEffect:{definition_revision,query_revision,build_revision,tenant_id,organization_id,previous_start}})
+    });
+   }
    if(creation)return await runExactEffect(page,{
     url:origin+creation,method:"POST",bodyJson:data.body_json,live,signal,
     run:marker=>page.evaluate(browserRead,{origin,op:{id:planned.operation,path:creation,method:"POST"},

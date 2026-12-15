@@ -164,6 +164,14 @@ async fn private_native_creation_compound_query() {
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_manual_durable_ack_and_lost_response() {
+    for lost in [false, true] {
+        run_fixture(Fault::ManualDispatch(lost)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_manual_plan_is_read_only() {
     run_fixture(Fault::ManualPlan).await;
 }
@@ -303,6 +311,7 @@ enum Fault {
     DefinitionClone,
     QueryReplacement,
     ManualPlan,
+    ManualDispatch(bool),
 }
 
 async fn run_fixture(mode: Fault) {
@@ -310,7 +319,9 @@ async fn run_fixture(mode: Fault) {
     let replace = mode == Fault::QueryReplacement;
     let edit = mode == Fault::DefinitionEdit || replace;
     let clone = mode == Fault::DefinitionClone;
-    let manual = mode == Fault::ManualPlan;
+    let manual_dispatch = matches!(mode, Fault::ManualDispatch(_));
+    let manual_lost = mode == Fault::ManualDispatch(true);
+    let manual = mode == Fault::ManualPlan || manual_dispatch;
     let fault = mode != Fault::None && !compound && !edit && !clone && !manual;
     let creation = match mode {
         Fault::CreationResponseLost(ath)
@@ -353,7 +364,13 @@ async fn run_fixture(mode: Fault) {
         Command::new("node")
             .arg(project.join("tests/support/native_dp.mjs"))
             .args(if manual {
-                Some("--manual-plan")
+                Some(if manual_lost {
+                    "--manual-lost"
+                } else if manual_dispatch {
+                    "--manual-dispatch"
+                } else {
+                    "--manual-plan"
+                })
             } else if edit {
                 Some(if replace {
                     "--query-replacement"
@@ -790,8 +807,76 @@ async fn run_fixture(mode: Fault) {
             output.read_line(&mut line).unwrap();
             assert_eq!(
                 serde_json::from_str::<Value>(&line).unwrap(),
-                json!({"manualWrites":0,"writes":0,"creationWrites":0})
+                json!({"manualWrites":0,"validManualWrites":0,"writes":0,"creationWrites":0})
             );
+            if manual_dispatch {
+                let params = json!({"id":"watcher-1","expected_name":"Fixture ATH","definition_revision":rev});
+                let expected = if manual_lost {
+                    json!({"status":"PENDING"})
+                } else {
+                    json!({"status":"ACKNOWLEDGED_UNVERIFIED","data":{"response_code":200}})
+                };
+                let result = workers
+                    .execute_native_manual(member, &id, &page, request, params.clone(), bounds())
+                    .await;
+                assert_eq!(result, expected, "{result}");
+                let history = workers
+                    .read_native_ath(
+                        member,
+                        &id,
+                        &page,
+                        AthRead::RunHistory {
+                            id: "watcher-1",
+                            manual: true,
+                        },
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(history["status"], "OK", "{history}");
+                assert_eq!(history["data"]["start_ts"], 3000);
+                assert_eq!(
+                    workers
+                        .execute_native_manual(
+                            member,
+                            &id,
+                            &page,
+                            request,
+                            params.clone(),
+                            bounds()
+                        )
+                        .await,
+                    expected
+                );
+                assert_eq!(
+                    workers
+                        .execute_native_manual(member, &id, &page, Uuid::new_v4(), params, bounds())
+                        .await["status"],
+                    "TARGET_BUSY"
+                );
+                assert_eq!(
+                    workers
+                        .reconcile_native_schedule(member, &id, &page, request, bounds())
+                        .await,
+                    expected
+                );
+                assert_eq!(
+                    workers.native_schedule_receipt(member, &id, request).await,
+                    None
+                );
+                fixture
+                    .0
+                    .stdin
+                    .as_mut()
+                    .unwrap()
+                    .write_all(b"manual-count\n")
+                    .unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"manualWrites":1,"validManualWrites":1,"writes":0,"creationWrites":0})
+                );
+            }
             return;
         }
         if edit {

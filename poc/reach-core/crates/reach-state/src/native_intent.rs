@@ -143,6 +143,7 @@ struct Record {
     lease_tag: Option<String>,
     quiesced: bool,
     assigned_id: Option<String>,
+    manual_ack: Option<u16>,
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> io::Result<&'a str> {
@@ -160,7 +161,7 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
     }
     let data: Value = serde_json::from_slice(bytes)?;
     let version = data["version"].as_u64();
-    if data.as_object().is_none_or(|o| o.len() != 2) || !matches!(version, Some(5 | 6)) {
+    if data.as_object().is_none_or(|o| o.len() != 2) || !matches!(version, Some(5..=7)) {
         return Err(invalid("invalid native intent ledger version"));
     }
     let rows = data["records"]
@@ -172,10 +173,12 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
     let mut records = Vec::with_capacity(rows.len());
     for row in rows {
         let has_receipt = row.get("assigned_id").is_some();
+        let has_manual_ack = row.get("manual_ack").is_some();
         if row
             .as_object()
-            .is_none_or(|o| o.len() != 11 + usize::from(has_receipt))
-            || (has_receipt && version != Some(6))
+            .is_none_or(|o| o.len() != 11 + usize::from(has_receipt) + usize::from(has_manual_ack))
+            || (has_receipt && !matches!(version, Some(6 | 7)))
+            || (has_manual_ack && (version != Some(7) || has_receipt))
             || row.get("proof").is_none()
             || row.get("recovery").is_none()
         {
@@ -248,6 +251,19 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
         } else {
             None
         };
+        let manual_ack = if has_manual_ack {
+            let code = row["manual_ack"]
+                .as_u64()
+                .filter(|v| (200..=299).contains(v))
+                .ok_or_else(|| invalid("invalid manual run receipt"))?;
+            if phase != Phase::Dispatched || !quiesced || owner_tag.is_none() || recovery.is_none()
+            {
+                return Err(invalid("invalid manual run receipt transition"));
+            }
+            Some(code as u16)
+        } else {
+            None
+        };
         if owner_tag.is_some() != lease_tag.is_some()
             || (quiesced && !matches!(phase, Phase::Dispatched | Phase::Verified))
             || (owner_tag.is_some() && phase == Phase::Verified && !quiesced)
@@ -269,6 +285,7 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
             lease_tag,
             quiesced,
             assigned_id,
+            manual_ack,
         });
     }
     Ok(records)
@@ -294,10 +311,15 @@ fn encode(records: &[Record]) -> io::Result<Vec<u8>> {
             if let Some(id) = &r.assigned_id {
                 row["assigned_id"] = json!(id);
             }
+            if let Some(code) = r.manual_ack {
+                row["manual_ack"] = json!(code);
+            }
             row
         })
         .collect();
-    let version = if records.iter().any(|r| r.assigned_id.is_some()) {
+    let version = if records.iter().any(|r| r.manual_ack.is_some()) {
+        7
+    } else if records.iter().any(|r| r.assigned_id.is_some()) {
         6
     } else {
         5
@@ -368,6 +390,7 @@ pub struct RecoveredIntent {
     pub dispatched: bool,
     pub quiesced: bool,
     pub assigned_id: Option<String>,
+    pub manual_ack: Option<u16>,
 }
 
 /// Owner-scoped discovery reveals only request IDs and durable phase facts.
@@ -768,6 +791,7 @@ impl NativeIntentKey {
             dispatched: record.phase == Phase::Dispatched,
             quiesced: record.quiesced,
             assigned_id: self.open_assigned_id(record, owner)?,
+            manual_ack: record.manual_ack,
         }))
     }
 
@@ -927,6 +951,45 @@ impl NativeIntentKey {
         Ok(true)
     }
 
+    /// Persist the exact response status on the original allocation. This is
+    /// an acknowledged request, NOT a verified run or proof of causation.
+    /// Acknowledged records stay pending and retain their exclusion target.
+    pub fn mark_manual_ack(
+        &self,
+        store: &StateStore,
+        intent: &KeyedNativeIntent,
+        owner: (&str, &str),
+        lease: &str,
+        code: u16,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        let material: Value = serde_json::from_slice(&intent.recovery)?;
+        if field(&material, "operation")? != "ath.run.manual" || !(200..=299).contains(&code) {
+            return Err(invalid("invalid manual acknowledgement"));
+        }
+        let bound = self.bind_owner(intent, owner)?;
+        let tag = self.lease_tag(owner, lease)?;
+        let txn = store.begin()?;
+        check(&txn)?;
+        let mut records = self.verified_records(&txn)?;
+        let Some(record) = records.iter_mut().find(|r| r.intent == bound) else {
+            return Ok(false);
+        };
+        if record.phase != Phase::Dispatched
+            || record.lease_tag.as_ref() != Some(&tag)
+            || record.assigned_id.is_some()
+        {
+            return Ok(false);
+        }
+        if let Some(previous) = record.manual_ack {
+            return Ok(previous == code);
+        }
+        record.manual_ack = Some(code);
+        record.quiesced = true;
+        save(txn, &records, Some(self), || Ok(()))?;
+        Ok(true)
+    }
+
     /// Historical assigned identity, not evidence of successful settlement.
     /// The authenticated owner and current lease check share the read transaction.
     pub fn creation_receipt(
@@ -1079,6 +1142,10 @@ impl NativeIntentKey {
     ) -> io::Result<Settlement> {
         let bound = self.bind_owner(intent, owner)?;
         let creation = Self::creation_operation(intent)?;
+        let material: Value = serde_json::from_slice(&intent.recovery)?;
+        if field(&material, "operation")? == "ath.run.manual" {
+            return Err(invalid("manual execution attribution not qualified"));
+        }
         confirm_inner(
             store,
             &bound,
@@ -1203,6 +1270,7 @@ fn reserve_inner(
         lease_tag,
         quiesced: false,
         assigned_id: None,
+        manual_ack: None,
     });
     // Capacity is a normal admission refusal, not an ambiguous storage
     // failure. Never consume the headroom owed to existing pending rows.
@@ -1526,6 +1594,7 @@ mod tests {
             lease_tag,
             quiesced: true,
             assigned_id: None,
+            manual_ack: None,
         };
         let row_bytes = encode(std::slice::from_ref(&prototype)).unwrap().len()
             - encode(&[]).unwrap().len()
@@ -1544,6 +1613,7 @@ mod tests {
                 lease_tag: prototype.lease_tag.clone(),
                 quiesced: true,
                 assigned_id: None,
+                manual_ack: None,
             });
         }
         let bytes = encode(&rows).unwrap();
@@ -1661,6 +1731,147 @@ mod tests {
         for value in ["actor-one", "tenant-1", "watcher-1", "input-1"] {
             assert!(!stored.contains(value));
         }
+    }
+
+    #[test]
+    fn manual_ack_stays_pending_and_cannot_be_confirmed_as_execution() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let owner = ("member-a", "site-a");
+        let request = Uuid::new_v4();
+        let intent = key
+            .derive(
+                &store.begin().unwrap(),
+                request,
+                &IntentMaterial {
+                    operation: "ath.run.manual",
+                    ..keyed_material("actor", &["build"], b"original")
+                },
+            )
+            .unwrap();
+        let permit = match key
+            .reserve(&store, &intent, owner, "lease-a", |_| Ok(()))
+            .unwrap()
+        {
+            Admission::Reserved(p) => p,
+            other => panic!("{other:?}"),
+        };
+        assert!(!key
+            .mark_manual_ack(&store, &intent, owner, "lease-a", 200, |_| Ok(()))
+            .unwrap());
+        assert!(key
+            .begin_dispatch(&store, permit, "lease-a", |_| Ok(()))
+            .unwrap());
+        assert!(!key
+            .mark_manual_ack(&store, &intent, owner, "replacement", 200, |_| Ok(()))
+            .unwrap());
+        assert!(key
+            .mark_manual_ack(&store, &intent, owner, "lease-a", 500, |_| Ok(()))
+            .is_err());
+        assert!(key
+            .mark_manual_ack(&store, &intent, owner, "lease-a", 200, |_| Ok(()))
+            .unwrap());
+        assert!(key
+            .mark_manual_ack(&store, &intent, owner, "lease-a", 200, |_| Ok(()))
+            .unwrap());
+        assert!(!key
+            .mark_manual_ack(&store, &intent, owner, "lease-a", 202, |_| Ok(()))
+            .unwrap());
+        let reopened = lab.store();
+        let recovered = key
+            .recover(&reopened, request, owner, |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert!(recovered.dispatched && recovered.quiesced);
+        assert_eq!(recovered.manual_ack, Some(200));
+        assert_eq!(recovered.assigned_id, None);
+        assert!(key
+            .recover(&reopened, request, ("foreign", "site-a"), |_| Ok(()))
+            .is_err());
+        assert_eq!(
+            key.reserve(&reopened, &recovered.intent, owner, "replacement", |_| Ok(
+                ()
+            ))
+            .unwrap(),
+            Admission::Pending
+        );
+        let second = key
+            .derive(
+                &reopened.begin().unwrap(),
+                Uuid::new_v4(),
+                &IntentMaterial {
+                    operation: "ath.run.manual",
+                    ..keyed_material("actor", &["build"], b"new input")
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            key.reserve(&reopened, &second, owner, "replacement", |_| Ok(()))
+                .unwrap(),
+            Admission::TargetBusy
+        );
+        assert!(key
+            .confirm(&reopened, &recovered.intent, owner, &hash('d'), |_| Ok(()))
+            .is_err());
+        assert_eq!(
+            key.terminal_receipt(&reopened, request, owner, |_| Ok(()))
+                .unwrap(),
+            None
+        );
+        // v7 can coexist with the earlier assigned-ID receipt format.
+        let creation_request = Uuid::new_v4();
+        let creation = key
+            .derive(
+                &reopened.begin().unwrap(),
+                creation_request,
+                &IntentMaterial {
+                    operation: "ath.definition.create",
+                    resource_id: "new-watcher",
+                    ..keyed_material("actor", &["build"], b"creation")
+                },
+            )
+            .unwrap();
+        let permit = match key
+            .reserve(&reopened, &creation, owner, "replacement", |_| Ok(()))
+            .unwrap()
+        {
+            Admission::Reserved(p) => p,
+            other => panic!("{other:?}"),
+        };
+        assert!(key
+            .begin_dispatch(&reopened, permit, "replacement", |_| Ok(()))
+            .unwrap());
+        assert!(key
+            .mark_creation_receipt(
+                &reopened,
+                &creation,
+                owner,
+                "replacement",
+                "new-id",
+                |_| Ok(())
+            )
+            .unwrap());
+        assert_eq!(
+            key.confirm(&reopened, &creation, owner, &hash('e'), |_| Ok(()))
+                .unwrap(),
+            Settlement::Verified
+        );
+        let reopened = lab.store();
+        assert_eq!(
+            key.creation_receipt(&reopened, creation_request, owner, |_| Ok(()))
+                .unwrap()
+                .as_deref(),
+            Some("new-id")
+        );
+        assert_eq!(
+            key.recover(&reopened, request, owner, |_| Ok(()))
+                .unwrap()
+                .unwrap()
+                .manual_ack,
+            Some(200)
+        );
     }
 
     #[test]
