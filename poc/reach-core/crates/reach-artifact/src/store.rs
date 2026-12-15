@@ -8,7 +8,7 @@
 //! of idle entries happens lazily or in `tick`, which the owner calls
 //! periodically (the Node store used one timer per entry).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
@@ -28,6 +28,10 @@ pub const MAX_CAPTURE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_STORED_CAPTURE_BYTES: u64 = 24 * 1024 * 1024;
 pub const MAX_CAPTURE_ITEMS: usize = 8;
 const MAX_EXPIRED_RECORDS: usize = 64;
+/// Artifacts kept on request across one store, so that room for new observations always remains.
+pub const MAX_PINNED_ITEMS: usize = 4;
+/// How many of the newest unread observation batches are given up last when room is needed.
+const RECENT_BATCHES: usize = 1;
 pub const FILE_CHUNK: u64 = 512 * 1024;
 const ATTACH_FROM_PATH_BYTES: u64 = 45 * 1024 * 1024;
 
@@ -42,6 +46,10 @@ pub struct Limits {
     pub relay: u64,
     /// How long a fully delivered file stays readable for a client retry.
     pub redelivery: i64,
+    /// What one member may hold in files across all of their sessions.
+    pub member: u64,
+    /// How long an artifact kept on request lives (it still ends with its session).
+    pub pinned_lifetime: i64,
 }
 
 impl Default for Limits {
@@ -56,8 +64,21 @@ impl Default for Limits {
             max_lifetime: 3_600_000,
             relay: 512 * MIB,
             redelivery: 600_000,
+            member: 256 * MIB,
+            pinned_lifetime: 86_400_000,
         }
     }
+}
+
+/// What an artifact is for, and so what may take its place when room is needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retention {
+    /// A picture taken to look at: replaced by a newer one whenever room is needed.
+    Observation,
+    /// A file that was asked for (download, upload, adoption): kept until it was delivered in full.
+    Deliverable,
+    /// Kept on request as evidence: never given up for room, only by its lifetime or the end of the session.
+    Pinned,
 }
 
 pub trait Env {
@@ -74,9 +95,49 @@ pub struct SharedUsage {
     attachment_bytes: AtomicU64,
     /// Browser downloads that are still in a download directory, across every spool.
     temporary: Mutex<HashMap<PathBuf, u64>>,
+    /// File bytes held per member, across every session of the member.
+    owners: Mutex<HashMap<String, u64>>,
+    reclaimed_items: AtomicU64,
+    reclaimed_bytes: AtomicU64,
 }
 
 impl SharedUsage {
+    /// `(items, bytes)` given back for room since the process started.
+    pub fn reclaimed(&self) -> (u64, u64) {
+        (
+            self.reclaimed_items.load(Ordering::SeqCst),
+            self.reclaimed_bytes.load(Ordering::SeqCst),
+        )
+    }
+
+    /// File bytes held by every store now.
+    pub fn held_bytes(&self) -> u64 {
+        self.global_file_bytes.load(Ordering::SeqCst)
+    }
+
+    pub fn owner_bytes(&self, owner: &str) -> u64 {
+        self.owners.lock().map_or(u64::MAX / 4, |owners| {
+            owners.get(owner).copied().unwrap_or(0)
+        })
+    }
+
+    fn owner_add(&self, owner: &str, bytes: u64) {
+        if let Ok(mut owners) = self.owners.lock() {
+            *owners.entry(owner.to_owned()).or_insert(0) += bytes;
+        }
+    }
+
+    fn owner_sub(&self, owner: &str, bytes: u64) {
+        if let Ok(mut owners) = self.owners.lock() {
+            if let Some(held) = owners.get_mut(owner) {
+                *held = held.saturating_sub(bytes);
+                if *held == 0 {
+                    owners.remove(owner);
+                }
+            }
+        }
+    }
+
     fn add(counter: &AtomicU64, bytes: u64) {
         counter.fetch_add(bytes, Ordering::SeqCst);
     }
@@ -258,6 +319,9 @@ struct Entry {
     id: String,
     serial: u64,
     kind: &'static str,
+    retention: Retention,
+    /// The operation that made it: the pictures of one capture belong together.
+    batch: u64,
     data: Option<Vec<u8>>,
     path: Option<PathBuf>,
     directory: Option<PathBuf>,
@@ -293,9 +357,13 @@ impl Entry {
 }
 
 fn refresh(entry: &mut Entry, limits: &Limits, now: i64) {
-    let expires = (entry.created + limits.max_lifetime)
-        .min(now + limits.ttl)
-        .min(entry.redeliver_until.unwrap_or(i64::MAX));
+    let expires = if entry.retention == Retention::Pinned {
+        entry.created + limits.pinned_lifetime
+    } else {
+        (entry.created + limits.max_lifetime)
+            .min(now + limits.ttl)
+            .min(entry.redeliver_until.unwrap_or(i64::MAX))
+    };
     if entry.expires_at == expires {
         return;
     }
@@ -425,6 +493,8 @@ pub struct ArtifactStore<E: Env> {
     next_release: u64,
     access_order: u64,
     next_serial: u64,
+    next_batch: u64,
+    owner: Option<String>,
     closed: bool,
     total: u64,
     file_bytes: u64,
@@ -455,11 +525,19 @@ impl<E: Env> ArtifactStore<E> {
             next_release: 1,
             access_order: 0,
             next_serial: 0,
+            next_batch: 0,
+            owner: None,
             closed: false,
             total: 0,
             file_bytes: 0,
             file_items: 0,
         }
+    }
+
+    /// The member the store belongs to: what the member holds in files over all sessions is limited together.
+    pub fn with_owner(mut self, owner: impl Into<String>) -> Self {
+        self.owner = Some(owner.into());
+        self
     }
 
     pub fn spool(&self) -> Option<&Spool> {
@@ -527,10 +605,25 @@ impl<E: Env> ArtifactStore<E> {
         }
     }
 
+    fn charge(&mut self, bytes: u64) {
+        self.file_bytes += bytes;
+        SharedUsage::add(&self.shared.global_file_bytes, bytes);
+        if let Some(owner) = &self.owner {
+            self.shared.owner_add(owner, bytes);
+        }
+    }
+
+    fn refund(&mut self, bytes: u64) {
+        self.file_bytes = self.file_bytes.saturating_sub(bytes);
+        SharedUsage::sub(&self.shared.global_file_bytes, bytes);
+        if let Some(owner) = &self.owner {
+            self.shared.owner_sub(owner, bytes);
+        }
+    }
+
     fn drop_disk(&mut self, directory: &Path, reserved: u64, item: bool) {
         let _ = fs::remove_dir_all(directory);
-        SharedUsage::sub(&self.shared.global_file_bytes, reserved);
-        self.file_bytes = self.file_bytes.saturating_sub(reserved);
+        self.refund(reserved);
         if item {
             self.file_items = self.file_items.saturating_sub(1);
         }
@@ -569,31 +662,84 @@ impl<E: Env> ArtifactStore<E> {
 
     // ---- quota --------------------------------------------------------------------------------
 
-    /// Gives back delivered files, oldest first, only when that frees enough: a refusal keeps every retry intact.
-    fn reclaim_delivered(
+    /// Whether an entry may be given back for room. What something else is reading or holds, and what was kept on request,
+    /// never is; a file that was asked for only once it was delivered; a picture taken to look at whenever it is not
+    /// being read.
+    fn reclaimable(entry: &Entry) -> bool {
+        entry.metadata.is_some()
+            && entry.uses == 0
+            && match entry.retention {
+                Retention::Pinned => false,
+                Retention::Deliverable => entry.delivered,
+                Retention::Observation => entry.delivered || entry.ranges.is_empty(),
+            }
+    }
+
+    /// The newest observations nobody has read yet: given up last, because the person is most likely about to read them.
+    fn recent_batches(&self) -> HashSet<u64> {
+        let mut batches: Vec<u64> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.retention == Retention::Observation
+                    && !entry.delivered
+                    && entry.metadata.is_some()
+            })
+            .map(|entry| entry.batch)
+            .collect();
+        batches.sort_unstable();
+        batches.dedup();
+        batches.into_iter().rev().take(RECENT_BATCHES).collect()
+    }
+
+    /// What may be given back, in the order it is given back: what was delivered first, then older unread
+    /// observations, the newest unread observation last.
+    fn ranked(&self, files: bool) -> Vec<(u8, i64, String, u64)> {
+        let recent = self.recent_batches();
+        let mut found: Vec<(u8, i64, String, u64)> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.on_disk() == files && Self::reclaimable(entry))
+            .map(|entry| {
+                let (rank, order) = if entry.delivered {
+                    (0, entry.delivered_at)
+                } else if recent.contains(&entry.batch) {
+                    (2, entry.serial as i64)
+                } else {
+                    (1, entry.serial as i64)
+                };
+                let held = if files {
+                    entry.reserved
+                } else {
+                    entry.data.as_ref().map_or(0, |data| data.len() as u64)
+                };
+                (rank, order, entry.id.clone(), held)
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// Gives back files for room, in the order of `ranked`, only when that frees enough: a refusal keeps every
+    /// retry intact.
+    fn reclaim(
         &mut self,
         enough: &dyn Fn(&Self) -> bool,
         would_fit: &dyn Fn(&Self, u64, u64) -> bool,
     ) -> bool {
-        let mut delivered: Vec<(i64, String, u64)> = self
-            .entries
-            .iter()
-            .filter(|entry| {
-                entry.on_disk() && entry.delivered && entry.metadata.is_some() && entry.uses == 0
-            })
-            .map(|entry| (entry.delivered_at, entry.id.clone(), entry.reserved))
-            .collect();
-        delivered.sort_by_key(|item| item.0);
-        let freeable: u64 = delivered.iter().map(|item| item.2).sum();
-        if !would_fit(self, freeable, delivered.len() as u64) {
+        let candidates = self.ranked(true);
+        let freeable: u64 = candidates.iter().map(|item| item.3).sum();
+        if !would_fit(self, freeable, candidates.len() as u64) {
             return false;
         }
-        for (_, id, _) in delivered {
+        for (_, _, id, held) in candidates {
             if enough(self) {
                 return true;
             }
             let now = self.now();
             self.remove(&id, Some(now));
+            SharedUsage::add(&self.shared.reclaimed_items, 1);
+            SharedUsage::add(&self.shared.reclaimed_bytes, held);
         }
         enough(self)
     }
@@ -607,14 +753,22 @@ impl<E: Env> ArtifactStore<E> {
             .spool
             .as_ref()
             .map_or((0, 0), |spool| spool.usage(path));
-        let (binding, global) = (self.limits.binding, self.limits.global);
+        let (binding, global, member) =
+            (self.limits.binding, self.limits.global, self.limits.member);
+        let held_by_member = move |store: &Self| {
+            store
+                .owner
+                .as_deref()
+                .map_or(0, |owner| store.shared.owner_bytes(owner))
+        };
         let fits = move |store: &Self| {
             store.file_bytes + temp_binding + bytes <= binding
                 && store.shared.global_file_bytes.load(Ordering::SeqCst) + temp_global + bytes
                     <= global
+                && held_by_member(store) + bytes <= member
         };
         if !fits(self)
-            && !self.reclaim_delivered(&fits, &move |store, freed, _| {
+            && !self.reclaim(&fits, &move |store, freed, _| {
                 store.file_bytes.saturating_sub(freed) + temp_binding + bytes <= binding
                     && store
                         .shared
@@ -624,12 +778,12 @@ impl<E: Env> ArtifactStore<E> {
                         + temp_global
                         + bytes
                         <= global
+                    && held_by_member(store).saturating_sub(freed) + bytes <= member
             })
         {
             return "FILE_QUOTA";
         }
-        self.file_bytes += bytes;
-        SharedUsage::add(&self.shared.global_file_bytes, bytes);
+        self.charge(bytes);
         "OK"
     }
 
@@ -644,34 +798,30 @@ impl<E: Env> ArtifactStore<E> {
         for (id, expires_at) in stale {
             self.remove(&id, Some(expires_at));
         }
-        let mut memory: Vec<(u64, &Entry)> = self
+        let held = self
             .entries
             .iter()
             .filter(|entry| entry.data.is_some())
-            .map(|entry| (entry.last_access, entry))
-            .collect();
-        memory.sort_by_key(|item| item.0);
+            .count();
         let mut remaining = self.total;
         let mut evictions: Vec<String> = Vec::new();
-        for (_, entry) in &memory {
-            if memory.len() - evictions.len() + count <= MAX_CAPTURE_ITEMS
+        for (_, _, id, size) in self.ranked(false) {
+            if held - evictions.len() + count <= MAX_CAPTURE_ITEMS
                 && remaining + bytes <= MAX_STORED_CAPTURE_BYTES
             {
                 break;
             }
-            if !entry.delivered {
-                continue;
-            }
-            evictions.push(entry.id.clone());
-            remaining -= entry.data.as_ref().map_or(0, |data| data.len() as u64);
+            evictions.push(id);
+            remaining -= size;
         }
-        if memory.len() - evictions.len() + count > MAX_CAPTURE_ITEMS
+        if held - evictions.len() + count > MAX_CAPTURE_ITEMS
             || remaining + bytes > MAX_STORED_CAPTURE_BYTES
         {
             return None;
         }
         for id in &evictions {
             self.remove(id, Some(now));
+            SharedUsage::add(&self.shared.reclaimed_items, 1);
         }
         Some(evictions)
     }
@@ -683,10 +833,15 @@ impl<E: Env> ArtifactStore<E> {
         self.next_serial
     }
 
-    fn create_entry(&mut self, id: String, name: &str) -> Result<usize, Reply> {
+    fn create_entry(
+        &mut self,
+        id: String,
+        name: &str,
+        retention: Retention,
+    ) -> Result<usize, Reply> {
         let items = self.limits.items;
         if self.file_items >= items
-            && !self.reclaim_delivered(
+            && !self.reclaim(
                 &move |store| store.file_items < items,
                 &move |store, _, count| store.file_items.saturating_sub(count) < items,
             )
@@ -703,10 +858,13 @@ impl<E: Env> ArtifactStore<E> {
             .map_err(|error| Reply::status(storage_error(&error, "UPLOAD_FAILED")))?;
         let now = self.now();
         let serial = self.bump_serial();
+        self.next_batch += 1;
         let mut entry = Entry {
             id,
             serial,
             kind: "",
+            retention,
+            batch: self.next_batch,
             data: None,
             path: Some(path),
             directory: Some(directory),
@@ -807,6 +965,7 @@ impl<E: Env> ArtifactStore<E> {
         bytes: &[u8],
         kind: &'static str,
         fields: Map<String, Value>,
+        batch: u64,
     ) -> Value {
         let id = self.env.new_id();
         let now = self.now();
@@ -829,6 +988,8 @@ impl<E: Env> ArtifactStore<E> {
             id,
             serial,
             kind,
+            retention: Retention::Observation,
+            batch,
             data: Some(bytes.to_vec()),
             path: None,
             directory: None,
@@ -901,10 +1062,12 @@ impl<E: Env> ArtifactStore<E> {
         let Some(evicted) = self.reserve_memory(captures.len(), bytes) else {
             return Reply::status("ARTIFACT_LIMIT");
         };
+        self.next_batch += 1;
+        let batch = self.next_batch;
         let stored: Vec<Value> = captures
             .iter()
             .zip(all_fields)
-            .map(|(capture, fields)| self.save_memory(&capture.bytes, "capture", fields))
+            .map(|(capture, fields)| self.save_memory(&capture.bytes, "capture", fields, batch))
             .collect();
         let mut data = if stored.len() == 1 {
             stored.into_iter().next().unwrap_or(Value::Null)
@@ -973,6 +1136,7 @@ impl<E: Env> ArtifactStore<E> {
             &contract.sha256,
             fields,
             scope,
+            Retention::Deliverable,
         )
     }
 
@@ -1016,7 +1180,9 @@ impl<E: Env> ArtifactStore<E> {
                 return Reply::status("ARTIFACT_LIMIT");
             }
             fields.extend(source);
-            return Reply::ok(self.save_memory(png, "capture", fields));
+            self.next_batch += 1;
+            let batch = self.next_batch;
+            return Reply::ok(self.save_memory(png, "capture", fields, batch));
         }
         if png.len() as u64 > self.limits.file.min(64 * 1024 * 1024) {
             return Reply::status("ARTIFACT_LIMIT");
@@ -1032,9 +1198,11 @@ impl<E: Env> ArtifactStore<E> {
             &evidence.sha256,
             source,
             scope,
+            Retention::Observation,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn store_original_file(
         &mut self,
         chunks: &[Vec<u8>],
@@ -1043,10 +1211,11 @@ impl<E: Env> ArtifactStore<E> {
         sha256: &str,
         fields: Map<String, Value>,
         scope: Value,
+        retention: Retention,
     ) -> Reply {
         let id = self.env.new_id();
         let result = (|| -> Result<Reply, &'static str> {
-            if let Err(reply) = self.create_entry(id.clone(), name) {
+            if let Err(reply) = self.create_entry(id.clone(), name, retention) {
                 return Ok(reply);
             }
             let status = self.reserve(0, bytes, None);
@@ -1204,7 +1373,7 @@ impl<E: Env> ArtifactStore<E> {
             Some(id) => id,
             None => {
                 let id = self.env.new_id();
-                if let Err(reply) = self.create_entry(id.clone(), name) {
+                if let Err(reply) = self.create_entry(id.clone(), name, Retention::Deliverable) {
                     return reply;
                 }
                 let status = self.reserve(0, total, None);
@@ -1262,7 +1431,7 @@ impl<E: Env> ArtifactStore<E> {
         name: &str,
         response_mime: Option<&str>,
     ) -> Reply {
-        if let Err(reply) = self.create_entry(id.to_string(), name) {
+        if let Err(reply) = self.create_entry(id.to_string(), name, Retention::Deliverable) {
             return reply;
         }
         let Ok(info) = fs::metadata(path) else {
@@ -1430,7 +1599,9 @@ impl<E: Env> ArtifactStore<E> {
             fields.remove("captured_at");
         }
         fields.insert("scope".into(), self.scope(surface));
-        let mut data = self.save_memory(&bytes, "capture", fields);
+        self.next_batch += 1;
+        let batch = self.next_batch;
+        let mut data = self.save_memory(&bytes, "capture", fields, batch);
         if !evicted.is_empty() {
             if let Value::Object(map) = &mut data {
                 map.insert("evicted_artifact_ids".into(), json!(evicted));
@@ -1465,7 +1636,7 @@ impl<E: Env> ArtifactStore<E> {
         let scope = self.scope(surface);
         let id = self.env.new_id();
         let reply = (|| -> Result<Reply, &'static str> {
-            if let Err(reply) = self.create_entry(id.clone(), name) {
+            if let Err(reply) = self.create_entry(id.clone(), name, Retention::Deliverable) {
                 return Ok(reply);
             }
             let status = self.reserve(0, size, None);
@@ -1594,6 +1765,49 @@ impl<E: Env> ArtifactStore<E> {
             range_start: None,
             ticket: ticket_out,
         }
+    }
+
+    /// Keeps an artifact on request: it is no longer given up for room, only by its lifetime or the end of the session.
+    /// At most `MAX_PINNED_ITEMS` are kept, so that room for new observations always remains.
+    pub fn retain(&mut self, id: &str) -> Reply {
+        if !is_file_id(id) {
+            return Reply::status("INVALID_INPUT");
+        }
+        if !self.authorized() {
+            return Reply::status("AUTH_REQUIRED");
+        }
+        let now = self.now();
+        let Some(at) = self.position(id) else {
+            return Reply::status("NOT_OBSERVED");
+        };
+        if self.entries[at].expires_at <= now {
+            let expires_at = self.entries[at].expires_at;
+            self.remove(id, Some(expires_at));
+            return Reply::status("ARTIFACT_EXPIRED");
+        }
+        if self.entries[at].metadata.is_none() {
+            return Reply::status("NOT_OBSERVED");
+        }
+        if self.entries[at].retention != Retention::Pinned {
+            let pinned = self
+                .entries
+                .iter()
+                .filter(|entry| entry.retention == Retention::Pinned)
+                .count();
+            if pinned >= MAX_PINNED_ITEMS {
+                return Reply::status("ARTIFACT_LIMIT");
+            }
+            let limits = self.limits.clone();
+            let entry = &mut self.entries[at];
+            entry.retention = Retention::Pinned;
+            refresh(entry, &limits, now);
+            if let Some(meta) = entry.metadata.as_mut() {
+                meta.insert("retained".into(), Value::Bool(true));
+            }
+        }
+        Reply::ok(Value::Object(
+            self.entries[at].metadata.clone().unwrap_or_default(),
+        ))
     }
 
     /// The client confirmed receipt of `length` bytes from `start` of a deferred read.

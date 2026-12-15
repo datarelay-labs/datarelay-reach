@@ -781,8 +781,8 @@ pub(crate) struct Manager {
     auth_wait_ms: std::sync::atomic::AtomicU64,
     counts: Arc<Counts>,
     inner: Mutex<Inner>,
-    /// Byte counters the session artifact stores share.
-    usage: Arc<SharedUsage>,
+    /// Byte counters the session artifact stores share (with the browser sessions, once the Core has assembled).
+    usage: Mutex<Arc<SharedUsage>>,
     meter: Mutex<Arc<dyn budget::Meter>>,
 }
 
@@ -908,9 +908,18 @@ impl Manager {
             auth_wait_ms: std::sync::atomic::AtomicU64::new(AUTH_WAIT.as_millis() as u64),
             counts: Arc::default(),
             inner: Mutex::default(),
-            usage: Arc::default(),
+            usage: Mutex::new(Arc::default()),
             meter: Mutex::new(Arc::new(budget::ProcMeter)),
         })
+    }
+
+    /// The Core counts the files of a member over browsers and desktops together: they share one set of counters.
+    pub(crate) fn share_usage(&self, usage: Arc<SharedUsage>) {
+        *self.usage.lock().unwrap() = usage;
+    }
+
+    pub(crate) fn artifact_usage(&self) -> Arc<SharedUsage> {
+        self.usage.lock().unwrap().clone()
     }
 
     #[cfg(test)]
@@ -1565,6 +1574,13 @@ impl Manager {
             }
             entry.notify.notify_one();
             self.retire(&entry, true).await;
+        }
+        // What a session kept for looking at outlives its use only until its lifetime ends.
+        let entries: Vec<Arc<Entry>> = self.lock().sessions.values().cloned().collect();
+        for entry in entries {
+            if let Some(store) = entry.store.lock().unwrap().as_mut() {
+                store.tick();
+            }
         }
         self.enforce_budgets().await;
     }

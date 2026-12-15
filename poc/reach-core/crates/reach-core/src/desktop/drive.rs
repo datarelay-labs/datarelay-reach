@@ -440,6 +440,7 @@ impl Manager {
             return Captured::Failed("NOT_READY");
         };
         let (manager, now, row) = (self.clone(), (self.clock)(), row.clone());
+        let owner = member.to_owned();
         let zoom = request.zoom;
         tokio::task::spawn_blocking(move || {
             let (frame, png) = match grab(&manager, &entry, &live, request, now) {
@@ -487,16 +488,20 @@ impl Manager {
                     if !alive || private_dir(&spool).is_err() {
                         return Captured::Failed("NOT_READY");
                     }
-                    *guard = Some(ArtifactStore::new(
-                        SessionEnv { active },
-                        StoreConfig {
-                            origin: format!("rdp:{}", row.id),
-                            evict_delivered: true,
-                            spool: Some(Spool::new(spool, manager.usage.clone())),
-                            limits: Default::default(),
-                            shared: manager.usage.clone(),
-                        },
-                    ));
+                    let usage = manager.artifact_usage();
+                    *guard = Some(
+                        ArtifactStore::new(
+                            SessionEnv { active },
+                            StoreConfig {
+                                origin: format!("rdp:{}", row.id),
+                                evict_delivered: true,
+                                spool: Some(Spool::new(spool, usage.clone())),
+                                limits: Default::default(),
+                                shared: usage,
+                            },
+                        )
+                        .with_owner(owner),
+                    );
                 }
                 guard
                     .as_mut()

@@ -133,7 +133,9 @@ pub(crate) struct Workers {
     made_room: std::sync::Mutex<HashMap<String, Vec<(String, bool)>>>,
     /// The members' public Web contexts (see [`public`]).
     public: tokio::sync::Mutex<HashMap<String, public::PublicLive>>,
-    artifact_usage: Arc<SharedUsage>,
+    /// Byte counters every artifact store of the Core shares (browser sessions and desktops alike), so that the
+    /// server-wide and the per-member limits count what the member holds in both.
+    artifact_usage: std::sync::Mutex<Arc<SharedUsage>>,
 }
 
 struct Live {
@@ -453,6 +455,10 @@ impl Workers {
             public: Default::default(),
             artifact_usage: Default::default(),
         })
+    }
+
+    pub(crate) fn artifact_usage(&self) -> Arc<SharedUsage> {
+        self.artifact_usage.lock().unwrap().clone()
     }
 
     /// Opens a site for the member whose console request is in flight (the trusted sign-in route).
@@ -820,16 +826,20 @@ impl Workers {
         }
         let spool = settings.artifact_root.join(&lease.id);
         private_dir(&spool).map_err(|_| SiteActivation::OutcomeUnknown)?;
-        let artifacts = Arc::new(std::sync::Mutex::new(ArtifactStore::new(
-            ArtifactSession(control.clone()),
-            StoreConfig {
-                origin: site.origin.clone(),
-                evict_delivered: true,
-                spool: Some(Spool::new(spool.clone(), self.artifact_usage.clone())),
-                limits: Default::default(),
-                shared: self.artifact_usage.clone(),
-            },
-        )));
+        let usage = self.artifact_usage();
+        let artifacts = Arc::new(std::sync::Mutex::new(
+            ArtifactStore::new(
+                ArtifactSession(control.clone()),
+                StoreConfig {
+                    origin: site.origin.clone(),
+                    evict_delivered: true,
+                    spool: Some(Spool::new(spool.clone(), usage.clone())),
+                    limits: Default::default(),
+                    shared: usage,
+                },
+            )
+            .with_owner(lease.member.clone()),
+        ));
         self.events(worker.clone(), control.clone(), lease.clone(), site.clone());
         Ok(Live {
             lease,
