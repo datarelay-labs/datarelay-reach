@@ -4,6 +4,7 @@ mod check;
 mod config;
 mod desktop;
 mod migrate;
+mod observe;
 mod pages;
 mod publicweb;
 mod runtime;
@@ -390,8 +391,17 @@ fn assemble_with(
         enrollment = enrollment.with_client_metadata(resolver);
     }
     runtime.serve(enrollment.clone());
-    let mut authorization =
-        Router::new().route("/health", get(|| async { Json(json!({"status":"ok"})) }));
+    let health_workers = workers.clone();
+    let mut authorization = Router::new().route(
+        "/health",
+        get(move || {
+            let workers = health_workers.clone();
+            async move {
+                // Counts only: what a restart would lose, for an operator (the deploy asks before it restarts).
+                Json(json!({"status":"ok","sessions":workers.session_counts().await}))
+            }
+        }),
+    );
     if let Some(owner) = &owner {
         authorization = authorization.nest("/native-login", owner.router());
     }

@@ -126,6 +126,14 @@ if "$SYSTEMCTL" is-active --quiet "$CORE_UNIT"; then
   MODE=upgrade
   PREVIOUS_RELEASE=$(readlink -f "$RELEASE_DIR/reach-core" || true)
   core_ready || die "refusing: the running Core is not healthy ($READY_WHY); fix or roll back first" 5
+  # A restart ends every browser a person is signing in to or holds, and every signed-in browser whose sign-in is not
+  # saved; asking first keeps a deploy from costing anyone a sign-in. ALLOW_SESSION_LOSS=1 accepts the loss knowingly.
+  health=$(probe_body "$BASE/health")
+  health=${health#*$'\n'}
+  at_risk=$(jq -r '(.sessions.with_person // 0) + ((.sessions.signed_in // 0) - (.sessions.saved // 0))' <<<"$health" 2>/dev/null || echo 0)
+  if [[ ${at_risk:-0} -gt 0 && -z ${ALLOW_SESSION_LOSS:-} ]]; then
+    die "refusing: a restart would end $at_risk sign-in(s) ($(jq -c .sessions <<<"$health")); wait, or ALLOW_SESSION_LOSS=1" 3
+  fi
 else
   "$SYSTEMCTL" is-active --quiet "$NODE_UNIT" || die "refusing: neither gateway is running; start the Node gateway first" 5
   gateway_ready || die "refusing: the Node gateway is not ready ($READY_WHY)" 5

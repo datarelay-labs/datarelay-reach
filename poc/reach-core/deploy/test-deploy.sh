@@ -99,7 +99,9 @@ case $path in
   /.well-known/oauth-authorization-server) body='{"token_endpoint":"https://dp/token"}' ;;
   /mcp) status=401; body='{"error":"authentication_required"}' ;;
   /native-login/member/) body='<html></html>' ;;
-  /health) if [[ $who == core && ! -e $S/core_unhealthy ]]; then body='{"status":"ok"}'; else status=404; fi ;;
+  /health) if [[ $who == core && ! -e $S/core_unhealthy ]]; then
+      if [[ -e $S/sessions ]]; then body="{\"status\":\"ok\",\"sessions\":$(cat "$S/sessions")}"; else body='{"status":"ok"}'; fi
+    else status=404; fi ;;
 esac
 if [[ $who == node && -e $S/node_unready && $path == /.well-known/oauth-protected-resource ]]; then status=503; fi
 if [[ $who == core && -e $S/core_unhealthy && $path == /.well-known/oauth-protected-resource ]]; then status=503; fi
@@ -236,6 +238,21 @@ setup
 touch "$S/start_fails.reach-core-dev.service" "$S/start_fails.isoc-mcp-dev.service"
 run_deploy $SHA1
 ok "when the Node gateway cannot come back either: exit 5 and the backup is named" bash -c "[[ $RC == 5 ]] && grep -q 'CRITICAL' $T/out && grep -q 'Backup: ' $T/out"
+
+echo "== an upgrade does not cost anyone a sign-in unasked"
+setup
+run_deploy $SHA1
+echo '{"signed_in":2,"saved":1,"with_person":0}' >"$S/sessions"
+run_deploy $SHA2
+ok "a signed-in browser whose sign-in is not saved: exit 3" is "$RC" 3
+ok "the Core keeps serving the old release" bash -c "[[ \$(readlink '$T/rel/reach-core') == '$T/rel/reach-core.$SHA1' && -e $S/active.reach-core-dev.service ]]"
+echo '{"signed_in":1,"saved":1,"with_person":1}' >"$S/sessions"
+run_deploy $SHA2
+ok "a person in the middle of signing in: exit 3" is "$RC" 3
+echo '{"signed_in":3,"saved":3,"with_person":0}' >"$S/sessions"
+run_deploy $SHA2
+ok "every sign-in saved: the upgrade goes ahead" is "$RC" 0
+rm -f "$S/sessions"
 
 echo "== upgrade while the Core serves"
 setup

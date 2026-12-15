@@ -146,6 +146,9 @@ pub(crate) struct LiveState {
     pub(crate) site: String,
     pub(crate) ready: bool,
     pub(crate) restored: bool,
+    /// What the last restore of a saved sign-in came to when it did not bring the session back: the one-word
+    /// reason and whether the saved sign-in was kept.
+    pub(crate) restore_failure: Option<(String, bool)>,
 }
 
 /// What asking the person to take over a signed-in browser came to.
@@ -190,6 +193,10 @@ struct Control {
     settings: Mutex<Option<Value>>,
     /// Why the worker's browser ended, as the worker said it (a short token), when it did.
     end_reason: Mutex<Option<String>>,
+    /// A saved sign-in was offered to the browser and did not bring the session back: why, and whether it was kept.
+    restore_failure: Mutex<Option<(String, bool)>>,
+    /// What the last save of the session came to (one word), so a repeated result is told once.
+    save_note: Mutex<&'static str>,
     return_attempt: Mutex<Option<HeaderMap>>,
     /// Held while the session's state is captured and written, so a periodic save never lands after the final one.
     save_lock: Mutex<()>,
@@ -207,11 +214,19 @@ impl Control {
             last_activity: Mutex::new(Instant::now()),
             settings: Mutex::new(None),
             end_reason: Mutex::new(None),
+            restore_failure: Mutex::new(None),
+            save_note: Mutex::new(""),
             return_attempt: Mutex::new(None),
             save_lock: Mutex::new(()),
             last_save: Mutex::new(Instant::now()),
             saving: AtomicBool::new(false),
         }
+    }
+
+    /// The browser is signed in and its sign-in is saved: the last save wrote it, so the browser can be reclaimed
+    /// and the next use restores the session.
+    fn saved_sign_in(&self) -> bool {
+        self.ready.load(Ordering::Acquire) && *self.save_note.lock().unwrap() == "saved"
     }
 
     fn touch(&self) {
@@ -540,8 +555,16 @@ impl Workers {
             };
             let signed_in = entry.control.ready.load(Ordering::Acquire)
                 && !entry.control.closed.load(Ordering::Acquire);
-            let clean = self.close(entry, true).await;
-            let saved = signed_in && clean;
+            let (clean, written) = self.close_saved(entry, true).await;
+            let saved = signed_in && clean && written;
+            crate::observe::event(
+                "session_closed_for_room",
+                &[
+                    ("site", &victim.1),
+                    ("signed_in", &signed_in),
+                    ("saved", &saved),
+                ],
+            );
             self.evicted.lock().unwrap().insert(victim.clone(), saved);
             self.made_room
                 .lock()
@@ -550,6 +573,12 @@ impl Workers {
                 .or_default()
                 .push((victim.1, saved));
         }
+    }
+
+    /// The browsers open now, as counts only.
+    pub(crate) async fn session_counts(&self) -> SessionCounts {
+        let live = self.live.lock().await;
+        tally(live.values().map(|entry| entry.control.as_ref()))
     }
 
     /// Why a site the member had open ended on its own, and whether a saved sign-in is kept for it.
@@ -613,6 +642,7 @@ impl Workers {
         )
         .map_err(|_| SiteActivation::OutcomeUnknown)?;
         let headless = settings.headless;
+        let offered = saved.is_some();
         // The browser reaches the network only through this proxy: it decides every address, pins the site's
         // certificate and relays every byte. It exists before the worker and ends with it.
         let connect_address = target
@@ -639,7 +669,7 @@ impl Workers {
             let (username, password) = proxy.credentials();
             json!({ "port": proxy.address().port(), "username": username, "password": password })
         };
-        let (worker, ready, browser) = tokio::task::spawn_blocking(move || {
+        let (worker, ready, browser, restore_report) = tokio::task::spawn_blocking(move || {
             let worker = supervisor.spawn(WorkerKind::Browser, &member, WorkerLimits {
                 hello_timeout: Duration::from_secs(10),
                 ..WorkerLimits::default()
@@ -671,11 +701,39 @@ impl Workers {
                 return Err(SiteActivation::ViewerUnavailable);
             }
             let browser = browser_settings(&result["browserSettings"]);
-            Ok((Arc::new(worker), ready, browser))
+            Ok((Arc::new(worker), ready, browser, result["restore"].clone()))
         }).await.map_err(|_| SiteActivation::OutcomeUnknown)??;
 
         let control = Arc::new(Control::new(ready));
         *control.settings.lock().unwrap() = browser;
+        if offered {
+            let verdict = restore_verdict(&restore_report);
+            let (word, reason) = match &verdict {
+                Restore::Restored => ("restored", "none".to_owned()),
+                Restore::Rejected(reason) => ("rejected", reason.clone()),
+                Restore::Unconfirmed(reason) => ("unconfirmed", reason.clone()),
+                Restore::Unreported => ("unreported", "none".to_owned()),
+            };
+            let mut kept = true;
+            if matches!(verdict, Restore::Rejected(_)) {
+                // The application said, in a way that cannot be mistaken, that it does not accept this sign-in:
+                // it is of no further use, and the next sign-in saves a new one.
+                kept = !discard_saved(&settings.store, &lease.member, &site).is_ok();
+            }
+            crate::observe::event(
+                "session_restore",
+                &[
+                    ("site", &site.site_id),
+                    ("session", &lease.session),
+                    ("result", &word),
+                    ("reason", &reason),
+                    ("kept", &kept),
+                ],
+            );
+            if !matches!(verdict, Restore::Restored) && !ready {
+                *control.restore_failure.lock().unwrap() = Some((reason, kept));
+            }
+        }
         let mut viewer_url = String::new();
         if !ready {
             let path = worker
@@ -781,8 +839,18 @@ impl Workers {
                                 control.returned_to_ai();
                                 // The sign-in is saved as soon as it is handed back, so a crash before the first
                                 // periodic save does not lose it.
+                                crate::observe::event(
+                                    "control_returned",
+                                    &[
+                                        ("site", &site.site_id),
+                                        ("session", &lease.session),
+                                        ("to", &"ai"),
+                                    ],
+                                );
                                 let _saving = control.save_lock.lock().unwrap();
-                                let _ = save_state(&store, &key, &registry, &worker, &lease, &site);
+                                let saved =
+                                    save_state(&store, &key, &registry, &worker, &lease, &site);
+                                note_save(&control, &lease, &site, "hand_back", &saved, true);
                                 *control.last_save.lock().unwrap() = Instant::now();
                             }
                             HandBack::Retire => control.closed.store(true, Ordering::Release),
@@ -918,6 +986,7 @@ impl Workers {
                         site: entry.site.site_id.to_string(),
                         ready: entry.control.ready.load(Ordering::Acquire),
                         restored: entry.control.restored.load(Ordering::Acquire),
+                        restore_failure: entry.control.restore_failure.lock().unwrap().clone(),
                     },
                 )
             })
@@ -1063,7 +1132,11 @@ impl Workers {
                 } else if entry.worker.ended().is_some() {
                     Some("worker_exited".to_owned())
                 } else if entry.control.last_activity.lock().unwrap().elapsed()
-                    >= self.settings.idle
+                    >= idle_limit(
+                        self.settings.idle,
+                        Duration::from_millis(self.settings.session_max_age_ms),
+                        entry.control.saved_sign_in(),
+                    )
                     && entry.control.return_attempt.lock().unwrap().is_none()
                 {
                     Some("idle".to_owned())
@@ -1075,10 +1148,15 @@ impl Workers {
             .collect();
         for (member, reason) in expired {
             if let Some(entry) = live.remove(&member) {
-                eprintln!(
-                    "Reach Core session ended: site {} reason {reason} signed_in {}",
-                    entry.site.site_id,
-                    entry.control.ready.load(Ordering::Acquire)
+                crate::observe::event(
+                    "session_ended",
+                    &[
+                        ("site", &entry.site.site_id),
+                        ("session", &entry.lease.session),
+                        ("reason", &reason),
+                        ("signed_in", &entry.control.ready.load(Ordering::Acquire)),
+                        ("saved", &entry.control.saved_sign_in()),
+                    ],
                 );
                 self.ended.lock().unwrap().insert(member, reason);
                 let _ = self.close(entry, true).await;
@@ -1111,7 +1189,8 @@ impl Workers {
                 let _saving = control.save_lock.lock().unwrap();
                 if control.ready.load(Ordering::Acquire) && !control.closed.load(Ordering::Acquire)
                 {
-                    let _ = save_state(&store, &key, &registry, &worker, &lease, &site);
+                    let saved = save_state(&store, &key, &registry, &worker, &lease, &site);
+                    note_save(&control, &lease, &site, "periodic", &saved, false);
                 }
             }
             *control.last_save.lock().unwrap() = Instant::now();
@@ -1119,7 +1198,12 @@ impl Workers {
         });
     }
 
-    async fn close(&self, mut entry: Live, save: bool) -> bool {
+    async fn close(&self, entry: Live, save: bool) -> bool {
+        self.close_saved(entry, save).await.0
+    }
+
+    /// Closes the session; whether everything was released, and whether a sign-in was written for it.
+    async fn close_saved(&self, mut entry: Live, save: bool) -> (bool, bool) {
         entry.control.closed.store(true, Ordering::Release);
         let store = self.settings.store.clone();
         let key = self.settings.state_key.clone();
@@ -1129,18 +1213,27 @@ impl Workers {
             let eligible = save && entry.control.ready.load(Ordering::Acquire);
             let saved = if eligible {
                 let _saving = entry.control.save_lock.lock().unwrap();
-                save_state(
+                let saved = save_state(
                     &store,
                     &key,
                     &registry,
                     &entry.worker,
                     &entry.lease,
                     &entry.site,
-                )
+                );
+                note_save(
+                    &entry.control,
+                    &entry.lease,
+                    &entry.site,
+                    "close",
+                    &saved,
+                    true,
+                );
+                saved
             } else {
-                Ok(false)
+                Ok(Save::Skipped("not_signed_in"))
             };
-            let preserved = saved.as_ref().is_ok_and(|saved| *saved);
+            let preserved = matches!(saved, Ok(Save::Written));
             let dispose = request(
                 &entry.worker,
                 "close",
@@ -1158,13 +1251,16 @@ impl Workers {
                     || manager.snapshot().is_ok_and(|snapshot| {
                         snapshot.session_state(&entry.lease.session).is_none()
                     }));
-            released
-                && spool_clean
-                && saved.is_ok()
-                && (dispose.is_ok() || entry.worker.ended() == Some(true) && !eligible)
+            (
+                released
+                    && spool_clean
+                    && saved.is_ok()
+                    && (dispose.is_ok() || entry.worker.ended() == Some(true) && !eligible),
+                preserved,
+            )
         })
         .await
-        .unwrap_or(false)
+        .unwrap_or((false, false))
     }
 
     /// One operation on the artifact store of the member's open worker for the site. A take-over moves a worker's artifact
@@ -1357,6 +1453,86 @@ fn wall_clock_ms() -> i64 {
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
+/// What an operator may ask before restarting the Core: how many browsers are signed in, how many of those have
+/// their sign-in saved (a restart brings them back), and how many the person holds (a sign-in in progress or a
+/// hand-over, which a restart would end).
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct SessionCounts {
+    pub signed_in: usize,
+    pub saved: usize,
+    pub with_person: usize,
+}
+
+fn tally<'a>(controls: impl IntoIterator<Item = &'a Control>) -> SessionCounts {
+    let mut counts = SessionCounts::default();
+    for control in controls {
+        if control.closed.load(Ordering::Acquire) {
+            continue;
+        }
+        if control.ready.load(Ordering::Acquire) {
+            counts.signed_in += 1;
+            counts.saved += usize::from(control.saved_sign_in());
+        } else {
+            counts.with_person += 1;
+        }
+    }
+    counts
+}
+
+/// How long an unused browser is kept. A browser whose sign-in is saved holds nothing that cannot come back, so
+/// its resources are reclaimed after the short idle time and the next use restores it. A browser whose sign-in
+/// cannot be saved (or not yet) is the only copy of the person's sign-in: it is kept for the sign-in's own life
+/// and leaves only for room, never for idleness.
+fn idle_limit(idle: Duration, unsaved: Duration, saved: bool) -> Duration {
+    if saved {
+        idle
+    } else {
+        unsaved.max(idle)
+    }
+}
+
+/// What the worker said of a saved sign-in it was offered.
+#[derive(Debug, PartialEq, Eq)]
+enum Restore {
+    Restored,
+    /// The application does not accept the sign-in (it is signed out, shows its sign-in form, or is another
+    /// account): the saved state can never be used again.
+    Rejected(String),
+    /// The restore did not finish for a reason that says nothing about the sign-in (the page was still moving,
+    /// the browser could not apply it): the saved state is kept for the next try.
+    Unconfirmed(String),
+    /// The worker gave no report.
+    Unreported,
+}
+
+fn restore_verdict(report: &Value) -> Restore {
+    match report["outcome"].as_str() {
+        Some("RESTORED") => Restore::Restored,
+        Some("FAILED") => {
+            let reason = reason_token(&report["reason"]).unwrap_or_else(|| "unknown".to_owned());
+            if matches!(
+                reason.as_str(),
+                "sign_in_form"
+                    | "not_authenticated"
+                    | "expired"
+                    | "identity_changed"
+                    | "identity_mismatch"
+            ) {
+                Restore::Rejected(reason)
+            } else {
+                Restore::Unconfirmed(reason)
+            }
+        }
+        _ => Restore::Unreported,
+    }
+}
+
+fn discard_saved(store: &StateStore, member: &str, site: &Site) -> io::Result<()> {
+    let mut tx = store.begin()?;
+    tx.delete("session-state", &state_path(member, site))?;
+    tx.commit()
+}
+
 fn state_path(member: &str, site: &Site) -> String {
     format!("{}/{}.enc", legacy::member_hash(member), site.site_id)
 }
@@ -1370,11 +1546,29 @@ fn reason_token(value: &Value) -> Option<String> {
     .then(|| text.to_owned())
 }
 
+/// A session end the browser or the application gave, in epoch milliseconds. A cookie's `expires` is fractional
+/// seconds, so the end the application gave is a fractional count too: any finite number is a time. `Ok(None)` when
+/// there is no end; `Err` when the value is something other than a time.
+fn session_end(value: &Value) -> Result<Option<f64>, ()> {
+    match value {
+        Value::Null => Ok(None),
+        Value::Number(number) => number
+            .as_f64()
+            .filter(|end| end.is_finite())
+            .map(Some)
+            .ok_or(()),
+        _ => Err(()),
+    }
+}
+
+/// Whether every end a state carries (the native session's and the application's) is still ahead.
 fn valid_expiry(state: &Value) -> bool {
     ["nativeExpiresAt", "upstreamExpiresAt"]
         .into_iter()
-        .all(|name| {
-            state[name].is_null() || state[name].as_u64().is_some_and(|expiry| expiry > now())
+        .all(|name| match session_end(&state[name]) {
+            Ok(None) => true,
+            Ok(Some(end)) => end > now() as f64,
+            Err(()) => false,
         })
 }
 
@@ -1478,13 +1672,9 @@ fn save_state(
     worker: &WorkerHandle,
     lease: &Lease,
     site: &Site,
-) -> io::Result<bool> {
+) -> io::Result<Save> {
     let snapshot = request(worker, "close", json!({"phase":"snapshot"}), 10_000);
     if !snapshot.is_ok() {
-        eprintln!(
-            "Reach Core session not saved: site {} the browser gave no snapshot",
-            site.site_id
-        );
         return Err(io::Error::other("browser snapshot unavailable"));
     }
     let result = worker
@@ -1492,9 +1682,53 @@ fn save_state(
         .map_err(|_| io::Error::other("browser snapshot unavailable"))?;
     let registered = registry.list(&lease.member).map_err(io::Error::other)?;
     if !registered.contains(site) {
-        return Ok(false);
+        return Ok(Save::Skipped("site_not_registered"));
     }
-    persist(store, key, &lease.member, site, result)
+    persist_state(store, key, &lease.member, site, result)
+}
+
+/// What saving a session's state came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Save {
+    Written,
+    /// Nothing was written, for one reason: `no_state` (the browser had nothing to hand over), `session_end_passed`
+    /// (the session's own end or the application's has passed or is not a time) or `site_not_registered`.
+    Skipped(&'static str),
+}
+
+/// Tells the journal what a save came to, once per change of result and always for the saves that matter
+/// (`always`: the hand-back and the close), so a session that cannot be saved is said once, not every minute.
+fn note_save(
+    control: &Control,
+    lease: &Lease,
+    site: &Site,
+    trigger: &str,
+    saved: &io::Result<Save>,
+    always: bool,
+) {
+    let word: &'static str = match saved {
+        Ok(Save::Written) => "saved",
+        Ok(Save::Skipped(reason)) => reason,
+        Err(_) => "snapshot_failed",
+    };
+    let mut last = control.save_note.lock().unwrap();
+    if !always && *last == word {
+        return;
+    }
+    *last = word;
+    crate::observe::event(
+        if word == "saved" {
+            "session_saved"
+        } else {
+            "session_not_saved"
+        },
+        &[
+            ("site", &site.site_id),
+            ("session", &lease.session),
+            ("trigger", &trigger),
+            ("result", &word),
+        ],
+    );
 }
 
 /// Removes saved sign-ins that nothing can use any more: those of members who left the roster and those of sites
@@ -1538,42 +1772,38 @@ fn prune_saved_sign_ins(
     Ok(stale.len())
 }
 
+#[cfg(test)]
 fn persist(
     store: &StateStore,
     key: &[u8; 32],
     member: &str,
     site: &Site,
-    mut result: Value,
+    result: Value,
 ) -> io::Result<bool> {
+    Ok(persist_state(store, key, member, site, result)? == Save::Written)
+}
+
+fn persist_state(
+    store: &StateStore,
+    key: &[u8; 32],
+    member: &str,
+    site: &Site,
+    mut result: Value,
+) -> io::Result<Save> {
     let mut state = result["state"].take();
     if !state.is_object() {
-        eprintln!(
-            "Reach Core session not saved: site {} the browser reported no state",
-            site.site_id
-        );
-        return Ok(false);
+        return Ok(Save::Skipped("no_state"));
     }
     state["nativeExpiresAt"] = result["sessionExpiresAt"].take();
     if !valid_expiry(&state) {
-        let seconds = |name: &str| {
-            state[name]
-                .as_u64()
-                .map(|end| end as i64 / 1000 - now() as i64 / 1000)
-        };
-        eprintln!(
-            "Reach Core session not saved: site {} its expiry has passed (native in {:?} s, upstream in {:?} s)",
-            site.site_id,
-            seconds("nativeExpiresAt"),
-            seconds("upstreamExpiresAt")
-        );
-        return Ok(false);
+        return Ok(Save::Skipped("session_end_passed"));
     }
     let aad = legacy::saved_sign_in_aad(member, &site.site_id.to_string(), &site.origin)?;
     let ciphertext = legacy::seal_envelope(key, &aad, &json!({"savedAt":now(), "state":state}))?;
     let mut tx = store.begin()?;
     tx.put("session-state", &state_path(member, site), ciphertext)?;
     tx.commit()?;
-    Ok(true)
+    Ok(Save::Written)
 }
 
 #[cfg(test)]
@@ -1745,6 +1975,84 @@ mod tests {
     }
 
     #[test]
+    fn the_counts_say_what_a_restart_would_lose() {
+        let saved = Control::new(true);
+        *saved.save_note.lock().unwrap() = "saved";
+        let unsaved = Control::new(true);
+        let signing_in = Control::new(false);
+        let ended = Control::new(true);
+        ended.closed.store(true, Ordering::Release);
+        assert_eq!(
+            tally([&saved, &unsaved, &signing_in, &ended]),
+            SessionCounts {
+                signed_in: 2,
+                saved: 1,
+                with_person: 1
+            }
+        );
+        assert_eq!(tally([]), SessionCounts::default());
+    }
+
+    #[test]
+    fn an_unused_browser_is_reclaimed_early_only_when_its_sign_in_can_come_back() {
+        let (idle, life) = (Duration::from_secs(900), Duration::from_secs(86_400));
+        assert_eq!(
+            idle_limit(idle, life, true),
+            idle,
+            "saved: reclaimed after the idle time"
+        );
+        assert_eq!(
+            idle_limit(idle, life, false),
+            life,
+            "not saved: kept for the sign-in's life"
+        );
+        assert_eq!(
+            idle_limit(Duration::from_secs(7200), Duration::from_secs(60), false),
+            Duration::from_secs(7200),
+            "never shorter than the idle time"
+        );
+    }
+
+    #[test]
+    fn a_failed_restore_discards_the_saved_sign_in_only_when_the_application_refused_it() {
+        assert_eq!(
+            restore_verdict(&json!({"outcome":"RESTORED"})),
+            Restore::Restored
+        );
+        for reason in [
+            "sign_in_form",
+            "not_authenticated",
+            "expired",
+            "identity_changed",
+            "identity_mismatch",
+        ] {
+            assert_eq!(
+                restore_verdict(&json!({"outcome":"FAILED","reason":reason})),
+                Restore::Rejected(reason.to_owned())
+            );
+        }
+        for reason in [
+            "apply_failed",
+            "proof_navigated",
+            "not_settled",
+            "proof_page_closed",
+            "not_ready",
+            "phase_changed",
+        ] {
+            assert_eq!(
+                restore_verdict(&json!({"outcome":"FAILED","reason":reason})),
+                Restore::Unconfirmed(reason.to_owned()),
+                "{reason} says nothing about the sign-in"
+            );
+        }
+        assert_eq!(
+            restore_verdict(&json!({"outcome":"FAILED"})),
+            Restore::Unconfirmed("unknown".to_owned())
+        );
+        assert_eq!(restore_verdict(&Value::Null), Restore::Unreported);
+    }
+
+    #[test]
     fn the_workers_reason_for_ending_is_kept_only_as_a_short_token() {
         assert_eq!(
             reason_token(&json!("UPSTREAM_EXPIRED")).as_deref(),
@@ -1840,6 +2148,27 @@ mod tests {
         assert!(judge(&json!({"savedAt":now}), now, day).is_none());
         // A record saved in the future (clock set back) is not too old.
         assert!(judge(&json!({"savedAt":now + HOUR,"state":plain}), now, day).is_some());
+    }
+
+    #[test]
+    fn a_session_end_the_application_gave_in_fractional_milliseconds_is_a_time() {
+        // A cookie's `expires` is fractional seconds, so the end taken from it is a fractional millisecond count.
+        let ahead = now() as f64 + 3_600_000.0 + 0.25;
+        let behind = now() as f64 - 3_600_000.0 + 0.25;
+        for (end, ok) in [
+            (json!(ahead), true),
+            (json!(behind), false),
+            (json!(null), true),
+            (json!("later"), false),
+            (json!(true), false),
+        ] {
+            let state = json!({"upstreamExpiresAt":end,"nativeExpiresAt":now() + 3_600_000});
+            assert_eq!(valid_expiry(&state), ok, "{end:?}");
+        }
+        assert!(
+            valid_expiry(&json!({"cookies":[]})),
+            "no end at all is valid"
+        );
     }
 
     #[test]

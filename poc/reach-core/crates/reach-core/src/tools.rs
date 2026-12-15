@@ -249,7 +249,14 @@ fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveS
             record["auth_note"] = json!(RESTORED_NOTE);
         }
         Some(state) if state.ready => record["auth_evidence"] = json!("signed_in_by_user"),
-        Some(_) => record["login_url"] = json!(plane.link(&site.site_id.to_string())),
+        Some(state) => {
+            record["login_url"] = json!(plane.link(&site.site_id.to_string()));
+            if let Some((reason, kept)) = &state.restore_failure {
+                // A saved sign-in was offered and the site did not take it back: say why, and whether it is kept.
+                record["restore_failed"] = json!(reason);
+                record["saved_sign_in"] = json!(kept);
+            }
+        }
         None => {
             // Closed to make room for another site: the sign-in is saved, and using the site again restores it.
             if let Some(saved) = plane.closed_for_room(member, &site.site_id.to_string()) {
@@ -1275,6 +1282,7 @@ pub(crate) mod tests {
                 site: site.site_id.to_string(),
                 ready,
                 restored,
+                restore_failure: None,
             });
             self
         }
@@ -1284,6 +1292,7 @@ pub(crate) mod tests {
                 site: site.site_id.to_string(),
                 ready,
                 restored: false,
+                restore_failure: None,
             });
             self
         }
@@ -1334,6 +1343,7 @@ pub(crate) mod tests {
                         site: state.site.clone(),
                         ready: state.ready,
                         restored: state.restored,
+                        restore_failure: state.restore_failure.clone(),
                     })
                     .collect()
             })
@@ -1459,6 +1469,7 @@ pub(crate) mod tests {
                             site: id.to_owned(),
                             ready,
                             restored: ready,
+                            restore_failure: None,
                         });
                     }
                 }
