@@ -68,6 +68,7 @@ pub enum Admission {
     Reserved(DispatchPermit),
     Pending,
     Verified,
+    Cancelled,
     Conflict,
     TargetBusy,
     Capacity,
@@ -82,10 +83,52 @@ pub enum Settlement {
     NotFound,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Reserved,
+    Dispatched,
+    Verified,
+    Cancelled,
+}
+
+impl Phase {
+    fn parse(value: &str) -> io::Result<Self> {
+        match value {
+            "reserved" => Ok(Self::Reserved),
+            "dispatched" => Ok(Self::Dispatched),
+            "verified" => Ok(Self::Verified),
+            "cancelled" => Ok(Self::Cancelled),
+            _ => Err(invalid("invalid native intent phase")),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Reserved => "reserved",
+            Self::Dispatched => "dispatched",
+            Self::Verified => "verified",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    fn pending(self) -> bool {
+        matches!(self, Self::Reserved | Self::Dispatched)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cancellation {
+    Cancelled,
+    AlreadyCancelled,
+    DispatchStarted,
+    Conflict,
+    NotFound,
+}
+
 struct Record {
     intent: NativeIntent,
     nonce: Uuid,
-    dispatched: bool,
+    phase: Phase,
     proof: Option<String>,
 }
 
@@ -103,7 +146,7 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
         return Err(invalid("native intent ledger too large"));
     }
     let data: Value = serde_json::from_slice(bytes)?;
-    if data.as_object().is_none_or(|o| o.len() != 2) || data["version"] != 2 {
+    if data.as_object().is_none_or(|o| o.len() != 2) || data["version"] != 3 {
         return Err(invalid("invalid native intent ledger version"));
     }
     let rows = data["records"]
@@ -127,10 +170,8 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
         )?;
         let nonce = Uuid::parse_str(field(row, "nonce")?)
             .map_err(|_| invalid("invalid native intent nonce"))?;
-        let dispatched = row["dispatched"]
-            .as_bool()
-            .ok_or_else(|| invalid("invalid native intent dispatch state"))?;
-        if nonce.is_nil() || (!dispatched && !row["proof"].is_null()) {
+        let phase = Phase::parse(field(row, "phase")?)?;
+        if nonce.is_nil() || (phase == Phase::Verified) == row["proof"].is_null() {
             return Err(invalid("invalid native intent transition"));
         }
         let proof = if row["proof"].is_null() {
@@ -143,14 +184,14 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
             Some(proof.to_owned())
         };
         if !requests.insert(request)
-            || (proof.is_none() && !pending_targets.insert(intent.target.clone()))
+            || (phase.pending() && !pending_targets.insert(intent.target.clone()))
         {
             return Err(invalid("duplicate native intent ledger reservation"));
         }
         records.push(Record {
             intent,
             nonce,
-            dispatched,
+            phase,
             proof,
         });
     }
@@ -171,12 +212,12 @@ fn save(
                 "target": r.intent.target,
                 "intent": r.intent.intent,
                 "nonce": r.nonce.to_string(),
-                "dispatched": r.dispatched,
+                "phase": r.phase.label(),
                 "proof": r.proof,
             })
         })
         .collect();
-    let bytes = serde_json::to_vec(&json!({"version": 2, "records": rows}))?;
+    let bytes = serde_json::to_vec(&json!({"version": 3, "records": rows}))?;
     if bytes.len() > MAX_BYTES {
         return Err(invalid("native intent ledger too large"));
     }
@@ -201,15 +242,17 @@ fn reserve_with(
     if let Some(existing) = records.iter().find(|r| r.intent.request == intent.request) {
         return Ok(if existing.intent != *intent {
             Admission::Conflict
-        } else if existing.proof.is_some() {
-            Admission::Verified
         } else {
-            Admission::Pending
+            match existing.phase {
+                Phase::Verified => Admission::Verified,
+                Phase::Cancelled => Admission::Cancelled,
+                Phase::Reserved | Phase::Dispatched => Admission::Pending,
+            }
         });
     }
     if records
         .iter()
-        .any(|r| r.proof.is_none() && r.intent.target == intent.target)
+        .any(|r| r.phase.pending() && r.intent.target == intent.target)
     {
         return Ok(Admission::TargetBusy);
     }
@@ -220,7 +263,7 @@ fn reserve_with(
     records.push(Record {
         intent: intent.clone(),
         nonce,
-        dispatched: false,
+        phase: Phase::Reserved,
         proof: None,
     });
     save(txn, &records, before_rename)?;
@@ -254,12 +297,49 @@ fn begin_dispatch_with(
     else {
         return Ok(false);
     };
-    if record.nonce != permit.nonce || record.dispatched || record.proof.is_some() {
+    if record.nonce != permit.nonce || record.phase != Phase::Reserved {
         return Ok(false);
     }
-    record.dispatched = true;
+    record.phase = Phase::Dispatched;
     save(txn, &records, before_rename)?;
     Ok(true)
+}
+
+/// Trusted Core only: cancel an exact, authorized intent BEFORE dispatch.
+/// This is a compare-and-transition under the same atomic lock as dispatch.
+/// A surviving permit is invalidated by the cancelled tombstone. A request
+/// that crossed the dispatch boundary cannot be cancelled by this function.
+/// Never use a timeout, a missing object or a failed read as no-effect proof.
+pub fn cancel_before_dispatch(
+    store: &StateStore,
+    intent: &NativeIntent,
+) -> io::Result<Cancellation> {
+    cancel_with(store, intent, || Ok(()))
+}
+
+fn cancel_with(
+    store: &StateStore,
+    intent: &NativeIntent,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Cancellation> {
+    let txn = store.begin()?;
+    let mut records = load(&txn)?;
+    let Some(record) = records
+        .iter_mut()
+        .find(|r| r.intent.request == intent.request)
+    else {
+        return Ok(Cancellation::NotFound);
+    };
+    if record.intent != *intent {
+        return Ok(Cancellation::Conflict);
+    }
+    match record.phase {
+        Phase::Cancelled => return Ok(Cancellation::AlreadyCancelled),
+        Phase::Dispatched | Phase::Verified => return Ok(Cancellation::DispatchStarted),
+        Phase::Reserved => record.phase = Phase::Cancelled,
+    }
+    save(txn, &records, before_rename)?;
+    Ok(Cancellation::Cancelled)
 }
 
 /// Trusted Core only, after dispatch has quiesced and exact semantic readback
@@ -294,7 +374,7 @@ fn confirm_with(
     if record.intent != *intent {
         return Ok(Settlement::Conflict);
     }
-    if !record.dispatched {
+    if matches!(record.phase, Phase::Reserved | Phase::Cancelled) {
         return Ok(Settlement::NotDispatched);
     }
     if let Some(previous) = &record.proof {
@@ -304,6 +384,7 @@ fn confirm_with(
             Settlement::Conflict
         });
     }
+    record.phase = Phase::Verified;
     record.proof = Some(evidence.to_owned());
     save(txn, &records, before_rename)?;
     Ok(Settlement::Verified)
@@ -482,6 +563,75 @@ mod tests {
         assert!(begin_dispatch(&other.store(), other_permit).unwrap());
     }
 
+    #[test]
+    fn cancellation_keeps_tombstone_and_revokes_surviving_permit() {
+        let lab = Lab::new();
+        let i = intent();
+        let permit = reserved(&lab.store(), &i);
+        let mut foreign = i.clone();
+        foreign.scope = hash('e');
+        assert_eq!(
+            cancel_before_dispatch(&lab.store(), &foreign).unwrap(),
+            Cancellation::Conflict
+        );
+        assert_eq!(
+            cancel_before_dispatch(&lab.store(), &i).unwrap(),
+            Cancellation::Cancelled
+        );
+        assert!(!begin_dispatch(&lab.store(), permit).unwrap());
+        assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Cancelled);
+        assert_eq!(
+            cancel_before_dispatch(&lab.store(), &i).unwrap(),
+            Cancellation::AlreadyCancelled
+        );
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::NotDispatched
+        );
+        let _permit = reserved(&lab.store(), &intent());
+    }
+
+    #[test]
+    fn dispatch_and_cancellation_are_mutually_exclusive() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let i = intent();
+        let permit = reserved(&store, &i);
+        let barrier = Barrier::new(2);
+        let (started, cancelled) = thread::scope(|scope| {
+            let dispatch = scope.spawn(|| {
+                barrier.wait();
+                begin_dispatch(&store, permit).unwrap()
+            });
+            let cancel = scope.spawn(|| {
+                barrier.wait();
+                cancel_before_dispatch(&store, &i).unwrap()
+            });
+            (dispatch.join().unwrap(), cancel.join().unwrap())
+        });
+        if started {
+            assert_eq!(cancelled, Cancellation::DispatchStarted);
+            assert_eq!(reserve(&store, &i).unwrap(), Admission::Pending);
+        } else {
+            assert_eq!(cancelled, Cancellation::Cancelled);
+            assert_eq!(reserve(&store, &i).unwrap(), Admission::Cancelled);
+        }
+    }
+
+    #[test]
+    fn cancellation_failure_preserves_reservation() {
+        let lab = Lab::new();
+        let i = intent();
+        let permit = reserved(&lab.store(), &i);
+        assert!(cancel_with(&lab.store(), &i, injected_failure).is_err());
+        assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Pending);
+        assert!(begin_dispatch(&lab.store(), permit).unwrap());
+        assert_eq!(
+            cancel_before_dispatch(&lab.store(), &i).unwrap(),
+            Cancellation::DispatchStarted
+        );
+    }
+
     fn injected_failure() -> io::Result<()> {
         Err(io::Error::other("injected before atomic publication"))
     }
@@ -537,7 +687,7 @@ mod tests {
         let lab = Lab::new();
         let store = lab.store();
         let mut txn = store.begin().unwrap();
-        txn.put(NS, FILE, br#"{"version":2,"records":[{}]}"#.to_vec())
+        txn.put(NS, FILE, br#"{"version":3,"records":[{}]}"#.to_vec())
             .unwrap();
         txn.commit().unwrap();
         assert!(reserve(&store, &intent()).is_err());
