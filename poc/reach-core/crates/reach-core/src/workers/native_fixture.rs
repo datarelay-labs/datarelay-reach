@@ -1646,6 +1646,76 @@ async fn run_fixture(mode: Fault) {
                 assert_eq!(actual, json!({"status":"OK","data":expected}));
             }
             let read = |op| workers.read_native_ath(member, &id, &page, op, bounds());
+            let q = read(AthRead::SavedDefinition("query-1")).await;
+            assert_eq!(q["status"], "OK", "{q}");
+            let rev = q["data"]["definition_revision"].as_str().unwrap();
+            let impact = || AthRead::QueryDependencies {
+                id: "query-1",
+                query_revision: rev,
+            };
+            let wrong = "0".repeat(64);
+            assert_eq!(
+                read(AthRead::QueryDependencies {
+                    id: "query-1",
+                    query_revision: &wrong
+                })
+                .await["status"],
+                "REVISION_CHANGED"
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"dependencies-on\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let observed = read(impact()).await;
+            assert_eq!(observed["status"], "OK", "{observed}");
+            assert_eq!(observed["data"]["inventory_count"], 3);
+            assert_eq!(observed["data"]["references"][0]["id"], "watcher-1");
+            assert_eq!(
+                observed["data"]["other_observed"][0]["id"],
+                "watcher-compound"
+            );
+            assert_eq!(
+                observed["data"]["unresolved"][0]["id"],
+                "watcher-unsupported"
+            );
+            assert_eq!(observed["data"]["completeness"], "unverified");
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"dependencies-drift\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(read(impact()).await["status"], "REVISION_CHANGED");
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"dependencies-off\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"rename-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"renameWrites":0,"validRenames":0,"writes":0,"creationWrites":0,"manualWrites":0})
+            );
             let query_plan = read(AthRead::PlanSavedQuery {
                 name: "New fixture query",
                 event_type: "dns",

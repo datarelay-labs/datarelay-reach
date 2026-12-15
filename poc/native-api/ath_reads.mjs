@@ -20,7 +20,14 @@ const spec=(operation_id,summary,parameters,data)=>({operation:{operation_id,sum
  result_schema:object({status:{const:"OK"},data})});
 const windowArgs={id,start:{type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER},end:time,query_revision:revision};
 const previewData={id,window_start:windowArgs.start,window_end:time,reported_total:windowArgs.start,match_observed:{type:"boolean"},completeness:{const:"unverified"},query_revision:revision};
+const impactRow=object({id,name,active:{type:"boolean"},query_id:id,definition_revision:revision});
+const unresolvedRow=object({id,name,active:{type:"boolean"},reason:{enum:["not_observed","upstream_error"]}});
+const impactData=object({id,query_revision:revision,inventory_count:{type:"integer",minimum:0,maximum:32},
+ references:{type:"array",maxItems:32,items:impactRow},
+ other_observed:{type:"array",maxItems:32,items:impactRow},
+ unresolved:{type:"array",maxItems:32,items:unresolvedRow},completeness:{const:"unverified"}});
 export const athReadRegistry=createNativeRegistry([
+ spec("internal.query.dependencies","Inspect observed ATH dependencies of a revision-pinned saved query",object({id,query_revision:revision}),impactData),
  spec("internal.query.saved.test","Test a revision-pinned saved query over a bounded historical window",object({...windowArgs,profile_revision:revision},Object.keys(windowArgs)),object({...previewData,profile_revision:revision},Object.keys(previewData))),
  spec("internal.ath.query.preview","Preview a revision-pinned actionless ATH and saved query",object({...windowArgs,definition_revision:revision,profile_revision:revision},[...Object.keys(windowArgs),"definition_revision"]),object({...previewData,definition_revision:revision,query_id:id,minimum_hits:time,threshold_met:{type:"boolean"},profile_revision:revision},[...Object.keys(previewData),"definition_revision","query_id","minimum_hits","threshold_met"])),
  spec("query.saved.list","List scoped saved query summaries",object({}),inventory(false)),
@@ -44,6 +51,12 @@ const rule=checkResult=>Object.freeze({checkInput:()=>true,checkResult});
 const validWindow=args=>args.end>args.start&&args.end-args.start<=3600000&&args.end<=Date.now();
 const pinnedResult=(a,d)=>d.id===a.id&&d.window_start===a.start&&d.window_end===a.end&&d.query_revision===a.query_revision&&d.profile_revision===a.profile_revision&&d.match_observed===(d.reported_total>0);
 export const athReadHandlers=Object.freeze({
+ "internal.query.dependencies":rule((a,d)=>{
+   const rows=[...d.references,...d.other_observed,...d.unresolved];
+   return d.id===a.id&&d.query_revision===a.query_revision&&rows.length===d.inventory_count&&
+    new Set(rows.map(v=>v.id)).size===rows.length&&rows.every(row)&&
+    d.references.every(v=>v.query_id===a.id)&&d.other_observed.every(v=>v.query_id!==a.id);
+ }),
  "internal.query.saved.test":Object.freeze({checkInput:validWindow,checkResult:pinnedResult}),
  "internal.ath.query.preview":Object.freeze({checkInput:validWindow,checkResult:(a,d)=>pinnedResult(a,d)&&d.definition_revision===a.definition_revision&&d.threshold_met===(d.reported_total>=d.minimum_hits)}),
  "query.saved.list":rule(list),

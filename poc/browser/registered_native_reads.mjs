@@ -194,7 +194,48 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     return prior===null&&v?.authenticated===true&&v.identity_match===true&&v.current_user_read===true?
      {...v,binding:pin}:v;
    }},account);
-   current={page,live,dispatch:makeDispatcher(bound,{createQueryReadEngine}),athReads:createAthReadEngine(async(id,args)=>{
+   const athReads=createAthReadEngine(async(id,args)=>{
+    if(id==="internal.query.dependencies"){
+      const leaf=(operation,parameters)=>athReads.execute(operation,parameters,athReadRegistry.revision);
+      const query=()=>leaf("query.saved.definition",{id:args.id});
+      const inventory=()=>leaf("alert.watcher.list",{});
+      const before=await query();
+      if(before.status!=="OK")return before;
+      if(before.data.definition_revision!==args.query_revision)return fail("REVISION_CHANGED");
+      const first=await inventory();
+      if(first.status!=="OK")return first;
+      if(first.data.items.length>32)return fail("LIMIT_EXCEEDED");
+      const ordered=rows=>[...rows].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+      const rows=ordered(first.data.items),references=[],other_observed=[],unresolved=[];
+      for(const row of rows){
+        if(!live()||phase()!=="AI")return fail("AUTH_REQUIRED");
+        const detail=await leaf("ath.definition.read",{id:row.id});
+        if(detail.status!=="OK"){
+          // A forbidden or expired identity never becomes a partial success.
+          if(!["NOT_OBSERVED","UPSTREAM_ERROR"].includes(detail.status))return detail;
+          unresolved.push({...row,reason:detail.status==="NOT_OBSERVED"?"not_observed":"upstream_error"});
+          continue;
+        }
+        const d=detail.data;
+        if(d.name!==row.name||d.active!==row.active)return fail("REVISION_CHANGED");
+        const evidence={...row,query_id:d.query_id,definition_revision:d.definition_revision};
+        (d.query_id===args.id?references:other_observed).push(evidence);
+      }
+      // Re-read every recognized definition and inventory; no atomic snapshot is claimed.
+      for(const row of [...references,...other_observed]){
+        if(!live()||phase()!=="AI")return fail("AUTH_REQUIRED");
+        const detail=await leaf("ath.definition.read",{id:row.id});
+        if(detail.status!=="OK")return detail.status==="NOT_OBSERVED"?fail("REVISION_CHANGED"):detail;
+        if(detail.data.definition_revision!==row.definition_revision||detail.data.query_id!==row.query_id||detail.data.name!==row.name||detail.data.active!==row.active)return fail("REVISION_CHANGED");
+      }
+      const afterInventory=await inventory();
+      if(afterInventory.status!=="OK")return afterInventory;
+      if(!isDeepStrictEqual(rows,ordered(afterInventory.data.items)))return fail("REVISION_CHANGED");
+      const after=await query();
+      if(after.status!=="OK")return after;
+      if(after.data.definition_revision!==args.query_revision)return fail("REVISION_CHANGED");
+      return {status:"OK",data:{id:args.id,query_revision:args.query_revision,inventory_count:rows.length,references,other_observed,unresolved,completeness:"unverified"}};
+    }
     if(["internal.query.saved.test","internal.ath.query.preview"].includes(id)){
       if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
       let compiled=null;
@@ -222,7 +263,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const value=await raw.inspectAthDefinition(id,account,pin,args);
     if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     return value;
-   }),raw,bound,pin,plan:null};
+   });
+   current={page,live,dispatch:makeDispatcher(bound,{createQueryReadEngine}),athReads,raw,bound,pin,plan:null};
    return true;
   }catch{return false;}
  }

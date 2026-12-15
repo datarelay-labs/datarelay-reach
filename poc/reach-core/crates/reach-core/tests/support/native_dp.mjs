@@ -18,6 +18,7 @@ function definition(minutes,name="Fixture ATH",queryId="query-1",hits=2){
 }
 let minutes=5,writes=0,validWrites=0,creationWrites=0,validCreations=0;
 const edit=process.argv.includes("--definition-edit"),replace=process.argv.includes("--query-replacement"),manualDispatch=process.argv.includes("--manual-dispatch")||process.argv.includes("--manual-lost"),manualLost=process.argv.includes("--manual-lost"),manual=process.argv.includes("--manual-plan")||manualDispatch;
+let dependencyMode=false,dependencyDrift=false,dependencyReads=0;
 let renameWrites=0,validRenames=0,queryName="Fixture query",renameFault=process.argv.includes("--rename-lost"),renameDrift=process.argv.includes("--rename-drift");
 let manualWrites=0,validManualWrites=0,previewRequests=0,validPreviews=0,previewDrift=false,queryDrift=false,previewWrongHit=false;
 let watcherName="Fixture ATH",minimumHits=2,watcherQuery="query-1";
@@ -69,7 +70,10 @@ const server=https.createServer({key,cert},async(req,res)=>{
    const conf=definition(minutes);conf.actions={custom:{unknown:true}};
    return json({data:{...watcher,id:"watcher-unsupported",conf:JSON.stringify(conf)}});
  }
- if((req.url==="/api/alert_watchers"||req.url==="/api/alert_watchers?cust_id="+identity.cust_id)&&req.method==="GET")return json({data:await raceInventory("/api/alert_watchers",identity,[watcher,...[...created.values()].filter(x=>x.type!=="query")])});
+ if((req.url==="/api/alert_watchers"||req.url==="/api/alert_watchers?cust_id="+identity.cust_id)&&req.method==="GET")return json({data:await raceInventory("/api/alert_watchers",identity,[watcher,...(dependencyMode?[
+   {...watcher,id:"watcher-compound",name:"Compound ATH"},
+   {...watcher,id:"watcher-unsupported"},
+ ]:[]),...[...created.values()].filter(x=>x.type!=="query")])});
  if(req.url==="/api/watch_status?cust_id="+identity.cust_id&&req.method==="GET"){
    const run={track_rule_id:watcher.id,track_rule_name:watcher.name,org_id:identity.org_id,
      start_ts:validManualWrites?3000:1000,end_ts:validManualWrites?4000:2000,stages:{input:{summary:{status:"success"}},action:{summary:{status:"skipped"}}}};
@@ -77,6 +81,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
  }
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="GET"){
    if(fault&&validWrites>0)return json({},503);
+   if(dependencyDrift&&++dependencyReads>1)return json({data:{...watcher,conf:JSON.stringify(definition(6,watcherName,watcherQuery,minimumHits))}});
    return json({data:watcher});
  }
  if(req.method==="POST"&&req.url==="/api/queries/_test"){
@@ -159,6 +164,9 @@ commands.on("line",line=>{
    process.stdout.write(JSON.stringify({armed:true})+"\n");
  }
  if(line==="race-proof")process.stdout.write(JSON.stringify({accounts:[...raceAccounts].sort(),creationWrites,validCreations})+"\n");
+ if(line==="dependencies-on"){dependencyMode=true;process.stdout.write(JSON.stringify({enabled:true})+"\n");}
+ if(line==="dependencies-drift"){dependencyDrift=true;dependencyReads=0;process.stdout.write(JSON.stringify({drift:true})+"\n");}
+ if(line==="dependencies-off"){dependencyMode=false;dependencyDrift=false;process.stdout.write(JSON.stringify({enabled:false})+"\n");}
  if(line==="rename-count")process.stdout.write(JSON.stringify({renameWrites,validRenames,writes,creationWrites,manualWrites})+"\n");
  if(line==="rename-healthy"){renameFault=false;process.stdout.write(JSON.stringify({healthy:true})+"\n");}
  if(line==="preview-count")process.stdout.write(JSON.stringify({previewRequests,validPreviews,manualWrites,writes,creationWrites})+"\n");

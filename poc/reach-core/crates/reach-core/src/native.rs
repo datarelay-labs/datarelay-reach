@@ -71,6 +71,10 @@ pub(crate) enum AthRead<'a> {
         definition_revision: Option<&'a str>,
         profile_revision: Option<&'a str>,
     },
+    QueryDependencies {
+        id: &'a str,
+        query_revision: &'a str,
+    },
     SavedQuery(&'a str),
     SavedDefinition(&'a str),
     Watchers,
@@ -152,6 +156,14 @@ impl AthRead<'_> {
                         "internal.query.saved.test"
                     },
                     p,
+                )
+            }
+            Self::QueryDependencies { id, query_revision }
+                if valid_id(id) && valid_revision(query_revision) =>
+            {
+                (
+                    "internal.query.dependencies",
+                    json!({"id":id,"query_revision":query_revision}),
                 )
             }
             Self::SavedQuery(id) if valid_id(id) => ("query.saved.detail", json!({"id":id})),

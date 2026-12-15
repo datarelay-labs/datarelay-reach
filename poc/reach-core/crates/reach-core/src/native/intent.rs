@@ -1692,6 +1692,58 @@ fn valid_manual_plan(site: &Site, params: &Value, result: &Value) -> bool {
     })
 }
 
+fn valid_query_dependencies(p: &Value, body: &Value) -> bool {
+    let d = &body["data"];
+    if !p.as_object().is_some_and(|o| o.len() == 2)
+        || !p["id"].as_str().is_some_and(valid_id)
+        || !p["query_revision"].as_str().is_some_and(revision)
+        || !body.as_object().is_some_and(|o| o.len() == 2)
+        || !d.as_object().is_some_and(|o| o.len() == 7)
+        || d["id"] != p["id"]
+        || d["query_revision"] != p["query_revision"]
+        || d["completeness"] != "unverified"
+    {
+        return false;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for key in ["references", "other_observed", "unresolved"] {
+        let Some(rows) = d[key].as_array() else {
+            return false;
+        };
+        if rows.len() > 32 {
+            return false;
+        }
+        for row in rows {
+            let Some(id) = row["id"].as_str().filter(|s| valid_id(s)) else {
+                return false;
+            };
+            if !seen.insert(id)
+                || !row["name"].as_str().is_some_and(|s| bounded(s, 256))
+                || !row["active"].is_boolean()
+            {
+                return false;
+            }
+            if key == "unresolved" {
+                if !row.as_object().is_some_and(|o| o.len() == 4)
+                    || !matches!(
+                        row["reason"].as_str(),
+                        Some("not_observed" | "upstream_error")
+                    )
+                {
+                    return false;
+                }
+            } else if !row.as_object().is_some_and(|o| o.len() == 5)
+                || !row["query_id"].as_str().is_some_and(valid_id)
+                || !row["definition_revision"].as_str().is_some_and(revision)
+                || (row["query_id"] == p["id"]) != (key == "references")
+            {
+                return false;
+            }
+        }
+    }
+    seen.len() <= 32 && d["inventory_count"] == json!(seen.len())
+}
+
 pub(crate) fn validate_inspection(
     site: &Site,
     page: &str,
@@ -1783,6 +1835,10 @@ pub(crate) fn validate_inspection(
             exact_page() && valid_rename_plan(site, &input["parameters"], body)
         }
         (Some("internal.query.rename.plan"), Some("OK" | "UNCHANGED")) => false,
+        (Some("internal.query.dependencies"), Some("OK")) => {
+            exact_page() && eligible(site) && valid_query_dependencies(&input["parameters"], body)
+        }
+        (Some("internal.query.dependencies"), Some("UNCHANGED")) => false,
         (_, Some("NATIVE_PLAN")) => false,
         (Some(PLAN), Some("OK")) => false,
         _ => true,

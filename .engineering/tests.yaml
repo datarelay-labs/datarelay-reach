@@ -486,6 +486,7 @@ scenarios:
       - "Private revision-pinned historical test/ATH preview verifies exact original query and watcher revisions, rejects stale inputs before querying and drift during testing, and independently counts read-only test requests separately from all mutations"
       - "Compound historical query and ATH preview reuse build-bound profile decoder, reject missing/wrong profile and nonmatching samples, and count only exact read-only query bodies before any creation effect"
       - "Saved-query name-only durable PUT binds original and desired complete definition revisions; exact one effect; normal settlement, response-loss recovery, extra predicate drift remains pending, and linked watcher unchanged"
+      - "Private query dependency analysis classifies known references, other observed references and unresolved definitions; original query and watcher revisions rechecked; no completeness assertion or effect"
     release_gate: false
 
   - id: POC-WORKER-BENCH-001
