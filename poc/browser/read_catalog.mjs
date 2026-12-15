@@ -1420,8 +1420,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||!Number.isSafeInteger(p.expected_minutes)||p.expected_minutes<1))return {status:"INVALID_INPUT"};
         const baseline=nativeAthEdit?p.expected_definition:null;
         if(nativeAthEdit&&(!baseline||Object.getPrototypeOf(baseline)!==Object.prototype||
-           Reflect.ownKeys(baseline).length!==(Object.hasOwn(baseline,"query_id")?4:3)||!["name","minimum_hits","revision"].every(k=>Object.hasOwn(baseline,k))||
+           Reflect.ownKeys(baseline).length!==3+Number(Object.hasOwn(baseline,"query_id"))+Number(Object.hasOwn(baseline,"destination_query_revision"))||!["name","minimum_hits","revision"].every(k=>Object.hasOwn(baseline,k))||
            (Object.hasOwn(baseline,"query_id")&&(typeof baseline.query_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(baseline.query_id)))||
+           (Object.hasOwn(baseline,"destination_query_revision")&&(typeof baseline.destination_query_revision!=="string"||!/^[a-f0-9]{64}$/.test(baseline.destination_query_revision)||typeof baseline.query_id!=="string"||baseline.query_id===p.query_id))||
            typeof baseline.name!=="string"||!baseline.name.trim()||baseline.name!==baseline.name.trim()||
            new TextEncoder().encode(baseline.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(baseline.name)||
            !Number.isSafeInteger(baseline.minimum_hits)||baseline.minimum_hits<1||
@@ -4097,7 +4098,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             "SHA-256",new TextEncoder().encode(JSON.stringify(canonical(value))))))
             .map(byte=>byte.toString(16).padStart(2,"0")).join("");
           const revision=await queryRevision(q);
-          if(nativeAthQueryRevision!==null&&nativeAthQueryRevision!==revision)
+          if((nativeAthQueryRevision!==null&&nativeAthQueryRevision!==revision)||
+             (baseline?.destination_query_revision!==undefined&&baseline.destination_query_revision!==revision))
             return {status:"REVISION_CHANGED"};
           // A legacy dedicated relay permit must carry the original plan revision.
           if(nativeEffect&&nativeAthQueryRevision===null)return {status:"INVALID_INPUT"};

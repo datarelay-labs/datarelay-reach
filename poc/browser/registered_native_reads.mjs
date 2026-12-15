@@ -69,8 +69,9 @@ function scheduleInput(value,recovery){
     recovery&&!hex(value.query_revision))return null;
  if(edit){
   const e=value.expected_definition;
-  if(!plain(e)||Reflect.ownKeys(e).length!==(Object.hasOwn(e,"query_id")?4:3)||!["name","minimum_hits","revision"].every(k=>Object.hasOwn(e,k))||
+  if(!plain(e)||Reflect.ownKeys(e).length!==3+Number(Object.hasOwn(e,"query_id"))+Number(Object.hasOwn(e,"destination_query_revision"))||!["name","minimum_hits","revision"].every(k=>Object.hasOwn(e,k))||
      (Object.hasOwn(e,"query_id")&&!identifier(e.query_id))||
+     (Object.hasOwn(e,"destination_query_revision")&&(!hex(e.destination_query_revision)||!identifier(e.query_id)||e.query_id===value.query_id))||
      typeof e.name!=="string"||!e.name.trim()||e.name!==e.name.trim()||Buffer.byteLength(e.name)>256||
      /[\x00-\x1f\x7f-\x9f]/u.test(e.name)||!Number.isSafeInteger(e.minimum_hits)||e.minimum_hits<1||!hex(e.revision))return null;
  }
@@ -400,6 +401,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
      const data=value.data;
      if(!plain(data)||Reflect.ownKeys(data).length!==5||!nativeScope(data)||!plain(data.body)||
         data.tenant_id!==data.body.cust_id||!hex(data.query_revision)||
+        (parameters.expected_definition?.destination_query_revision!==undefined&&parameters.expected_definition.destination_query_revision!==data.query_revision)||
         !inactiveAthBody(data.body,parameters))return fail("UPSTREAM_ERROR");
      result={status:"NATIVE_PLAN",data:{...data,body_json:JSON.stringify(data.body),identity_binding:active.pin,
        registry_revision:nativeOperationRegistry.revision}};

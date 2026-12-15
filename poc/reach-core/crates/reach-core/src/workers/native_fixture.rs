@@ -1053,6 +1053,34 @@ async fn run_fixture(mode: Fault) {
                 parameters["minimum_hits"] = before["data"]["minimum_hits"].clone();
                 parameters["query_id"] = json!("query-compound");
                 parameters["expected_definition"]["query_id"] = before["data"]["query_id"].clone();
+                let destination = workers
+                    .read_native_ath(
+                        member,
+                        &id,
+                        &page,
+                        crate::native::AthRead::SavedDefinition("query-compound"),
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(destination["status"], "OK", "{destination}");
+                parameters["expected_definition"]["destination_query_revision"] =
+                    destination["data"]["definition_revision"].clone();
+                let mut stale_destination = parameters.clone();
+                stale_destination["expected_definition"]["destination_query_revision"] =
+                    json!("0".repeat(64));
+                assert_eq!(
+                    workers
+                        .execute_native_schedule(
+                            member,
+                            &id,
+                            &page,
+                            Uuid::new_v4(),
+                            stale_destination,
+                            bounds()
+                        )
+                        .await["status"],
+                    "REVISION_CHANGED"
+                );
                 let mut wrong = parameters.clone();
                 wrong["expected_definition"]["query_id"] = json!("wrong-query");
                 assert_eq!(

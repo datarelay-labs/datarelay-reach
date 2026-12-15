@@ -58,6 +58,8 @@ struct ExpectedDefinition {
     revision: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     query_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination_query_revision: Option<String>,
 }
 
 impl Schedule {
@@ -78,6 +80,9 @@ impl Schedule {
                     && (1..=MAX_SAFE).contains(&p.minimum_hits)
                     && revision(&p.revision)
                     && p.query_id.as_deref().is_none_or(valid_id)
+                    && p.destination_query_revision.as_deref().is_none_or(|r| {
+                        revision(r) && p.query_id.as_ref().is_some_and(|id| id != &self.query_id)
+                    })
             })
     }
 
@@ -256,6 +261,11 @@ impl AthPlan {
         if !parameters.valid()
             || !parameters.changed()
             || !evidence.scope_valid()
+            || parameters
+                .expected_definition
+                .as_ref()
+                .and_then(|p| p.destination_query_revision.as_ref())
+                .is_some_and(|r| r != &evidence.query_revision)
             || evidence.body_json.len() > 32768
             || serde_json::to_value(wire)? != evidence.body
         {
@@ -2186,6 +2196,21 @@ mod tests {
         let mut other = params();
         other["expected_minutes"] = json!(8);
         assert!(AthPlan::parse(&dp, &other, &result).is_err());
+    }
+
+    #[test]
+    fn replacement_requires_exact_previewed_destination_revision_when_supplied() {
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let mut input = params();
+        input["expected_minutes"] = json!(8);
+        input["expected_definition"] = json!({"name":"Fixture ATH","minimum_hits":2,
+            "revision":"e".repeat(64),"query_id":"old-query","destination_query_revision":"a".repeat(64)});
+        assert!(AthPlan::parse(&dp, &input, &plan()).is_ok());
+        input["expected_definition"]["destination_query_revision"] = json!("f".repeat(64));
+        assert!(AthPlan::parse(&dp, &input, &plan()).is_err());
+        input["expected_definition"]["destination_query_revision"] = json!("a".repeat(64));
+        input["expected_definition"]["query_id"] = json!("query-1");
+        assert!(AthPlan::parse(&dp, &input, &plan()).is_err());
     }
 
     #[test]
