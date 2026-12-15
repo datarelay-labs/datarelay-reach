@@ -838,38 +838,26 @@ mod tests {
         assert_eq!(original.intent.target, changed.intent.target);
         assert_ne!(original.intent.intent, changed.intent.intent);
         let _permit = match key
-            .reserve(
-                &store,
-                &original,
-                ("member-a", "site-a"),
-                "lease-a",
-                |_| Ok(()),
-            )
+            .reserve(&store, &original, ("member-a", "site-a"), "lease-a", |_| {
+                Ok(())
+            })
             .unwrap()
         {
             Admission::Reserved(permit) => permit,
             other => panic!("expected reservation, got {other:?}"),
         };
         assert_eq!(
-            key.reserve(
-                &store,
-                &foreign,
-                ("member-b", "site-b"),
-                "lease-b",
-                |_| Ok(()),
-            )
-            .unwrap(),
+            key.reserve(&store, &foreign, ("member-b", "site-b"), "lease-b", |_| Ok(
+                ()
+            ),)
+                .unwrap(),
             Admission::TargetBusy
         );
         assert_eq!(
-            key.reserve(
-                &store,
-                &changed,
-                ("member-a", "site-a"),
-                "lease-a",
-                |_| Ok(()),
-            )
-            .unwrap(),
+            key.reserve(&store, &changed, ("member-a", "site-a"), "lease-a", |_| Ok(
+                ()
+            ),)
+                .unwrap(),
             Admission::Conflict
         );
         let txn = store.begin().unwrap();

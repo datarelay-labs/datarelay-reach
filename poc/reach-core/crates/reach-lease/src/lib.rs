@@ -672,7 +672,9 @@ mod native_intent_tests {
         assert!(manager.begin_native_dispatch(&key(), &lease, p).unwrap());
         manager.revoke("member").unwrap();
         let evidence = "d".repeat(64);
-        assert!(manager.confirm_native(&key(), &lease, &request, &evidence).is_err());
+        assert!(manager
+            .confirm_native(&key(), &lease, &request, &evidence)
+            .is_err());
         assert!(manager
             .cancel_native_before_dispatch(&key(), &lease, &request)
             .is_err());
@@ -680,7 +682,9 @@ mod native_intent_tests {
         let stranger = manager.open_session("other", "foreign").unwrap();
         let wrong_member = manager.acquire_site(&stranger, "site").unwrap();
         assert_eq!(
-            manager.reserve_native(&key(), &wrong_member, &request).unwrap(),
+            manager
+                .reserve_native(&key(), &wrong_member, &request)
+                .unwrap(),
             native_intent::Admission::Conflict
         );
         assert_eq!(
@@ -701,7 +705,9 @@ mod native_intent_tests {
         );
         let replacement = manager.acquire_site(&session, "site").unwrap();
         assert_eq!(
-            manager.reserve_native(&key(), &replacement, &request).unwrap(),
+            manager
+                .reserve_native(&key(), &replacement, &request)
+                .unwrap(),
             native_intent::Admission::Pending
         );
         assert_eq!(
@@ -717,7 +723,9 @@ mod native_intent_tests {
             native_intent::Settlement::Verified
         );
         assert_eq!(
-            manager.reserve_native(&key(), &replacement, &request).unwrap(),
+            manager
+                .reserve_native(&key(), &replacement, &request)
+                .unwrap(),
             native_intent::Admission::Verified
         );
     }
@@ -739,9 +747,13 @@ mod native_intent_tests {
                 .unwrap(),
             native_intent::Cancellation::Cancelled
         );
-        assert!(!manager.begin_native_dispatch(&key(), &replacement, p).unwrap());
+        assert!(!manager
+            .begin_native_dispatch(&key(), &replacement, p)
+            .unwrap());
         assert_eq!(
-            manager.reserve_native(&key(), &replacement, &request).unwrap(),
+            manager
+                .reserve_native(&key(), &replacement, &request)
+                .unwrap(),
             native_intent::Admission::Cancelled
         );
     }
