@@ -1137,6 +1137,123 @@ impl Workers {
             .await
     }
 
+    /// Explicit private evidence-file request. Never accepts caller-supplied
+    /// evidence bytes or a result from a different browser allocation.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_report_artifact(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        start: u64,
+        end_exclusive: u64,
+        min_score: Option<f64>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(input) = (crate::native::SocRead::Report {
+            start,
+            end_exclusive,
+            min_score,
+        })
+        .input() else {
+            return crate::tools::status("INVALID_INPUT");
+        };
+        let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let remaining = bounds
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        if remaining <= 1100 || bounds.cancellation.is_cancelled() {
+            return crate::tools::status("DEADLINE_REACHED");
+        }
+        // Pin the actual read to this allocation, and use the same independent
+        // Core inspection validator as page_call. No second browser route.
+        let outcome = Self::call_on_worker(
+            worker.clone(),
+            control.clone(),
+            PageCall {
+                operation: "native_read".into(),
+                page: page.into(),
+                input: input.clone(),
+                deadline_ms: remaining - 1100,
+                cancellation: bounds.cancellation.clone(),
+            },
+        )
+        .await;
+        let current = || {
+            self.connection_current(member)
+                && control.ready.load(Ordering::Acquire)
+                && !control.closed.load(Ordering::Acquire)
+                && worker.ended().is_none()
+                && self.settings.leases.native_lease_current(&lease).is_ok()
+                && self
+                    .settings
+                    .registry
+                    .list(member)
+                    .is_ok_and(|sites| sites.contains(&record))
+        };
+        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+            return crate::tools::status("DEADLINE_REACHED");
+        }
+        if !current() {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        }
+        let body = match crate::native::validate_inspection(&record, page, &input, outcome) {
+            PageOutcome::Done { body, pages } if pages.iter().any(|p| p == page) => body,
+            PageOutcome::Bare(body) if body["status"] != "OK" => {
+                return crate::tools::status(body["status"].as_str().unwrap_or("UPSTREAM_ERROR"))
+            }
+            PageOutcome::Timeout | PageOutcome::Cancelled => {
+                return crate::tools::status("DEADLINE_REACHED")
+            }
+            PageOutcome::Busy => return crate::tools::status("BROWSER_BUSY"),
+            _ => return crate::tools::status("ROUTE_UNAVAILABLE"),
+        };
+        if body["status"] != "OK" {
+            return crate::tools::status(body["status"].as_str().unwrap_or("UPSTREAM_ERROR"));
+        }
+        let artifacts = {
+            let live = self.live.lock().await;
+            live.get(&(member.to_owned(), site.to_owned()))
+                .filter(|entry| {
+                    Arc::ptr_eq(&entry.worker, &worker)
+                        && Arc::ptr_eq(&entry.control, &control)
+                        && entry.lease == lease
+                        && entry.site == record
+                })
+                .map(|entry| entry.artifacts.clone())
+        };
+        let Some(artifacts) = artifacts else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let evidence = json!({"format":"reach-native-soc-report-v1","operation":"internal.soc.event_report",
+            "site_id":site,"page_id":page,"observed_at_ms":now(),"result":body});
+        let reply = tokio::task::block_in_place(|| {
+            let mut store = artifacts.lock().unwrap();
+            let check = || {
+                if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                    return Err("DEADLINE_REACHED");
+                }
+                if !current() {
+                    return Err("ROUTE_UNAVAILABLE");
+                }
+                Ok(())
+            };
+            if let Err(code) = check() {
+                return reach_artifact::Reply::refused(code);
+            }
+            store.store_generated_json(&evidence, check)
+        });
+        match reply.data {
+            Some(data) if reply.status == "OK" => {
+                crate::pages::annotate(json!({"status":"OK","data":data}), site, Some(page))
+            }
+            _ => crate::tools::status(reply.status),
+        }
+    }
+
     async fn read_native_candidate(
         &self,
         member: &str,

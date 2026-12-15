@@ -196,7 +196,7 @@ async fn private_native_ath_lifecycle() {
     run_fixture(Fault::AthLifecycle).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_soc_investigation() {
     run_fixture(Fault::SocRead).await;
@@ -1174,15 +1174,13 @@ async fn run_fixture(mode: Fault) {
             // A report is a separate bounded batch, not an ordinary 50s
             // page operation. Verify the same caller deadline guard first.
             let short = workers
-                .read_native_soc(
+                .native_soc_report_artifact(
                     member,
                     &id,
                     &page,
-                    SocRead::Report {
-                        start: 0,
-                        end_exclusive: 14400000,
-                        min_score: Some(70.0),
-                    },
+                    0,
+                    14400000,
+                    Some(70.0),
                     crate::pages::Bounds {
                         deadline: Instant::now() + Duration::from_millis(1000),
                         cancellation: tokio_util::sync::CancellationToken::new(),
@@ -1192,23 +1190,70 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(short["status"], "DEADLINE_REACHED");
             assert!(short.get("data").is_none());
             let began = Instant::now();
-            let report = workers
-                .read_native_soc(
+            let receipt = workers
+                .native_soc_report_artifact(
                     member,
                     &id,
                     &page,
-                    SocRead::Report {
-                        start: 0,
-                        end_exclusive: 14400000,
-                        min_score: Some(70.0),
-                    },
+                    0,
+                    14400000,
+                    Some(70.0),
                     crate::pages::Bounds {
                         deadline: Instant::now() + Duration::from_secs(120),
                         cancellation: tokio_util::sync::CancellationToken::new(),
                     },
                 )
                 .await;
-            assert_eq!(report["status"], "OK", "{}", report["status"]);
+            assert_eq!(receipt["status"], "OK", "{receipt}");
+            let metadata = &receipt["data"];
+            assert_eq!(metadata["source"], "native_api");
+            assert_eq!(metadata["mime_type"], "application/json");
+            assert_eq!(metadata["site_id"], id);
+            assert_eq!(metadata["page_id"], page);
+            let artifact_id = metadata["id"].as_str().unwrap().to_owned();
+            assert_eq!(
+                metadata["uri"],
+                format!("isoc-artifact://download/{id}/{artifact_id}")
+            );
+            let total = metadata["bytes"].as_u64().unwrap() as usize;
+            let mut bytes = Vec::new();
+            while bytes.len() < total {
+                let result = workers
+                    .artifact(
+                        member,
+                        &id,
+                        ArtifactOp::Read {
+                            id: artifact_id.clone(),
+                            options: reach_artifact::ReadOptions {
+                                offset: Some(bytes.len() as i64),
+                                ..Default::default()
+                            },
+                        },
+                    )
+                    .await;
+                let Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Data {
+                    bytes: chunk,
+                    range_start,
+                    ..
+                })) = result
+                else {
+                    panic!("generated artifact range missing");
+                };
+                assert_eq!(range_start, Some(bytes.len() as u64));
+                assert!(!chunk.is_empty());
+                bytes.extend_from_slice(&chunk);
+            }
+            assert_eq!(bytes.len(), total);
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                metadata["sha256"].as_str().unwrap()
+            );
+            let evidence: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(evidence["format"], "reach-native-soc-report-v1");
+            assert_eq!(evidence["site_id"], id);
+            assert_eq!(evidence["page_id"], page);
+            let report = &evidence["result"];
+            assert_eq!(report["status"], "OK");
             assert_eq!(report["data"]["summary"]["rows_retained"], 2000);
             assert_eq!(report["data"]["summary"]["pages"], 40);
             assert_eq!(report["data"]["summary"]["limited_windows"], 4);
@@ -1217,7 +1262,7 @@ async fn run_fixture(mode: Fault) {
                 "36028797018963964"
             );
             assert_eq!(report["data"]["coverage"], "partial");
-            let size = serde_json::to_vec(&report).unwrap().len();
+            let size = bytes.len();
             assert!(size > 1024 * 1024);
             eprintln!(
                 "SOC full four-window report: {} bytes, {}ms",
@@ -1250,20 +1295,28 @@ async fn run_fixture(mode: Fault) {
             output.read_line(&mut line).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
             let foreign_report = workers
-                .read_native_soc(
-                    member,
-                    &id,
-                    &page,
-                    SocRead::Report {
-                        start: 0,
-                        end_exclusive: 7200000,
-                        min_score: Some(70.0),
-                    },
-                    bounds(),
-                )
+                .native_soc_report_artifact(member, &id, &page, 0, 7200000, Some(70.0), bounds())
                 .await;
             assert_eq!(foreign_report["status"], "FORBIDDEN");
             assert!(foreign_report.get("data").is_none());
+            let Some(ArtifactAnswer::Reply(list)) =
+                workers.artifact(member, &id, ArtifactOp::List).await
+            else {
+                panic!("artifact list missing");
+            };
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 1);
+            assert!(workers
+                .artifact(
+                    "fixture-unrelated-member",
+                    &id,
+                    ArtifactOp::Read {
+                        id: artifact_id.clone(),
+                        options: Default::default()
+                    }
+                )
+                .await
+                .is_none());
+
             let wrong = workers
                 .read_native_soc(
                     member,
@@ -1290,6 +1343,19 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(counts["writes"], 0);
             assert_eq!(counts["creationWrites"], 0);
             assert_eq!(counts["manualWrites"], 0);
+            assert!(workers.close_site(member, &id).await);
+            assert!(workers
+                .artifact(
+                    member,
+                    &id,
+                    ArtifactOp::Read {
+                        id: artifact_id,
+                        options: Default::default()
+                    }
+                )
+                .await
+                .is_none());
+
             return;
         }
         if rename {

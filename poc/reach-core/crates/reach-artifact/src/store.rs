@@ -1689,7 +1689,9 @@ impl<E: Env> ArtifactStore<E> {
                 return Reply::status("INVALID_INPUT");
             };
             let name = name.to_owned();
-            self.adopt_file(kind, &name, carried, surface, source, size, sha256)
+            self.adopt_file(kind, &name, carried, surface, source, size, sha256, || {
+                Ok(())
+            })
         }
     }
 
@@ -1744,6 +1746,44 @@ impl<E: Env> ArtifactStore<E> {
         Reply::ok(data)
     }
 
+    /// A Core-generated JSON deliverable, using the same range-readable file
+    /// store, quotas, digest and lifetime as an ordinary download. The
+    /// producer supplies a final authorization fence, not artifact metadata.
+    /// The download URI denotes a downloadable file, not a remote-site GET.
+    pub fn store_generated_json(
+        &mut self,
+        value: &Value,
+        authorize: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Reply {
+        if !self.authorized() {
+            return Reply::status("AUTH_REQUIRED");
+        }
+        let Ok(bytes) = serde_json::to_vec(value) else {
+            return Reply::status("INVALID_INPUT");
+        };
+        // Never expand the existing 4 MiB Worker evidence envelope.
+        if !value.is_object() || bytes.len() > 4 * 1024 * 1024 {
+            return Reply::status("FILE_TOO_LARGE");
+        }
+        let fields = Map::from_iter([
+            ("mime_type".to_owned(), json!("application/json")),
+            ("mime_source".to_owned(), json!("core_generated")),
+            ("source".to_owned(), json!("native_api")),
+        ]);
+        let digest = hex(&Sha256::digest(&bytes));
+        let size = bytes.len() as u64;
+        self.adopt_file(
+            "download",
+            "native-soc-report.json",
+            fields,
+            Some("native_api"),
+            &mut bytes.as_slice(),
+            size,
+            &digest,
+            authorize,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn adopt_file(
         &mut self,
@@ -1754,8 +1794,9 @@ impl<E: Env> ArtifactStore<E> {
         source: &mut dyn Read,
         size: u64,
         sha256: &str,
+        authorize: impl FnOnce() -> Result<(), &'static str>,
     ) -> Reply {
-        if self.spool.is_none() {
+        if self.spool.is_none() || !self.authorized() {
             return Reply::status("AUTH_REQUIRED");
         }
         if !fields
@@ -1793,6 +1834,10 @@ impl<E: Env> ArtifactStore<E> {
             if digest != sha256 {
                 return Ok(Reply::status("FILE_HASH_MISMATCH"));
             }
+            if !self.authorized() {
+                return Ok(Reply::status("AUTH_REQUIRED"));
+            }
+            authorize()?;
             Ok(self.commit(&id, kind, name, fields, digest, scope))
         })()
         .unwrap_or_else(Reply::status);
