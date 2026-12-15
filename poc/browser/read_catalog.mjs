@@ -1382,7 +1382,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||!Number.isSafeInteger(p.expected_minutes)||p.expected_minutes<1))return {status:"INVALID_INPUT"};
         const baseline=nativeAthEdit?p.expected_definition:null;
         if(nativeAthEdit&&(!baseline||Object.getPrototypeOf(baseline)!==Object.prototype||
-           Reflect.ownKeys(baseline).length!==3||!["name","minimum_hits","revision"].every(k=>Object.hasOwn(baseline,k))||
+           Reflect.ownKeys(baseline).length!==(Object.hasOwn(baseline,"query_id")?4:3)||!["name","minimum_hits","revision"].every(k=>Object.hasOwn(baseline,k))||
+           (Object.hasOwn(baseline,"query_id")&&(typeof baseline.query_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(baseline.query_id)))||
            typeof baseline.name!=="string"||!baseline.name.trim()||baseline.name!==baseline.name.trim()||
            new TextEncoder().encode(baseline.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(baseline.name)||
            !Number.isSafeInteger(baseline.minimum_hits)||baseline.minimum_hits<1||
@@ -4063,13 +4064,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(nativeEffect&&nativeAthQueryRevision===null)return {status:"INVALID_INPUT"};
           const definition=minutes=>athDefinition(name,queryId,minutes,hits);
           const matches=(saved,id,conf,expectedName=name)=>{
+            const expectedQuery=conf.metadata.query_id;
             if(saved?.id!==id||saved.name!==expectedName||saved.cust_id!==tenant||saved.active!==false||
                (saved.org_id!==undefined&&saved.org_id!==org)||typeof saved.conf!=="string"||
                !Array.isArray(saved.tenants)||saved.tenants.length!==1||saved.tenants[0]!==tenant||
                !Array.isArray(saved.tenant_grps)||saved.tenant_grps.length!==0||saved.per_tenant!==false)return false;
             if((baseline||source)&&(saved.default===true||saved.org_id!==org||
                ["recipients","custom_sec_events"].some(k=>saved[k]!==undefined&&(!Array.isArray(saved[k])||saved[k].length))||
-               (saved.query_ids!==undefined&&(!Array.isArray(saved.query_ids)||saved.query_ids.length!==1||saved.query_ids[0]!==queryId))))return false;
+               (saved.query_ids!==undefined&&(!Array.isArray(saved.query_ids)||saved.query_ids.length!==1||saved.query_ids[0]!==expectedQuery))))return false;
             try{return JSON.stringify(canonical(JSON.parse(saved.conf)))===JSON.stringify(canonical(conf));}
             catch{return false;}
           };
@@ -4097,12 +4099,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               if(prior.status!==200||!matches(prior.body?.data,targetId,definition(minutes))||
                  !await currentQueryMatches())return {status:"NOT_OBSERVED"};
               return {status:"OK",data:{id:targetId,name,active:false,interval_minutes:minutes,query_revision:revision,
-                build_revision:hash,tenant_id:tenant,organization_id:org,...(baseline?{minimum_hits:hits}:{})}};
+                build_revision:hash,tenant_id:tenant,organization_id:org,...(baseline?{minimum_hits:hits}:{}),...(baseline?.query_id?{query_id:queryId}:{})}};
             }
-            const before=baseline?athDefinition(baseline.name,queryId,expectedMinutes,baseline.minimum_hits):definition(expectedMinutes);
+            const before=baseline?athDefinition(baseline.name,baseline.query_id??queryId,expectedMinutes,baseline.minimum_hits):definition(expectedMinutes);
             if(prior.status!==200||!matches(prior.body?.data,targetId,before,baseline?.name??name))return {status:"CONFLICT"};
             if(baseline&&await queryRevision(prior.body.data)!==baseline.revision)return {status:"REVISION_CHANGED"};
-            if(minutes===expectedMinutes&&(!baseline||baseline.name===name&&baseline.minimum_hits===hits))
+            if(minutes===expectedMinutes&&(!baseline||baseline.name===name&&baseline.minimum_hits===hits&&(baseline.query_id??queryId)===queryId))
               return {status:"UNCHANGED",data:{id:targetId,name,active:false,interval_minutes:minutes}};
             if(baseline&&baseline.name!==name){
               const inventory=await read(path+"?cust_id="+encodeURIComponent(tenant),262144);

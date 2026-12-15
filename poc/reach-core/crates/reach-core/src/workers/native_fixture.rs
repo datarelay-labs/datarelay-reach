@@ -164,6 +164,12 @@ async fn private_native_creation_compound_query() {
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_query_replacement() {
+    run_fixture(Fault::QueryReplacement).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_creation_revision_pinned_clone() {
     run_fixture(Fault::DefinitionClone).await;
 }
@@ -289,11 +295,13 @@ enum Fault {
     CompoundCreation,
     DefinitionEdit,
     DefinitionClone,
+    QueryReplacement,
 }
 
 async fn run_fixture(mode: Fault) {
     let compound = mode == Fault::CompoundCreation;
-    let edit = mode == Fault::DefinitionEdit;
+    let replace = mode == Fault::QueryReplacement;
+    let edit = mode == Fault::DefinitionEdit || replace;
     let clone = mode == Fault::DefinitionClone;
     let fault = mode != Fault::None && !compound && !edit && !clone;
     let creation = match mode {
@@ -337,7 +345,11 @@ async fn run_fixture(mode: Fault) {
         Command::new("node")
             .arg(project.join("tests/support/native_dp.mjs"))
             .args(if edit {
-                Some("--definition-edit")
+                Some(if replace {
+                    "--query-replacement"
+                } else {
+                    "--definition-edit"
+                })
             } else if creation.is_some() {
                 Some(if competing {
                     "--creation-competing"
@@ -724,6 +736,27 @@ async fn run_fixture(mode: Fault) {
             parameters["minimum_hits"] = json!(7);
             parameters["interval_minutes"] = json!(5);
             parameters["expected_definition"] = json!({"name":"Fixture ATH","minimum_hits":2,"revision":before["data"]["definition_revision"]});
+            if replace {
+                parameters["name"] = before["data"]["name"].clone();
+                parameters["minimum_hits"] = before["data"]["minimum_hits"].clone();
+                parameters["query_id"] = json!("query-compound");
+                parameters["expected_definition"]["query_id"] = before["data"]["query_id"].clone();
+                let mut wrong = parameters.clone();
+                wrong["expected_definition"]["query_id"] = json!("wrong-query");
+                assert_eq!(
+                    workers
+                        .execute_native_schedule(
+                            member,
+                            &id,
+                            &page,
+                            Uuid::new_v4(),
+                            wrong,
+                            bounds()
+                        )
+                        .await["status"],
+                    "CONFLICT"
+                );
+            }
             let mut stale = parameters.clone();
             stale["expected_definition"]["revision"] = json!("0".repeat(64));
             assert_eq!(
@@ -747,7 +780,8 @@ async fn run_fixture(mode: Fault) {
                 .await;
             assert_eq!(after["status"], "OK", "{after}");
             assert_eq!(after["data"]["name"], parameters["name"]);
-            assert_eq!(after["data"]["minimum_hits"], 7);
+            assert_eq!(after["data"]["minimum_hits"], parameters["minimum_hits"]);
+            assert_eq!(after["data"]["query_id"], parameters["query_id"]);
             assert_eq!(after["data"]["interval_minutes"], 5);
             assert_eq!(after["data"]["active"], false);
             assert_ne!(

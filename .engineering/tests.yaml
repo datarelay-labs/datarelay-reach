@@ -479,6 +479,7 @@ scenarios:
       - "Separate Reach members and distinct authenticated DP accounts in the same tenant receive the same preflight snapshot before concurrent creation; one durable admission, one POST, competing TARGET_BUSY, and foreign recovery denied for both creation kinds"
       - "Fixture-only build-pinned compound query compiles nested AND/OR into exact native POST; independent Core checks original typed parameters, profile revision and body; semantic readback permits only Boolean ordering changes; no duplicate POST or production capability promotion"
       - "Revision-pinned inactive actionless ATH clone rejects stale source or divergent threshold, independently reads new ID and unchanged source, records one POST and zero PUTs, and refuses replay or duplicate destination name"
+      - "Inactive ATH query replacement validates old query reference and whole-object revision, pins destination query revision, reads exact new reference without changing other fields, and refuses wrong baseline and replay with exactly one PUT"
     release_gate: false
 
   - id: POC-WORKER-BENCH-001

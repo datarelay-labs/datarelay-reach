@@ -56,6 +56,8 @@ struct ExpectedDefinition {
     name: String,
     minimum_hits: u64,
     revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    query_id: Option<String>,
 }
 
 impl Schedule {
@@ -75,15 +77,17 @@ impl Schedule {
                 valid_name(&p.name)
                     && (1..=MAX_SAFE).contains(&p.minimum_hits)
                     && revision(&p.revision)
+                    && p.query_id.as_deref().is_none_or(valid_id)
             })
     }
 
     fn changed(&self) -> bool {
         self.expected_minutes != self.interval_minutes
-            || self
-                .expected_definition
-                .as_ref()
-                .is_some_and(|p| p.name != self.name || p.minimum_hits != self.minimum_hits)
+            || self.expected_definition.as_ref().is_some_and(|p| {
+                p.name != self.name
+                    || p.minimum_hits != self.minimum_hits
+                    || p.query_id.as_ref().is_some_and(|id| id != &self.query_id)
+            })
     }
 
     fn expected_body(&self, tenant: &str, conf: &str) -> Option<Value> {
@@ -173,6 +177,8 @@ struct WitnessData {
     interval_minutes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     minimum_hits: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    query_id: Option<String>,
     query_revision: String,
     build_revision: String,
     registry_revision: String,
@@ -197,6 +203,12 @@ impl WitnessData {
                     .expected_definition
                     .as_ref()
                     .map(|_| parameters.minimum_hits)
+            || data.query_id.as_deref()
+                != parameters
+                    .expected_definition
+                    .as_ref()
+                    .and_then(|p| p.query_id.as_ref())
+                    .map(|_| parameters.query_id.as_str())
             || data.query_revision != query_revision
             || ![
                 &data.query_revision,
@@ -233,8 +245,11 @@ impl AthPlan {
         {
             return Err(denied());
         }
-        let parameters: Schedule =
-            serde_json::from_value(parameters.clone()).map_err(|_| denied())?;
+        let parsed: Schedule = serde_json::from_value(parameters.clone()).map_err(|_| denied())?;
+        if serde_json::to_value(&parsed)? != *parameters {
+            return Err(denied());
+        }
+        let parameters = parsed;
         let evidence: PlanData =
             serde_json::from_value(result["data"].clone()).map_err(|_| denied())?;
         let wire: PlanBody = serde_json::from_str(&evidence.body_json).map_err(|_| denied())?;

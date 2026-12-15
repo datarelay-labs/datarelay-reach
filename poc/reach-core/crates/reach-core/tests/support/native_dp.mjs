@@ -17,8 +17,8 @@ function definition(minutes,name="Fixture ATH",queryId="query-1",hits=2){
    actions:{},metadata:{name,query_id:queryId,interval:{type:"m",value:minutes},actions:{}}};
 }
 let minutes=5,writes=0,validWrites=0,creationWrites=0,validCreations=0;
-const edit=process.argv.includes("--definition-edit");
-let watcherName="Fixture ATH",minimumHits=2;
+const edit=process.argv.includes("--definition-edit"),replace=process.argv.includes("--query-replacement");
+let watcherName="Fixture ATH",minimumHits=2,watcherQuery="query-1";
 const created=new Map();
 const competing=process.argv.includes("--creation-competing");
 let racePath=null;
@@ -52,7 +52,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
  const query={id:"query-1",name:"Fixture query",type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions};
  const watcher={id:"watcher-1",name:watcherName,cust_id:identity.cust_id,org_id:identity.org_id,
-     tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes,watcherName,"query-1",minimumHits))};
+     tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes,watcherName,watcherQuery,minimumHits))};
  if(req.url==="/api/queries?cust_id="+identity.cust_id&&req.method==="GET")return json({data:await raceInventory("/api/queries",identity,[query,...[...created.values()].filter(x=>x.type==="query")])});
  if(req.url==="/api/queries/query-1"&&req.method==="GET")return json({data:query});
  if(req.url==="/api/queries/query-compound"&&req.method==="GET")return json({data:{...query,id:"query-compound",name:"Compound fixture",conditions:{
@@ -105,12 +105,12 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="PUT"){
    writes++;
    const chunks=[];for await(const chunk of req)chunks.push(chunk);
-   const expected={name:edit?"Edited fixture ATH":"Fixture ATH",conf:JSON.stringify(edit?definition(5,"Edited fixture ATH","query-1",7):definition(8)),cust_id:identity.cust_id,
+   const expected={name:edit?"Edited fixture ATH":"Fixture ATH",conf:JSON.stringify(replace?definition(5,"Fixture ATH","query-compound",2):edit?definition(5,"Edited fixture ATH","query-1",7):definition(8)),cust_id:identity.cust_id,
      tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false};
    const valid=req.headers["x-isoc-native-effect"]===undefined&&req.headers["content-type"]==="application/json"&&
       Buffer.concat(chunks).toString()===JSON.stringify(expected)&&minutes===5&&watcherName==="Fixture ATH";
    if(!valid)return json({},400);
-   validWrites++;if(edit){watcherName="Edited fixture ATH";minimumHits=7;}else minutes=8;
+   validWrites++;if(replace){watcherQuery="query-compound";}else if(edit){watcherName="Edited fixture ATH";minimumHits=7;}else minutes=8;
    if(hold&&fault)return; // committed but no response; test owns the connection
    return fault?json({},503):json({data:{id:"watcher-1"}});
  }

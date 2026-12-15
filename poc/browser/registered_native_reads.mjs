@@ -60,7 +60,8 @@ function scheduleInput(value,recovery){
     recovery&&!hex(value.query_revision))return null;
  if(edit){
   const e=value.expected_definition;
-  if(!plain(e)||Reflect.ownKeys(e).length!==3||!["name","minimum_hits","revision"].every(k=>Object.hasOwn(e,k))||
+  if(!plain(e)||Reflect.ownKeys(e).length!==(Object.hasOwn(e,"query_id")?4:3)||!["name","minimum_hits","revision"].every(k=>Object.hasOwn(e,k))||
+     (Object.hasOwn(e,"query_id")&&!identifier(e.query_id))||
      typeof e.name!=="string"||!e.name.trim()||e.name!==e.name.trim()||Buffer.byteLength(e.name)>256||
      /[\x00-\x1f\x7f-\x9f]/u.test(e.name)||!Number.isSafeInteger(e.minimum_hits)||e.minimum_hits<1||!hex(e.revision))return null;
  }
@@ -267,9 +268,9 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(recovery&&value?.status==="OK"){
      const data=value.data;
-     if(!plain(data)||Reflect.ownKeys(data).length!==(parameters.expected_definition?9:8)||!nativeScope(data)||data.id!==parameters.id||
+     if(!plain(data)||Reflect.ownKeys(data).length!==(parameters.expected_definition?9:8)+(parameters.expected_definition?.query_id?1:0)||!nativeScope(data)||data.id!==parameters.id||
         data.name!==parameters.name||data.active!==false||data.interval_minutes!==parameters.interval_minutes||
-        data.query_revision!==query_revision||
+        data.query_revision!==query_revision||(parameters.expected_definition?.query_id?data.query_id!==parameters.query_id:Object.hasOwn(data,"query_id"))||
         (parameters.expected_definition?data.minimum_hits!==parameters.minimum_hits:Object.hasOwn(data,"minimum_hits")))return fail("UPSTREAM_ERROR");
      result={status:"OK",data:{...data,identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
     }else if(!recovery&&value?.status==="NATIVE_PLAN"){
