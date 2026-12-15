@@ -53,6 +53,9 @@ pub(crate) struct Asked {
     pub(crate) scaled: bool,
 }
 
+/// The most time (ten minutes, in microseconds) a worker may say one stage of a capture took.
+const MAX_TIMING_US: u64 = 600_000_000;
+
 /// A described and spooled frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Frame {
@@ -66,6 +69,8 @@ pub(crate) struct Frame {
     pub(crate) region: Option<Rect>,
     /// What the picture itself measures when it was reduced or enlarged; the region's own size otherwise.
     pub(crate) image: Option<(u32, u32)>,
+    /// Where the worker's time for this capture went (copy, shape, encode, publish), in microseconds, when it said.
+    pub(crate) timing: Option<[u64; 4]>,
     pub(crate) spool: Spool,
 }
 
@@ -210,6 +215,9 @@ pub(crate) fn parse(result: &Value, spool: &Value, generation: u64, asked: Asked
     if has_image {
         names.push("image");
     }
+    if fields.contains_key("timing") {
+        names.push("timing");
+    }
     if !exact(fields, &names) || fields.get("format")?.as_str()? != "png" {
         return None;
     }
@@ -281,6 +289,23 @@ pub(crate) fn parse(result: &Value, spool: &Value, generation: u64, asked: Asked
     } else {
         None
     };
+    // What the worker measured of its own time, as four plain counts (a worker may say nothing of it).
+    let timing = match fields.get("timing") {
+        None => None,
+        Some(value) => {
+            let object = value.as_object()?;
+            if !exact(object, &["copy_us", "shape_us", "encode_us", "publish_us"]) {
+                return None;
+            }
+            let count = |name: &str| object.get(name)?.as_u64().filter(|n| *n <= MAX_TIMING_US);
+            Some([
+                count("copy_us")?,
+                count("shape_us")?,
+                count("encode_us")?,
+                count("publish_us")?,
+            ])
+        }
+    };
     Some(Frame {
         width: width as u32,
         height: height as u32,
@@ -289,6 +314,7 @@ pub(crate) fn parse(result: &Value, spool: &Value, generation: u64, asked: Asked
         damage,
         region,
         image,
+        timing,
         spool,
     })
 }

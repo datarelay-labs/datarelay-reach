@@ -216,6 +216,8 @@ struct Probe {
     process: Arc<VirtualProcess>,
     gone: AtomicBool,
     script: Script,
+    /// The size of the desktop the worker shows; a resize changes it.
+    desktop: Arc<Mutex<(u32, u32)>>,
 }
 
 /// What a scripted worker answers to one request.
@@ -268,26 +270,42 @@ fn png_bytes(width: u32, height: u32) -> Vec<u8> {
 fn well_behaved(probe: &Probe, operation: &str, args: &Value, id: u64) -> Option<Answer> {
     match operation {
         "input_pointer" | "input_key" | "input_text" => Some(Answer::bare("DELIVERED")),
-        "set_controller" | "resize" => Some(Answer::bare("OK")),
-        "capture" => Some(probe.frame(id, args, 1920, 1080, &png_bytes_for(args))),
+        "set_controller" => Some(Answer::bare("OK")),
+        "resize" => {
+            *probe.desktop.lock().unwrap() = (
+                args["width"].as_u64().unwrap() as u32,
+                args["height"].as_u64().unwrap() as u32,
+            );
+            Some(Answer::bare("OK"))
+        }
+        "capture" => {
+            let desktop = *probe.desktop.lock().unwrap();
+            Some(probe.frame(
+                id,
+                args,
+                u64::from(desktop.0),
+                u64::from(desktop.1),
+                &png_bytes_for(args, desktop),
+            ))
+        }
         _ => None,
     }
 }
 
 /// The picture a capture of `args` holds: the damaged corner when cropped, the whole desktop otherwise.
-fn png_bytes_for(args: &Value) -> Vec<u8> {
-    let (width, height) = picture_of(args);
+fn png_bytes_for(args: &Value, desktop: (u32, u32)) -> Vec<u8> {
+    let (width, height) = picture_of(args, desktop);
     png_bytes(width, height)
 }
 
 /// What the worker's picture measures for `args`: the region (or the damaged corner, or the desktop), then enlarged by `zoom`
 /// or reduced so that its longest side is at most `max_edge`.
-fn picture_of(args: &Value) -> (u32, u32) {
+fn picture_of(args: &Value, desktop: (u32, u32)) -> (u32, u32) {
     let side = |region: &Value, name: &str| region[name].as_u64().unwrap() as u32;
     let (mut width, mut height) = match args.get("region") {
         Some(region) => (side(region, "width"), side(region, "height")),
         None if args.get("damage_only") == Some(&json!(true)) => (64, 32),
-        None => (1920, 1080),
+        None => desktop,
     };
     if let Some(times) = args.get("zoom").and_then(Value::as_u64) {
         (width, height) = (width * times as u32, height * times as u32);
@@ -335,6 +353,11 @@ impl Script {
 }
 
 impl Probe {
+    /// The size the worker shows, to be changed later than the request that asks for it.
+    fn desktop_handle(&self) -> Arc<Mutex<(u32, u32)>> {
+        self.desktop.clone()
+    }
+
     fn send(&self, kind: Kind, id: u64, payload: &Value) {
         let bytes = encode_frame(
             Header {
@@ -385,7 +408,7 @@ impl Probe {
             result["region"] = region.clone();
         }
         if args.get("zoom").is_some() || args.get("max_edge").is_some() {
-            let (picture_width, picture_height) = picture_of(args);
+            let (picture_width, picture_height) = picture_of(args, (width as u32, height as u32));
             result["image"] = json!({"width": picture_width, "height": picture_height});
         }
         Answer {
@@ -575,6 +598,7 @@ impl Spawner for Fake {
             process: process.clone(),
             gone: AtomicBool::new(false),
             script: self.script.lock().unwrap().clone(),
+            desktop: Arc::new(Mutex::new((1920, 1080))),
         });
         self.probes.lock().unwrap().push(probe.clone());
         self.spawned.fetch_add(1, Ordering::SeqCst);
@@ -1648,6 +1672,58 @@ async fn a_worker_that_gives_up_an_active_session_ends_it_in_the_code_it_gave() 
         ("disconnected", Some("PROTOCOL_REJECTED"))
     );
     eventually(|| probe.gone.load(Ordering::SeqCst)).await;
+}
+
+#[tokio::test]
+async fn a_session_that_ends_under_a_step_says_so_in_the_word_it_ended_with() {
+    // The worker takes the resize and then gives up the session (the server refused the new size): the capture that
+    // follows is not told to wait (NOT_READY again and again); it is told the session is gone and why.
+    let h = harness(4, 2);
+    h.fake
+        .script(Script::standard().handling(|probe, operation, args, id| {
+            if operation == "resize" {
+                probe.event("error", json!({"code": "PROTOCOL_REJECTED"}));
+                // The session hears of it before the step is answered.
+                std::thread::sleep(Duration::from_millis(400));
+                return Some(Answer::bare("OK"));
+            }
+            well_behaved(probe, operation, args, id)
+        }));
+    let _ = active(&h, "Jump").await;
+    let answer = drive(
+        &h,
+        "browser_capture",
+        json!({"site_id": "Jump", "kind": "viewport", "resolution": "qhd"}),
+    )
+    .await;
+    assert_eq!(answer["status"], "AUTH_REQUIRED", "{answer}");
+    assert_eq!(answer["ended_by"], "PROTOCOL_REJECTED", "{answer}");
+    assert_eq!(
+        h.state("rick", "Jump"),
+        ("disconnected", Some("PROTOCOL_REJECTED"))
+    );
+    // Later calls say the same, and the same cause stays in the session's state.
+    let again = drive(
+        &h,
+        "browser_capture",
+        json!({"site_id": "Jump", "kind": "viewport"}),
+    )
+    .await;
+    assert_eq!(again["status"], "AUTH_REQUIRED", "{again}");
+}
+
+#[tokio::test]
+async fn an_active_session_whose_worker_is_gone_without_a_word_does_not_go_on_saying_it_was_active()
+{
+    let h = harness(4, 2);
+    let _ = active(&h, "Jump").await;
+    assert_eq!(h.state("rick", "Jump"), ("active", Some("ACTIVE")));
+    h.fake.probe(0).die();
+    eventually(|| h.state("rick", "Jump").0 == "disconnected").await;
+    assert_eq!(
+        h.state("rick", "Jump"),
+        ("disconnected", Some("CONNECT_FAILED"))
+    );
 }
 
 #[tokio::test]
@@ -3053,6 +3129,63 @@ async fn a_resolution_resizes_the_desktop_before_the_frame_is_taken() {
     .await;
     assert_eq!(again["status"], "RETRY_LATER");
     assert_eq!(requests_of(&probe, "resize").len(), 1);
+}
+
+#[tokio::test]
+async fn a_capture_after_a_resolution_waits_for_the_desktop_to_have_it() {
+    // The worker takes the resize at once; the server applies it a moment later, and until then the desktop still has
+    // the old size. The frame that comes back is the new size, not the old one.
+    let h = harness(4, 2);
+    h.fake
+        .script(Script::standard().handling(|probe, operation, args, id| {
+            if operation == "resize" {
+                let (width, height) = (
+                    args["width"].as_u64().unwrap() as u32,
+                    args["height"].as_u64().unwrap() as u32,
+                );
+                let probe_after = probe.desktop_handle();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(150));
+                    *probe_after.lock().unwrap() = (width, height);
+                });
+                return Some(Answer::bare("OK"));
+            }
+            well_behaved(probe, operation, args, id)
+        }));
+    let _ = active(&h, "Jump").await;
+    let capture = drive(
+        &h,
+        "browser_capture",
+        json!({"site_id": "Jump", "kind": "viewport", "resolution": "qhd"}),
+    )
+    .await;
+    assert_eq!(capture["status"], "OK", "{capture}");
+    assert_eq!(capture["data"]["desktop_width"], 2560, "{capture}");
+    assert_eq!(capture["data"]["desktop_height"], 1440, "{capture}");
+    assert_eq!(capture["data"]["resolution_applied"], true, "{capture}");
+}
+
+#[tokio::test]
+async fn a_desktop_that_keeps_its_size_is_told_as_it_is_not_made_to_wait_for_ever() {
+    let h = harness(4, 2);
+    h.fake
+        .script(Script::standard().handling(|probe, operation, args, id| {
+            if operation == "resize" {
+                // The server took the request and kept its own size.
+                return Some(Answer::bare("OK"));
+            }
+            well_behaved(probe, operation, args, id)
+        }));
+    let _ = active(&h, "Jump").await;
+    let capture = drive(
+        &h,
+        "browser_capture",
+        json!({"site_id": "Jump", "kind": "viewport", "resolution": "qhd"}),
+    )
+    .await;
+    assert_eq!(capture["status"], "OK", "{capture}");
+    assert_eq!(capture["data"]["desktop_width"], 1920, "{capture}");
+    assert_eq!(capture["data"]["resolution_applied"], false, "{capture}");
 }
 
 #[tokio::test]

@@ -3,6 +3,7 @@ use flate2::{Compression, write::ZlibEncoder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{self, Write},
@@ -164,16 +165,17 @@ pub(crate) fn scaled_size(width: u16, height: u16, scale: Scale) -> Option<(u16,
 }
 
 /// Resamples 8-bit RGBA pixels: an enlargement repeats each pixel (text stays as sharp as it was captured), a reduction
-/// averages the source pixels each new one covers.
+/// averages the source pixels each new one covers. A picture that is to keep its size is the pixels themselves, not a
+/// copy of them.
 pub(crate) fn resample(
     pixels: &[u8],
     width: usize,
     height: usize,
     out_width: usize,
     out_height: usize,
-) -> Vec<u8> {
+) -> Cow<'_, [u8]> {
     if (width, height) == (out_width, out_height) {
-        return pixels.to_vec();
+        return Cow::Borrowed(pixels);
     }
     let mut out = vec![0u8; out_width * out_height * BPP];
     if out_width >= width && out_height >= height {
@@ -185,7 +187,7 @@ pub(crate) fn resample(
                 out[to..to + BPP].copy_from_slice(&pixels[from..from + BPP]);
             }
         }
-        return out;
+        return Cow::Owned(out);
     }
     for y in 0..out_height {
         let (top, bottom) = (
@@ -211,7 +213,7 @@ pub(crate) fn resample(
             }
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 fn paeth(left: u8, up: u8, upper_left: u8) -> u8 {

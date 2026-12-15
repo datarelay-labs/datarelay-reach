@@ -154,6 +154,23 @@ fn status(code: &str) -> BindingReply {
     BindingReply::Status(json!({ "status": code }))
 }
 
+/// What a refused step says. A step that failed after the session ended (the worker gave up while the step was
+/// under way, so the step found no worker, or one that was not ready) is not a wait and not a fault of the step: the
+/// session is gone, so it says so, in the word the session ended with, and every later call says the same instead of
+/// `NOT_READY` again. A step that already says why the session is gone keeps its word.
+fn refusal(state: &str, last_result: Option<&str>, code: &str) -> BindingReply {
+    if state == "disconnected"
+        && !matches!(code, "DISCONNECTED_BY_SERVER" | "CANCELLED" | "BAD_CONTROL")
+    {
+        let mut answer = json!({ "status": "AUTH_REQUIRED" });
+        if let Some(cause) = last_result {
+            answer["ended_by"] = json!(cause);
+        }
+        return BindingReply::Status(answer);
+    }
+    status(public(code))
+}
+
 /// A code the desktop session may give, as the one the tool catalogue knows.
 fn public(code: &str) -> &'static str {
     match code {
@@ -535,7 +552,10 @@ impl Desktop {
                 Ok((data, revision))
             }
             Captured::NotModified => Err(status("BAD_FRAME")),
-            Captured::Failed(code) => Err(status(public(code))),
+            Captured::Failed(code) => {
+                let (state, last_result) = self.manager.state(member, row);
+                Err(refusal(state, last_result, code))
+            }
         }
     }
 
@@ -565,22 +585,37 @@ impl Desktop {
             Ok(controller) => controller,
             Err(refused) => return refused,
         };
+        let mut applied = None;
         if let Some((width, height)) = size {
             // The desktop's size is the AI's to change, not while the person drives it.
             if controller.owner == Actor::Human {
                 return status("HUMAN_CONTROL");
             }
-            if let Err(code) = self.manager.resize(member, row, width, height).await {
-                return status(public(code));
+            let taken = match self.manager.resize(member, row, width, height).await {
+                Ok(()) => self.manager.settle(member, row, width, height).await,
+                Err(code) => Err(code),
+            };
+            match taken {
+                Ok(done) => applied = Some(done),
+                Err(code) => {
+                    let (state, last_result) = self.manager.state(member, row);
+                    return refusal(state, last_result, code);
+                }
             }
         }
         if region {
             return self.region_tool(member, row, rest, controller).await;
         }
         match self.frame(member, row).await {
-            Ok((data, revision)) => BindingReply::Status(annotate(
-                json!({"status": "OK", "revision": revision,
-                       "control": controller.owner.name(), "data": data}),
+            Ok((mut data, revision)) => BindingReply::Status(annotate(
+                {
+                    // Whether the desktop has the size that was asked for: the server may keep its own.
+                    if let (Some(applied), Some(fields)) = (applied, data.as_object_mut()) {
+                        fields.insert("resolution_applied".into(), json!(applied));
+                    }
+                    json!({"status": "OK", "revision": revision,
+                           "control": controller.owner.name(), "data": data})
+                },
                 &row.id,
                 None,
             )),
