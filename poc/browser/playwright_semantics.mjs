@@ -666,7 +666,7 @@ function createReadAhead(concurrency){
 const candidateLimit=8;
 
 export function createSemanticObserver(page,fileTransfer=false,
- {snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=defaultDenseNodeThreshold,resolveMode="auto",loginDominanceK=3,readConcurrency=12,mainStatus,textResponse}={}){
+ {snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=defaultDenseNodeThreshold,resolveMode="auto",loginDominanceK=3,readConcurrency=12,mainStatus,textResponse,readRender}={}){
  if(!Number.isInteger(readConcurrency)||readConcurrency<1||readConcurrency>32)
    throw Error("Invalid readConcurrency");
  if(!Number.isInteger(snapshotBudgetMs)||snapshotBudgetMs<1000||snapshotBudgetMs>30000)
@@ -678,6 +678,10 @@ export function createSemanticObserver(page,fileTransfer=false,
  if(!["auto","fast","snapshot"].includes(resolveMode))throw Error("Invalid resolveMode");
  const configuredMode=resolveMode;
  let active=null,epoch=0,documentToken=null,contentPage=null,rowPage=null,textPage=null,lastCause=null;
+ // A document whose whole-page accessibility snapshot did not finish in its budget is read through the viewport-scoped DOM read
+ // for a while, so a slow page is not asked for the same expensive snapshot on every call.
+ let slowSnapshot=null;
+ const slowSnapshotMemoryMs=60000;
  function release(state){
    for(const {handle,pinned,downloadPin} of (state?.pendingRefs??state?.refs)?.values()??[])
      if(handle??pinned??downloadPin)void (handle??pinned??downloadPin).dispose().catch(()=>{});
@@ -759,14 +763,14 @@ export function createSemanticObserver(page,fileTransfer=false,
    return end;
  };
 
- function interactivePage(state,start){
+ function interactivePage(state,start,metadata={}){
    const counts={...state.counts,items:state.items.length};
    const partial=state.truncated?{reason:state.reason,hint:state.hint}:{};
    const cursor=randomUUID();
    // Allow for the largest core envelope on either the initial or cursor page.
    const envelope={...state.observed,view:state.view,revision:state.revision,
      credential_fields:counts.credential_fields,snapshot_ms:state.snapshotMs,format:"full",
-     items:[],truncated:false,next_cursor:cursor,counts,...partial};
+     items:[],truncated:false,next_cursor:cursor,counts,...partial,...metadata};
    const end=readLimit(state.items,start,caps.bytes-bytes(envelope)+2);
    const items=state.items.slice(start,end);
    for(const item of items)if(state.pendingRefs.has(item.ref))
@@ -840,12 +844,13 @@ export function createSemanticObserver(page,fileTransfer=false,
      };
      if(mark&&!sameMutation(mark,state.mark))return changedSince(mark);
      if(!projectionCurrent(state)||!stableIsolation(state.isolation,isolation,state.dependencies))return stale();
+     const metadata=readRender?{render:await readRender()}:{};
      if(mark){const after=await mutationProbe();if(!sameMutation(mark,after))return changedSince(after);}
      const denial=await finish(state.dependencies);
      if(denial)return denial;
      if(!live(state,scope)||!projectionCurrent(state))return stale();
      return {status:"OK",data:{...shown,revision:state.revision,credential_fields:isolation.count,
-       ...interactivePage(state,state.next)}};
+       ...interactivePage(state,state.next,metadata),...metadata}};
    }
    if(view==="overview"){
      const data=await extractOverview(page);
@@ -1102,7 +1107,8 @@ export function createSemanticObserver(page,fileTransfer=false,
        credential_fields:count,next_cursor:null,hint:viewportScoped?interactiveHint:adaptiveHint,snapshot_ms:snapshotMs,
        ...(since===undefined?{}:{format:"full"})}};
    };
-   const dense=counts.dom_nodes>denseNodeThreshold;
+   let slow=viewportScoped&&slowSnapshot?.epoch===documentEpoch&&slowSnapshot.until>Date.now();
+   let dense=counts.dom_nodes>denseNodeThreshold||slow;
    if(dense&&!viewportScoped)return fallback("dense_page");
    const depthLimit=paged?24:caps.depth;
    const visitLimit=paged?6000:caps.visited;
@@ -1115,21 +1121,36 @@ export function createSemanticObserver(page,fileTransfer=false,
    const remaining=()=>Math.max(1,Math.floor(projectionBudgetMs-(performance.now()-projectionStarted)));
    const projectionTimeout=()=>paged?Math.min(remaining(),caps.timeout):caps.timeout;
    let tree;
+   // An interactive read whose whole-page snapshot is out of budget is not an empty answer: the controls in view are still
+   // read by the viewport-scoped DOM read, with a budget of its own, and the answer says it is scoped to the viewport.
+   const degrade=()=>{
+     slowSnapshot={epoch:documentEpoch,until:Date.now()+slowSnapshotMemoryMs};
+     snapshotMs=Math.ceil(performance.now()-started);
+     dense=true;slow=true;tree=undefined;
+     projectionStarted=performance.now();
+   };
    try{
      if(!dense)tree=await page.ariaSnapshotJSON({mode:"ai",boxes:true,depth:depthLimit,timeout:snapshotBudgetMs});
    }catch(error){
      if(error?.name!=="TimeoutError"&&!imageItems.length)throw error;
      snapshotMs=Math.ceil(performance.now()-started);
-     return fallback("snapshot_budget");
+     if(!viewportScoped)return fallback("snapshot_budget");
+     degrade();
    }
-   snapshotMs=Math.ceil(performance.now()-started);
-   if(snapshotMs>snapshotBudgetMs)return fallback("snapshot_budget");
+   if(!dense){
+     snapshotMs=Math.ceil(performance.now()-started);
+     if(snapshotMs>snapshotBudgetMs){
+       if(!viewportScoped)return fallback("snapshot_budget");
+       degrade();
+     }
+   }
    if(view==="compact")projectionStarted=performance.now();
    recordBrowserDiagnostic(page,{snapshot_ms:snapshotMs});
    if(!dense&&(!Array.isArray(tree)||!tree.length&&imageItems.length))return fallback("snapshot_unavailable");
    if(!current())return {status:"SURFACE_NOT_OBSERVED"};
    const items=[],refs=new Map(),seen=new Set(),generics=[];
-   let visited=0,total=0,truncated=Boolean(dense),reason=dense?"viewport_scope":"projection_limit";
+   let visited=0,total=0,// The reason a viewport answer is partial is what made it one: a whole-page snapshot that was out of budget, or a page too dense for it.
+   truncated=Boolean(dense),reason=slow?"snapshot_budget":dense?"viewport_scope":"projection_limit";
    const append=(item,selected=null)=>{
      const size=bytes(item)+1;
      if(!paged&&(items.length>=caps.nodes||total+size>caps.bytes)){truncated=true;return false;}
@@ -1460,6 +1481,7 @@ export function createSemanticObserver(page,fileTransfer=false,
        refs.set(ref,{handle,name});
      }
    }
+   const metadata=paged&&readRender?{render:await readRender()}:{};
    const sameBinding=sameScope(binding,await readBinding());
    {
      const after=await protectedView();
@@ -1493,14 +1515,14 @@ export function createSemanticObserver(page,fileTransfer=false,
      state.pendingRefs=new Map(refs);
      refs.clear();
      Object.assign(state,{counts,truncated,reason,hint:dense?viewportHint:viewportScoped?interactiveHint:adaptiveHint,mark,isolation});
-     pageData=interactivePage(state,0);
+     pageData=interactivePage(state,0,{...imageData,...metadata});
    }else{
      Object.assign(pageData,{counts:{...counts,items:items.length},next_cursor:null,
        ...(truncated?{reason:"projection_limit",hint:adaptiveHint}:{})});
    }
    active=state;
    const data={...observed,revision,view,...pageData,...imageData,credential_fields:count,
-     snapshot_ms:snapshotMs};
+     snapshot_ms:snapshotMs,...metadata};
    if(comparable){
      const {items:visible,...metadata}=data;
      const delta={...metadata,format:"delta",base_revision:since,...changes(previous.firstItems??previous.items,visible)};
@@ -1725,7 +1747,14 @@ export function createSemanticObserver(page,fileTransfer=false,
        box:{x:box.x,y:box.y,width:box.width,height:box.height},enabled:node.disabled!==true,
        ...(!selected.clickable&&!interactive.has(node.role)?{capture_only:true}:{})};
      const matchesLink=href=>selected.link!==null&&linkDigest(href)===selected.link;
-     if(useElement)return await useElement({data,element,locator,frame,stillCurrent,matchesLink});
+     // After an action the page may legitimately move its own address (a single-page app that writes a draft id or a route
+     // into the URL as the person types). That ends the observed scope, which is what `stillCurrent` guards before acting,
+     // (a same-document address change also counts as a new epoch) but it does not make a value read from this very element
+     // unreliable: the element handle only answers while its document is the one it came from, and it is still connected and
+     // outside every credential field. This answers only that, so a value check is not refused for it.
+     const documentCurrent=async()=>active===current&&
+       !(await protectedView()).denial&&await element.evaluate((node,selector)=>node.isConnected&&!node.closest?.(selector),credentialFields);
+     if(useElement)return await useElement({data,element,locator,frame,stillCurrent,documentCurrent,matchesLink});
      if(formFields.has(node.role)){
        const detail=await element.evaluate(readControl,{...controlValueOptions,options:true}).catch(()=>null);
        if(!await stillCurrent())return staleNow();
