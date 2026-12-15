@@ -59,16 +59,32 @@ export function bindNativeIdentity(proof,expected){
      return {status:"UPSTREAM_ERROR"};
    }catch{return {status:invalid?"AUTH_REQUIRED":"UPSTREAM_ERROR"};}
  }
- // Candidate-only native list; no model-selected tenant, raw records or
- // assertion of inventory completeness until the live contract is verified.
- async function inspectTenantCandidate(){
+ // Candidate-only native roster or explicit selection evidence. No public
+ // operation or downstream effect authority is established by roster membership.
+ async function inspectTenantCandidate(parameters=null){
+   const selected=parameters!==null;
+   if(selected&&(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
+      Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"selected_tenant_id")||
+      typeof parameters.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(parameters.selected_tenant_id)||
+      ["all","all-tenants","all_tenants","root"].includes(parameters.selected_tenant_id.toLowerCase())))
+     return {status:"INVALID_INPUT"};
+   const selection=selected?Object.freeze({selected_tenant_id:parameters.selected_tenant_id}):null;
    if(typeof proof.inspectTenants!=="function")return {status:"UNVERIFIED_OPERATION"};
    try{
      if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
-     const v=await proof.inspectTenants(expected,binding);
+     const v=await proof.inspectTenants(expected,binding,selection);
      if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
-     if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
+     if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status)||selected&&v?.status==="NOT_OBSERVED")return {status:v.status};
+     if(selected){
+       const d=v?.data;
+       if(v?.status!=="OK"||!d||Object.getPrototypeOf(d)!==Object.prototype||
+          Reflect.ownKeys(d).length!==4||d.selected_tenant_id!==selection.selected_tenant_id||
+          !["root","partner","tenant"].includes(d.role)||d.source!=="native_roster"||d.authorization!=="unverified")
+         return {status:"UPSTREAM_ERROR"};
+       return {status:"OK",data:{selected_tenant_id:d.selected_tenant_id,role:d.role,
+         source:"native_roster",authorization:"unverified"}};
+     }
      if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(v.data.items)||v.data.items.length>100)return {status:"UPSTREAM_ERROR"};
      const items=[],seen=new Set();
      for(const row of v.data.items){

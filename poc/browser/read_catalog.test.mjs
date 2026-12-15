@@ -61,6 +61,51 @@ test("native tenant candidate projects the actual fixed list contract, never arb
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 
+test("explicit tenant selection is roster evidence only across root, partner and tenant roles",async()=>{
+ const origin="https://fixture.invalid",path="/api/tenants?fields=cust_name,cust_id";
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ let identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"},mode="ok",calls=0,reads=0;
+ const args=(id)=>({origin,op:{id:"tenant.list",path,method:"GET"},field:"trusted_binding",
+  expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+  binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id??null,identity.cust_id??null])),
+  parameters:{selected_tenant_id:id}});
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  assert.equal(options.method,"GET");
+  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser"){
+   reads++;return response({data:mode==="drift"&&reads===2?{...identity,org_id:"other-org"}:identity});
+  }
+  assert.equal(url,path);calls++;
+  if(mode==="denied")return response({},403);
+  if(mode==="duplicate")return response({data:[{cust_id:"tenant-a",cust_name:"A"},{cust_id:"tenant-a",cust_name:"A2"}]});
+  return response({data:[{cust_id:"tenant-a",cust_name:"A"},{cust_id:"tenant-b",cust_name:"B"}]});
+ };
+ const evidence=(role,id)=>({status:"OK",data:{selected_tenant_id:id,role,source:"native_roster",authorization:"unverified"}});
+ try{
+  for(const id of ["all-tenants","ALL","root","all_tenants","", "../other"])
+   assert.deepEqual(await browserRead(args(id)),{status:"INVALID_INPUT"});
+  assert.equal(calls,0);
+  assert.deepEqual(await browserRead(args("tenant-a")),evidence("root","tenant-a"));
+  assert.deepEqual(await browserRead(args("tenant-b")),evidence("root","tenant-b"));
+  assert.deepEqual(await browserRead(args("missing")),{status:"NOT_OBSERVED"});
+  identity={...identity,user_role:"partner"};
+  assert.deepEqual(await browserRead(args("tenant-b")),evidence("partner","tenant-b"));
+  mode="denied";assert.deepEqual(await browserRead(args("tenant-b")),{status:"FORBIDDEN"});
+  mode="duplicate";assert.deepEqual(await browserRead(args("tenant-a")),{status:"UPSTREAM_ERROR"});
+  mode="drift";reads=0;assert.deepEqual(await browserRead(args("tenant-a")),{status:"AUTH_REQUIRED"});
+  mode="ok";identity={...identity,user_role:"tenant",cust_id:"tenant-a"};
+  assert.deepEqual(await browserRead(args("tenant-a")),evidence("tenant","tenant-a"));
+  const count=calls;assert.deepEqual(await browserRead(args("tenant-b")),{status:"FORBIDDEN"});
+  assert.equal(calls,count);
+  identity={...identity,user_role:"root",org_id:null,cust_id:null};
+  assert.deepEqual(await browserRead(args("tenant-a")),{status:"FORBIDDEN"});assert.equal(calls,count);
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
+
 test("reviewed connector and parser inventory candidates expose only bounded display fields",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
  const sha=v=>createHash("sha256").update(v).digest("hex");

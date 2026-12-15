@@ -78,6 +78,29 @@ test("tenant candidate requires existing native identity and denies stale result
  assert.equal((await createReadGateway(b).invoke("execute_operation",{operation_id:"tenant.list",parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
 
+test("selected tenant candidate rejects substituted scope and never grants operation authority",async()=>{
+ let mode="ok",calls=0,identity="a".repeat(64);
+ const b=bindNativeIdentity({status:async()=>({authenticated:true}),
+  identityBinding:async(expected,binding)=>({authenticated:true,current_user_read:true,
+   identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),
+  inspectTenants:async(expected,binding,p)=>{
+   calls++;assert.equal(expected,"fixture");assert.equal(binding,"a".repeat(64));assert.ok(Object.isFrozen(p));
+   if(mode==="missing")return {status:"NOT_OBSERVED"};
+   if(mode==="lost")identity="b".repeat(64);
+   return {status:"OK",data:{selected_tenant_id:mode==="foreign"?"other":p.selected_tenant_id,
+     role:"root",source:"native_roster",authorization:mode==="grant"?"granted":"unverified"}};
+  }},"fixture");
+ for(const p of [{selected_tenant_id:"all-tenants"},{selected_tenant_id:"tenant-a",role:"root"},{},[]])
+  assert.deepEqual(await b.inspectTenantCandidate(p),{status:"INVALID_INPUT"});
+ assert.equal(calls,0);
+ const p={selected_tenant_id:"tenant-a"};
+ assert.deepEqual(await b.inspectTenantCandidate(p),{status:"OK",data:{...p,role:"root",source:"native_roster",authorization:"unverified"}});
+ for(const [m,status] of [["foreign","UPSTREAM_ERROR"],["grant","UPSTREAM_ERROR"],["missing","NOT_OBSERVED"],["lost","AUTH_REQUIRED"]]){
+  mode=m;assert.deepEqual(await b.inspectTenantCandidate(p),{status});
+ }
+ assert.equal((await createReadGateway(b).invoke("execute_operation",{operation_id:"tenant.list",parameters:p})).status,"INVALID_INPUT");
+});
+
 test("inventory reads are trusted-only and preserve native identity and strict projections",async()=>{
  let active=false,identity="a".repeat(64),mode="ok",calls=0;
  const p=bindNativeIdentity({status:async()=>({authenticated:active}),identityBinding:async(expected,binding)=>({authenticated:active,current_user_read:active,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id,expected,binding)=>{

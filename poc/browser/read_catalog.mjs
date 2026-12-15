@@ -74,13 +74,14 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id,path,method:"GET"},field:"trusted_binding",expected,denial:false,buildDigest,binding});
     },
-    // Candidate only: use the native user's list, never a caller-selected tenant.
-    inspectTenants:async(expected,binding)=>{
+    // Candidate only: resolve an explicit selection against the native user's roster.
+    // Selection evidence is not authorization for another operation.
+    inspectTenants:async(expected,binding,parameters=null)=>{
       if(typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
         typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Existing identity required");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"tenant.list",path:"/api/tenants?fields=cust_name,cust_id",method:"GET"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding});
+        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
     },
     // Reviewed read contracts. Only bounded scalar search inputs; no arbitrary DSL or scope.
     ...(allowSystemTimezoneUpdate===true?{updateSystemTimezone:async(expected,binding,parameters)=>{
@@ -1571,6 +1572,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !Object.hasOwn(p,"expected")||!Object.hasOwn(p,"value")||!Number.isFinite(p.expected)||!Number.isFinite(p.value))
           return {status:"INVALID_INPUT"};
         leaseUpdate={expected:p.expected,value:p.value};
+      }else if(op.id==="tenant.list"&&parameters!==null){
+        if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||
+           !Object.hasOwn(parameters,"selected_tenant_id")||typeof parameters.selected_tenant_id!=="string"||
+           !/^[A-Za-z0-9_-]{1,128}$/.test(parameters.selected_tenant_id)||
+           ["all","all-tenants","all_tenants","root"].includes(parameters.selected_tenant_id.toLowerCase()))
+          return {status:"INVALID_INPUT"};
       }else if(op.id!=="data.enrichment"&&parameters!==null)return {status:"INVALID_INPUT"};
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max,body=null,probe=false)=>{
@@ -1651,7 +1658,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
         if(!authenticated)return {status:"AUTH_REQUIRED"};
-        let scopedTenant=null,scopedOrganization=null,nativeRole=null,nativeUserId=null,tipAvailable=false,nativeSuperAdmin=false;
+        let scopedTenant=null,scopedOrganization=null,nativeRole=null,nativeUserId=null,tipAvailable=false,nativeSuperAdmin=false,explicitOrganization=false;
         const sameIdentity=async()=>{
           const r=await read("/auth/getcurrentuser",262144),d=r.body?.data;
           if(r.status!==200||!d||d.name!==expected||typeof d.user_id!=="string"||!d.user_id||d.user_id.length>256||
@@ -1666,11 +1673,15 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           nativeSuperAdmin=d.user_role==="root"&&[d.profile_info?.name,d.profile_info?.template].includes("super_admin");
           tipAvailable=d.feature_flags?.enableTIP2===true;
           nativeUserId=d.user_id;
+          explicitOrganization=typeof d.org_id==="string"&&d.org_id.trim().length>0;
           scopedOrganization=d.org_id||"default-organization";
           scopedTenant=d.user_role==="tenant"&&typeof d.cust_id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(d.cust_id)?d.cust_id:null;
           return true;
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+        if(op.id==="tenant.list"&&parameters!==null&&
+           (nativeRole==="tenant"?scopedTenant!==parameters.selected_tenant_id:!explicitOrganization))
+          return {status:"FORBIDDEN"};
         if(strictSocInventory&&["case.list","case.detail","alert.detail","event.search","event.count_by_minute"].includes(op.id)&&(!scopedTenant||scopedTenant==="all-tenants"))
           return {status:"FORBIDDEN"};
         if(nativeCreation&&(nativeCreation.build_revision!==hash||nativeCreation.tenant_id!==scopedTenant||
@@ -5048,6 +5059,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             seen.add(row.cust_id);rows.push({cust_id:row.cust_id,cust_name:row.cust_name});
           }
           // No observed pagination contract: do not assert a complete inventory.
+          if(parameters!==null){
+            if(!seen.has(parameters.selected_tenant_id))return {status:"NOT_OBSERVED"};
+            return {status:"OK",data:{selected_tenant_id:parameters.selected_tenant_id,
+              role:nativeRole,source:"native_roster",authorization:"unverified"}};
+          }
           return {status:"OK",data:{items:rows,completeness:"unverified"}};
         }
         if(op.id==="ids.custom.exists"){
