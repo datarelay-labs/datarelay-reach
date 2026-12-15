@@ -83,6 +83,7 @@ export const STATUS_CONTRACTS = Object.freeze({
   LIST_UNAVAILABLE: unavailable,
   MISSING: missing,
   // Private transport quiescence is not a verified upstream effect.
+  NATIVE_CREATION_RECEIPT: contract("effect_unverified", "never", "Do not repeat the native creation. Its private executor must persist the assigned ID and reconcile the original intent using readback."),
   NATIVE_EFFECT_QUIESCED: contract("effect_unverified", "never", "Do not repeat the native write. Its private executor must reconcile the original intent using readback."),
   NOT_AUTHENTICATING: signIn,
   NOT_FOUND: missing,

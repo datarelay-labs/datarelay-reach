@@ -444,7 +444,7 @@ scenarios:
       - "Real Rust Core, state transaction, lease, Node Worker IPC and Chromium restored HttpOnly session execute one exact ATH schedule change"
       - "Private typed ATH inventory (query/watcher list/detail and manual/scheduled run witness) on the same registered session emits zero PUT requests before schedule execution"
       - "Private saved condition-tree and exact actionless ATH definition readback preserves all supported fixture predicates, refuses unsupported expressions/actions, verifies stable and changed revisions, and never promotes compound execution"
-      - "Private ATH and saved-query creation plans verify exact bodies and scope, reject duplicate names, and the independent fixture counts unexpected creation POST as a write; no creation dispatch or public write promotion"
+      - "Private ATH and saved-query preflight verifies exact bodies and scope, rejects duplicate names, and emits zero creation POSTs. Happy-path creation uses the same durable executor, independently counts exactly two valid POSTs, verifies assigned IDs and refuses request-ID replay; no public write promotion"
       - "Exact readback settles the authenticated ledger; repeated request sends no second PUT and the Worker is closed"
       - "Post-commit 503 and failed readback stay pending; after Core reassembly and a replacement Worker lease, owner discovery and exact read-only reconciliation settle with one total PUT"
       - "Forced loss of the original Worker after upstream commit and before its reply remains pending until actual child/profile reap and closed drained proxy are confirmed; a new Worker reconciles without a second PUT"

@@ -1131,6 +1131,7 @@
       "LIMIT_EXCEEDED",
       "LIST_UNAVAILABLE",
       "MISSING",
+      "NATIVE_CREATION_RECEIPT",
       "NATIVE_EFFECT_QUIESCED",
       "NOT_AUTHENTICATING",
       "NOT_FOUND",
@@ -1205,7 +1206,7 @@
       "UNCHANGED",
       "active"
     ],
-    "contracts_sha256": "123d9eaacbb9afcb278181d6f515170708c89434eae5e6f4b05ad79e684f61e8"
+    "contracts_sha256": "9c99092088503f0e1614c06013d0266e6212bd82f0c9db6e084077815ff43429"
   },
   "state_files": {
     "oauth-grants.enc": {
