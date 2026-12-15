@@ -98,6 +98,24 @@ async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_aft
     run_fixture(Fault::CoreLoss).await;
 }
 
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_creation_response_lost(
+) {
+    for ath in [false, true] {
+        run_fixture(Fault::CreationResponseLost(ath)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_creation_readback_lost(
+) {
+    for ath in [false, true] {
+        run_fixture(Fault::CreationReadbackLost(ath)).await;
+    }
+}
+
 // Only the parent fixture invokes this isolated test subprocess. It uses
 // its own private config, synthetic session and loopback target, never a
 // running Reach service. The parent kills its own child after a witnessed PUT.
@@ -152,6 +170,22 @@ fn fixture_params() -> Value {
     json!({"id":"watcher-1","name":"Fixture ATH","query_id":"query-1","interval_minutes":8,"minimum_hits":2,"expected_minutes":5})
 }
 
+fn fixture_creation(ath: bool) -> (&'static str, Value, &'static str) {
+    if ath {
+        (
+            "ath.definition.create",
+            json!({"name":"New fixture ATH","query_id":"query-1","interval_minutes":5,"minimum_hits":2}),
+            "watcher-created",
+        )
+    } else {
+        (
+            "query.saved.create",
+            json!({"name":"New fixture query","event_type":"dns"}),
+            "query-created",
+        )
+    }
+}
+
 fn fixture_bounds() -> crate::pages::Bounds {
     crate::pages::Bounds {
         deadline: Instant::now() + Duration::from_secs(50),
@@ -167,10 +201,17 @@ enum Fault {
     Cancellation,
     Deadline,
     CoreLoss,
+    CreationResponseLost(bool),
+    CreationReadbackLost(bool),
 }
 
 async fn run_fixture(mode: Fault) {
     let fault = mode != Fault::None;
+    let creation = match mode {
+        Fault::CreationResponseLost(ath) | Fault::CreationReadbackLost(ath) => Some(ath),
+        _ => None,
+    };
+    let creation_receipt = matches!(mode, Fault::CreationReadbackLost(_));
     let worker_loss = mode == Fault::WorkerLoss;
     let held = worker_loss
         || matches!(
@@ -182,7 +223,13 @@ async fn run_fixture(mode: Fault) {
     let mut fixture = Fixture(
         Command::new("node")
             .arg(project.join("tests/support/native_dp.mjs"))
-            .args(if held {
+            .args(if creation.is_some() {
+                Some(if creation_receipt {
+                    "--creation-readback-lost"
+                } else {
+                    "--creation-response-lost"
+                })
+            } else if held {
                 Some("--hold-post-commit")
             } else {
                 fault.then_some("--post-commit-503")
@@ -438,6 +485,56 @@ async fn run_fixture(mode: Fault) {
             _ => panic!("fixture worker activation refused"),
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
+        if let Some(ath) = creation {
+            let (operation, parameters, _) = fixture_creation(ath);
+            let answer = workers
+                .execute_native_creation(
+                    member,
+                    &id,
+                    &page,
+                    request,
+                    (operation, parameters.clone()),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(answer["status"], "PENDING", "{answer}");
+            let pending = workers.discover_native_pending(member, &id).await.unwrap();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].request, request);
+            assert!(pending[0].dispatched);
+            assert_eq!(pending[0].quiesced, creation_receipt);
+            assert_eq!(
+                workers
+                    .execute_native_creation(
+                        member,
+                        &id,
+                        &page,
+                        request,
+                        (operation, parameters),
+                        bounds()
+                    )
+                    .await["status"],
+                "PENDING"
+            );
+            assert!(workers
+                .native_schedule_receipt(member, &id, request)
+                .await
+                .is_none());
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"creation-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"creationWrites":1,"validCreations":1})
+            );
+            return;
+        }
         let params = fixture_params();
         let mut original_definition_revision = None;
         if mode == Fault::None {
@@ -883,6 +980,75 @@ async fn run_fixture(mode: Fault) {
             let pending = workers.discover_native_pending(member, &id).await.unwrap();
             assert_eq!(pending.len(), 1);
             assert_eq!(pending[0].request, request);
+            if let Some(ath) = creation {
+                let (operation, parameters, assigned) = fixture_creation(ath);
+                assert!(pending[0].dispatched && pending[0].quiesced);
+                // Graceful retirement proves local quiescence, not a remote ID.
+                let (_, _, lease, _) = workers.native_route(member, &id).await.unwrap();
+                let recovered = workers
+                    .settings
+                    .leases
+                    .recover_native(&key, &lease, request)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    recovered.assigned_id.as_deref(),
+                    creation_receipt.then_some(assigned)
+                );
+                let result = workers
+                    .reconcile_native_schedule(member, &id, &page, request, bounds())
+                    .await;
+                if creation_receipt {
+                    assert_eq!(result, json!({"status":"VERIFIED","data":{"id":assigned}}));
+                    assert!(workers
+                        .discover_native_pending(member, &id)
+                        .await
+                        .unwrap()
+                        .is_empty());
+                    assert_eq!(
+                        workers.native_schedule_receipt(member, &id, request).await,
+                        Some(reach_state::native_intent::TerminalReceipt::Verified)
+                    );
+                } else {
+                    assert_eq!(result["status"], "PENDING");
+                    assert!(workers
+                        .native_schedule_receipt(member, &id, request)
+                        .await
+                        .is_none());
+                }
+                let replay = workers
+                    .execute_native_creation(
+                        member,
+                        &id,
+                        &page,
+                        request,
+                        (operation, parameters),
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(
+                    replay["status"],
+                    if creation_receipt {
+                        "REQUEST_ID_IN_USE"
+                    } else {
+                        "PENDING"
+                    }
+                );
+                fixture
+                    .0
+                    .stdin
+                    .as_mut()
+                    .unwrap()
+                    .write_all(b"creation-count\n")
+                    .unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"creationWrites":1,"validCreations":1})
+                );
+                return;
+            }
             assert!(pending[0].quiesced);
             let result = workers
                 .reconcile_native_schedule(member, &id, &page, request, bounds())
