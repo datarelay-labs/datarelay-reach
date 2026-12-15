@@ -154,9 +154,10 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
     }}:{}),
     ...(allowAthCreate===true?{createAthDefinition:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
+      const run=(nativeEffect=null,nativePlan=false,plan=null)=>page.evaluate(browserRead,
         {origin,op:{id:"ath.definition.create",path:"/api/alert_watchers",method:"POST"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan,
+         nativeAthQueryRevision:plan?.query_revision??null});
       return authorizeAthCreate?authorizeAthCreate(parameters,run):run();
     }}:{}),
     ...(allowAthManualRun===true?{runAthManual:async(expected,binding,parameters)=>{
@@ -166,10 +167,18 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
     }}:{}),
     ...(allowAthSchedule===true?{updateAthSchedule:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
+      const run=(nativeEffect=null,nativePlan=false,plan=null)=>page.evaluate(browserRead,
         {origin,op:{id:"ath.definition.schedule",path:"/api/alert_watchers",method:"PUT"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan,
+         nativeAthQueryRevision:plan?.query_revision??null});
       return authorizeAthSchedule?authorizeAthSchedule(parameters,run):run();
+    },
+    // Trusted recovery only. No effect permit, no write and no public tool.
+    inspectAthScheduleOutcome:async(expected,binding,parameters,queryRevision)=>{
+      if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
+      return page.evaluate(browserRead,{origin,op:{id:"ath.definition.schedule",path:"/api/alert_watchers",method:"PUT"},
+        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,
+        nativeAthQueryRevision:queryRevision,nativeAthReconcile:true});
     }}:{}),
     ...(allowSensorAssignment===true?{assignSensorProfile:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
@@ -529,7 +538,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false}) {
+export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false}) {
       const validPrivateIpCidr=value=>{
         if(typeof value!=="string"||!/^\d{1,3}(?:\.\d{1,3}){3}\/(?:[0-9]|[12][0-9]|3[0-2])$/u.test(value))return false;
         return value.split("/")[0].split(".").every(octet=>String(Number(octet))===octet&&Number(octet)<=255);
@@ -543,6 +552,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         ["detection.profile.create","detection.profile.assign_tenants"].includes(op?.id)?"/api/dms/profile":["detection.preference.update","detection.profile.rename"].includes(op?.id)?"/api/dms/profile_settings":op?.id==="auto_triage.rename"?"/api/auto_triage_management":["system_action.cluster_health.create","system_action.rule.description.update"].includes(op?.id)?"/api/rules":["traffic.group.create","traffic.group.update","traffic.group.list"].includes(op?.id)?"/api/traffic_filter_tags":["traffic.application.create","traffic.application.update","traffic.application.list"].includes(op?.id)?"/api/user_apps":["log_filter.create","log_filter.rename"].includes(op?.id)?"/api/logfwd_filters":["connector.list","connector.filters.update","connector.ad.interval.update"].includes(op?.id)?"/api/connectors":op?.id==="connector.activate"?"/api/connectors/activate":["receiver.list","receiver.detail","receiver.create","receiver.endpoint.update"].includes(op?.id)?"/api/receivers":["parser.builtin.activate","parser.modular.draft.create","parser.modular.draft.finalize","parser.modular.activate"].includes(op?.id)?"/api/connector-dl/api/v1/parsers":op?.id==="parser.list"?"/api/cust_log/parsers":["ingestion.port.list","log_source.create","log_source.parser.update","log_source.addresses.add"].includes(op?.id)?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail","query.saved.rename","query.saved.create"].includes(op?.id)?"/api/queries":["alert.watcher.list","alert.watcher.detail","ath.definition.create","ath.definition.schedule"].includes(op?.id)?"/api/alert_watchers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
         op?.id==="case.detail"?"/api/cases":op?.id==="case.list"?"/api/cases?limit=50&include_details=false":["case.rename","case.status.update","case.comment.create","case.comment.update","case.create"].includes(op?.id)?"/api/cases":["report.config.list","report.schedule.create","report.schedule.reschedule","report.schedule.change_day"].includes(op?.id)?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":["alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename"].includes(op?.id)?"/api/view_configs":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="sensor.profile.assigned"?"/api/devices":op?.id==="sensor.profile.list"?"/api/sifter_policies":op?.id==="sensor.profile.assign"?"/api/devices/_assign_policy_to_engine":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.dhcp_lease_period.update"?"/api/system-config/dhcp_lease_period":["system.notification.settings","system.notification.flag.update","system.notification.recipients.update"].includes(op?.id)?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search","event.count_by_minute","alert.detail"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":op?.id==="enrichment.private_ip.add"?"/api/enrich/private_ip_ranges":op?.id==="enrichment.dns_tracking.add"?"/api/enrich/dns_tracking":["enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update"].includes(op?.id)?"/api/enrich/custom_geo":null;
       if(!path||op.path!==path||op.method!==(["parser.modular.activate","parser.modular.draft.finalize","case.rename","case.status.update","case.comment.update","recipient.email.timezone.update","system_action.rule.description.update","organization.ai_setting.update","system.timezone.update","report.schedule.reschedule","report.schedule.change_day","tip.feed.enable","asset.tags.update","traffic.group.update","parser.builtin.activate","detection.alert_suppression.update","detection.profile.assign_tenants","detection.profile.rename","detection.preference.update","auto_triage.rename","sensor.ids.networks.update","sensor.profile.buffering.update","sensor.profile.network_tuning.update","sensor.profile.traffic_filter.update","sensor.profile.forwarding.update","sensor.profile.log_forwarder.update","sensor.profile.log_filters.update","system.dhcp_lease_period.update","query.saved.rename","dashboard.custom.move_chart","dashboard.custom.rename","alert.view_filter.rename","ath.definition.schedule","sensor.profile.assign","watchlist.rename","watchlist.values.update","log_source.parser.update","log_source.addresses.add","enrichment.log_source_metadata.upsert","system.notification.flag.update","system.notification.recipients.update","enrichment.private_ip.add","enrichment.dns_tracking.add","enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update","connector.activate","connector.filters.update","connector.ad.interval.update","receiver.endpoint.update","log_filter.rename","traffic.application.update"].includes(op.id)?"PUT":["parser.modular.draft.create","ath.run.manual","recipient.email.create","detection.profile.create","event.recent","event.search","event.count_by_minute","alert.detail","query.saved.test","ath.query.preview","ingestion.syslog.verify","ingestion.syslog.errors","report.schedule.create","log_filter.create","traffic.application.create","traffic.group.create","system_action.cluster_health.create","receiver.create","log_source.create","query.saved.create","case.comment.create","case.create","dashboard.custom.create","chart.text.create","chart.counter.create","dashboard.counter.render","alert.view_filter.clone","ath.definition.create","sensor.profile.create","sensor.profile.clone","watchlist.create"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
+      // Recovery mode belongs only to the reviewed inactive ATH schedule contract.
+      // Do not allow a caller to turn another evaluator branch into a recovery read.
+      if(typeof nativeAthReconcile!=="boolean"||
+         nativeAthQueryRevision!==null&&(!["ath.definition.create","ath.definition.schedule"].includes(op.id)||
+           typeof nativeAthQueryRevision!=="string"||!/^[a-f0-9]{64}$/.test(nativeAthQueryRevision))||
+         nativeAthReconcile&&(op.id!=="ath.definition.schedule"||nativeAthQueryRevision===null||nativePlan||nativeEffect))
+        return {status:"INVALID_INPUT"};
       // Structured search inputs are checked again inside the native evaluator.
       // A plain scalar contract only; never accept caller-supplied query DSL.
       let search=null,detailId=null,leaseUpdate=null,organizationSetting=null,queryRename=null,queryCreate=null,dashboardCreate=null,dashboardMove=null,dashboardRename=null,chartCreate=null,counterRender=null,viewClone=null,athCreate=null,sensorAssignment=null,sensorProfileCreate=null,watchlist=null,watchlistUpdate=null,receiverCreate=null,receiverEndpoint=null,assetTags=null,tipFeed=null,logSource=null,logSourceParser=null,logSourceMetadata=null,notificationUpdate=null,enrichmentAdd=null,customGeo=null,expectedGeo=null,connectorAction=null,connectorFilters=null,adInterval=null,caseRename=null,caseStatus=null,caseComment=null,caseCreate=null,alertRef=null,rbacTenant=null,reportSchedule=null,reportReschedule=null,reportDay=null,sensorIdsNetworks=null,sensorLogForwarder=null,sensorNetworkTuning=null,sensorTrafficFilter=null,sensorForwarding=null,sensorBuffers=null,sensorLogFilters=null,logFilter=null,logFilterRename=null,clusterHealthRule=null,systemRuleDescription=null,triageRename=null,detectionProfile=null,alertSuppression=null,savedQueryTest=null,athRunHistory=null,athManual=null,syslogVerification=null,builtinParserActivation=null,parserDraft=null,approvedParserActivation=null,trafficApplication=null,trafficApplicationUpdate=null,trafficGroup=null,trafficInventory=null,emailRecipient=null,recipientTimezone=null;
@@ -3962,6 +3978,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
              (q.org_id!==undefined&&q.org_id!==org))return {status:"UPSTREAM_ERROR"};
           const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?
             Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+          const queryRevision=async(value)=>Array.from(new Uint8Array(await crypto.subtle.digest(
+            "SHA-256",new TextEncoder().encode(JSON.stringify(canonical(value))))))
+            .map(byte=>byte.toString(16).padStart(2,"0")).join("");
+          const revision=await queryRevision(q);
+          if(nativeAthQueryRevision!==null&&nativeAthQueryRevision!==revision)
+            return {status:"REVISION_CHANGED"};
+          // A legacy dedicated relay permit must carry the original plan revision.
+          if(nativeEffect&&nativeAthQueryRevision===null)return {status:"INVALID_INPUT"};
           const definition=minutes=>athDefinition(name,queryId,minutes,hits);
           const matches=(saved,id,conf)=>{
             if(saved?.id!==id||saved.name!==name||saved.cust_id!==tenant||saved.active!==false||
@@ -3971,11 +3995,22 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             try{return JSON.stringify(canonical(JSON.parse(saved.conf)))===JSON.stringify(canonical(conf));}
             catch{return false;}
           };
+          const currentQueryMatches=async()=>{
+            const latest=await read("/api/queries/"+encodeURIComponent(queryId),262144);
+            return await sameSession()&&latest.status===200&&await queryRevision(latest.body?.data)===revision;
+          };
           if(targetId){
             const prior=await read(path+"/"+encodeURIComponent(targetId),262144);
             if(!await sameSession())return {status:"AUTH_REQUIRED"};
             if(prior.status===403)return {status:"FORBIDDEN"};
             if(prior.status===404)return {status:"NOT_OBSERVED"};
+            if(nativeAthReconcile){
+              // Only an exact desired-state witness can settle. A mismatch
+              // does not prove that an earlier request had no effect.
+              if(prior.status!==200||!matches(prior.body?.data,targetId,definition(minutes))||
+                 !await currentQueryMatches())return {status:"NOT_OBSERVED"};
+              return {status:"OK",data:{id:targetId,name,active:false,interval_minutes:minutes,query_revision:revision}};
+            }
             if(prior.status!==200||!matches(prior.body?.data,targetId,definition(expectedMinutes)))return {status:"CONFLICT"};
             if(minutes===expectedMinutes)return {status:"UNCHANGED",data:{id:targetId,name,active:false,interval_minutes:minutes}};
           }else{
@@ -3988,7 +4023,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           const conf=definition(minutes);
           const body={name,conf:JSON.stringify(conf),cust_id:tenant,tenants:[tenant],tenant_grps:[],per_tenant:false,active:false};
           const writeBody=targetId?body:{...body,created_user:expected};
-          if(nativePlan)return {status:"NATIVE_PLAN",data:{body:writeBody}};
+          if(!await currentQueryMatches())return {status:"REVISION_CHANGED"};
+          if(nativePlan)return {status:"NATIVE_PLAN",data:{body:writeBody,query_revision:revision}};
           try{
             let response,id;
             if(targetId){
@@ -4008,7 +4044,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(response.status===403)return {status:"FORBIDDEN"};
             if(![200,201].includes(response.status)||typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id))return {status:"OUTCOME_UNKNOWN"};
             const after=await read(path+"/"+encodeURIComponent(id),262144);
-            if(!await sameSession()||after.status!==200||!matches(after.body?.data,id,conf))return {status:"OUTCOME_UNKNOWN"};
+            if(!await sameSession()||after.status!==200||!matches(after.body?.data,id,conf)||
+               !await currentQueryMatches())return {status:"OUTCOME_UNKNOWN"};
             return {status:"OK",data:{id,name,active:false,...(targetId?{interval_minutes:minutes}:{})}};
           }catch{return {status:"OUTCOME_UNKNOWN"};}
         }

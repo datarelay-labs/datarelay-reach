@@ -984,6 +984,72 @@ test("native ATH creation verifies an inactive definition without actions",async
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 
+test("ATH schedule plan fences query revision and reconciles a lost response without replay",async()=>{
+ const origin="https://fixture.invalid",path="/api/alert_watchers";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const parameters={id:"ath-1",name:"Lab definition",query_id:"q1",interval_minutes:8,minimum_hits:2,expected_minutes:5};
+ const args={origin,op:{id:"ath.definition.schedule",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
+   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
+ const body=minutes=>{
+   const interval=minutes+"m",scheduled="{{ctx.trigger.scheduled_time}}";
+   const conf={input:{search:{indices:["aella-ser-*"],reference:"q1",aggs:{},
+     time_range:{range:{write_time:{gte:scheduled+"||-"+interval,lte:scheduled}}}}},
+     trigger:{schedule:{interval}},condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},
+     actions:{},metadata:{name:parameters.name,query_id:"q1",interval:{type:"m",value:minutes},actions:{}}};
+   return {id:"ath-1",name:parameters.name,conf:JSON.stringify(conf),cust_id:"tenant-a",
+     tenants:["tenant-a"],tenant_grps:[],per_tenant:false,active:false};
+ };
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ let saved=body(5),query={id:"q1",type:"query",cust_id:"tenant-a",conditions:{fixture:"before"}},writes=0,mode="lost";
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url==="/api/queries/q1")return json({data:query});
+   assert.equal(url,path+"/ath-1");
+   if(options.method==="GET")return json({data:saved});
+   assert.equal(options.method,"PUT");writes++;
+   saved={id:"ath-1",...JSON.parse(options.body)};
+   if(mode==="lost")throw Error("response lost after commit");
+   if(mode==="drift")query={...query,conditions:{fixture:"after-effect"}};
+   return json({});
+ };
+ try{
+   const original=structuredClone(query);
+   const plan=await browserRead({...args,nativePlan:true});
+   assert.equal(plan.status,"NATIVE_PLAN");
+   assert.match(plan.data.query_revision,/^[a-f0-9]{64}$/);
+   assert.equal(writes,0);
+   const revision=plan.data.query_revision;
+   const execute={...args,nativeAthQueryRevision:revision,nativeEffect:"fixture-permit"};
+   const recovery={...args,nativeAthQueryRevision:revision,nativeAthReconcile:true};
+   assert.deepEqual(await browserRead(recovery),{status:"NOT_OBSERVED"});
+   assert.equal(writes,0);
+   query={...query,conditions:{fixture:"changed"}};
+   assert.deepEqual(await browserRead(execute),{status:"REVISION_CHANGED"});
+   assert.equal(writes,0);
+   query=original;
+   assert.deepEqual(await browserRead({...args,nativeEffect:"fixture-permit"}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await browserRead({...recovery,nativeEffect:"fixture-permit"}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await browserRead(execute),{status:"OUTCOME_UNKNOWN"});
+   assert.equal(writes,1);
+   assert.deepEqual(await browserRead(recovery),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false,
+     interval_minutes:8,query_revision:revision}});
+   assert.equal(writes,1);
+   assert.deepEqual(await browserRead(execute),{status:"CONFLICT"});
+   assert.equal(writes,1);
+   saved={...saved,active:true};
+   assert.deepEqual(await browserRead(recovery),{status:"NOT_OBSERVED"});
+   saved=body(5);mode="drift";
+   assert.deepEqual(await browserRead(execute),{status:"OUTCOME_UNKNOWN"});
+   assert.deepEqual(await browserRead(recovery),{status:"REVISION_CHANGED"});
+   assert.equal(writes,2);
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
+
 test("native sensor assignment writes one scoped device and verifies saved policy",async()=>{
  const origin="https://fixture.invalid",path="/api/devices/_assign_policy_to_engine";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
