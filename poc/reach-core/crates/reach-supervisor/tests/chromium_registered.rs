@@ -864,3 +864,107 @@ fn the_core_lends_a_file_to_a_registered_worker_which_holds_it_as_a_verified_upl
     );
     assert!(worker.close(CloseMode::Graceful));
 }
+
+/// The first object under `value` for which `wanted` holds.
+fn find<'a>(value: &'a Value, wanted: &dyn Fn(&Value) -> bool) -> Option<&'a Value> {
+    if wanted(value) {
+        return Some(value);
+    }
+    match value {
+        Value::Array(items) => items.iter().find_map(|item| find(item, wanted)),
+        Value::Object(map) => map.values().find_map(|item| find(item, wanted)),
+        _ => None,
+    }
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback sockets"]
+fn a_file_lent_by_the_core_reaches_a_real_page_through_its_file_input_with_the_same_bytes() {
+    let site = Site::start();
+    let policy = Arc::new(Policy {
+        asked: Mutex::new(Vec::new()),
+    });
+    let sup = worker_supervisor(Arc::clone(&policy));
+    let worker = spawn(&sup);
+    assert!(worker.request("allocate", json!({}), opts(30_000)).is_ok());
+    let directory = worker.verified_profile().expect("directory");
+    let open = worker.request("open", open_arguments(&site, None), opts(90_000));
+    assert!(open.is_ok(), "open: {open:?}");
+    hand_back(&worker, &directory.join("viewer.sock"));
+
+    // The file as the Core holds it, lent to the worker without any bytes in a control frame or an input spool.
+    let bytes: Vec<u8> = (0..700_000u32).map(|n| (n % 239) as u8).collect();
+    let sha = reach_supervisor::digest_hex(&bytes);
+    let record = worker
+        .put_artifact(
+            "evidence.bin",
+            "application/octet-stream",
+            &mut bytes.as_slice(),
+            bytes.len() as u64,
+            &sha,
+            opts(60_000),
+        )
+        .expect("lent");
+    let id = record["id"].as_str().expect("an upload id").to_owned();
+
+    let pages = worker.request("pages", json!({}), opts(10_000));
+    let page = pages.result.expect("pages")["pageIds"][0]
+        .as_str()
+        .expect("one page after the hand-back")
+        .to_owned();
+    let navigated = worker.request(
+        "navigate",
+        json!({ "pageId": page, "input": { "surface": "page", "url": format!("{}/upload", site.origin()) } }),
+        opts(60_000),
+    );
+    assert!(navigated.is_ok(), "navigate: {navigated:?}");
+    let observed = worker.request(
+        "observe",
+        json!({ "pageId": page, "input": { "view": "interactive" } }),
+        opts(30_000),
+    );
+    let observed = observed.result.expect("observe result");
+    let control = find(&observed, &|value| {
+        value["role"] == "file" && value["ref"].is_string()
+    })
+    .unwrap_or_else(|| panic!("the page's file input is observed: {observed}"));
+    let revision = find(&observed, &|value| value["revision"].is_string())
+        .map(|value| value["revision"].clone())
+        .expect("a revision");
+    let uploaded = worker.request(
+        "act_ref",
+        json!({ "pageId": page, "input": {
+            "kind": "upload", "ref": control["ref"], "revision": revision, "file_ids": [id],
+        } }),
+        opts(60_000),
+    );
+    let answer = uploaded.result.expect("upload result");
+    assert!(
+        find(&answer, &|value| value["status"] == "OK").is_some(),
+        "the page accepted the file: {answer}"
+    );
+
+    // What the page itself computed from the file it was given.
+    let expected = format!("echo:evidence.bin:{}:{sha}", bytes.len());
+    let mut seen = String::new();
+    for _ in 0..40 {
+        seen = worker
+            .request(
+                "observe",
+                json!({ "pageId": page, "input": { "view": "compact" } }),
+                opts(30_000),
+            )
+            .result
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        if seen.contains(&expected) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    assert!(
+        seen.contains(&expected),
+        "the page saw the same name, size and bytes ({expected}): {seen}"
+    );
+    assert!(worker.close(CloseMode::Graceful));
+}
