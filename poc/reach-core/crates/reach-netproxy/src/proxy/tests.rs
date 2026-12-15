@@ -355,12 +355,9 @@ fn the_socket_cap_is_enforced_and_close_tears_everything_down() {
         ),
     };
     assert!(closed, "the 257th is closed unserved");
-    proxy.close();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while proxy.live_sockets() > 0 && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(10));
-    }
+    assert!(proxy.close_confirmed(Duration::from_secs(5)));
     assert_eq!(proxy.live_sockets(), 0);
+    assert!(proxy.close_confirmed(Duration::ZERO));
     for stream in &mut idle {
         stream
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -371,6 +368,20 @@ fn the_socket_cap_is_enforced_and_close_tears_everything_down() {
             "an idle socket is closed"
         );
     }
+}
+
+#[test]
+fn closure_is_not_confirmed_while_a_handler_is_still_running() {
+    // A tracked handler which has not yet returned must not count as drained,
+    // even though admission and its sockets were already closed.
+    let proxy = public(names(&[]));
+    let stream = TcpStream::connect(proxy.address()).unwrap();
+    let held = Tracked::new(&proxy.shared, &stream).unwrap();
+    assert!(!proxy.close_confirmed(Duration::from_millis(10)));
+    assert!(proxy.live_sockets() > 0);
+    drop(held);
+    assert!(proxy.close_confirmed(Duration::from_secs(2)));
+    assert_eq!(proxy.live_sockets(), 0);
 }
 
 #[test]

@@ -571,7 +571,22 @@ impl ScheduleExecution<'_> {
         };
         // Death, lease replacement and timeout alone are not quiescence.
         // Only a previously committed trusted completion permits readback.
-        if !recovered.dispatched || !recovered.quiesced {
+        if !recovered.dispatched {
+            if AthPlan::restore(self.site, self.lease, &recovered).is_err()
+                || !self.current(transport).await
+            {
+                return status("PENDING");
+            }
+            return match self.leases.cancel_abandoned_native(
+                self.key,
+                self.lease,
+                &recovered.intent,
+            ) {
+                Ok(Cancellation::Cancelled | Cancellation::AlreadyCancelled) => status("CANCELLED"),
+                _ => status("PENDING"),
+            };
+        }
+        if !recovered.quiesced {
             return status("PENDING");
         }
         let Ok(plan) = AthPlan::restore(self.site, self.lease, &recovered) else {
@@ -1145,6 +1160,67 @@ mod tests {
                 assert!(replay.calls.lock().unwrap().is_empty());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn abandoned_pre_dispatch_recovery_cancels_without_ipc() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::open(dir.path()).unwrap();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let manager = LeaseManager::new(store.clone(), 5, 5, None).unwrap();
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let session = manager.open_session("member", "conn").unwrap();
+        let lease = manager
+            .acquire_site(&session, &dp.site_id.to_string())
+            .unwrap();
+        let request = Uuid::new_v4();
+        let original = AthPlan::parse(&dp, &params(), &plan()).unwrap();
+        let (_, admission) = original
+            .reserve(&store, &manager, &lease, &key, request)
+            .unwrap();
+        let Admission::Reserved(permit) = admission else {
+            panic!("expected reservation")
+        };
+        let other = manager.open_session("member", "replacement").unwrap();
+        let replacement = manager
+            .acquire_site(&other, &dp.site_id.to_string())
+            .unwrap();
+        let transport = FixtureTransport {
+            manager: &manager,
+            key: &key,
+            lease: &replacement,
+            request,
+            responses: std::sync::Mutex::new(Default::default()),
+            calls: std::sync::Mutex::new(vec![]),
+            fences: std::sync::atomic::AtomicUsize::new(0),
+            stale_at: usize::MAX,
+        };
+        let execution = || ScheduleExecution {
+            store: &store,
+            leases: &manager,
+            key: &key,
+            lease: &replacement,
+            site: &dp,
+            page: "p1",
+            request,
+            parameters: Value::Null,
+            bounds: Bounds {
+                deadline: Instant::now() + std::time::Duration::from_secs(30),
+                cancellation: tokio_util::sync::CancellationToken::new(),
+            },
+        };
+        assert_eq!(execution().recover(&transport).await["status"], "PENDING");
+        manager.release(&lease).unwrap();
+        assert_eq!(execution().recover(&transport).await["status"], "CANCELLED");
+        assert!(transport.calls.lock().unwrap().is_empty());
+        assert!(!manager
+            .begin_native_dispatch(&key, &replacement, permit)
+            .unwrap());
+        assert_eq!(
+            manager.native_receipt(&key, &replacement, request).unwrap(),
+            Some(reach_state::native_intent::TerminalReceipt::Cancelled)
+        );
     }
 
     #[tokio::test]

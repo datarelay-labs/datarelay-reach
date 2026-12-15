@@ -444,6 +444,7 @@ scenarios:
       - "Real Rust Core, state transaction, lease, Node Worker IPC and Chromium restored HttpOnly session execute one exact ATH schedule change"
       - "Exact readback settles the authenticated ledger; repeated request sends no second PUT and the Worker is closed"
       - "Post-commit 503 and failed readback stay pending; after Core reassembly and a replacement Worker lease, owner discovery and exact read-only reconciliation settle with one total PUT"
+      - "Forced loss of the original Worker after upstream commit and before its reply remains pending until actual child/profile reap and closed drained proxy are confirmed; a new Worker reconciles without a second PUT"
     release_gate: false
 
   - id: POC-WORKER-BENCH-001

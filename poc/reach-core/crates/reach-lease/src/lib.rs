@@ -508,6 +508,52 @@ impl LeaseManager {
         })?)
     }
 
+    /// Only the trusted allocation owner calls this after the supervisor and
+    /// network closure proof. Absence of the lease is necessary, not proof.
+    pub fn retire_native_allocation(
+        &self,
+        key: &NativeIntentKey,
+        lease: &Lease,
+    ) -> Result<usize, Error> {
+        Ok(key.retire_allocation(
+            &self.store,
+            (&lease.member, &lease.site),
+            &lease.id,
+            |txn| {
+                let state = Self::decode(txn.get(NAMESPACE, KEY)?).map_err(io::Error::other)?;
+                if state.leases.contains_key(&lease.id) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "native allocation lease still present",
+                    ));
+                }
+                Ok(())
+            },
+        )?)
+    }
+
+    /// Recover a pre-dispatch reservation only after the original lease is
+    /// retired. Even an expired lease still in the table prevents this path.
+    pub fn cancel_abandoned_native(
+        &self,
+        key: &NativeIntentKey,
+        lease: &Lease,
+        intent: &KeyedNativeIntent,
+    ) -> Result<native_intent::Cancellation, Error> {
+        Ok(
+            key.cancel_abandoned(&self.store, intent, (&lease.member, &lease.site), |txn| {
+                self.check_native_lease(txn, lease)?;
+                let state = Self::decode(txn.get(NAMESPACE, KEY)?).map_err(io::Error::other)?;
+                Ok(state
+                    .leases
+                    .values()
+                    .filter(|old| old.member == lease.member && old.site == lease.site)
+                    .map(|old| old.id.clone())
+                    .collect())
+            })?,
+        )
+    }
+
     /// Recovery of a known pre-dispatch abandonment. A new lease is allowed
     /// only for the original member/site and the exact native intent.
     pub fn cancel_native_before_dispatch(
@@ -892,6 +938,96 @@ mod native_intent_tests {
                 .unwrap(),
             native_intent::Admission::Pending
         );
+    }
+
+    #[test]
+    fn retired_allocation_only_unblocks_its_own_requests() {
+        let lab = Lab::new();
+        let manager = lab.manager();
+        let session = manager.open_session("member", "conn").unwrap();
+        let first = manager.acquire_site(&session, "site").unwrap();
+        let second_session = manager.open_session("member", "replacement").unwrap();
+        let second = manager.acquire_site(&second_session, "site").unwrap();
+        let request = intent(&manager);
+        let p = permit(&manager, &first, &request);
+        assert!(manager.retire_native_allocation(&key(), &first).is_err());
+        assert_eq!(
+            manager
+                .cancel_abandoned_native(&key(), &second, &request)
+                .unwrap(),
+            native_intent::Cancellation::Conflict
+        );
+        assert!(manager.begin_native_dispatch(&key(), &first, p).unwrap());
+        assert_eq!(
+            manager
+                .cancel_abandoned_native(&key(), &second, &request)
+                .unwrap(),
+            native_intent::Cancellation::DispatchStarted
+        );
+        manager.release(&first).unwrap();
+        assert_eq!(
+            manager
+                .confirm_native(&key(), &second, &request, &"d".repeat(64))
+                .unwrap(),
+            native_intent::Settlement::NotQuiesced
+        );
+        // Retiring a different, already closed allocation cannot affect this row.
+        let third_session = manager.open_session("member", "third").unwrap();
+        let third = manager.acquire_site(&third_session, "site").unwrap();
+        manager.release(&third).unwrap();
+        assert_eq!(manager.retire_native_allocation(&key(), &third).unwrap(), 0);
+        assert!(!manager.discover_native(&key(), &second).unwrap()[0].quiesced);
+        // The exact allocation's trusted cleanup path can publish a local
+        // completion fact, not a terminal success or a new dispatch permit.
+        assert_eq!(manager.retire_native_allocation(&key(), &first).unwrap(), 1);
+        assert_eq!(manager.retire_native_allocation(&key(), &first).unwrap(), 0);
+        let rows = manager.discover_native(&key(), &second).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].dispatched && rows[0].quiesced);
+        assert_eq!(
+            manager.reserve_native(&key(), &second, &request).unwrap(),
+            native_intent::Admission::Pending
+        );
+        assert_eq!(
+            manager
+                .confirm_native(&key(), &second, &request, &"d".repeat(64))
+                .unwrap(),
+            native_intent::Settlement::Verified
+        );
+    }
+
+    #[test]
+    fn abandoned_reservation_requires_old_lease_absent_and_invalidates_permit() {
+        let lab = Lab::new();
+        let manager = lab.manager();
+        let session = manager.open_session("member", "conn").unwrap();
+        let first = manager.acquire_site(&session, "site").unwrap();
+        let request = intent(&manager);
+        let p = permit(&manager, &first, &request);
+        let second_session = manager.open_session("member", "replacement").unwrap();
+        let second = manager.acquire_site(&second_session, "site").unwrap();
+        assert_eq!(
+            manager
+                .cancel_abandoned_native(&key(), &second, &request)
+                .unwrap(),
+            native_intent::Cancellation::Conflict
+        );
+        manager.release(&first).unwrap();
+        assert!(manager
+            .cancel_abandoned_native(&key(), &first, &request)
+            .is_err());
+        assert_eq!(
+            manager
+                .cancel_abandoned_native(&key(), &second, &request)
+                .unwrap(),
+            native_intent::Cancellation::Cancelled
+        );
+        assert!(!manager.begin_native_dispatch(&key(), &second, p).unwrap());
+        assert_eq!(
+            manager.reserve_native(&key(), &second, &request).unwrap(),
+            native_intent::Admission::Cancelled
+        );
+        assert!(manager.discover_native(&key(), &second).unwrap().is_empty());
     }
 
     #[test]

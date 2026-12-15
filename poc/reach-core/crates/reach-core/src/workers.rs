@@ -1020,6 +1020,7 @@ impl Workers {
             || lease.site != site
             || !control.ready.load(Ordering::Acquire)
             || control.closed.load(Ordering::Acquire)
+            || worker.ended().is_some()
             || self.settings.leases.native_lease_current(&lease).is_err()
             || !self.settings.registry.list(member).ok()?.contains(&record)
         {
@@ -1512,6 +1513,7 @@ impl Workers {
         let key = self.settings.state_key.clone();
         let registry = self.settings.registry.clone();
         let manager = self.settings.leases.clone();
+        let native = self.settings.native_reads && crate::native::eligible(&entry.site);
         tokio::task::spawn_blocking(move || {
             let eligible = save && entry.control.ready.load(Ordering::Acquire);
             let saved = if eligible {
@@ -1546,7 +1548,16 @@ impl Workers {
             // Dispose has acknowledged the explicit preserve verdict. Finish the
             // supervisor's process/profile cleanup without issuing a second snapshot.
             let clean = entry.worker.close(CloseMode::Immediate);
-            entry.proxy.close();
+            // A normal cleanup result is not enough for native recovery.
+            // Require the exact verified profile to have been reaped by the
+            // supervisor, plus an actually drained per-allocation proxy.
+            let reaped = native && clean && entry.worker.native_reap_confirmed();
+            let drained = if reaped {
+                entry.proxy.close_confirmed(Duration::from_secs(2))
+            } else {
+                entry.proxy.close();
+                false
+            };
             entry.artifacts.close();
             let spool_clean = fs::remove_dir_all(entry.spool).is_ok();
             let released = clean
@@ -1554,6 +1565,26 @@ impl Workers {
                     || manager.snapshot().is_ok_and(|snapshot| {
                         snapshot.session_state(&entry.lease.session).is_none()
                     }));
+            if released && drained {
+                let native_key = reach_state::native_intent::NativeIntentKey::from_state_key(&key);
+                let result = manager.retire_native_allocation(&native_key, &entry.lease);
+                // A failed publication leaves every ambiguous row pending.
+                // Do not break ordinary browser cleanup or log request data.
+                crate::observe::event(
+                    "native_allocation_retired",
+                    &[
+                        ("site", &entry.site.site_id),
+                        (
+                            "result",
+                            &match result {
+                                Ok(0) => "none",
+                                Ok(_) => "recorded",
+                                Err(_) => "unconfirmed",
+                            },
+                        ),
+                    ],
+                );
+            }
             (
                 released
                     && spool_clean

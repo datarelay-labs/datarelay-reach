@@ -16,7 +16,8 @@ function definition(minutes){
    actions:{},metadata:{name:"Fixture ATH",query_id:"query-1",interval:{type:"m",value:minutes},actions:{}}};
 }
 let minutes=5,writes=0,validWrites=0;
-let fault=process.argv.includes("--post-commit-503");
+let fault=process.argv.includes("--post-commit-503")||process.argv.includes("--hold-post-commit");
+const hold=process.argv.includes("--hold-post-commit");
 const server=https.createServer({key,cert},async(req,res)=>{
  const json=(data,status=200)=>res.writeHead(status,{"content-type":"application/json"}).end(JSON.stringify(data));
  const authenticated=/(?:^|;\s*)fixture_session=valid(?:;|$)/u.test(req.headers.cookie??"");
@@ -42,6 +43,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
       Buffer.concat(chunks).toString()===JSON.stringify(expected)&&minutes===5;
    if(!valid)return json({},400);
    validWrites++;minutes=8;
+   if(hold&&fault)return; // committed but no response; test owns the connection
    return fault?json({},503):json({data:{id:"watcher-1"}});
  }
  return json({},404);

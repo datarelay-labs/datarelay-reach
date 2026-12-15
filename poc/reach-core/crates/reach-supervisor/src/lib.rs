@@ -450,6 +450,12 @@ impl WorkerHandle {
         self.core.close(mode == CloseMode::Graceful)
     }
 
+    /// Stronger recovery evidence than the general cleanup result: an actual
+    /// reaped child and the supervisor's sweep of its exact verified profile.
+    pub fn native_reap_confirmed(&self) -> bool {
+        self.core.native_reap_confirmed()
+    }
+
     /// `Some(clean)` once the worker has exited and cleanup finished.
     pub fn ended(&self) -> Option<bool> {
         self.core.ended()

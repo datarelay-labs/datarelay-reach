@@ -782,6 +782,96 @@ impl NativeIntentKey {
         Ok(true)
     }
 
+    /// Trusted allocation cleanup only, after positive child/profile reap and
+    /// fully drained proxy. The lease must already be retired. Never accepts
+    /// a replacement lease as evidence about an original allocation.
+    /// Reserved rows lose their permits; dispatched rows remain pending for
+    /// independent exact positive readback. No fresh dispatch is possible.
+    pub fn retire_allocation(
+        &self,
+        store: &StateStore,
+        owner: (&str, &str),
+        original_lease: &str,
+        check_retired: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<usize> {
+        let tag = self.lease_tag(owner, original_lease)?;
+        let txn = store.begin()?;
+        check_retired(&txn)?;
+        // Normal browser close does not provision an experimental ledger.
+        if txn.keys(NS)?.is_empty() {
+            return Ok(0);
+        }
+        self.verify(&txn)?;
+        let mut records = load(&txn)?;
+        let mut changed = 0;
+        for record in records
+            .iter_mut()
+            .filter(|r| r.phase.pending() && r.lease_tag.as_ref() == Some(&tag))
+        {
+            match record.phase {
+                Phase::Reserved => {
+                    record.phase = Phase::Cancelled;
+                    record.recovery = None;
+                    changed += 1;
+                }
+                Phase::Dispatched if !record.quiesced => {
+                    record.quiesced = true;
+                    changed += 1;
+                }
+                _ => {}
+            }
+        }
+        if changed != 0 {
+            save(txn, &records, Some(self), || Ok(()))?;
+        }
+        Ok(changed)
+    }
+
+    /// A reserved row is safe to cancel only if its original lease is no
+    /// longer present. The current-owner check, lease inventory and atomic
+    /// tombstone publication share the dispatch transaction lock.
+    pub fn cancel_abandoned(
+        &self,
+        store: &StateStore,
+        intent: &KeyedNativeIntent,
+        owner: (&str, &str),
+        current_leases: impl FnOnce(&Txn) -> io::Result<Vec<String>>,
+    ) -> io::Result<Cancellation> {
+        let bound = self.bind_owner(intent, owner)?;
+        let txn = store.begin()?;
+        self.verify(&txn)?;
+        let tags = current_leases(&txn)?
+            .iter()
+            .map(|id| self.lease_tag(owner, id))
+            .collect::<io::Result<Vec<_>>>()?;
+        let mut records = load(&txn)?;
+        let Some(record) = records
+            .iter_mut()
+            .find(|r| r.intent.request == bound.request)
+        else {
+            return Ok(Cancellation::NotFound);
+        };
+        if record.intent != bound {
+            return Ok(Cancellation::Conflict);
+        }
+        match record.phase {
+            Phase::Cancelled => return Ok(Cancellation::AlreadyCancelled),
+            Phase::Reserved => {}
+            _ => return Ok(Cancellation::DispatchStarted),
+        }
+        if record
+            .lease_tag
+            .as_ref()
+            .is_none_or(|tag| tags.contains(tag))
+        {
+            return Ok(Cancellation::Conflict);
+        }
+        record.phase = Phase::Cancelled;
+        record.recovery = None;
+        save(txn, &records, Some(self), || Ok(()))?;
+        Ok(Cancellation::Cancelled)
+    }
+
     pub fn cancel_before_dispatch(
         &self,
         store: &StateStore,
