@@ -4,7 +4,7 @@
 //! readback before settling. Never dispatch on an error or Existing outcome.
 use crate::{invalid, StateStore, Txn};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use std::{io, path::PathBuf};
 use uuid::Uuid;
 
@@ -825,8 +825,8 @@ mod tests {
                 &keyed_material("actor-two", &["build-2"], b"input-2"),
             )
             .unwrap();
-        assert_ne!(original.intent.intent.scope, foreign.intent.intent.scope);
-        assert_eq!(original.intent.intent.target, foreign.intent.intent.target);
+        assert_ne!(original.intent.scope, foreign.intent.scope);
+        assert_eq!(original.intent.target, foreign.intent.target);
         assert_ne!(original.intent.intent, foreign.intent.intent);
         let changed = reopened
             .derive(
@@ -835,7 +835,7 @@ mod tests {
                 &keyed_material("actor-one", &["build-1", "registry-1"], b"input-2"),
             )
             .unwrap();
-        assert_eq!(original.intent.intent.target, changed.intent.intent.target);
+        assert_eq!(original.intent.target, changed.intent.target);
         assert_ne!(original.intent.intent, changed.intent.intent);
         let _permit = match key
             .reserve(
@@ -858,7 +858,7 @@ mod tests {
                 "lease-b",
                 |_| Ok(()),
             )
-                .unwrap(),
+            .unwrap(),
             Admission::TargetBusy
         );
         assert_eq!(
@@ -869,7 +869,7 @@ mod tests {
                 "lease-a",
                 |_| Ok(()),
             )
-                .unwrap(),
+            .unwrap(),
             Admission::Conflict
         );
         let txn = store.begin().unwrap();
