@@ -174,3 +174,102 @@ async fn http_authentication_admission_and_worker_drain() {
         assert!(!format!("{:?}", mcp.audit()).contains("synthetic-credential"));
     }).await.unwrap();
 }
+
+/// Answers a call with what the gateway told it about the client, and one resource read with the URI it was given.
+struct Linking;
+impl BindingRuntime for Linking {
+    fn authorize<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Option<Identity>> {
+        Box::pin(async move {
+            (token == "synthetic-a").then(|| Identity {
+                member: "a".to_owned(),
+                connection: "a".to_owned(),
+            })
+        })
+    }
+
+    fn capabilities(&self, _identity: &Identity) -> Option<BindingCapabilities> {
+        Some(BindingCapabilities {
+            profile: "generic",
+            file_staging: false,
+        })
+    }
+
+    fn tool<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
+        Box::pin(async move {
+            BindingReply::Status(json!({"status":"OK","resource_links":call.resource_links}))
+        })
+    }
+
+    fn resource<'a>(
+        &'a self,
+        identity: &'a Identity,
+        _session: &'a str,
+        uri: &'a str,
+    ) -> BoxFuture<'a, Option<Value>> {
+        Box::pin(async move {
+            (identity.member == "a" && uri == "isoc-artifact://capture/known")
+                .then(|| json!({"contents":[{"uri":uri,"mimeType":"text/plain","text":"seen"}]}))
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_client_is_offered_resource_links_only_from_the_protocol_that_follows_them() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for (version, links) in [
+            ("2025-11-25", true),
+            ("2025-06-18", true),
+            ("2025-03-26", false),
+            ("2024-11-05", false),
+            ("1999-01-01", true),
+        ] {
+            let directory = Tree::new();
+            let leases = Arc::new(
+                LeaseManager::new(StateStore::open(directory.0.join("state")).unwrap(), 2, 1, None)
+                    .unwrap(),
+            );
+            let mcp = Mcp::new(
+                Config {
+                    host: "127.0.0.1:1".to_owned(),
+                    allowed_origins: vec!["https://fixture.invalid".to_owned()],
+                    resource_metadata: None,
+                    request_timeout: Duration::from_secs(2),
+                    audit_capacity: 32,
+                },
+                leases,
+                Arc::new(Linking),
+            )
+            .unwrap();
+            let app = mcp.router();
+            let a = Some("synthetic-a");
+            let mut hello = initialize();
+            hello["params"]["protocolVersion"] = json!(version);
+            let opened = request(app.clone(), "POST", a, None, hello).await;
+            let sid = session(&opened);
+            json_body(opened).await;
+            let tool = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"auth_status","arguments":{}}});
+            let answer = json_body(request(app.clone(), "POST", a, Some(&sid), tool).await).await;
+            let text: Value =
+                serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(text["resource_links"], links, "{version}");
+
+            let read = |uri: &str, id: u64| {
+                json!({"jsonrpc":"2.0","id":id,"method":"resources/read","params":{"uri":uri}})
+            };
+            let seen = json_body(
+                request(app.clone(), "POST", a, Some(&sid), read("isoc-artifact://capture/known", 3)).await,
+            )
+            .await;
+            assert_eq!(seen["result"]["contents"][0]["text"], "seen", "{version}");
+            let unknown = json_body(
+                request(app.clone(), "POST", a, Some(&sid), read("isoc-artifact://capture/other", 4)).await,
+            )
+            .await;
+            assert_eq!(unknown["error"]["code"], -32602, "{version}");
+        }
+    })
+    .await
+    .unwrap();
+}

@@ -2672,6 +2672,90 @@ async fn a_capture_is_a_frame_kept_as_an_artifact_the_artifact_tools_read() {
 }
 
 #[tokio::test]
+async fn a_frame_is_linked_by_the_answer_that_names_it_and_read_by_resource_for_its_member_only() {
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    let capture = drive(
+        &h,
+        "browser_capture",
+        json!({"site_id": "Jump", "kind": "viewport"}),
+    )
+    .await;
+    assert_eq!(capture["status"], "OK", "{capture}");
+    let uri = capture["data"]["uri"].as_str().unwrap().to_owned();
+    let id = capture["data"]["id"].as_str().unwrap().to_owned();
+    // The answer that names the frame links it for a client that follows links.
+    let linked = crate::artifacts::linked("browser_capture", BindingReply::Status(capture.clone()));
+    let BindingReply::Result(linked) = linked else {
+        panic!("a capture names a frame, which is linked")
+    };
+    assert_eq!(linked["content"][1]["type"], "resource_link");
+    assert_eq!(linked["content"][1]["uri"], json!(uri));
+    assert_eq!(linked["content"][1]["mimeType"], "image/png");
+    // The link is read as the desktop's own frame.
+    let read = |member: &'static str, uri: String| {
+        let h = &h;
+        async move {
+            let wanted = crate::artifacts::parse_resource(&uri)?;
+            let site = wanted.site.clone()?;
+            h.desktop
+                .resource(member, &site, &wanted, &uri, None)
+                .await
+                .flatten()
+        }
+    };
+    let frame = read("rick", uri.clone()).await.expect("the frame");
+    assert_eq!(frame["contents"][0]["uri"], json!(uri));
+    assert_eq!(frame["contents"][0]["mimeType"], "image/png");
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(frame["contents"][0]["blob"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    // By the desktop's name as well as its ID.
+    let by_name = format!("isoc-artifact://capture/Jump/{id}");
+    assert!(read("rick", by_name).await.is_some());
+    // Another member, another desktop, or another kind of artifact reads nothing of it.
+    assert!(read("tester2", uri.clone()).await.is_none());
+    let other = format!("isoc-artifact://capture/Lab/{id}");
+    assert!(read("rick", other).await.is_none());
+    let download = format!("isoc-artifact://download/{}/{id}", row.id);
+    assert!(read("rick", download).await.is_none());
+    // A name that is also a browser site is ambiguous: it reads nothing, where the desktop alone would have read the frame.
+    let browser = crate::tools::tests::Fake::new(vec![crate::tools::tests::site(
+        "Jump",
+        "https://jump.example",
+        reach_gateway::sites::Kind::Generic,
+        None,
+    )]);
+    let plane: &dyn Plane = &browser;
+    let wanted =
+        crate::artifacts::parse_resource(&format!("isoc-artifact://capture/Jump/{id}")).unwrap();
+    assert_eq!(
+        h.desktop
+            .resource("rick", "Jump", &wanted, "x", Some(plane))
+            .await,
+        Some(None)
+    );
+    assert!(h
+        .desktop
+        .resource("rick", "Jump", &wanted, "x", None)
+        .await
+        .flatten()
+        .is_some());
+    // A site that is not a desktop of the member is not this desktop's to answer.
+    let wanted = crate::artifacts::parse_resource(&format!(
+        "isoc-artifact://capture/33333333-3333-4333-8333-333333333333/{id}"
+    ))
+    .unwrap();
+    assert!(h
+        .desktop
+        .resource("rick", wanted.site.as_deref().unwrap(), &wanted, "x", None)
+        .await
+        .is_none());
+}
+
+#[tokio::test]
 async fn a_resolution_resizes_the_desktop_before_the_frame_is_taken() {
     let h = harness(4, 2);
     let _ = active(&h, "Jump").await;

@@ -174,6 +174,42 @@ impl BindingRuntime for CoreRuntime {
 
     fn tool<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
         Box::pin(async move {
+            let (name, links) = (call.name, call.resource_links);
+            let reply = self.dispatch(call).await;
+            if links {
+                artifacts::linked(name, reply)
+            } else {
+                reply
+            }
+        })
+    }
+
+    fn resource<'a>(
+        &'a self,
+        identity: &'a Identity,
+        _session: &'a str,
+        uri: &'a str,
+    ) -> BoxFuture<'a, Option<Value>> {
+        Box::pin(async move {
+            let member = &identity.member;
+            self.auth.member_fingerprint(member)?;
+            let wanted = artifacts::parse_resource(uri)?;
+            if let (Some(desktop), Some(site)) = (&self.desktop, wanted.site.as_deref()) {
+                if let Some(answer) = desktop
+                    .resource(member, site, &wanted, uri, self.plane.as_deref())
+                    .await
+                {
+                    return answer;
+                }
+            }
+            artifacts::member_resource(self.plane.as_deref()?, member, &wanted, uri).await
+        })
+    }
+}
+
+impl CoreRuntime {
+    fn dispatch<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
+        Box::pin(async move {
             // A grant outlives neither its member nor the invitation it was approved under.
             if self
                 .auth
@@ -467,6 +503,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_resource_is_read_for_a_member_on_the_roster_and_only_what_the_uri_names() {
+        let runtime = with_desktops();
+        let id = "11111111-1111-4111-8111-111111111111";
+        let desktop = format!("isoc-artifact://capture/{}/{id}", "a".repeat(64));
+        // No frame was ever kept, and nothing the member has is a browser: there is nothing to read.
+        for uri in [
+            desktop.as_str(),
+            "isoc-artifact://capture/Jump/11111111-1111-4111-8111-111111111111",
+            "isoc-artifact://capture/11111111-1111-4111-8111-111111111111",
+            "isoc-artifact://capture/not-an-id",
+            "https://example.com/a",
+        ] {
+            for member in ["alice", "bob", "mallory"] {
+                assert!(
+                    runtime
+                        .resource(&identity(member), "session", uri)
+                        .await
+                        .is_none(),
+                    "{member} {uri}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn desktop_tools_are_served_for_the_calling_member_only() {
         let runtime = with_desktops();
         let call = |member: &'static str, name: &'static str, arguments: Value| {
@@ -481,6 +542,7 @@ mod tests {
                         arguments,
                         deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
                         cancellation: CancellationToken::new(),
+                        resource_links: false,
                     })
                     .await;
                 match reply {
@@ -525,6 +587,7 @@ mod tests {
                         arguments,
                         deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
                         cancellation: CancellationToken::new(),
+                        resource_links: false,
                     })
                     .await;
                 match reply {

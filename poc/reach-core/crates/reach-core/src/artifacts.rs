@@ -346,6 +346,196 @@ fn delivery(id: &str, read: &Read, limit: u64) -> Value {
     Value::Object(info)
 }
 
+/// A file a resource read hands out in one piece (`artifact_fetch` is the way to read a larger one in chunks).
+const WHOLE_LIMIT: u64 = 8 * 1024 * 1024;
+const RESOURCE_KINDS: [&str; 3] = ["capture", "download", "upload"];
+
+/// What an `isoc-artifact://` URI names: `kind/id` (the member's open browser) or `kind/site/id`, and for a file a byte
+/// offset (`?offset=N`) to read one chunk of it.
+pub(crate) struct ResourceUri {
+    kind: &'static str,
+    pub(crate) site: Option<String>,
+    id: String,
+    offset: Option<u64>,
+}
+
+pub(crate) fn parse_resource(uri: &str) -> Option<ResourceUri> {
+    let rest = uri.strip_prefix("isoc-artifact://")?;
+    let (kind, rest) = rest.split_once('/')?;
+    let kind = RESOURCE_KINDS.iter().find(|known| **known == kind)?;
+    let (path, query) = match rest.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (rest, None),
+    };
+    let offset = match query {
+        None => None,
+        // Only a file is read by range; a capture is one picture.
+        Some(query) if *kind != "capture" => {
+            let digits = query.strip_prefix("offset=")?;
+            let plain = digits.len() <= 16
+                && !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && (digits == "0" || !digits.starts_with('0'));
+            Some(digits.parse::<u64>().ok().filter(|_| plain)?)
+        }
+        Some(_) => return None,
+    };
+    let mut parts = path.split('/');
+    let (site, id) = match (parts.next(), parts.next(), parts.next()) {
+        (Some(id), None, _) => (None, id),
+        (Some(site), Some(id), None) => (Some(site), id),
+        _ => return None,
+    };
+    let site_ok = |site: &str| {
+        !site.is_empty()
+            && site.len() <= 64
+            && site.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    if !is_file_id(id) || !site.is_none_or(site_ok) {
+        return None;
+    }
+    Some(ResourceUri {
+        kind,
+        site: site.map(str::to_owned),
+        id: id.to_owned(),
+        offset,
+    })
+}
+
+/// A resource read of one artifact in `site` of `source`: `{contents: [resource]}`, or `None` for anything that is not
+/// exactly what the URI names (another kind, another site, too large to hand out whole, past the end).
+pub(crate) async fn resource<S: ArtifactSource + ?Sized>(
+    source: &S,
+    member: &str,
+    site: &str,
+    wanted: &ResourceUri,
+    uri: &str,
+) -> Option<Value> {
+    let request = Request {
+        preview: false,
+        offset: match wanted.offset {
+            Some(offset) => Some(i64::try_from(offset).ok()?),
+            // A file is read from its start; a capture is read whole.
+            None => (wanted.kind != "capture").then_some(0),
+        },
+        limit: wanted.offset.is_none().then_some(WHOLE_LIMIT),
+    };
+    let read = read(source, member, site, &wanted.id, &request)
+        .await
+        .ok()?;
+    if !read
+        .uri
+        .starts_with(&format!("isoc-artifact://{}/", wanted.kind))
+    {
+        return None;
+    }
+    let total = read.summary["bytes"].as_u64()?;
+    let mut resource = read.resource;
+    match wanted.offset {
+        None => {
+            let whole = total <= WHOLE_LIMIT
+                && read
+                    .chunk
+                    .as_ref()
+                    .is_none_or(|chunk| chunk.offset == 0 && chunk.next_offset.is_none());
+            if !whole {
+                return None;
+            }
+        }
+        Some(offset) => {
+            if resource["uri"] != format!("{}?offset={offset}", read.uri) {
+                return None;
+            }
+        }
+    }
+    resource["uri"] = json!(uri);
+    Some(json!({"contents": [resource]}))
+}
+
+/// A resource read for the member: the artifact the URI names, in the site it names (else the member's open browser).
+pub(crate) async fn member_resource(
+    plane: &dyn Plane,
+    member: &str,
+    wanted: &ResourceUri,
+    uri: &str,
+) -> Option<Value> {
+    let site = open_site(plane, member, wanted.site.as_deref())
+        .await
+        .ok()??;
+    resource(plane, member, &site, wanted, uri).await
+}
+
+/// The artifacts a tool's answer names, as links: a capture (and each tile of one), and what a step downloaded or uploaded.
+fn result_links(name: &str, body: &Value) -> Vec<Value> {
+    let operation = name.strip_prefix("browser_").unwrap_or(name);
+    let data = &body["data"];
+    let mut items: Vec<&Value> = Vec::new();
+    fn captured<'a>(data: &'a Value, items: &mut Vec<&'a Value>) {
+        match data["tiles"].as_array() {
+            Some(tiles) => items.extend(tiles),
+            None => items.push(data),
+        }
+    }
+    match operation {
+        "batch" => {
+            for step in data["results"].as_array().into_iter().flatten() {
+                let op = step["op"].as_str().unwrap_or_default();
+                if matches!(op, "capture" | "act_ref") && step["status"] == "OK" {
+                    captured(&step["data"], &mut items);
+                }
+            }
+            for step in data["results"].as_array().into_iter().flatten() {
+                items.extend(step["data"]["downloads"].as_array().into_iter().flatten());
+            }
+        }
+        _ => {
+            if matches!(operation, "capture" | "act_ref") {
+                captured(data, &mut items);
+            }
+            match data["downloads"].as_array() {
+                Some(downloads) => items.extend(downloads),
+                None if operation == "file_put" => items.push(data),
+                None => {}
+            }
+        }
+    }
+    items
+        .into_iter()
+        .filter_map(|item| {
+            // The result names the artifact inside its site; the store knows it by its own URI.
+            let mut plain = item.clone();
+            let given = item["uri"].as_str()?;
+            if let Some(site) = item["site_id"].as_str() {
+                plain["uri"] = json!(given.replacen(&format!("/{site}/"), "/", 1));
+            }
+            let descriptor = describe(&plain)?;
+            (plain["uri"] == descriptor.uri).then(|| {
+                json!({
+                    "type": "resource_link", "uri": given, "name": descriptor.name,
+                    "mimeType": descriptor.mime, "size": item["bytes"],
+                })
+            })
+        })
+        .collect()
+}
+
+/// For a client that follows links (protocol 2025-06-18 and later): an answer that names artifacts also links them.
+pub(crate) fn linked(name: &str, reply: BindingReply) -> BindingReply {
+    let BindingReply::Status(body) = reply else {
+        return reply;
+    };
+    if body["status"] != "OK" {
+        return BindingReply::Status(body);
+    }
+    let links = result_links(name, &body);
+    if links.is_empty() {
+        return BindingReply::Status(body);
+    }
+    let mut content = vec![json!({"type": "text", "text": body.to_string()})];
+    content.extend(links);
+    BindingReply::Result(json!({"isError": false, "content": content}))
+}
+
 /// The live site an artifact tool reads from: the one named, else the member's open browser. `None` when nothing is open
 /// for it.
 async fn open_site(
@@ -958,5 +1148,227 @@ mod tests {
             call(&none, "file_put", chunk).await["status"],
             "SITE_REQUIRED"
         );
+    }
+
+    async fn read_resource(plane: &Fake, uri: &str) -> Option<Value> {
+        let wanted = parse_resource(uri)?;
+        member_resource(plane, "alice", &wanted, uri).await
+    }
+
+    #[test]
+    fn a_resource_uri_names_one_artifact_and_nothing_else() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let site = "22222222-2222-4222-8222-222222222222";
+        let desktop = "a".repeat(64);
+        for uri in [
+            format!("isoc-artifact://capture/{id}"),
+            format!("isoc-artifact://download/{site}/{id}"),
+            format!("isoc-artifact://capture/{desktop}/{id}"),
+            format!("isoc-artifact://upload/{id}?offset=0"),
+            format!("isoc-artifact://download/{id}?offset=4096"),
+            format!("isoc-artifact://download/{site}/{id}?offset=9999999999999999"),
+        ] {
+            assert!(parse_resource(&uri).is_some(), "{uri}");
+        }
+        for uri in [
+            "isoc-artifact://capture/not-an-id".to_owned(),
+            format!("isoc-artifact://other/{id}"),
+            format!("https://example.com/{id}"),
+            format!("isoc-artifact://capture/{id}?offset=0"),
+            format!("isoc-artifact://download/{id}?offset=01"),
+            format!("isoc-artifact://download/{id}?offset=-1"),
+            format!("isoc-artifact://download/{id}?offset="),
+            format!("isoc-artifact://download/{id}?offset=0&x=1"),
+            format!("isoc-artifact://download/{id}?range=1"),
+            format!("isoc-artifact://download/{id}?offset=10000000000000000"),
+            format!("isoc-artifact://download/{id}/"),
+            format!("isoc-artifact://download/a/b/{id}"),
+            format!("isoc-artifact://download//{id}"),
+            format!("isoc-artifact://download/{}/{id}", "a".repeat(65)),
+            format!("isoc-artifact://download/si%2Fte/{id}"),
+        ] {
+            assert!(parse_resource(&uri).is_none(), "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resource_read_hands_out_the_artifact_the_uri_names_and_no_other() {
+        let (docs, plane) = docs_plane();
+        let picture = png(10, 20, 4096);
+        let plane = plane.worker_capture("w1", picture.clone());
+        let capture = plane.stored("w1");
+        let content: Vec<u8> = (0..3000u32).map(|n| (n % 251) as u8).collect();
+        let (plane, small) = file(plane, "d1", &content);
+        let big: Vec<u8> = (0..600 * 1024u32).map(|n| (n % 241) as u8).collect();
+        let (plane, large) = file(plane, "d2", &big);
+        let site = docs.site_id.to_string();
+        let blob_of = |read: &Value| {
+            STANDARD
+                .decode(read["contents"][0]["blob"].as_str().unwrap())
+                .unwrap()
+        };
+
+        // A capture, by the URI a result names it with or the one the store knows.
+        for uri in [
+            format!("isoc-artifact://capture/{capture}"),
+            format!("isoc-artifact://capture/{site}/{capture}"),
+        ] {
+            let read = read_resource(&plane, &uri).await.expect(&uri);
+            assert_eq!(read["contents"].as_array().unwrap().len(), 1);
+            assert_eq!(read["contents"][0]["uri"], json!(uri));
+            assert_eq!(read["contents"][0]["mimeType"], "image/png");
+            assert_eq!(blob_of(&read), picture);
+        }
+        // A file is read whole, even one larger than a chunk, and keeps its own type.
+        for (id, expected) in [(&small, &content), (&large, &big)] {
+            let uri = format!("isoc-artifact://download/{site}/{id}");
+            let read = read_resource(&plane, &uri).await.expect(&uri);
+            assert_eq!(read["contents"][0]["uri"], json!(uri));
+            assert_eq!(read["contents"][0]["mimeType"], "application/octet-stream");
+            assert_eq!(&blob_of(&read), expected);
+        }
+        // A range of a file is the bytes from there, under the URI that asked for them.
+        let uri = format!("isoc-artifact://download/{small}?offset=1024");
+        let read = read_resource(&plane, &uri).await.expect(&uri);
+        assert_eq!(read["contents"][0]["uri"], json!(uri));
+        assert_eq!(blob_of(&read), content[1024..]);
+        // The URI names the kind, the site and the artifact exactly.
+        let strangers = [
+            format!("isoc-artifact://download/{capture}"),
+            format!("isoc-artifact://capture/{small}"),
+            format!("isoc-artifact://upload/{small}"),
+            format!(
+                "isoc-artifact://capture/{}",
+                "33333333-3333-4333-8333-333333333333"
+            ),
+            format!(
+                "isoc-artifact://capture/{}/{capture}",
+                "44444444-4444-4444-8444-444444444444"
+            ),
+            format!("isoc-artifact://download/{small}?offset=3000"),
+            format!("isoc-artifact://download/{small}?offset=99999"),
+        ];
+        for uri in strangers {
+            assert!(read_resource(&plane, &uri).await.is_none(), "{uri}");
+        }
+        // Nothing is open for a member whose browser is closed.
+        let closed = Fake::new(vec![]);
+        let uri = format!("isoc-artifact://capture/{capture}");
+        assert!(read_resource(&closed, &uri).await.is_none());
+    }
+
+    fn body_of(reply: BindingReply) -> (bool, Value) {
+        match reply {
+            BindingReply::Status(value) => (false, value),
+            BindingReply::Result(value) => (true, value),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_names_artifacts_links_them_and_one_that_names_none_is_left_alone() {
+        let (_, plane) = docs_plane();
+        let plane = plane
+            .worker_capture("w1", png(10, 20, 4096))
+            .worker_capture("w2", png(10, 20, 2048));
+        let (first, second) = (plane.stored("w1"), plane.stored("w2"));
+        let (plane, report) = file(plane, "d1", &[1u8; 300]);
+        let listed = call(&plane, "artifact_list", json!({})).await;
+        let items = listed["data"]["artifacts"].as_array().unwrap().clone();
+        let item = |id: &str| {
+            items
+                .iter()
+                .find(|item| item["id"] == json!(id))
+                .unwrap()
+                .clone()
+        };
+        let (shot, other, download) = (item(&first), item(&second), item(&report));
+        let ok = |data: Value| BindingReply::Status(json!({"status": "OK", "data": data}));
+        let links = |reply: BindingReply| {
+            let (result, value) = body_of(reply);
+            assert!(result, "{value}");
+            assert_eq!(value["isError"], false);
+            let content = value["content"].as_array().unwrap();
+            assert_eq!(content[0]["type"], "text");
+            content[1..].to_vec()
+        };
+
+        // A capture links itself, under the URI the answer gave it.
+        let found = links(linked("browser_capture", ok(shot.clone())));
+        assert_eq!(
+            found,
+            [json!({
+                "type": "resource_link", "uri": shot["uri"], "name": format!("{first}.png"),
+                "mimeType": "image/png", "size": 4096,
+            })]
+        );
+        // The text still says what the answer said.
+        let (_, value) = body_of(linked("browser_capture", ok(shot.clone())));
+        let said: Value =
+            serde_json::from_str(value["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(said, json!({"status": "OK", "data": shot}));
+        // Each tile of a capture, and the downloads of any answer.
+        let tiles = links(linked(
+            "browser_capture",
+            ok(json!({"tiles": [shot, other]})),
+        ));
+        assert_eq!(tiles.len(), 2);
+        let downloaded = links(linked(
+            "browser_act_ref",
+            ok(json!({"downloads": [download]})),
+        ));
+        assert_eq!(downloaded.len(), 1);
+        assert_eq!(downloaded[0]["name"], "report.bin");
+        assert_eq!(downloaded[0]["mimeType"], "application/octet-stream");
+        assert_eq!(downloaded[0]["size"], 300);
+        // A batch links what its captures and its downloads name, and only the captures that succeeded.
+        let batch = links(linked(
+            "browser_batch",
+            ok(json!({"results": [
+                {"op": "capture", "status": "OK", "data": shot},
+                {"op": "act_ref", "status": "TARGET_NOT_FOUND", "data": other},
+                {"op": "observe", "status": "OK", "data": {"downloads": [download]}},
+            ]})),
+        ));
+        assert_eq!(
+            batch
+                .iter()
+                .map(|link| link["uri"].clone())
+                .collect::<Vec<_>>(),
+            [shot["uri"].clone(), download["uri"].clone()]
+        );
+        // A finished upload names its file.
+        let put = links(linked("file_put", ok(download.clone())));
+        assert_eq!(put.len(), 1);
+
+        // Nothing to link, nothing changed: the answer stays a plain status.
+        for (name, reply) in [
+            ("browser_observe", ok(json!({"title": "Docs"}))),
+            ("browser_navigate", ok(shot.clone())),
+            (
+                "browser_capture",
+                BindingReply::Status(json!({"status": "HUMAN_CONTROL"})),
+            ),
+        ] {
+            let (result, value) = body_of(linked(name, reply));
+            assert!(!result, "{name}: {value}");
+        }
+        // What the answer names must be what the store says: a changed URI or a missing size links nothing.
+        let mut forged = shot.clone();
+        forged["uri"] = json!(format!(
+            "isoc-artifact://capture/{}/{second}",
+            shot["site_id"].as_str().unwrap()
+        ));
+        let mut sizeless = shot.clone();
+        sizeless.as_object_mut().unwrap().remove("bytes");
+        for item in [forged, sizeless] {
+            let (result, value) = body_of(linked("browser_capture", ok(item)));
+            assert!(!result, "{value}");
+        }
+        // An answer that is already a full result passes through.
+        let (result, value) = body_of(linked(
+            "browser_capture",
+            BindingReply::Result(json!({"isError": false, "content": []})),
+        ));
+        assert!(result && value["content"].as_array().unwrap().is_empty());
     }
 }

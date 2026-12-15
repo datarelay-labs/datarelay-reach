@@ -55,6 +55,9 @@ pub struct ToolCall<'a> {
     pub arguments: Value,
     pub deadline: Instant,
     pub cancellation: CancellationToken,
+    /// The client's protocol version follows resource links (2025-06-18 and later): an answer that names artifacts may link
+    /// them.
+    pub resource_links: bool,
 }
 
 pub enum BindingReply {
@@ -113,6 +116,7 @@ pub struct Mcp {
 
 struct Session {
     owner: Identity,
+    resource_links: bool,
     revoked: AtomicBool,
     lifetime: CancellationToken,
     requests: Mutex<HashMap<String, CancellationToken>>,
@@ -365,6 +369,7 @@ impl Mcp {
                 opened.id.clone(),
                 Arc::new(Session {
                     owner,
+                    resource_links: version >= "2025-06-18",
                     revoked: AtomicBool::new(false),
                     lifetime: CancellationToken::new(),
                     requests: Mutex::default(),
@@ -589,6 +594,7 @@ impl Mcp {
             lifetime: pending.session.lifetime.clone(),
         };
         let registration = request.0.clone();
+        let resource_links = pending.session.resource_links;
         let runtime = self.runtime.clone();
         let began = Instant::now();
         let deadline = began + self.config.request_timeout;
@@ -604,6 +610,7 @@ impl Mcp {
                 arguments,
                 deadline,
                 cancellation: cancel.clone(),
+                resource_links,
             });
             tokio::pin!(drive);
             let outcome = tokio::select! {

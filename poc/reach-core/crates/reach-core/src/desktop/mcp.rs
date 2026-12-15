@@ -303,6 +303,33 @@ fn only(map: &Map<String, Value>, allowed: &[&str]) -> bool {
 }
 
 impl Desktop {
+    /// A resource read in the member's desktop `site` names. The outer `None` means `site` is not one of the member's
+    /// desktops (the read is then the browser's); the inner one that the artifact is not available.
+    pub(crate) async fn resource(
+        &self,
+        member: &str,
+        site: &str,
+        wanted: &artifacts::ResourceUri,
+        uri: &str,
+        plane: Option<&dyn Plane>,
+    ) -> Option<Option<Value>> {
+        let row = self.targets.resolve(member, site)?;
+        // A name that is a desktop and also a browser site would read from the wrong one.
+        if let Some(plane) = plane {
+            if plane
+                .sites(member)
+                .is_ok_and(|sites| select(&sites, Some(site)).is_ok())
+            {
+                return Some(None);
+            }
+        }
+        let source = SessionArtifacts {
+            manager: &self.manager,
+            row: &row,
+        };
+        Some(artifacts::resource(&source, member, &row.id, wanted, uri).await)
+    }
+
     /// Serves a tool for the member's desktop it names, or `None` when it names none (the tool is then the browser's).
     pub(crate) async fn route(
         &self,
