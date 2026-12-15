@@ -5,7 +5,7 @@ import {createInterface} from "node:readline";
 import {createRelayCertificate} from "../../../../../browser/pinned_browser_proxy.mjs";
 const {key,cert,pin}=await createRelayCertificate();
 const build="reach-private-native-process-fixture-v1";
-const identity={name:"fixture",user_id:"fixture-user",user_role:"tenant",cust_id:"tenant-fixture",org_id:"org-fixture"};
+const primaryIdentity={name:"fixture",user_id:"fixture-user",user_role:"tenant",cust_id:"tenant-fixture",org_id:"org-fixture"};
 const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
 ]}]};
@@ -18,6 +18,20 @@ function definition(minutes,name="Fixture ATH",queryId="query-1"){
 }
 let minutes=5,writes=0,validWrites=0,creationWrites=0,validCreations=0;
 const created=new Map();
+const competing=process.argv.includes("--creation-competing");
+let racePath=null;
+const raceAccounts=new Set(),raceWaiters=[];
+async function raceInventory(path,identity,data){
+ if(!competing||path!==racePath||raceAccounts.has(identity.name))return data;
+ // Both independent accounts must finish preflight on the same empty-name snapshot.
+ // Release the barrier only when both actual account-bound requests arrive.
+ raceAccounts.add(identity.name);
+ await new Promise(resolve=>{
+   raceWaiters.push(resolve);
+   if(raceWaiters.length===2){for(const resume of raceWaiters)resume();}
+ });
+ return data;
+}
 let fault=process.argv.includes("--post-commit-503")||process.argv.includes("--hold-post-commit");
 const hold=process.argv.includes("--hold-post-commit");
 let holdCreation=process.argv.includes("--hold-creation-post-commit");
@@ -25,7 +39,9 @@ let creationResponseLost=process.argv.includes("--creation-response-lost");
 let creationReadbackLost=process.argv.includes("--creation-readback-lost");
 const server=https.createServer({key,cert},async(req,res)=>{
  const json=(data,status=200)=>res.writeHead(status,{"content-type":"application/json"}).end(JSON.stringify(data));
- const authenticated=/(?:^|;\s*)fixture_session=valid(?:;|$)/u.test(req.headers.cookie??"");
+ const peer=competing&&/(?:^|;\s*)fixture_session=valid-peer(?:;|$)/u.test(req.headers.cookie??"");
+ const authenticated=peer||/(?:^|;\s*)fixture_session=valid(?:;|$)/u.test(req.headers.cookie??"");
+ const identity=peer?{...primaryIdentity,name:"fixture-peer",user_id:"fixture-peer-user"}:primaryIdentity;
  if(req.url==="/"&&req.method==="GET")
    return res.writeHead(200,{"content-type":"text/html"}).end("<main>Registered synthetic DP fixture</main>");
  if(req.url==="/auth/is_authenticated"&&req.method==="GET")return json({isAuthenticated:authenticated});
@@ -35,7 +51,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
  const query={id:"query-1",name:"Fixture query",type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions};
  const watcher={id:"watcher-1",name:"Fixture ATH",cust_id:identity.cust_id,org_id:identity.org_id,
      tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes))};
- if(req.url==="/api/queries?cust_id="+identity.cust_id&&req.method==="GET")return json({data:[query,...[...created.values()].filter(x=>x.type==="query")]});
+ if(req.url==="/api/queries?cust_id="+identity.cust_id&&req.method==="GET")return json({data:await raceInventory("/api/queries",identity,[query,...[...created.values()].filter(x=>x.type==="query")])});
  if(req.url==="/api/queries/query-1"&&req.method==="GET")return json({data:query});
  if(req.url==="/api/queries/query-compound"&&req.method==="GET")return json({data:{...query,id:"query-compound",name:"Compound fixture",conditions:{
    modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]},{field:"score",type:"number",op:">=",value:[70]}]},
@@ -45,7 +61,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
    const conf=definition(minutes);conf.actions={custom:{unknown:true}};
    return json({data:{...watcher,id:"watcher-unsupported",conf:JSON.stringify(conf)}});
  }
- if((req.url==="/api/alert_watchers"||req.url==="/api/alert_watchers?cust_id="+identity.cust_id)&&req.method==="GET")return json({data:[watcher,...[...created.values()].filter(x=>x.type!=="query")]});
+ if((req.url==="/api/alert_watchers"||req.url==="/api/alert_watchers?cust_id="+identity.cust_id)&&req.method==="GET")return json({data:await raceInventory("/api/alert_watchers",identity,[watcher,...[...created.values()].filter(x=>x.type!=="query")])});
  if(req.url==="/api/watch_status?cust_id="+identity.cust_id&&req.method==="GET"){
    const run={track_rule_id:watcher.id,track_rule_name:watcher.name,org_id:identity.org_id,
      start_ts:1000,end_ts:2000,stages:{input:{summary:{status:"success"}},action:{summary:{status:"skipped"}}}};
@@ -67,12 +83,12 @@ const server=https.createServer({key,cert},async(req,res)=>{
    let body;try{body=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
    const queryCreate=req.url==="/api/queries",id=queryCreate?"query-created":"watcher-created";
    const expected=queryCreate?{name:"New fixture query",cust_id:identity.cust_id,conditions:{modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]}]}]}}:
-     {name:"New fixture ATH",conf:JSON.stringify(definition(5,"New fixture ATH","query-1")),cust_id:identity.cust_id,tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,created_user:"fixture"};
+     {name:"New fixture ATH",conf:JSON.stringify(definition(5,"New fixture ATH","query-1")),cust_id:identity.cust_id,tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,created_user:identity.name};
    if(req.headers["x-isoc-native-effect"]!==undefined||req.headers["content-type"]!=="application/json"||!isDeepStrictEqual(body,expected)||created.has(id))return json({},400);
    validCreations++;
    created.set(id,{...body,id,org_id:identity.org_id,...(queryCreate?{type:"query"}:{})});
    if(holdCreation)return; // fixture-owned committed POST with deliberately held response
-   return creationResponseLost?json({},503):json({data:{id}},201);
+   return creationResponseLost||competing?json({},503):json({data:{id}},201);
  }
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="PUT"){
    writes++;
@@ -91,6 +107,11 @@ const server=https.createServer({key,cert},async(req,res)=>{
 server.listen(0,"127.0.0.1",()=>process.stdout.write(JSON.stringify({port:server.address().port,pin:"sha256//"+pin,build})+"\n"));
 const commands=createInterface({input:process.stdin});
 commands.on("line",line=>{
+ if(competing&&(line==="arm-race-ath"||line==="arm-race-query")){
+   racePath=line==="arm-race-ath"?"/api/alert_watchers":"/api/queries";
+   process.stdout.write(JSON.stringify({armed:true})+"\n");
+ }
+ if(line==="race-proof")process.stdout.write(JSON.stringify({accounts:[...raceAccounts].sort(),creationWrites,validCreations})+"\n");
  if(line==="creation-count")process.stdout.write(JSON.stringify({creationWrites,validCreations})+"\n");
  if(line==="count")process.stdout.write(JSON.stringify({writes,validWrites,minutes})+"\n");
  if(line==="healthy"){fault=false;holdCreation=false;creationResponseLost=false;creationReadbackLost=false;process.stdout.write(JSON.stringify({healthy:true})+"\n");}

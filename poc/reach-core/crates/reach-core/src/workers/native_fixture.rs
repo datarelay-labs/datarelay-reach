@@ -148,6 +148,14 @@ async fn private_native_creation_interruption_core_loss() {
     }
 }
 
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_creation_competing_accounts() {
+    for ath in [false, true] {
+        run_fixture(Fault::CreationCompeting(ath)).await;
+    }
+}
+
 // Only the parent fixture invokes this isolated test subprocess. It uses
 // its own private config, synthetic session and loopback target, never a
 // running Reach service. The parent kills its own child after a witnessed PUT or POST.
@@ -259,6 +267,7 @@ enum Fault {
     CreationCancellation(bool),
     CreationDeadline(bool),
     CreationCoreLoss(bool),
+    CreationCompeting(bool),
 }
 
 async fn run_fixture(mode: Fault) {
@@ -269,10 +278,12 @@ async fn run_fixture(mode: Fault) {
         | Fault::CreationWorkerLoss(ath)
         | Fault::CreationCancellation(ath)
         | Fault::CreationDeadline(ath)
-        | Fault::CreationCoreLoss(ath) => Some(ath),
+        | Fault::CreationCoreLoss(ath)
+        | Fault::CreationCompeting(ath) => Some(ath),
         _ => None,
     };
     let creation_receipt = matches!(mode, Fault::CreationReadbackLost(_));
+    let competing = matches!(mode, Fault::CreationCompeting(_));
     let mode = match mode {
         Fault::CreationWorkerLoss(_) => Fault::WorkerLoss,
         Fault::CreationCancellation(_) => Fault::Cancellation,
@@ -302,7 +313,9 @@ async fn run_fixture(mode: Fault) {
         Command::new("node")
             .arg(project.join("tests/support/native_dp.mjs"))
             .args(if creation.is_some() {
-                Some(if held {
+                Some(if competing {
+                    "--creation-competing"
+                } else if held {
                     "--hold-creation-post-commit"
                 } else if creation_receipt {
                     "--creation-readback-lost"
@@ -336,7 +349,13 @@ async fn run_fixture(mode: Fault) {
     let roster = root.path().join("members");
     private_file(&key_file, &[42; 32]);
     private_file(&pin_file, target["pin"].as_str().unwrap().as_bytes());
-    private_file(&roster, json!([{"id":"fixture-member","code_hash":hash_invitation("fixture-invitation-for-native-worker").unwrap()}]).to_string().as_bytes());
+    let mut members = vec![
+        json!({"id":"fixture-member","code_hash":hash_invitation("fixture-invitation-for-native-worker").unwrap()}),
+    ];
+    if competing {
+        members.push(json!({"id":"fixture-peer-member","code_hash":hash_invitation("fixture-invitation-for-native-peer").unwrap()}));
+    }
+    private_file(&roster, json!(members).to_string().as_bytes());
     let config = root.path().join("config.json");
     fs::write(&config, json!({
         "listen":"127.0.0.1:0","origin":"https://reach.example","state_dir":root.path().join("state"),
@@ -373,6 +392,26 @@ async fn run_fixture(mode: Fault) {
         "state":{"cookies":[{"name":"fixture_session","value":"valid","domain":"127.0.0.1","path":"/",
             "expires":-1,"httpOnly":true,"secure":true,"sameSite":"Strict"}],"origins":[]},"sessionExpiresAt":null
     })).unwrap());
+    let peer = if competing {
+        let peer = Site {
+            site_id: Uuid::new_v4(),
+            alias: "Synthetic peer DP".into(),
+            account: Some("fixture-peer".into()),
+            ..site.clone()
+        };
+        workers
+            .settings
+            .registry
+            .add("fixture-peer-member", vec![peer.clone()])
+            .unwrap();
+        assert!(persist(&workers.settings.store, &workers.settings.state_key, "fixture-peer-member", &peer, json!({
+            "state":{"cookies":[{"name":"fixture_session","value":"valid-peer","domain":"127.0.0.1","path":"/",
+              "expires":-1,"httpOnly":true,"secure":true,"sameSite":"Strict"}],"origins":[]},"sessionExpiresAt":null
+        })).unwrap());
+        Some(peer)
+    } else {
+        None
+    };
     let request = Uuid::new_v4();
     let bounds = fixture_bounds;
     if mode == Fault::CoreLoss {
@@ -635,6 +674,180 @@ async fn run_fixture(mode: Fault) {
             _ => panic!("fixture worker activation refused"),
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
+        if let Some(peer) = &peer {
+            let ath = creation.expect("race requires create");
+            let (operation, parameters, _) = fixture_creation(ath);
+            let other_member = "fixture-peer-member";
+            let other_site = peer.site_id.to_string();
+            assert!(matches!(
+                workers.open_for_connection(other_member, &other_site).await,
+                SiteActivation::Ready
+            ));
+            let other_page = workers
+                .pages(other_member, &other_site)
+                .await
+                .unwrap()
+                .remove(0);
+            let (_, _, lease_a, _) = workers.native_route(member, &id).await.unwrap();
+            let (_, _, lease_b, _) = workers
+                .native_route(other_member, &other_site)
+                .await
+                .unwrap();
+            assert_ne!(lease_a.member, lease_b.member);
+            assert_ne!(lease_a.site, lease_b.site);
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(if ath {
+                    b"arm-race-ath\n"
+                } else {
+                    b"arm-race-query\n"
+                })
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"armed":true})
+            );
+            let other_request = Uuid::new_v4();
+            let (a, b) = tokio::join!(
+                workers.execute_native_creation(
+                    member,
+                    &id,
+                    &page,
+                    request,
+                    (operation, parameters.clone()),
+                    bounds()
+                ),
+                workers.execute_native_creation(
+                    other_member,
+                    &other_site,
+                    &other_page,
+                    other_request,
+                    (operation, parameters.clone()),
+                    bounds()
+                )
+            );
+            let (
+                winner_member,
+                winner_site,
+                winner_page,
+                winner_request,
+                loser_member,
+                loser_site,
+                loser_page,
+                loser_request,
+            ) = match (a["status"].as_str(), b["status"].as_str()) {
+                (Some("PENDING"), Some("TARGET_BUSY")) => (
+                    member,
+                    id.as_str(),
+                    page.as_str(),
+                    request,
+                    other_member,
+                    other_site.as_str(),
+                    other_page.as_str(),
+                    other_request,
+                ),
+                (Some("TARGET_BUSY"), Some("PENDING")) => (
+                    other_member,
+                    other_site.as_str(),
+                    other_page.as_str(),
+                    other_request,
+                    member,
+                    id.as_str(),
+                    page.as_str(),
+                    request,
+                ),
+                _ => panic!("expected one durable admission: {a}, {b}"),
+            };
+            let pending = workers
+                .discover_native_pending(winner_member, winner_site)
+                .await
+                .unwrap();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].request, winner_request);
+            assert!(pending[0].dispatched && !pending[0].quiesced);
+            assert!(workers
+                .discover_native_pending(loser_member, loser_site)
+                .await
+                .unwrap()
+                .is_empty());
+            let (_, _, winner_lease, _) = workers
+                .native_route(winner_member, winner_site)
+                .await
+                .unwrap();
+            let (_, _, loser_lease, _) = workers
+                .native_route(loser_member, loser_site)
+                .await
+                .unwrap();
+            let recovered = workers
+                .settings
+                .leases
+                .recover_native(&key, &winner_lease, winner_request)
+                .unwrap()
+                .unwrap();
+            assert!(recovered.assigned_id.is_none());
+            assert!(workers
+                .settings
+                .leases
+                .recover_native(&key, &loser_lease, winner_request)
+                .is_err());
+            assert_eq!(
+                workers
+                    .reconcile_native_schedule(
+                        loser_member,
+                        loser_site,
+                        loser_page,
+                        winner_request,
+                        bounds()
+                    )
+                    .await["status"],
+                "OUTCOME_UNKNOWN"
+            );
+            assert_eq!(
+                workers
+                    .execute_native_creation(
+                        winner_member,
+                        winner_site,
+                        winner_page,
+                        winner_request,
+                        (operation, parameters.clone()),
+                        bounds()
+                    )
+                    .await["status"],
+                "PENDING"
+            );
+            assert_eq!(
+                workers
+                    .execute_native_creation(
+                        loser_member,
+                        loser_site,
+                        loser_page,
+                        loser_request,
+                        (operation, parameters),
+                        bounds()
+                    )
+                    .await["status"],
+                "CONFLICT"
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"race-proof\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"accounts":["fixture","fixture-peer"],"creationWrites":1,"validCreations":1})
+            );
+            return;
+        }
         if let Some(ath) = creation.filter(|_| !held) {
             let (operation, parameters, _) = fixture_creation(ath);
             let answer = workers
@@ -1125,6 +1338,9 @@ async fn run_fixture(mode: Fault) {
     }
     if let Err(error) = result {
         std::panic::resume_unwind(error);
+    }
+    if competing {
+        return;
     }
     if fault {
         // Reassemble Core from the persisted state, not an in-memory plan.

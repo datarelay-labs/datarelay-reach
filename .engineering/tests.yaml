@@ -456,11 +456,11 @@ scenarios:
 
   - id: POC-NATIVE-CREATION-INTERRUPT-001
     cost: medium
-    estimated_seconds: 180
+    estimated_seconds: 220
     timeout_seconds: 300
     agent_default: false
     scope: integration
-    name: Private Native creation interruption recovery
+    name: Private Native creation interruption recovery and concurrent admission
     level: integration
     domains:
       - "core"
@@ -469,12 +469,13 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_creation_interruption -- --ignored --test-threads=1"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_creation_ -- --ignored --test-threads=1"
     invariants:
       - "Both private creation kinds use an isolated HTTPS loopback fixture and independently witness exactly one valid POST before interrupting the effect"
       - "Actual Worker loss, caller cancellation and deadline before assigned-ID receipt stay PENDING, even after trusted retirement and Core reassembly; no successful settlement or replay"
       - "Hard Core subprocess loss keeps original creation PENDING without quiescence or assigned ID; isolated fixture cleanup never proves application recovery"
       - "Replacement session retains authenticated original intent, rejects repeated creation and does not emit a second POST; no public write promotion"
+      - "Separate Reach members and distinct authenticated DP accounts in the same tenant receive the same preflight snapshot before concurrent creation; one durable admission, one POST, competing TARGET_BUSY, and foreign recovery denied for both creation kinds"
     release_gate: false
 
   - id: POC-WORKER-BENCH-001
