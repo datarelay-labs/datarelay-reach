@@ -113,12 +113,18 @@ fn opts(ms: u64) -> RequestOptions {
 }
 
 fn worker_supervisor(policy: Arc<Policy>) -> Supervisor<UsageFn> {
+    worker_supervisor_with(policy, Arc::clone(supervisor(2).scheduler()))
+}
+
+fn worker_supervisor_with(
+    policy: Arc<Policy>,
+    scheduler: Arc<reach_scheduler::Scheduler<UsageFn>>,
+) -> Supervisor<UsageFn> {
     let mut env: BTreeMap<String, String> = process_environment();
     env.retain(|key, _| ENVIRONMENT_ALLOW_LIST.contains(&key.as_str()));
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../worker-host/worker_main.mjs");
-    let base = supervisor(2);
     Supervisor::new(
-        Arc::clone(base.scheduler()),
+        scheduler,
         SupervisorConfig {
             browser: Some(Launch {
                 program: node(),
@@ -967,4 +973,69 @@ fn a_file_lent_by_the_core_reaches_a_real_page_through_its_file_input_with_the_s
         "the page saw the same name, size and bytes ({expected}): {seen}"
     );
     assert!(worker.close(CloseMode::Graceful));
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback sockets"]
+fn one_member_holds_several_real_browsers_at_once_up_to_its_limit() {
+    let site = Site::start();
+    let policy = Arc::new(Policy {
+        asked: Mutex::new(Vec::new()),
+    });
+    let scheduler = Arc::new(
+        reach_scheduler::Scheduler::new(
+            reach_scheduler::Limits {
+                max_workers: 4,
+                min_free_memory_bytes: 0,
+                max_tree_rss_bytes: None,
+                max_open_fds: None,
+                max_spool_bytes: None,
+                retry_after_seconds: 5,
+                cpu: None,
+            },
+            common::usage as UsageFn,
+        )
+        .expect("scheduler")
+        .with_member_workers(2),
+    );
+    let sup = worker_supervisor_with(policy, scheduler);
+    // Two browsers of one member at the same time, each with its own profile, each signed in to the site on its own.
+    let workers = [spawn(&sup), spawn(&sup)];
+    let mut directories = Vec::new();
+    for worker in &workers {
+        assert!(worker.request("allocate", json!({}), opts(30_000)).is_ok());
+        let directory = worker.verified_profile().expect("directory");
+        let open = worker.request("open", open_arguments(&site, None), opts(90_000));
+        assert!(open.is_ok(), "open: {open:?}");
+        hand_back(worker, &directory.join("viewer.sock"));
+        directories.push(directory);
+    }
+    assert_ne!(
+        directories[0], directories[1],
+        "each browser has its own profile"
+    );
+    for worker in &workers {
+        let seen = observe(worker);
+        assert!(
+            !seen.is_empty(),
+            "every browser answers while the other is open"
+        );
+    }
+    // The member's own limit is the limit, not the host's: a third is refused, and starts nothing.
+    let third = sup.spawn(
+        WorkerKind::Browser,
+        "alice",
+        WorkerLimits {
+            hello_timeout: Duration::from_secs(10),
+            deadline_grace: Duration::from_secs(2),
+            app_limit: 16,
+            heartbeat: None,
+        },
+    );
+    assert!(third.is_err(), "a third browser of the member is refused");
+    // Closing one gives its place back.
+    assert!(workers[0].close(CloseMode::Graceful));
+    let again = spawn(&sup);
+    assert!(again.close(CloseMode::Graceful));
+    assert!(workers[1].close(CloseMode::Graceful));
 }

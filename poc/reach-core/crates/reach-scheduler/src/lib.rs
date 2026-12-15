@@ -183,7 +183,12 @@ impl Grant {
             if self.additional {
                 state.additional = state.additional.saturating_sub(1);
             } else {
-                state.held.remove(&self.member);
+                if let Some(count) = state.held.get_mut(&self.member) {
+                    *count -= 1;
+                    if *count == 0 {
+                        state.held.remove(&self.member);
+                    }
+                }
             }
             self.released = true;
         }
@@ -192,7 +197,8 @@ impl Grant {
 
 #[derive(Debug, Default)]
 struct State {
-    held: HashSet<String>,
+    /// The member's own workers (a browser per registered site and one for the public context), counted per member.
+    held: HashMap<String, usize>,
     /// Workers held beside a member's own, which count toward the same limits.
     additional: usize,
     refused: usize,
@@ -206,8 +212,16 @@ struct State {
 pub struct Scheduler<R> {
     limits: Limits,
     stress: Option<StressLimits>,
+    /// How many of its own workers one member may hold at once.
+    member_workers: usize,
     reader: R,
     state: Arc<Mutex<State>>,
+}
+
+impl State {
+    fn total(&self) -> usize {
+        self.held.values().sum::<usize>() + self.additional
+    }
 }
 
 impl<R: UsageReader> Scheduler<R> {
@@ -227,6 +241,7 @@ impl<R: UsageReader> Scheduler<R> {
         Ok(Self {
             limits,
             stress: None,
+            member_workers: 1,
             reader,
             state: Arc::default(),
         })
@@ -238,7 +253,14 @@ impl<R: UsageReader> Scheduler<R> {
         self
     }
 
-    /// A member's worker: one at a time.
+    /// How many of its own workers one member may hold at once (default 1). Every one of them counts toward the worker
+    /// limit and meets every other limit.
+    pub fn with_member_workers(mut self, workers: usize) -> Self {
+        self.member_workers = workers.max(1);
+        self
+    }
+
+    /// One of the member's own workers: as many at a time as `with_member_workers` allows.
     pub fn admit(&self, member: &str) -> Result<Grant, Refusal> {
         self.admit_as(member, false)
     }
@@ -261,7 +283,7 @@ impl<R: UsageReader> Scheduler<R> {
         if additional {
             state.additional += 1;
         } else {
-            state.held.insert(member.to_owned());
+            *state.held.entry(member.to_owned()).or_default() += 1;
         }
         Ok(Grant {
             member: member.to_owned(),
@@ -273,11 +295,7 @@ impl<R: UsageReader> Scheduler<R> {
 
     pub fn status(&self) -> (usize, usize, usize) {
         let state = self.state.lock().expect("scheduler lock poisoned");
-        (
-            state.held.len() + state.additional,
-            self.limits.max_workers,
-            state.refused,
-        )
+        (state.total(), self.limits.max_workers, state.refused)
     }
 
     #[cfg(test)]
@@ -295,10 +313,10 @@ impl<R: UsageReader> Scheduler<R> {
         if !(1..=128).contains(&member.encode_utf16().count()) {
             return Some("invalid_member");
         }
-        if !additional && state.held.contains(member) {
+        if !additional && state.held.get(member).copied().unwrap_or(0) >= self.member_workers {
             return Some("member_in_use");
         }
-        if state.held.len() + state.additional >= self.limits.max_workers {
+        if state.total() >= self.limits.max_workers {
             return Some("worker_limit");
         }
         let Ok(usage) = self.reader.read(self.limits.cpu.is_some()) else {
@@ -603,6 +621,30 @@ mod tests {
                 "invalid_member"
             );
         }
+    }
+
+    #[test]
+    fn a_member_may_hold_as_many_workers_of_its_own_as_it_is_allowed_and_no_more() {
+        let scheduler = idle(5, None, 0).with_member_workers(3);
+        let mut grants: Vec<_> = (0..3).map(|_| scheduler.admit("rick").unwrap()).collect();
+        // The fourth is the member's own limit, not the host's.
+        assert_eq!(scheduler.admit("rick").unwrap_err().reason, "member_in_use");
+        // Another member is unaffected, and every worker counts toward the host's limit.
+        let mut bob = scheduler.admit("bob").unwrap();
+        assert_eq!(scheduler.status(), (4, 5, 1));
+        assert!(scheduler.admit("bob").is_ok());
+        assert_eq!(scheduler.admit("carol").unwrap_err().reason, "worker_limit");
+        // A place goes back once; the member then holds one fewer and may take another.
+        grants[0].release();
+        grants[0].release();
+        assert_eq!(scheduler.status().0, 4);
+        assert!(scheduler.admit("rick").is_ok());
+        assert_eq!(scheduler.admit("rick").unwrap_err().reason, "member_in_use");
+        // By default a member holds one.
+        let single = idle(5, None, 0);
+        assert!(single.admit("rick").is_ok());
+        assert_eq!(single.admit("rick").unwrap_err().reason, "member_in_use");
+        bob.release();
     }
 
     #[test]

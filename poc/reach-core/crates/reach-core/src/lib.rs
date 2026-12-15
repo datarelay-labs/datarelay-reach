@@ -206,6 +206,7 @@ fn assemble_with(
     // browser workers and the desktop workers draw on this one budget.
     let scheduler = Arc::new(
         Scheduler::new(scheduler_limits(config.max_workers)?, LinuxUsageReader)?
+            .with_member_workers(config.member_workers.unwrap_or(4))
             .with_memory_stress(StressLimits::default()),
     );
     let desktop_service = match (&roster.desktop, &config.rdp) {

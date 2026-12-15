@@ -37,6 +37,9 @@ pub struct Config {
     #[serde(default = "idle_ms")]
     pub(crate) idle_ms: u64,
     pub(crate) max_workers: Option<usize>,
+    /// How many browsers one member may hold at once: a registered site each and the public context. 4 by default,
+    /// the Node gateway's three sites and a public browser; never more than a connection's four leases.
+    pub(crate) member_workers: Option<usize>,
     #[serde(default)]
     pub(crate) headed: bool,
     /// The RDP worker runtime. Required when the roster defines desktop targets.
@@ -248,9 +251,11 @@ impl Config {
                 .into_string()
                 .map_err(|_| invalid("invalid environment configuration"))?;
             let value = match key {
-                "NETWORK" | "OWNER" | "MAX_WORKERS" | "IDLE_MS" | "HEADED" | "RDP"
-                | "REDIRECTS" | "SESSION_STATE" | "CLIENT_METADATA" => serde_json::from_str(&value)
-                    .map_err(|_| invalid("invalid environment configuration"))?,
+                "NETWORK" | "OWNER" | "MAX_WORKERS" | "MEMBER_WORKERS" | "IDLE_MS" | "HEADED"
+                | "RDP" | "REDIRECTS" | "SESSION_STATE" | "CLIENT_METADATA" => {
+                    serde_json::from_str(&value)
+                        .map_err(|_| invalid("invalid environment configuration"))?
+                }
                 _ => serde_json::Value::String(value),
             };
             fields.insert(key.to_ascii_lowercase(), value);
@@ -266,6 +271,9 @@ impl Config {
             || self
                 .max_workers
                 .is_some_and(|limit| !(1..=64).contains(&limit))
+            || self
+                .member_workers
+                .is_some_and(|limit| !(1..=4).contains(&limit))
             || ![
                 &self.state_dir,
                 &self.state_key_file,
@@ -536,6 +544,30 @@ mod tests {
             .unwrap()
             .client_metadata
             .is_none());
+    }
+
+    #[test]
+    fn a_member_may_hold_one_to_four_browsers() {
+        let load = |workers: serde_json::Value| {
+            let mut value = base();
+            value["member_workers"] = workers;
+            serde_json::from_value::<Config>(value).map(|config| config.validate())
+        };
+        for accepted in [1, 3, 4] {
+            assert!(load(json!(accepted)).unwrap().is_ok(), "{accepted}");
+        }
+        // More than a connection's four leases could never be used.
+        for refused in [0, 5, 64] {
+            assert!(load(json!(refused)).unwrap().is_err(), "{refused}");
+        }
+        assert!(load(json!(-1)).is_err());
+        assert_eq!(
+            serde_json::from_value::<Config>(base())
+                .unwrap()
+                .member_workers,
+            None,
+            "unset means the default of four, set where the scheduler is built"
+        );
     }
 
     #[test]

@@ -17,5 +17,6 @@
     "deadline_ms": 8000
   },
   "max_workers": 10,
+  "member_workers": 4,
   "idle_ms": 900000
 }
