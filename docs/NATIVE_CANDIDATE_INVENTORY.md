@@ -1,5 +1,8 @@
 # DataRelay Reach — Optional native operation inventory — Rev20
 
+## O-18 — Candidate prioritization
+First review P0 data/query/ATH execution and result/history candidates, then P0 Alert/Case; review P1 configuration when needed for a complete repeatable workflow, and P2 only when justified. No candidate promotion without exact-build native behavior and effect/identity/semantic evidence. Browser-first for infrequent settings, no blind fallback on denial. See NATIVE_API_SCOPE.md.
+
 ## O-17 — Candidate migration policy
 The owner authorizes API development in parallel now; older timing restrictions are superseded. Inventory is evidence, not executable authority. Review each candidate for domain workflow necessity, native authorization, actual build semantics, input/output/effect and read-back before promotion; reject obsolete or duplicate candidates instead of automatically promoting all 32. Unreviewed candidates cannot be invoked. Use the common engine, not new branches in the legacy evaluator.
 

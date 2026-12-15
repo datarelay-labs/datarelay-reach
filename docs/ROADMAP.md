@@ -1,5 +1,8 @@
 # DataRelay Reach — Development roadmap — Rev20
 
+## O-18 — ATH-first execution order (current)
+Use NATIVE_API_SCOPE.md as the normative domain scope. N1–N3 remain structural prerequisites and N5–N6 remain qualification/discovery. N4 is split into ordered complete workflow slices: N4a P0 ATH (discovery, compound query, preview, full playbook lifecycle, Create Alert, status/history/readback), N4b P0 Alert/Case investigation, N4c P1 repeatable configuration (watchlist/detection/enrichment/sensor/receiver/parser/connector/traffic/triage/system actions), N4d P2 selective management. Build shared data/query collection in N2 before ATH. No new low-frequency endpoint expansion ahead of P0; preserve existing 66+5 contracts. Browser-first for infrequent administration. No release based on endpoint counts; API-T01–08 and actual P0 workflow evidence required.
+
 ## O-17 — Native API execution lane (current, owner directive 2026-12-15)
 Parallel development is explicitly authorized. Claude continues existing MS-0–6, ChatGPT owns the independent API branch; one product, one shared contract, one Issue #2 coordination record. No change to standalone Browser/RDP acceptance. The old O-13 API-D01–06 sequence below is historical and mapped to these root-cause milestones; API-T01–08 remain mandatory. Do not add endpoint patches to the legacy monolith or duplicate shared runtime. Integration/qualification requires compatible exact Core candidate, not a reason to defer independent feature work.
 

@@ -1,5 +1,8 @@
 # DataRelay Reach — Current decisions — Rev20
 
+## O-18 — ATH mandatory; selective configuration coverage (2026-12-15)
+Owner requires ATH automation and broad setting automation, recognizing low-frequency settings are covered by Browser MCP. Adopt P0 ATH/data/query/Alert/Case before P1 repeatable configuration and P2 selective management (NATIVE_API_SCOPE.md). The priority subdivision is engineering interpretation of this instruction, not a claim that every external action or version is supported. Existing authorization and acceptance unchanged.
+
 ## O-17 — Owner directive 2026-12-15
 Start independent Stellar Native API development immediately; ChatGPT owns it, Claude retains Browser/RDP/Rust Core. Replace patchwork milestones with root-cause architecture and complete workflow slices. Supersedes older no-parallel-API and post-platform-start language. Standalone platform acceptance remains independent and final integration waits for compatible Core/worker contracts; no auth/permission changes, production deployment or release authorized. Keep one MCP, existing Native Login, no separate API worker, 66-operation contract and five helper contracts. See NATIVE_API_ARCHITECTURE.md.
 

@@ -1,5 +1,8 @@
 # DataRelay Reach — Product specification — Rev20
 
+## O-18 — Native API support priorities
+NATIVE_API_SCOPE.md defines P0 ATH end-to-end, discovery/query, event search and Alert/Case investigation; P1 repeated detection/deployment configuration; P2 selective management; Browser-first infrequent administration. API-FR-01–09 and all prior acceptance thresholds remain mandatory. P0 requires compound queries, correlation/calculation/condition, schedule, full definition readback, lifecycle, custom Alert action and execution/result evidence; Run Now is not a preview. No implied authorization for external effects or unsupported target capabilities.
+
 ## O-17 — Native API product requirements (current)
 API-FR-01–09 remain mandatory; implementation starts independently now. One versioned operation definition owns input/output schema, effects, semantic identity, collection and verification rules; a common runtime executes it in the existing authorized context. No API key requirement, arbitrary request tool, duplicate login or browser-specific DP branch. Ordinary reads and supported writes use target RBAC and existing effect gates. Support complete Sensor, ATH, Receiver, Parser, Threat Hunting, Case/Alert, Connector and System workflows with explicit supported/unsupported capabilities per build. Preserve all 66 frozen operation contracts and five existing helper contracts; establish exact-candidate parity before retiring old execution paths. See NATIVE_API_ARCHITECTURE.md.
 

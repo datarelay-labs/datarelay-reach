@@ -1,5 +1,8 @@
 # Native API architecture — O-17
 
+## O-18 — ATH first
+The domain scope in NATIVE_API_SCOPE.md is normative. Shared data/query discovery and bounded read collection are built before the complete ATH vertical slice (N4a); N4b is Alert/Case, N4c repeatable configuration, N4d selective management. Keep common execution/identity/effect state and native authorization; no parallel ATH engine, guessed API or permanent UI/API duplication. Existing N1–N3/N5–N6 quality gates remain.
+
 Status: owner-authorized development, 2026-12-15; not an acceptance claim. Baseline 5b788116453bc566fda2fc58b13f20f64759ca90. ChatGPT owns this component; Claude owns active platform integration. One MCP, optional Stellar Cyber plugin; zero plugins remains valid.
 
 ## Root causes and replacement
