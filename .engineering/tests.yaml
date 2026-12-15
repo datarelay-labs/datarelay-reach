@@ -446,6 +446,7 @@ scenarios:
       - "Post-commit 503 and failed readback stay pending; after Core reassembly and a replacement Worker lease, owner discovery and exact read-only reconciliation settle with one total PUT"
       - "Forced loss of the original Worker after upstream commit and before its reply remains pending until actual child/profile reap and closed drained proxy are confirmed; a new Worker reconciles without a second PUT"
       - "Actual caller cancellation after upstream commit leaves the dispatched row pending without quiescence until confirmed allocation retirement; replacement readback settles with one total PUT"
+      - "Hard Core subprocess loss after committed PUT but before closure evidence keeps original intent PENDING and new same-target change TARGET_BUSY even after a replacement Worker opens; one total PUT; isolated fixture cleanup is not a recovery receipt"
     release_gate: false
 
   - id: POC-WORKER-BENCH-001

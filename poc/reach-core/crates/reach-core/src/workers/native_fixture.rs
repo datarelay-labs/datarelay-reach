@@ -86,18 +86,86 @@ async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_aft
     run_fixture(Fault::Cancellation).await;
 }
 
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_after_core_loss() {
+    run_fixture(Fault::CoreLoss).await;
+}
+
+// Only the parent fixture invokes this isolated test subprocess. It uses
+// its own private config, synthetic session and loopback target, never a
+// running Reach service. The parent kills its own child after a witnessed PUT.
+#[tokio::test]
+#[ignore = "child of the private hard-Core-loss fixture only"]
+async fn native_core_loss_child() {
+    let Some(config) = std::env::var_os("REACH_NATIVE_CORE_LOSS_CONFIG") else {
+        return;
+    };
+    let config = PathBuf::from(config);
+    let id = std::env::var("REACH_NATIVE_CORE_LOSS_SITE").unwrap();
+    let request =
+        Uuid::parse_str(&std::env::var("REACH_NATIVE_CORE_LOSS_REQUEST").unwrap()).unwrap();
+    let app = crate::assemble(
+        crate::Config::load(&config).unwrap(),
+        "127.0.0.1:4000".parse().unwrap(),
+    )
+    .unwrap();
+    let workers = &app.workers;
+    let member = "fixture-member";
+    assert!(matches!(
+        workers.open_for_connection(member, &id).await,
+        SiteActivation::Ready
+    ));
+    let page = workers.pages(member, &id).await.unwrap().remove(0);
+    let (worker, _, _, _) = workers.native_route(member, &id).await.unwrap();
+    let pid = worker.process_id().unwrap();
+    let start = reach_supervisor::process_start(pid).unwrap();
+    let profile = worker.verified_profile().unwrap();
+    // The parent uses this identity only for fixture cleanup observation,
+    // never as durable application quiescence evidence.
+    private_file(
+        &config.with_extension("allocation.json"),
+        json!({"pid":pid,"start":start,"profile":profile})
+            .to_string()
+            .as_bytes(),
+    );
+    let result = workers
+        .execute_native_schedule(
+            member,
+            &id,
+            &page,
+            request,
+            fixture_params(),
+            fixture_bounds(),
+        )
+        .await;
+    panic!("child should be killed before effect response: {result}");
+}
+
+fn fixture_params() -> Value {
+    json!({"id":"watcher-1","name":"Fixture ATH","query_id":"query-1","interval_minutes":8,"minimum_hits":2,"expected_minutes":5})
+}
+
+fn fixture_bounds() -> crate::pages::Bounds {
+    crate::pages::Bounds {
+        deadline: Instant::now() + Duration::from_secs(50),
+        cancellation: tokio_util::sync::CancellationToken::new(),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fault {
     None,
     Response503,
     WorkerLoss,
     Cancellation,
+    CoreLoss,
 }
 
 async fn run_fixture(mode: Fault) {
     let fault = mode != Fault::None;
     let worker_loss = mode == Fault::WorkerLoss;
-    let held = worker_loss || mode == Fault::Cancellation;
+    let held = worker_loss || mode == Fault::Cancellation || mode == Fault::CoreLoss;
     let project = Path::new(env!("CARGO_MANIFEST_DIR"));
     let poc = project.join("../../..").canonicalize().unwrap();
     let mut fixture = Fixture(
@@ -168,10 +236,177 @@ async fn run_fixture(mode: Fault) {
             "expires":-1,"httpOnly":true,"secure":true,"sameSite":"Strict"}],"origins":[]},"sessionExpiresAt":null
     })).unwrap());
     let request = Uuid::new_v4();
-    let bounds = || crate::pages::Bounds {
-        deadline: Instant::now() + Duration::from_secs(50),
-        cancellation: tokio_util::sync::CancellationToken::new(),
-    };
+    let bounds = fixture_bounds;
+    if mode == Fault::CoreLoss {
+        // Release the parent instance lock before the independent child Core.
+        drop(app);
+        let mut child = Fixture(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "workers::native_fixture::native_core_loss_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("REACH_NATIVE_CORE_LOSS_CONFIG", &config)
+                .env("REACH_NATIVE_CORE_LOSS_SITE", &id)
+                .env("REACH_NATIVE_CORE_LOSS_REQUEST", request.to_string())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            assert!(
+                child.0.try_wait().unwrap().is_none(),
+                "child exited before commit"
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            if serde_json::from_str::<Value>(&line).unwrap()["validWrites"] == 1 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "fixture did not commit");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let identity: Value =
+            serde_json::from_slice(&fs::read(config.with_extension("allocation.json")).unwrap())
+                .unwrap();
+        let pid = identity["pid"].as_u64().unwrap() as u32;
+        let start = identity["start"].as_str().unwrap();
+        let profile = PathBuf::from(identity["profile"].as_str().unwrap());
+        assert_eq!(reach_supervisor::process_start(pid).as_deref(), Some(start));
+        child.0.kill().unwrap();
+        assert!(!child.0.wait().unwrap().success());
+        // EOF retires the Worker; the killed Core cannot remove its outer
+        // profile. Cleanup is restricted to this fixture's verified identity
+        // and directory. Neither observation is application recovery proof.
+        let live = || {
+            if reach_supervisor::process_start(pid).as_deref() != Some(start) {
+                return false;
+            }
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            !stat
+                .rsplit_once(')')
+                .is_some_and(|(_, tail)| matches!(tail.split_whitespace().next(), Some("Z" | "X")))
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while live() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!live(), "isolated Worker did not exit after Core wire loss");
+        if profile.exists() {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(profile.parent(), Some(Path::new("/dev/shm")));
+            assert!(reach_supervisor::is_worker_profile_name(
+                profile.file_name().unwrap().to_str().unwrap()
+            ));
+            let info = fs::symlink_metadata(&profile).unwrap();
+            assert!(info.is_dir());
+            assert_eq!(info.uid(), reach_supervisor::current_uid());
+            assert_eq!(
+                fs::read_to_string(profile.join(reach_supervisor::OWNER_MARKER)).unwrap(),
+                format!("{pid} {start}\n")
+            );
+            assert!(
+                fs::symlink_metadata(profile.join(reach_supervisor::WORKER_MARKER))
+                    .unwrap()
+                    .is_file()
+            );
+            eprintln!("fixture-owned outer profile survived Core loss; cleaning exact verified profile {}",profile.display());
+            reach_supervisor::system_reap(&profile).unwrap();
+            fs::remove_dir_all(&profile).unwrap();
+        }
+        fixture
+            .0
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"healthy\n")
+            .unwrap();
+        line.clear();
+        output.read_line(&mut line).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap(),
+            json!({"healthy":true})
+        );
+        let app = crate::assemble(
+            crate::Config::load(&config).unwrap(),
+            "127.0.0.1:4000".parse().unwrap(),
+        )
+        .unwrap();
+        let workers = &app.workers;
+        let result = async {
+            assert!(matches!(
+                workers.open_for_connection(member, &id).await,
+                SiteActivation::Ready
+            ));
+            let page = workers.pages(member, &id).await.unwrap().remove(0);
+            let pending = workers.discover_native_pending(member, &id).await.unwrap();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].request, request);
+            assert!(pending[0].dispatched && !pending[0].quiesced);
+            assert_eq!(
+                workers
+                    .reconcile_native_schedule(member, &id, &page, request, bounds())
+                    .await["status"],
+                "PENDING"
+            );
+            assert_eq!(
+                workers
+                    .execute_native_schedule(
+                        member,
+                        &id,
+                        &page,
+                        request,
+                        fixture_params(),
+                        bounds()
+                    )
+                    .await["status"],
+                "PENDING"
+            );
+            let mut next = fixture_params();
+            next["expected_minutes"] = json!(8);
+            next["interval_minutes"] = json!(10);
+            assert_eq!(
+                workers
+                    .execute_native_schedule(member, &id, &page, Uuid::new_v4(), next, bounds())
+                    .await["status"],
+                "TARGET_BUSY"
+            );
+            assert!(workers
+                .native_schedule_receipt(member, &id, request)
+                .await
+                .is_none());
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"writes":1,"validWrites":1,"minutes":8})
+            );
+        };
+        use futures_util::FutureExt;
+        let result = std::panic::AssertUnwindSafe(result).catch_unwind().await;
+        assert!(workers.close_all().await);
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
+        return;
+    }
     let result = async {
         assert!(
             workers
@@ -192,7 +427,7 @@ async fn run_fixture(mode: Fault) {
             _ => panic!("fixture worker activation refused"),
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
-        let params = json!({"id":"watcher-1","name":"Fixture ATH","query_id":"query-1","interval_minutes":8,"minimum_hits":2,"expected_minutes":5});
+        let params = fixture_params();
         let (original_worker, _, original_lease, _) =
             workers.native_route(member, &id).await.unwrap();
         let answer = if held {
