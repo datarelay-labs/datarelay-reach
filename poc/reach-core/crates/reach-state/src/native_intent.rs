@@ -266,7 +266,11 @@ fn begin_dispatch_with(
 /// confirms the effect. The proof is a digest of the validated witness, NOT
 /// caller-supplied approval. No negative/timeout/cancel receipt clears a target.
 /// Future integration must enforce quiescence, authority and witness binding.
-pub fn confirm(store: &StateStore, intent: &NativeIntent, evidence: &str) -> io::Result<Settlement> {
+pub fn confirm(
+    store: &StateStore,
+    intent: &NativeIntent,
+    evidence: &str,
+) -> io::Result<Settlement> {
     confirm_with(store, intent, evidence, || Ok(()))
 }
 
@@ -281,7 +285,10 @@ fn confirm_with(
     }
     let txn = store.begin()?;
     let mut records = load(&txn)?;
-    let Some(record) = records.iter_mut().find(|r| r.intent.request == intent.request) else {
+    let Some(record) = records
+        .iter_mut()
+        .find(|r| r.intent.request == intent.request)
+    else {
         return Ok(Settlement::NotFound);
     };
     if record.intent != *intent {
@@ -357,10 +364,19 @@ mod tests {
             assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Pending);
         }
         let another = intent();
-        assert_eq!(reserve(&lab.store(), &another).unwrap(), Admission::TargetBusy);
-        assert_eq!(confirm(&lab.store(), &i, &hash('d')).unwrap(), Settlement::Verified);
+        assert_eq!(
+            reserve(&lab.store(), &another).unwrap(),
+            Admission::TargetBusy
+        );
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::Verified
+        );
         assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Verified);
-        assert_eq!(confirm(&lab.store(), &i, &hash('d')).unwrap(), Settlement::AlreadyVerified);
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::AlreadyVerified
+        );
         let _permit = reserved(&lab.store(), &another);
     }
 
@@ -372,13 +388,31 @@ mod tests {
         foreign.scope = hash('e');
         let permit = reserved(&lab.store(), &i);
         assert!(begin_dispatch(&lab.store(), permit).unwrap());
-        assert_eq!(reserve(&lab.store(), &foreign).unwrap(), Admission::Conflict);
-        assert_eq!(confirm(&lab.store(), &foreign, &hash('d')).unwrap(), Settlement::Conflict);
+        assert_eq!(
+            reserve(&lab.store(), &foreign).unwrap(),
+            Admission::Conflict
+        );
+        assert_eq!(
+            confirm(&lab.store(), &foreign, &hash('d')).unwrap(),
+            Settlement::Conflict
+        );
         assert!(confirm(&lab.store(), &i, "not evidence").is_err());
-        assert_eq!(reserve(&lab.store(), &intent()).unwrap(), Admission::TargetBusy);
-        assert_eq!(confirm(&lab.store(), &intent(), &hash('d')).unwrap(), Settlement::NotFound);
-        assert_eq!(confirm(&lab.store(), &i, &hash('d')).unwrap(), Settlement::Verified);
-        assert_eq!(confirm(&lab.store(), &i, &hash('e')).unwrap(), Settlement::Conflict);
+        assert_eq!(
+            reserve(&lab.store(), &intent()).unwrap(),
+            Admission::TargetBusy
+        );
+        assert_eq!(
+            confirm(&lab.store(), &intent(), &hash('d')).unwrap(),
+            Settlement::NotFound
+        );
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::Verified
+        );
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('e')).unwrap(),
+            Settlement::Conflict
+        );
     }
 
     #[test]
@@ -396,7 +430,10 @@ mod tests {
                     })
                 })
                 .collect();
-            handles.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect::<Vec<_>>()
         });
         assert_eq!(
             answers
@@ -424,7 +461,10 @@ mod tests {
             confirm(&lab.store(), &i, &hash('d')).unwrap(),
             Settlement::NotDispatched
         );
-        assert_eq!(reserve(&lab.store(), &intent()).unwrap(), Admission::TargetBusy);
+        assert_eq!(
+            reserve(&lab.store(), &intent()).unwrap(),
+            Admission::TargetBusy
+        );
     }
 
     #[test]
@@ -497,7 +537,8 @@ mod tests {
         let lab = Lab::new();
         let store = lab.store();
         let mut txn = store.begin().unwrap();
-        txn.put(NS, FILE, br#"{"version":2,"records":[{}]}"#.to_vec()).unwrap();
+        txn.put(NS, FILE, br#"{"version":2,"records":[{}]}"#.to_vec())
+            .unwrap();
         txn.commit().unwrap();
         assert!(reserve(&store, &intent()).is_err());
     }
