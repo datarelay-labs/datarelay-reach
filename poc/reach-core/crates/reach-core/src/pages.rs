@@ -443,6 +443,18 @@ pub(crate) async fn page_tool(
         }
         other => other,
     };
+    if let Some((by, ms)) = busy_refusal(&outcome) {
+        crate::observe::event(
+            "page_busy",
+            &[
+                ("site", &id),
+                ("page", &page),
+                ("op", &operation),
+                ("busy_by", &by),
+                ("busy_ms", &ms),
+            ],
+        );
+    }
     Some(match outcome {
         Bare(body) if body["status"] == "AUTH_REQUIRED" => {
             return Some(requires_login(plane, member, &id).await)
@@ -478,6 +490,25 @@ pub(crate) async fn page_tool(
             scoped(body)
         }
     })
+}
+
+/// What a refusal for a held page says about the hold: who holds it (`read`, `action`, `batch`, or `unknown` when the
+/// browser did not say) and for how long in milliseconds. `None` for every other outcome.
+fn busy_refusal(outcome: &crate::tools::PageOutcome) -> Option<(String, u64)> {
+    use crate::tools::PageOutcome::*;
+    let body = match outcome {
+        Done { body, .. } | Bare(body) => body,
+        Busy => return Some(("unknown".to_owned(), 0)),
+        _ => return None,
+    };
+    if body["status"] != "BROWSER_BUSY" {
+        return None;
+    }
+    let data = &body["data"];
+    Some((
+        data["busy_by"].as_str().unwrap_or("unknown").to_owned(),
+        data["busy_ms"].as_u64().unwrap_or(0),
+    ))
 }
 
 /// The `file_ids` of every upload action in a call: those of an `act_ref` that uploads, and of each such step of a batch.
@@ -696,6 +727,42 @@ mod tests {
     };
     use reach_gateway::sites::Kind;
     use std::time::Duration;
+
+    #[test]
+    fn a_refusal_for_a_held_page_says_who_holds_it_and_for_how_long() {
+        let held = |data: Value| PageOutcome::Done {
+            body: json!({"status": "BROWSER_BUSY", "data": data}),
+            pages: vec![],
+        };
+        assert_eq!(
+            busy_refusal(&held(json!({"busy_by": "action", "busy_ms": 31200}))),
+            Some(("action".to_owned(), 31200))
+        );
+        assert_eq!(
+            busy_refusal(&held(json!({"hint": "reobserve"}))),
+            Some(("unknown".to_owned(), 0)),
+            "a browser that does not say is still counted"
+        );
+        assert_eq!(
+            busy_refusal(&PageOutcome::Busy),
+            Some(("unknown".to_owned(), 0))
+        );
+        assert_eq!(
+            busy_refusal(&PageOutcome::Bare(json!({"status": "BROWSER_BUSY"}))),
+            Some(("unknown".to_owned(), 0))
+        );
+        for other in [
+            PageOutcome::Done {
+                body: json!({"status": "OK"}),
+                pages: vec![],
+            },
+            PageOutcome::Timeout,
+            PageOutcome::Cancelled,
+            PageOutcome::Gone,
+        ] {
+            assert_eq!(busy_refusal(&other), None);
+        }
+    }
 
     fn bounds() -> Bounds {
         Bounds {
