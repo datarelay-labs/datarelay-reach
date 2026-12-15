@@ -444,7 +444,8 @@ async fn desktop_node_exchanges_and_one_use_console_bound_credentials() {
     else {
         panic!("fixture issue");
     };
-    assert_eq!(expires_in_s, 600);
+    // Issued login link waits 30 minutes; the opened one-use form keeps its own 10-minute TTL.
+    assert_eq!(expires_in_s, 1800);
     let path = url.strip_prefix(ORIGIN).unwrap();
     let token = path.rsplit('/').next().unwrap();
     let fixture = vectors();
