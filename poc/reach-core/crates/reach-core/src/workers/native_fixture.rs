@@ -192,6 +192,12 @@ async fn private_native_query_replacement() {
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_condition_workflow_resume() {
+    run_fixture(Fault::ConditionWorkflow).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_creation_revision_pinned_clone() {
     run_fixture(Fault::DefinitionClone).await;
 }
@@ -318,12 +324,14 @@ enum Fault {
     DefinitionEdit,
     DefinitionClone,
     QueryReplacement,
+    ConditionWorkflow,
     ManualPlan,
     ManualDispatch(bool),
     QueryRename(u8),
 }
 
 async fn run_fixture(mode: Fault) {
+    let workflow = mode == Fault::ConditionWorkflow;
     let compound = mode == Fault::CompoundCreation;
     let replace = mode == Fault::QueryReplacement;
     let edit = mode == Fault::DefinitionEdit || replace;
@@ -332,7 +340,8 @@ async fn run_fixture(mode: Fault) {
     let manual_dispatch = matches!(mode, Fault::ManualDispatch(_));
     let manual_lost = mode == Fault::ManualDispatch(true);
     let manual = mode == Fault::ManualPlan || manual_dispatch;
-    let fault = mode != Fault::None && !compound && !edit && !clone && !manual && !rename;
+    let fault =
+        mode != Fault::None && !compound && !edit && !clone && !manual && !rename && !workflow;
     let creation = match mode {
         Fault::CreationResponseLost(ath)
         | Fault::CreationReadbackLost(ath)
@@ -373,7 +382,9 @@ async fn run_fixture(mode: Fault) {
     let mut fixture = Fixture(
         Command::new("node")
             .arg(project.join("tests/support/native_dp.mjs"))
-            .args(if rename {
+            .args(if workflow {
+                Some("--condition-workflow")
+            } else if rename {
                 Some(match mode {
                     Fault::QueryRename(1) => "--rename-lost",
                     Fault::QueryRename(2) => "--rename-drift",
@@ -1030,6 +1041,134 @@ async fn run_fixture(mode: Fault) {
                     json!({"manualWrites":1,"validManualWrites":1,"writes":0,"creationWrites":0})
                 );
             }
+            return;
+        }
+        if workflow {
+            use crate::native::AthRead;
+            let q = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::SavedDefinition("query-1"),
+                    bounds(),
+                )
+                .await;
+            let w = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::WatcherDefinition("watcher-1"),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(q["status"], "OK", "{q}");
+            assert_eq!(w["status"], "OK", "{w}");
+            let parameters = json!({"id":"watcher-1","name":"Fixture ATH","query_id":"query-1",
+                "definition_revision":w["data"]["definition_revision"],"query_revision":q["data"]["definition_revision"],
+                "interval_minutes":5,"minimum_hits":2,"new_query":{"name":"New fixture query","event_type":"dns"},
+                "start":1000,"end":2000});
+            let first = workers
+                .execute_native_condition_workflow(
+                    member,
+                    &id,
+                    &page,
+                    request,
+                    parameters.clone(),
+                    bounds(),
+                )
+                .await;
+            assert_ne!(first["status"], "VERIFIED", "{first}");
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"preview-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"previewRequests":1,"validPreviews":0,"manualWrites":0,"writes":0,"creationWrites":1}),
+                "{first}"
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"workflow-preview-ready\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let mut changed = parameters.clone();
+            changed["new_query"]["event_type"] = json!("http");
+            assert_eq!(
+                workers
+                    .execute_native_condition_workflow(
+                        member,
+                        &id,
+                        &page,
+                        request,
+                        changed,
+                        bounds()
+                    )
+                    .await["status"],
+                "CONFLICT"
+            );
+            let resumed = workers
+                .execute_native_condition_workflow(
+                    member,
+                    &id,
+                    &page,
+                    request,
+                    Value::Null,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(resumed["status"], "VERIFIED", "{resumed}");
+            assert_eq!(resumed["data"]["query_id"], "query-created");
+            assert_eq!(resumed["data"]["preview"]["reported_total"], 3);
+            assert_eq!(
+                workers
+                    .execute_native_condition_workflow(
+                        member,
+                        &id,
+                        &page,
+                        request,
+                        parameters,
+                        bounds()
+                    )
+                    .await,
+                resumed
+            );
+            assert_eq!(
+                workers
+                    .read_native_ath(
+                        member,
+                        &id,
+                        &page,
+                        AthRead::SavedDefinition("query-1"),
+                        bounds()
+                    )
+                    .await,
+                q
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"preview-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"previewRequests":2,"validPreviews":1,"manualWrites":0,"writes":1,"creationWrites":1})
+            );
             return;
         }
         if edit {

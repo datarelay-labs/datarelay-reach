@@ -1,6 +1,6 @@
 //! Typed private ATH schedule evidence. No write admission or public tool
 //! is enabled by this parser. The Worker must establish native authority.
-use super::{eligible, valid_id};
+use super::{eligible, valid_id, AthRead};
 use crate::{
     pages::Bounds,
     tools::{self, PageCall, PageOutcome},
@@ -8,7 +8,9 @@ use crate::{
 use futures_util::future::BoxFuture;
 use reach_gateway::sites::Site;
 use reach_lease::{Lease, LeaseManager};
-use reach_state::native_intent::{Admission, Cancellation, RecoveredIntent, Settlement};
+use reach_state::native_intent::{
+    Admission, Cancellation, RecoveredIntent, Settlement, TerminalReceipt,
+};
 use reach_state::native_intent::{IntentMaterial, KeyedNativeIntent, NativeIntentKey};
 use reach_state::{StateStore, Txn};
 use serde::{Deserialize, Serialize};
@@ -497,6 +499,36 @@ impl WritePlan {
             Self::Manual(p) | Self::QueryRename(p) => p.reserve(e),
         }
     }
+    fn workflow_scope(&self) -> Option<Value> {
+        match self {
+            Self::Schedule(p) => serde_json::to_value(&p.evidence)
+                .ok()
+                .map(|v| workflow_scope(&v)),
+            Self::Creation(p) => serde_json::to_value(&p.evidence)
+                .ok()
+                .map(|v| workflow_scope(&v)),
+            _ => None,
+        }
+    }
+
+    fn reserve_workflow(
+        &self,
+        e: &ScheduleExecution<'_>,
+        parent: Uuid,
+    ) -> io::Result<(KeyedNativeIntent, Admission)> {
+        let derive = |m: &IntentMaterial<'_>| e.key.derive(&e.store.begin()?, e.request, m);
+        let intent = match self {
+            Self::Schedule(p) => p.with_material(derive)?,
+            Self::Creation(p) => p.with_material(derive)?,
+            _ => return Err(denied()),
+        };
+        let admission = e
+            .leases
+            .reserve_native_workflow_child(e.key, e.lease, &intent, parent)
+            .map_err(io::Error::other)?;
+        Ok((intent, admission))
+    }
+
     fn effect(&self) -> Value {
         match self {
             Self::Schedule(p) => {
@@ -598,6 +630,65 @@ pub(crate) struct ScheduleExecution<'a> {
     pub bounds: Bounds,
 }
 
+fn workflow_scope(data: &Value) -> Value {
+    json!({"build_revision":data["build_revision"],"registry_revision":data["registry_revision"],
+        "identity_binding":data["identity_binding"],"tenant_id":data["tenant_id"],
+        "organization_id":data["organization_id"]})
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConditionWorkflow {
+    id: String,
+    name: String,
+    query_id: String,
+    definition_revision: String,
+    query_revision: String,
+    interval_minutes: u64,
+    minimum_hits: u64,
+    new_query: Value,
+    start: u64,
+    end: u64,
+}
+impl ConditionWorkflow {
+    fn valid(&self) -> bool {
+        valid_id(&self.id)
+            && valid_name(&self.name)
+            && valid_id(&self.query_id)
+            && revision(&self.definition_revision)
+            && revision(&self.query_revision)
+            && (1..=MAX_SAFE).contains(&self.interval_minutes)
+            && (1..=MAX_SAFE).contains(&self.minimum_hits)
+            && super::valid_preview_window(self.start, self.end)
+            && valid_creation_input(CREATE_QUERY_PLAN, &self.new_query)
+    }
+    fn matches_watcher(&self, d: &Value) -> bool {
+        d["id"] == self.id
+            && d["name"] == self.name
+            && d["active"] == false
+            && d["query_id"] == self.query_id
+            && d["definition_revision"] == self.definition_revision
+            && d["interval_minutes"] == self.interval_minutes
+            && d["minimum_hits"] == self.minimum_hits
+            && d["definition_kind"] == "single_query_threshold_actionless"
+    }
+    fn conditions(&self, scope: &Value) -> Option<Value> {
+        if self.new_query.get("expression").is_some() {
+            compound_query(&self.new_query, Some(scope["build_revision"].as_str()?))
+        } else {
+            Some(
+                json!({"modifier":"or","conditions":[{"modifier":"and","conditions":[{"field":"event_type","type":"string","op":"==","value":[self.new_query["event_type"]]}]}]}),
+            )
+        }
+    }
+    fn replacement(&self, id: &str, rev: &str) -> Value {
+        json!({"id":self.id,"name":self.name,"query_id":id,"interval_minutes":self.interval_minutes,
+            "minimum_hits":self.minimum_hits,"expected_minutes":self.interval_minutes,
+            "expected_definition":{"name":self.name,"minimum_hits":self.minimum_hits,"revision":self.definition_revision,
+                "query_id":self.query_id,"destination_query_revision":rev}})
+    }
+}
+
 impl ScheduleExecution<'_> {
     fn available(&self) -> bool {
         !self.bounds.cancellation.is_cancelled()
@@ -653,6 +744,352 @@ impl ScheduleExecution<'_> {
         }
     }
 
+    fn child(&self, request: Uuid, parameters: Value) -> ScheduleExecution<'_> {
+        ScheduleExecution {
+            store: self.store,
+            leases: self.leases,
+            key: self.key,
+            lease: self.lease,
+            site: self.site,
+            page: self.page,
+            request,
+            parameters,
+            bounds: self.bounds.clone(),
+        }
+    }
+
+    async fn workflow_read(
+        &self,
+        transport: &dyn NativeScheduleTransport,
+        read: AthRead<'_>,
+    ) -> Value {
+        let Some(input) = read.input() else {
+            return tools::status("INVALID_INPUT");
+        };
+        let result = self.call(transport, "native_read", input.clone()).await;
+        self.exact_body(validate_inspection(self.site, self.page, &input, result))
+            .unwrap_or_else(|| tools::status("ROUTE_UNAVAILABLE"))
+    }
+
+    async fn workflow_baseline(
+        &self,
+        transport: &dyn NativeScheduleTransport,
+        p: &ConditionWorkflow,
+    ) -> Result<Value, Value> {
+        let w = self
+            .workflow_read(transport, AthRead::WatcherDefinition(&p.id))
+            .await;
+        if w["status"] != "OK" {
+            return Err(w);
+        }
+        if !p.matches_watcher(&w["data"]) {
+            return Err(tools::status("REVISION_CHANGED"));
+        }
+        let deps = self
+            .workflow_read(
+                transport,
+                AthRead::QueryDependencies {
+                    id: &p.query_id,
+                    query_revision: &p.query_revision,
+                },
+            )
+            .await;
+        if deps["status"] != "OK" {
+            return Err(deps);
+        }
+        if !deps["data"]["references"].as_array().is_some_and(|rows| {
+            rows.iter().any(|r| {
+                r["id"] == p.id
+                    && r["name"] == p.name
+                    && r["active"] == false
+                    && r["definition_revision"] == p.definition_revision
+            })
+        }) {
+            return Err(tools::status("NOT_OBSERVED"));
+        }
+        let plan = self
+            .workflow_read(
+                transport,
+                AthRead::PlanManualRun {
+                    id: &p.id,
+                    expected_name: &p.name,
+                    definition_revision: &p.definition_revision,
+                },
+            )
+            .await;
+        if plan["status"] != "NATIVE_PLAN" {
+            return Err(plan);
+        }
+        if plan["data"]["query_revision"] != p.query_revision {
+            return Err(tools::status("REVISION_CHANGED"));
+        }
+        Ok(workflow_scope(&plan["data"]))
+    }
+
+    // Reconcile only matching original children; never allocate a replacement ID.
+    // Terminal verification is historical, so the parent performs a fresh readback.
+    async fn workflow_child(
+        &self,
+        transport: &dyn NativeScheduleTransport,
+        request: Uuid,
+        parameters: Value,
+        kind: WriteKind,
+        scope: &Value,
+    ) -> Value {
+        let status = tools::status;
+        match self.leases.native_receipt(self.key, self.lease, request) {
+            Ok(Some(TerminalReceipt::Verified)) => return status("VERIFIED"),
+            Ok(Some(TerminalReceipt::Cancelled)) => return status("CANCELLED"),
+            Err(_) => return status("OUTCOME_UNKNOWN"),
+            _ => {}
+        }
+        let answer = self
+            .child(request, parameters.clone())
+            .run_kind_scoped(transport, kind, Some((self.request, scope)))
+            .await;
+        if answer["status"] == "PENDING" {
+            // A matching plan is necessary even when PENDING came from admission.
+            let Ok(Some(r)) = self.leases.recover_native(self.key, self.lease, request) else {
+                return answer;
+            };
+            let Ok(plan) = WritePlan::restore(self.site, self.lease, &r) else {
+                return status("CONFLICT");
+            };
+            let expected_kind = if request == self.request {
+                return status("CONFLICT");
+            } else if parameters.get("expected_definition").is_some() {
+                WriteKind::Schedule
+            } else {
+                WriteKind::QueryCreate
+            };
+            if !plan.matches(expected_kind, &parameters)
+                || plan.workflow_scope().as_ref() != Some(scope)
+            {
+                return status("CONFLICT");
+            }
+            if r.dispatched && r.quiesced {
+                return self.child(request, parameters).recover(transport).await;
+            }
+        }
+        answer
+    }
+
+    /// Private create-preview-replace candidate; all effects use the existing executor.
+    pub(crate) async fn run_condition_workflow(
+        self,
+        transport: &dyn NativeScheduleTransport,
+    ) -> Value {
+        let status = tools::status;
+        if self.request.is_nil()
+            || !valid_id(self.page)
+            || !eligible(self.site)
+            || self.lease.site != self.site.site_id.to_string()
+        {
+            return status("INVALID_INPUT");
+        }
+        if !self.current(transport).await {
+            return status("ROUTE_UNAVAILABLE");
+        }
+        let previous = match self
+            .leases
+            .recover_native_workflow(self.key, self.lease, self.request)
+        {
+            Ok(v) => v,
+            Err(_) => return status("OUTCOME_UNKNOWN"),
+        };
+        let params = previous
+            .as_ref()
+            .map(|c| c.input["parameters"].clone())
+            .unwrap_or_else(|| self.parameters.clone());
+        if !self.parameters.is_null() && params != self.parameters {
+            return status("CONFLICT");
+        }
+        let Ok(p) = serde_json::from_value::<ConditionWorkflow>(params.clone()) else {
+            return status("INVALID_INPUT");
+        };
+        if !p.valid() {
+            return status("INVALID_INPUT");
+        }
+        let origin = match reach_netproxy::canonical_site_origin(&self.site.origin) {
+            Ok(v) => v,
+            Err(_) => return status("INVALID_INPUT"),
+        };
+        let mut checkpoint = if let Some(c) = previous {
+            if c.input["origin"] != origin || c.input["account"] != json!(self.site.account) {
+                return status("CONFLICT");
+            }
+            c
+        } else {
+            let scope = match self.workflow_baseline(transport, &p).await {
+                Ok(v) => v,
+                Err(v) => return v,
+            };
+            let input = json!({"parameters":params,"scope":scope,"origin":origin,"account":self.site.account});
+            match self
+                .leases
+                .bind_native_workflow(self.key, self.lease, self.request, &input)
+            {
+                Ok(c) => c,
+                Err(_) => return status("OUTCOME_UNKNOWN"),
+            }
+        };
+        let scope = checkpoint.input["scope"].clone();
+        let Some(conditions) = p.conditions(&scope) else {
+            return status("INVALID_INPUT");
+        };
+        let creation_receipt = self
+            .leases
+            .native_receipt(self.key, self.lease, checkpoint.create);
+        if matches!(creation_receipt, Ok(None)) {
+            // Only a not-yet-admitted effect needs the original baseline;
+            // pending child recovery must not be mistaken for another create.
+            match self
+                .leases
+                .recover_native(self.key, self.lease, checkpoint.create)
+            {
+                Ok(None) => match self.workflow_baseline(transport, &p).await {
+                    Ok(v) if v == scope => {}
+                    Ok(_) => return status("CONFLICT"),
+                    Err(v) => return v,
+                },
+                Ok(Some(_)) => {}
+                Err(_) => return status("OUTCOME_UNKNOWN"),
+            }
+        }
+        let created = self
+            .workflow_child(
+                transport,
+                checkpoint.create,
+                p.new_query.clone(),
+                WriteKind::QueryCreate,
+                &scope,
+            )
+            .await;
+        if created["status"] != "VERIFIED" {
+            return created;
+        }
+        let id = match self
+            .leases
+            .native_creation_receipt(self.key, self.lease, checkpoint.create)
+        {
+            Ok(Some(id)) if valid_id(&id) && id != p.query_id => id,
+            _ => return status("PENDING"),
+        };
+        if checkpoint.preview.is_none() {
+            match self.workflow_baseline(transport, &p).await {
+                Ok(v) if v == scope => {}
+                Ok(_) => return status("CONFLICT"),
+                Err(v) => return v,
+            }
+            let query = self
+                .workflow_read(transport, AthRead::SavedDefinition(&id))
+                .await;
+            if query["status"] != "OK" {
+                return query;
+            }
+            let d = &query["data"];
+            if d["id"] != id || d["name"] != p.new_query["name"] || d["conditions"] != conditions {
+                return status("CONFLICT");
+            }
+            let Some(rev) = d["definition_revision"].as_str().filter(|v| revision(v)) else {
+                return status("UPSTREAM_ERROR");
+            };
+            let preview = self
+                .workflow_read(
+                    transport,
+                    AthRead::PinnedPreview {
+                        id: &id,
+                        start: p.start,
+                        end: p.end,
+                        query_revision: rev,
+                        definition_revision: None,
+                        profile_revision: p.new_query["profile_revision"].as_str(),
+                    },
+                )
+                .await;
+            if preview["status"] != "OK" {
+                return preview;
+            }
+            if !self.current(transport).await {
+                return status("PENDING");
+            }
+            checkpoint = match self.leases.checkpoint_native_workflow_preview(
+                self.key,
+                self.lease,
+                self.request,
+                &checkpoint,
+                &preview["data"],
+            ) {
+                Ok(c) => c,
+                Err(_) => return status("PENDING"),
+            };
+        }
+        let Some(preview) = checkpoint.preview else {
+            return status("PENDING");
+        };
+        let Some(rev) = preview["query_revision"].as_str().filter(|v| revision(v)) else {
+            return status("PENDING");
+        };
+        if preview["id"] != id {
+            return status("CONFLICT");
+        }
+        let replacement = p.replacement(&id, rev);
+        if matches!(
+            self.leases
+                .native_receipt(self.key, self.lease, checkpoint.replace),
+            Ok(None)
+        ) {
+            match self
+                .leases
+                .recover_native(self.key, self.lease, checkpoint.replace)
+            {
+                Ok(None) => match self.workflow_baseline(transport, &p).await {
+                    Ok(v) if v == scope => {}
+                    Ok(_) => return status("CONFLICT"),
+                    Err(v) => return v,
+                },
+                Ok(Some(_)) => {}
+                Err(_) => return status("OUTCOME_UNKNOWN"),
+            }
+        }
+        let result = self
+            .workflow_child(
+                transport,
+                checkpoint.replace,
+                replacement.clone(),
+                WriteKind::Schedule,
+                &scope,
+            )
+            .await;
+        if result["status"] != "VERIFIED" {
+            return result;
+        }
+        // A terminal child receipt cannot certify current upstream state.
+        let mut readback = replacement;
+        readback["query_revision"] = json!(rev);
+        let input = json!({"operation":RECONCILE,"parameters":readback});
+        let result = self.call(transport, "native_read", input.clone()).await;
+        let Some(witness) =
+            self.exact_body(validate_inspection(self.site, self.page, &input, result))
+        else {
+            return status("PENDING");
+        };
+        if witness["status"] != "OK" {
+            return witness;
+        }
+        if workflow_scope(&witness["data"]) != scope {
+            return status("CONFLICT");
+        }
+        let old = self
+            .workflow_read(transport, AthRead::SavedDefinition(&p.query_id))
+            .await;
+        if old["status"] != "OK" || old["data"]["definition_revision"] != p.query_revision {
+            return status("REVISION_CHANGED");
+        }
+        json!({"status":"VERIFIED","data":{"watcher_id":p.id,"query_id":id,"original_query_id":p.query_id,"preview":preview,
+            "dependency_completeness":"unverified"}})
+    }
+
     /// One actual execution candidate, using the same allocation through
     /// preflight, durable admission, effect and positive readback. This
     /// method is internal only until the recovery and product gates pass.
@@ -680,6 +1117,15 @@ impl ScheduleExecution<'_> {
         self.run_kind(transport, WriteKind::Manual).await
     }
     async fn run_kind(self, transport: &dyn NativeScheduleTransport, kind: WriteKind) -> Value {
+        self.run_kind_scoped(transport, kind, None).await
+    }
+
+    async fn run_kind_scoped(
+        self,
+        transport: &dyn NativeScheduleTransport,
+        kind: WriteKind,
+        workflow: Option<(Uuid, &Value)>,
+    ) -> Value {
         let status = tools::status;
         if self.request.is_nil()
             || !valid_id(self.page)
@@ -711,7 +1157,12 @@ impl ScheduleExecution<'_> {
         {
             Ok(Some(recovered)) => {
                 return match WritePlan::restore(self.site, self.lease, &recovered) {
-                    Ok(plan) if plan.matches(kind, &self.parameters) => {
+                    Ok(plan)
+                        if plan.matches(kind, &self.parameters)
+                            && workflow.is_none_or(|(_, scope)| {
+                                plan.workflow_scope().as_ref() == Some(scope)
+                            }) =>
+                    {
                         if kind == WriteKind::Manual {
                             manual_ack_status(recovered.manual_ack)
                         } else {
@@ -751,7 +1202,14 @@ impl ScheduleExecution<'_> {
         if !self.current(transport).await {
             return status("ROUTE_UNAVAILABLE");
         }
-        let Ok((intent, admission)) = plan.reserve(&self) else {
+        let reservation = match workflow {
+            Some((parent, scope)) if plan.workflow_scope().as_ref() == Some(scope) => {
+                plan.reserve_workflow(&self, parent)
+            }
+            Some(_) => return status("CONFLICT"),
+            None => plan.reserve(&self),
+        };
+        let Ok((intent, admission)) = reservation else {
             return status("OUTCOME_UNKNOWN");
         };
         let permit = match admission {

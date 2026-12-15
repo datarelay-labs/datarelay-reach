@@ -18,6 +18,8 @@ function definition(minutes,name="Fixture ATH",queryId="query-1",hits=2){
 }
 let minutes=5,writes=0,validWrites=0,creationWrites=0,validCreations=0;
 const edit=process.argv.includes("--definition-edit"),replace=process.argv.includes("--query-replacement"),manualDispatch=process.argv.includes("--manual-dispatch")||process.argv.includes("--manual-lost"),manualLost=process.argv.includes("--manual-lost"),manual=process.argv.includes("--manual-plan")||manualDispatch;
+const workflow=process.argv.includes("--condition-workflow");
+let workflowPreviewBlocked=workflow;
 let dependencyMode=false,dependencyDrift=false,dependencyReads=0;
 let renameWrites=0,validRenames=0,queryName="Fixture query",renameFault=process.argv.includes("--rename-lost"),renameDrift=process.argv.includes("--rename-drift");
 let manualWrites=0,validManualWrites=0,previewRequests=0,validPreviews=0,previewDrift=false,queryDrift=false,previewWrongHit=false;
@@ -55,7 +57,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
  const query={id:"query-1",name:queryDrift?"Changed fixture query":queryName,type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions};
  const watcher={id:"watcher-1",name:watcherName,cust_id:identity.cust_id,org_id:identity.org_id,
-     tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes,watcherName,watcherQuery,minimumHits)),...(manual?{query_ids:[watcherQuery]}:{})};
+     tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes,watcherName,watcherQuery,minimumHits)),...((manual||workflow)?{query_ids:[watcherQuery]}:{})};
  if(req.url==="/api/queries?cust_id="+identity.cust_id&&req.method==="GET")return json({data:await raceInventory("/api/queries",identity,[query,...[...created.values()].filter(x=>x.type==="query")])});
  if(req.url==="/api/queries/query-1"&&req.method==="GET"){
    if(renameFault&&validRenames)return json({},503);
@@ -89,11 +91,13 @@ const server=https.createServer({key,cert},async(req,res)=>{
    const chunks=[];for await(const chunk of req)chunks.push(chunk);
    let body;try{body=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
    const expected={type:"query",cust_id:identity.cust_id,data_source:["aella-ser-*"],time_range:{type:"absolute",from:1,to:2},conditions,limit:1};
+   if(workflowPreviewBlocked)return json({},503);
+   const workflowQuery=workflow&&isDeepStrictEqual(body,{...expected,conditions:created.get("query-created")?.conditions});
    const compound=isDeepStrictEqual(body,{...expected,conditions:compoundConditions});
-   if(!compound&&!isDeepStrictEqual(body,expected))return json({},400);
+   if(!workflowQuery&&!compound&&!isDeepStrictEqual(body,expected))return json({},400);
    validPreviews++;
    if(previewDrift)queryDrift=true;
-   const sample=compound?{event_type:"http",score:previewWrongHit?79:80}:{event_type:"fixture-event"};
+   const sample=compound?{event_type:"http",score:previewWrongHit?79:80}:{event_type:workflowQuery?"dns":"fixture-event"};
    return json({data:{total:3,results:[{_source:{tenantid:identity.cust_id,...sample,timestamp:1500}}]}});
  }
  // Explicitly test only the two known fixture create bodies, not arbitrary writes.
@@ -145,12 +149,12 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="PUT"){
    writes++;
    const chunks=[];for await(const chunk of req)chunks.push(chunk);
-   const expected={name:edit?"Edited fixture ATH":"Fixture ATH",conf:JSON.stringify(replace?definition(5,"Fixture ATH","query-compound",2):edit?definition(5,"Edited fixture ATH","query-1",7):definition(8)),cust_id:identity.cust_id,
+   const expected={name:edit?"Edited fixture ATH":"Fixture ATH",conf:JSON.stringify(workflow?definition(5,"Fixture ATH","query-created",2):replace?definition(5,"Fixture ATH","query-compound",2):edit?definition(5,"Edited fixture ATH","query-1",7):definition(8)),cust_id:identity.cust_id,
      tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false};
    const valid=req.headers["x-isoc-native-effect"]===undefined&&req.headers["content-type"]==="application/json"&&
       Buffer.concat(chunks).toString()===JSON.stringify(expected)&&minutes===5&&watcherName==="Fixture ATH";
    if(!valid)return json({},400);
-   validWrites++;if(replace){watcherQuery="query-compound";}else if(edit){watcherName="Edited fixture ATH";minimumHits=7;}else minutes=8;
+   validWrites++;if(workflow){watcherQuery="query-created";}else if(replace){watcherQuery="query-compound";}else if(edit){watcherName="Edited fixture ATH";minimumHits=7;}else minutes=8;
    if(hold&&fault)return; // committed but no response; test owns the connection
    return fault?json({},503):json({data:{id:"watcher-1"}});
  }
@@ -176,6 +180,7 @@ commands.on("line",line=>{
  if(line==="manual-count")process.stdout.write(JSON.stringify({manualWrites,validManualWrites,writes,creationWrites})+"\n");
  if(line==="creation-count")process.stdout.write(JSON.stringify({creationWrites,validCreations})+"\n");
  if(line==="count")process.stdout.write(JSON.stringify({writes,validWrites,minutes})+"\n");
+ if(line==="workflow-preview-ready"){workflowPreviewBlocked=false;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="healthy"){fault=false;holdCreation=false;creationResponseLost=false;creationReadbackLost=false;process.stdout.write(JSON.stringify({healthy:true})+"\n");}
 });
 commands.on("close",()=>process.exit(0));
