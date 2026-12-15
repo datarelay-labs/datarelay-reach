@@ -244,6 +244,15 @@ fn assemble_with(
     let artifact_root = config.state_dir.join("artifacts");
     private_dir(&metadata_dir)?;
     private_dir(&artifact_root)?;
+    // The lock above says no other Core runs on this state, and this one has not opened a session: whatever is
+    // left in the artifact root belongs to a Core that did not end cleanly, and nothing can read it any more.
+    let leftovers = sweep_artifact_root(&artifact_root);
+    if leftovers > 0 {
+        println!(
+            "{}",
+            json!({"event":"artifact_spool_swept","count":leftovers})
+        );
+    }
     let store = StateStore::open(&metadata_dir)?;
     // The desktop service keeps its failed-attempt record in the state store, so it is built once the store is open.
     let desktop_service = match (&roster.desktop, &config.rdp) {
@@ -374,6 +383,12 @@ fn assemble_with(
     );
     let desktop_view = desktop_service.as_ref().map(|service| service.view.clone());
     let desktop_manager = desktop_service.map(|service| service.manager);
+    // One set of counters for every artifact store of the Core, so that a member's files count over browsers and
+    // desktops together.
+    let artifact_usage = workers.artifact_usage();
+    if let Some(manager) = &desktop_manager {
+        manager.share_usage(artifact_usage.clone());
+    }
     let tickets = SiteTickets::new(auth.clone(), registry.clone(), workers.clone());
     let console = Console::new(auth.clone(), workers.clone(), 300_000, 4, 4)
         .map_err(invalid)?
@@ -401,11 +416,13 @@ fn assemble_with(
     runtime.serve(enrollment.clone());
     let health_workers = workers.clone();
     let health_desktops = desktop_manager.clone();
+    let health_usage = artifact_usage.clone();
     let mut authorization = Router::new().route(
         "/health",
         get(move || {
             let workers = health_workers.clone();
             let desktops = health_desktops.clone();
+            let usage = health_usage.clone();
             async move {
                 // Counts only: what a restart would lose, for an operator (the deploy asks before it restarts).
                 // `desktops` are the desktop sessions open or opening: a Windows sign-in is never saved, so a restart
@@ -413,7 +430,11 @@ fn assemble_with(
                 let mut sessions = json!(workers.session_counts().await);
                 sessions["desktops"] =
                     json!(desktops.as_ref().map_or(0, |manager| manager.live_count()));
-                Json(json!({"status":"ok","sessions":sessions}))
+                // Bytes the artifact stores hold now, and what was given back for room since the start.
+                let (reclaimed_items, reclaimed_bytes) = usage.reclaimed();
+                Json(json!({"status":"ok","sessions":sessions,
+                    "artifacts":{"held_bytes":usage.held_bytes(),"reclaimed_items":reclaimed_items,
+                                   "reclaimed_bytes":reclaimed_bytes}}))
             }
         }),
     );
@@ -633,6 +654,29 @@ pub async fn run(
     };
     result?;
     result_server.map_err(|_| io::Error::other("gateway stopped unexpectedly"))?
+}
+
+/// Removes what a Core that did not end cleanly left in the artifact root (a link is removed, never followed).
+fn sweep_artifact_root(root: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let gone = if metadata.is_dir() {
+            std::fs::remove_dir_all(&path).is_ok()
+        } else {
+            std::fs::remove_file(&path).is_ok()
+        };
+        if gone {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 fn scheduler_limits(max_workers: Option<usize>) -> io::Result<Limits> {

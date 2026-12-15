@@ -1912,6 +1912,35 @@ async fn an_idle_session_is_closed_by_the_tick_and_a_busy_one_is_not() {
     assert_eq!(h.state("rick", "Lab").0, "disconnected");
 }
 
+/// The number the deploy asks for before it restarts the Core is the number of sessions a restart would end. It follows every
+/// way a session ends, for every member, and leaves nothing behind that would block a deploy for good.
+#[tokio::test]
+async fn the_count_the_deploy_asks_for_follows_every_way_a_desktop_session_ends() {
+    let h = harness(6, 3);
+    h.login("rick", "Jump").await;
+    h.login("rick", "Lab").await;
+    h.login("tester2", "Lab").await;
+    assert_eq!(h.manager.live_count(), 3);
+    // The person closes one.
+    assert_eq!(h.manager.close("rick", &h.row("rick", "Jump")).await, "OK");
+    assert_eq!(h.manager.live_count(), 2);
+    // The server ends one that is signed in.
+    h.submit("rick", "Lab", b"a", b"b").await;
+    h.fake
+        .probe(1)
+        .event("error", json!({"code": "DISCONNECTED_BY_SERVER"}));
+    eventually(|| h.manager.live_count() == 1).await;
+    // Nobody touches the last one: it ends with its idle time, and nothing stale is left counting.
+    advance(IDLE);
+    h.manager.tick().await;
+    assert_eq!(h.manager.live_count(), 0);
+    // A session that begins afterwards counts again, and a shutdown ends it.
+    h.login("rick", "Jump").await;
+    assert_eq!(h.manager.live_count(), 1);
+    assert!(h.manager.shutdown().await);
+    assert_eq!(h.manager.live_count(), 0);
+}
+
 #[tokio::test]
 async fn shutdown_ends_every_worker_and_refuses_new_sessions() {
     let h = harness(4, 2);

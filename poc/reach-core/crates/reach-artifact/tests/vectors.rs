@@ -193,6 +193,7 @@ fn limits(config: &Value) -> Limits {
         max_lifetime: get("maxLifetime") as i64,
         relay: get("relay"),
         redelivery: get("redelivery") as i64,
+        ..Limits::default()
     }
 }
 
@@ -451,6 +452,21 @@ fn vectors() -> Value {
     serde_json::from_str(&fs::read_to_string(path).expect("vectors file")).expect("vectors json")
 }
 
+/// Operations where the Rust store deliberately differs from the retired Node store. A capture nobody has read is an
+/// observation: when room is needed a newer capture replaces it, and the answer lists what was replaced. Node refused
+/// the new capture with `ARTIFACT_LIMIT`, so a long job that looks at the screen again and again stopped working. The
+/// behaviour that replaces it is pinned by `tests/lifecycle.rs`.
+const OBSERVATION_POLICY: &[(&str, usize)] = &[
+    ("capture memory limits", 8),
+    ("capture memory limits", 9),
+    ("capture memory limits", 10),
+    ("capture memory limits", 11),
+    ("capture eviction of delivered", 3),
+    ("capture eviction of delivered", 4),
+    ("capture eviction of delivered", 6),
+    ("capture eviction of delivered", 7),
+];
+
 #[test]
 fn artifact_store_behaves_like_node() {
     let vectors = vectors();
@@ -470,6 +486,16 @@ fn artifact_store_behaves_like_node() {
         );
         for (step, (got, want)) in actual.iter().zip(expected).enumerate() {
             compared += 1;
+            let name = scenario["name"].as_str().unwrap_or_default();
+            if OBSERVATION_POLICY.contains(&(name, step)) {
+                // Deliberate difference: it must still be one, or the exception has outlived its reason.
+                if got == want {
+                    failures.push(format!(
+                        "{name} op #{step} no longer differs from node: remove it from OBSERVATION_POLICY"
+                    ));
+                }
+                continue;
+            }
             if got != want {
                 failures.push(format!(
                     "{} op #{step} {}\n  node: {want}\n  rust: {got}",
@@ -485,7 +511,7 @@ fn artifact_store_behaves_like_node() {
         failures.len(),
         failures
             .iter()
-            .take(6)
+            .take(40)
             .map(|f| f.chars().take(1400).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
