@@ -1,7 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import https from "node:https";
-import {readdir,readFile} from "node:fs/promises";
+import {mkdtemp,readdir,readFile,rm} from "node:fs/promises";
+import {createRegisteredNativeReads} from "./registered_native_reads.mjs";
 import {ownerMarker,processStart} from "./browser_runtime_cleanup.mjs";
 import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
@@ -301,5 +302,94 @@ test("D2 universal binding disposal after Chromium SIGKILL is clean and idempote
    await assert.rejects(fetch(main.relay,{signal:AbortSignal.timeout(1000)}),error=>error?.cause?.code==="ECONNREFUSED");
  }finally{
    try{await binding?.dispose();}finally{await new Promise(resolve=>server.close(resolve));}
+ }
+});
+
+
+test("G04 registered Browser and Native preview share one real Chromium sign-in",{timeout:45000},async()=>{
+ const {key,cert,pin}=await createRelayCertificate();
+ const build="synthetic-registered-carrier-build",digest=createHash("sha256").update(build).digest("hex");
+ const end=Math.floor(Date.now()/1000)*1000,start=end-60000;
+ const identity={name:"fixture",user_id:"fixture-user",user_role:"tenant",cust_id:"tenant-fixture",org_id:"org-fixture"};
+ const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
+   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
+ ]}]};
+ const definition={input:{search:{indices:["aella-ser-*"],reference:"query-1",aggs:{},time_range:{range:{}}}},
+   condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},actions:{}};
+ let logins=0,queries=0,foreign=false,mutations=0;
+ const server=https.createServer({key,cert},async(req,res)=>{
+   const json=(data,status=200)=>res.writeHead(status,{"content-type":"application/json"}).end(JSON.stringify(data));
+   const authenticated=/(?:^|;\s*)fixture_session=valid(?:;|$)/u.test(req.headers.cookie??"");
+   if(req.url==="/"&&req.method==="GET")
+     return res.writeHead(200,{"content-type":"text/html"}).end("<main>Registered DP fixture</main>");
+   if(req.url==="/fixture-login"&&req.method==="POST"){
+     logins++;
+     return res.writeHead(204,{"set-cookie":"fixture_session=valid; Secure; HttpOnly; SameSite=Strict; Path=/"}).end();
+   }
+   if(req.url==="/auth/is_authenticated")return json({isAuthenticated:authenticated});
+   if(req.url==="/auth/build_hash")return json({data:build});
+   if(!authenticated)return json({},401);
+   if(req.url==="/auth/getcurrentuser")return json({data:foreign?{...identity,user_id:"other-user"}:identity});
+   if(req.url==="/api/queries/query-1"&&req.method==="GET")
+     return json({data:{id:"query-1",name:"Fixture query",type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions}});
+   if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="GET")
+     return json({data:{id:"watcher-1",name:"Fixture ATH",cust_id:identity.cust_id,org_id:identity.org_id,
+       tenants:[identity.cust_id],tenant_grps:[],conf:JSON.stringify(definition)}});
+   if(req.url==="/api/queries/_test"&&req.method==="POST"){
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     let received;try{received=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
+     const expected={type:"query",cust_id:identity.cust_id,data_source:["aella-ser-*"],
+       time_range:{type:"absolute",from:start/1000,to:end/1000},conditions,limit:1};
+     try{assert.deepEqual(received,expected);}catch{return json({},400);}
+     queries++;
+     return json({data:{total:3,results:[{_source:{tenantid:identity.cust_id,event_type:"fixture-event",timestamp:start,private:"discard"}}]}});
+   }
+   if(!["GET","HEAD"].includes(req.method))mutations++;
+   return json({},404);
+ });
+ const directory=await mkdtemp("/dev/shm/isoc-native-read-fixture-"),previous=process.env.TMPDIR;
+ process.env.TMPDIR=directory;
+ let binding,human;
+ try{
+   await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+   const origin="https://127.0.0.1:"+server.address().port;
+   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,connectAddress:"127.0.0.1",
+     generic:true,registeredSite:true,workerOwned:true,registeredNativeAccount:"fixture",
+     createRegisteredReads:createRegisteredNativeReads,loginTtlMs:30000,sessionTtlMs:30000,
+     attachHuman:async info=>{
+       human=info;
+       // Synthetic build substitution only at this fixture's Playwright call.
+       // Production registry, carrier and proof never accept a caller build.
+       const evaluate=info.page.evaluate.bind(info.page);
+       info.page.evaluate=(fn,input)=>evaluate(fn,fn===browserRead?{...input,buildDigest:digest}:input);
+       await info.page.waitForLoadState("domcontentloaded");
+       return {revoke:async()=>true,close:async()=>{}};
+     }});
+   const saved={operation:"query.saved.test",parameters:{id:"query-1",start,end}};
+   const ath={operation:"ath.query.preview",parameters:{id:"watcher-1",start,end}};
+   assert.equal((await binding.executeRegisteredNativeRead("unavailable",saved)).status,"AUTH_REQUIRED");
+   assert.equal(await human.page.evaluate(()=>fetch("/fixture-login",{method:"POST"}).then(r=>r.status)),204);
+   assert.equal(await human.returnControl(human.page),true);
+   const [page]=binding.listPages();
+   assert.ok(page?.id);
+   assert.equal(typeof page.ui.observe,"function");
+   assert.equal((await page.ui.observe({view:"content"})).status,"OK");
+   const tested=await binding.executeRegisteredNativeRead(page.id,saved);
+   assert.deepEqual(tested,{status:"OK",data:{id:"query-1",window_start:start,window_end:end,
+     reported_total:3,match_observed:true,completeness:"unverified"}});
+   const preview=await binding.executeRegisteredNativeRead(page.id,ath);
+   assert.deepEqual(preview,{status:"OK",data:{id:"watcher-1",window_start:start,window_end:end,
+     reported_total:3,match_observed:true,completeness:"unverified",minimum_hits:2,threshold_met:true}});
+   assert.equal((await binding.executeRegisteredNativeRead(page.id,{...ath,operation:"ath.run.manual"})).status,"UNVERIFIED_OPERATION");
+   foreign=true;
+   assert.equal((await binding.executeRegisteredNativeRead(page.id,ath)).status,"AUTH_REQUIRED");
+   assert.deepEqual([logins,queries,mutations],[1,2,0]);
+ }finally{
+   try{await binding?.dispose();}finally{
+     server.closeAllConnections();
+     if(server.listening)await new Promise(resolve=>server.close(resolve));
+     if(previous===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=previous;
+     await rm(directory,{recursive:true,force:true});
+   }
  }
 });
