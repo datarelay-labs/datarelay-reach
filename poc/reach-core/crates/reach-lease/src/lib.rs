@@ -435,6 +435,22 @@ impl LeaseManager {
         )?)
     }
 
+    /// Recover original authenticated intent material for the current owner,
+    /// without issuing a new dispatch permit. A replacement lease for the
+    /// same member/site may reconcile; foreign or revoked leases cannot.
+    pub fn recover_native(
+        &self,
+        key: &NativeIntentKey,
+        lease: &Lease,
+        request: Uuid,
+    ) -> Result<Option<native_intent::RecoveredIntent>, Error> {
+        Ok(
+            key.recover(&self.store, request, (&lease.member, &lease.site), |txn| {
+                self.check_native_lease(txn, lease)
+            })?,
+        )
+    }
+
     /// Commit the dispatch marker only on the original current lease.
     /// Revocation AFTER this marker remains an ambiguous effect boundary;
     /// the worker must validate its current generation/authority at dispatch.

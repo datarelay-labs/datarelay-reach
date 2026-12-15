@@ -3,8 +3,10 @@
 use super::{eligible, valid_id};
 use crate::tools::{self, PageOutcome};
 use reach_gateway::sites::Site;
+use reach_lease::{Lease, LeaseManager};
+use reach_state::native_intent::{Admission, RecoveredIntent};
 use reach_state::native_intent::{IntentMaterial, KeyedNativeIntent, NativeIntentKey};
-use reach_state::Txn;
+use reach_state::{StateStore, Txn};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io;
@@ -163,6 +165,7 @@ impl WitnessData {
 }
 
 struct AthPlan {
+    site_id: Uuid,
     origin: String,
     parameters: Schedule,
     evidence: PlanData,
@@ -197,6 +200,7 @@ impl AthPlan {
             return Err(denied());
         }
         Ok(Self {
+            site_id: site.site_id,
             origin,
             parameters,
             evidence,
@@ -240,6 +244,64 @@ impl AthPlan {
         request: Uuid,
     ) -> io::Result<KeyedNativeIntent> {
         self.with_material(|material| key.derive(txn, request, material))
+    }
+
+    /// Real durable reservation through the existing StateStore and LeaseManager.
+    /// This preparation does not dispatch; the live allocation must still be
+    /// checked by the private effect transport before consuming the permit.
+    #[allow(dead_code)]
+    fn reserve(
+        &self,
+        store: &StateStore,
+        manager: &LeaseManager,
+        lease: &Lease,
+        key: &NativeIntentKey,
+        request: Uuid,
+    ) -> io::Result<(KeyedNativeIntent, Admission)> {
+        if lease.site != self.site_id.to_string() {
+            return Err(denied());
+        }
+        let intent = self.derive(key, &store.begin()?, request)?;
+        let admission = manager
+            .reserve_native(key, lease, &intent)
+            .map_err(io::Error::other)?;
+        Ok((intent, admission))
+    }
+
+    /// Rebuild the exact original plan, not a new plan generated from
+    /// possibly changed upstream state. A recovery cannot issue a permit.
+    #[allow(dead_code)]
+    fn restore(site: &Site, lease: &Lease, recovered: &RecoveredIntent) -> io::Result<Self> {
+        if lease.site != site.site_id.to_string() {
+            return Err(denied());
+        }
+        let material = &recovered.material;
+        let input: Vec<u8> =
+            serde_json::from_value(material["canonical_input"].clone()).map_err(|_| denied())?;
+        let saved: Value = serde_json::from_slice(&input).map_err(|_| denied())?;
+        let body_json = saved["body_json"].as_str().ok_or_else(denied)?;
+        let body: Value = serde_json::from_str(body_json).map_err(|_| denied())?;
+        let result = json!({"status":"NATIVE_PLAN","data":{
+            "body":body,"body_json":body_json,
+            "query_revision":material["revisions"][2],
+            "build_revision":material["revisions"][0],
+            "registry_revision":material["revisions"][1],
+            "identity_binding":material["actor"],
+            "tenant_id":material["partition"][0],
+            "organization_id":saved["organization_id"],
+        }});
+        let plan = Self::parse(site, &saved["parameters"], &result)?;
+        plan.with_material(|m| {
+            if material != &json!({
+                "origin":m.origin,"actor":m.actor,"partition":m.partition,
+                "resource_kind":m.resource_kind,"resource_id":m.resource_id,
+                "operation":m.operation,"revisions":m.revisions,"canonical_input":m.canonical_input,
+            }) {
+                return Err(denied());
+            }
+            Ok(())
+        })?;
+        Ok(plan)
     }
 
     /// A positive witness for a different actor, native build, registry,
@@ -452,6 +514,68 @@ mod tests {
         assert!(parsed
             .matching_witness(&json!({"status":"NOT_OBSERVED"}))
             .is_err());
+    }
+
+    #[test]
+    fn durable_ath_plan_restores_exact_original_after_allocation_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::open(dir.path()).unwrap();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let manager = LeaseManager::new(store.clone(), 5, 5, None).unwrap();
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let session = manager.open_session("member", "conn").unwrap();
+        let lease = manager
+            .acquire_site(&session, &dp.site_id.to_string())
+            .unwrap();
+        let request = Uuid::new_v4();
+        let original = AthPlan::parse(&dp, &params(), &plan()).unwrap();
+        let (intent, admission) = original
+            .reserve(&store, &manager, &lease, &key, request)
+            .unwrap();
+        let Admission::Reserved(permit) = admission else {
+            panic!("expected reservation")
+        };
+        assert!(manager.begin_native_dispatch(&key, &lease, permit).unwrap());
+        manager.revoke("member").unwrap();
+        assert!(manager.recover_native(&key, &lease, request).is_err());
+        let other_session = manager.open_session("other", "conn").unwrap();
+        let other = manager
+            .acquire_site(&other_session, &dp.site_id.to_string())
+            .unwrap();
+        assert!(manager.recover_native(&key, &other, request).is_err());
+        manager.release(&other).unwrap();
+        drop(manager);
+        let store = StateStore::open(dir.path()).unwrap();
+        let manager = LeaseManager::new(store.clone(), 5, 5, None).unwrap();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        let session = manager.open_session("member", "new-conn").unwrap();
+        let lease = manager
+            .acquire_site(&session, &dp.site_id.to_string())
+            .unwrap();
+        let recovered = manager
+            .recover_native(&key, &lease, request)
+            .unwrap()
+            .unwrap();
+        assert!(recovered.dispatched);
+        assert!(recovered.intent == intent);
+        let restored = AthPlan::restore(&dp, &lease, &recovered).unwrap();
+        assert_eq!(restored.evidence.body_json, original.evidence.body_json);
+        assert_eq!(
+            restored.evidence.query_revision,
+            original.evidence.query_revision
+        );
+        assert!(restored.parameters == original.parameters);
+        assert_eq!(
+            restored
+                .reserve(&store, &manager, &lease, &key, request)
+                .unwrap()
+                .1,
+            Admission::Pending
+        );
+        let mut moved = dp.clone();
+        moved.origin = "https://other.example".into();
+        assert!(AthPlan::restore(&moved, &lease, &recovered).is_err());
     }
 
     #[test]

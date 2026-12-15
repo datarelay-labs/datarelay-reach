@@ -12,6 +12,7 @@ const NS: &str = "native-intents";
 const FILE: &str = "ledger.json";
 const MAX_RECORDS: usize = 4096;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
+const HISTORY_MAC: &str = "history-v1";
 
 fn digest(value: &str) -> bool {
     value.len() == 64
@@ -24,7 +25,7 @@ fn digest(value: &str) -> bool {
 /// transient connection. Target identifies the same native resource across
 /// actors. Intent covers the operation, schema/build revision and exact input.
 /// The trusted caller must derive these using domain-separated digests; no
-/// request payload, credentials, cookies or native response is persisted.
+/// plaintext request payload, credentials, cookies or native response is persisted.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NativeIntent {
     request: Uuid,
@@ -132,6 +133,7 @@ struct Record {
     nonce: Uuid,
     phase: Phase,
     proof: Option<String>,
+    recovery: Option<String>,
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> io::Result<&'a str> {
@@ -148,7 +150,7 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
         return Err(invalid("native intent ledger too large"));
     }
     let data: Value = serde_json::from_slice(bytes)?;
-    if data.as_object().is_none_or(|o| o.len() != 2) || data["version"] != 3 {
+    if data.as_object().is_none_or(|o| o.len() != 2) || data["version"] != 4 {
         return Err(invalid("invalid native intent ledger version"));
     }
     let rows = data["records"]
@@ -159,7 +161,10 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
     let mut pending_targets = std::collections::HashSet::new();
     let mut records = Vec::with_capacity(rows.len());
     for row in rows {
-        if row.as_object().is_none_or(|o| o.len() != 7) || row.get("proof").is_none() {
+        if row.as_object().is_none_or(|o| o.len() != 8)
+            || row.get("proof").is_none()
+            || row.get("recovery").is_none()
+        {
             return Err(invalid("invalid native intent record"));
         }
         let request = Uuid::parse_str(field(row, "request")?)
@@ -185,6 +190,21 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
             }
             Some(proof.to_owned())
         };
+        let recovery = if row["recovery"].is_null() {
+            None
+        } else {
+            let value = field(row, "recovery")?;
+            if !phase.pending()
+                || value.len() < 58
+                || value.len() % 2 != 0
+                || !value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                return Err(invalid("invalid encrypted native recovery"));
+            }
+            Some(value.to_owned())
+        };
         if !requests.insert(request)
             || (phase.pending() && !pending_targets.insert(intent.target.clone()))
         {
@@ -195,6 +215,7 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
             nonce,
             phase,
             proof,
+            recovery,
         });
     }
     Ok(records)
@@ -203,6 +224,7 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
 fn save(
     mut txn: Txn,
     records: &[Record],
+    key: Option<&NativeIntentKey>,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let rows: Vec<_> = records
@@ -216,12 +238,19 @@ fn save(
                 "nonce": r.nonce.to_string(),
                 "phase": r.phase.label(),
                 "proof": r.proof,
+                "recovery": r.recovery,
             })
         })
         .collect();
-    let bytes = serde_json::to_vec(&json!({"version": 3, "records": rows}))?;
+    let bytes = serde_json::to_vec(&json!({"version": 4, "records": rows}))?;
     if bytes.len() > MAX_BYTES {
         return Err(invalid("native intent ledger too large"));
+    }
+    if let Some(key) = key {
+        use hmac::Mac;
+        let mut mac = key.mac(b"reach/native-intent/history/v1");
+        mac.update(&bytes);
+        txn.put(NS, HISTORY_MAC, mac.finalize().into_bytes().to_vec())?;
     }
     txn.put(NS, FILE, bytes)?;
     txn.commit_with(before_rename)
@@ -238,6 +267,15 @@ pub struct NativeIntentKey(zeroize::Zeroizing<[u8; 32]>);
 pub struct KeyedNativeIntent {
     intent: NativeIntent,
     anchor: Vec<u8>,
+    recovery: zeroize::Zeroizing<Vec<u8>>,
+}
+
+/// Recovery is not authorization to execute. Only the original request's
+/// owner under a current lease can retrieve its unresolved typed material.
+pub struct RecoveredIntent {
+    pub intent: KeyedNativeIntent,
+    pub material: Value,
+    pub dispatched: bool,
 }
 
 const KEY_FILE: &str = "key-v1";
@@ -292,7 +330,7 @@ impl NativeIntentKey {
             KEY_FILE,
             self.mac(ANCHOR_LABEL).finalize().into_bytes().to_vec(),
         )?;
-        save(txn, &[], || Ok(()))
+        save(txn, &[], Some(self), || Ok(()))
     }
 
     /// Call inside the same transaction as the lease and ledger check. Missing
@@ -305,10 +343,22 @@ impl NativeIntentKey {
         self.mac(ANCHOR_LABEL)
             .verify_slice(anchor)
             .map_err(|_| invalid("native intent key mismatch"))?;
-        if txn.get(NS, FILE)?.is_none() {
-            return Err(invalid("native intent history missing"));
+        let bytes = txn
+            .get(NS, FILE)?
+            .ok_or_else(|| invalid("native intent history missing"))?;
+        let tag = txn
+            .get(NS, HISTORY_MAC)?
+            .ok_or_else(|| invalid("native intent history MAC missing"))?;
+        let mut mac = self.mac(b"reach/native-intent/history/v1");
+        mac.update(bytes);
+        mac.verify_slice(tag)
+            .map_err(|_| invalid("native intent history authentication failed"))?;
+        if load(txn)?
+            .iter()
+            .any(|r| r.phase.pending() && r.recovery.is_none())
+        {
+            return Err(invalid("native intent recovery missing"));
         }
-        load(txn)?;
         Ok(())
     }
 
@@ -328,8 +378,16 @@ impl NativeIntentKey {
         request: Uuid,
         material: &IntentMaterial<'_>,
     ) -> io::Result<KeyedNativeIntent> {
-        use hmac::Mac;
         self.verify(txn)?;
+        self.derive_material(request, material)
+    }
+
+    fn derive_material(
+        &self,
+        request: Uuid,
+        material: &IntentMaterial<'_>,
+    ) -> io::Result<KeyedNativeIntent> {
+        use hmac::Mac;
         let valid = |text: &str| {
             !text.is_empty() && text.len() <= 1024 && !text.chars().any(char::is_control)
         };
@@ -380,6 +438,12 @@ impl NativeIntentKey {
         Ok(KeyedNativeIntent {
             intent: NativeIntent::new(request, &scope, &target, &intent)?,
             anchor: self.mac(ANCHOR_LABEL).finalize().into_bytes().to_vec(),
+            recovery: zeroize::Zeroizing::new(serde_json::to_vec(&json!({
+                "origin": material.origin, "actor": material.actor,
+                "partition": material.partition, "resource_kind": material.resource_kind,
+                "resource_id": material.resource_id, "operation": material.operation,
+                "revisions": material.revisions, "canonical_input": material.canonical_input,
+            }))?),
         })
     }
 
@@ -404,6 +468,124 @@ impl NativeIntentKey {
         Ok(bound)
     }
 
+    fn recovery_key(&self) -> zeroize::Zeroizing<[u8; 32]> {
+        use hmac::Mac;
+        let mut key = zeroize::Zeroizing::new([0; 32]);
+        key.copy_from_slice(
+            &self
+                .mac(b"reach/native-intent/recovery-key/v1")
+                .finalize()
+                .into_bytes(),
+        );
+        key
+    }
+
+    fn recovery_aad(intent: &NativeIntent, owner: (&str, &str)) -> io::Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&json!([
+            "reach/native-intent/recovery/v1",
+            intent.request.to_string(),
+            intent.scope,
+            intent.target,
+            intent.intent,
+            owner.0,
+            owner.1
+        ]))?)
+    }
+
+    fn seal_recovery(
+        &self,
+        intent: &KeyedNativeIntent,
+        bound: &NativeIntent,
+        owner: (&str, &str),
+    ) -> io::Result<String> {
+        let bytes = crate::legacy::seal_bytes(
+            &self.recovery_key(),
+            &Self::recovery_aad(bound, owner)?,
+            &intent.recovery,
+        )?;
+        use std::fmt::Write;
+        let mut text = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            write!(&mut text, "{byte:02x}").expect("writing to String cannot fail");
+        }
+        Ok(text)
+    }
+
+    /// Retrieve only an existing unresolved reservation, never a fresh permit.
+    /// The current lease check shares the same transaction as authenticated read.
+    pub fn recover(
+        &self,
+        store: &StateStore,
+        request: Uuid,
+        owner: (&str, &str),
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<Option<RecoveredIntent>> {
+        let txn = store.begin()?;
+        self.verify(&txn)?;
+        check(&txn)?;
+        let records = load(&txn)?;
+        let Some(record) = records
+            .iter()
+            .find(|r| r.intent.request == request && r.phase.pending())
+        else {
+            return Ok(None);
+        };
+        let recovery = record
+            .recovery
+            .as_deref()
+            .ok_or_else(|| invalid("native intent recovery missing"))?;
+        let bytes = (0..recovery.len())
+            .step_by(2)
+            .map(|i| {
+                u8::from_str_radix(&recovery[i..i + 2], 16)
+                    .map_err(|_| invalid("invalid recovery encoding"))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let plaintext = zeroize::Zeroizing::new(crate::legacy::decrypt(
+            &self.recovery_key(),
+            &Self::recovery_aad(&record.intent, owner)?,
+            &bytes,
+        )?);
+        let material: Value = serde_json::from_slice(&plaintext)?;
+        let parts = |name: &str| -> io::Result<Vec<&str>> {
+            material[name]
+                .as_array()
+                .ok_or_else(|| invalid("invalid recovery material"))?
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .ok_or_else(|| invalid("invalid recovery material"))
+                })
+                .collect()
+        };
+        let partition = parts("partition")?;
+        let revisions = parts("revisions")?;
+        let input: Vec<u8> = serde_json::from_value(material["canonical_input"].clone())?;
+        let intent = self.derive_material(
+            request,
+            &IntentMaterial {
+                origin: field(&material, "origin")?,
+                actor: field(&material, "actor")?,
+                partition: &partition,
+                resource_kind: field(&material, "resource_kind")?,
+                resource_id: field(&material, "resource_id")?,
+                operation: field(&material, "operation")?,
+                revisions: &revisions,
+                canonical_input: &input,
+            },
+        )?;
+        if self.bind_owner(&intent, owner)? != record.intent
+            || intent.recovery.as_slice() != plaintext.as_slice()
+        {
+            return Err(invalid("native recovery identity mismatch"));
+        }
+        Ok(Some(RecoveredIntent {
+            intent,
+            material,
+            dispatched: record.phase == Phase::Dispatched,
+        }))
+    }
+
     /// The lease check and key/history check share the ledger transaction.
     pub fn reserve(
         &self,
@@ -414,10 +596,12 @@ impl NativeIntentKey {
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Admission> {
         let bound = self.bind_owner(intent, owner)?;
+        let recovery = self.seal_recovery(intent, &bound, owner)?;
         reserve_inner(
             store,
             &bound,
             lease,
+            Some((self, recovery)),
             |txn| {
                 self.verify(txn)?;
                 check(txn)
@@ -437,6 +621,7 @@ impl NativeIntentKey {
             store,
             permit,
             lease,
+            Some(self),
             |txn| {
                 self.verify(txn)?;
                 check(txn)
@@ -456,6 +641,7 @@ impl NativeIntentKey {
         cancel_inner(
             store,
             &bound,
+            Some(self),
             |txn| {
                 self.verify(txn)?;
                 check(txn)
@@ -477,6 +663,7 @@ impl NativeIntentKey {
             store,
             &bound,
             evidence,
+            Some(self),
             |txn| {
                 self.verify(txn)?;
                 check(txn)
@@ -499,7 +686,7 @@ pub(crate) fn reserve_checked(
     lease: &str,
     check: impl FnOnce(&Txn) -> io::Result<()>,
 ) -> io::Result<Admission> {
-    reserve_inner(store, intent, lease, check, || Ok(()))
+    reserve_inner(store, intent, lease, None, check, || Ok(()))
 }
 
 #[cfg(test)]
@@ -513,13 +700,21 @@ fn reserve_with(
     intent: &NativeIntent,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Admission> {
-    reserve_inner(store, intent, "fixture-lease", |_| Ok(()), before_rename)
+    reserve_inner(
+        store,
+        intent,
+        "fixture-lease",
+        None,
+        |_| Ok(()),
+        before_rename,
+    )
 }
 
 fn reserve_inner(
     store: &StateStore,
     intent: &NativeIntent,
     lease: &str,
+    keyed_recovery: Option<(&NativeIntentKey, String)>,
     check: impl FnOnce(&Txn) -> io::Result<()>,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Admission> {
@@ -550,13 +745,18 @@ fn reserve_inner(
         return Ok(Admission::Capacity);
     }
     let nonce = Uuid::new_v4();
+    let (key, recovery) = match keyed_recovery {
+        Some((key, recovery)) => (Some(key), Some(recovery)),
+        None => (None, None),
+    };
     records.push(Record {
         intent: intent.clone(),
         nonce,
         phase: Phase::Reserved,
         proof: None,
+        recovery,
     });
-    save(txn, &records, before_rename)?;
+    save(txn, &records, key, before_rename)?;
     Ok(Admission::Reserved(DispatchPermit {
         root: store.root.clone(),
         request: intent.request,
@@ -575,7 +775,7 @@ pub(crate) fn begin_dispatch_checked(
     lease: &str,
     check: impl FnOnce(&Txn) -> io::Result<()>,
 ) -> io::Result<bool> {
-    dispatch_inner(store, permit, lease, check, || Ok(()))
+    dispatch_inner(store, permit, lease, None, check, || Ok(()))
 }
 
 #[cfg(test)]
@@ -589,13 +789,21 @@ fn begin_dispatch_with(
     permit: DispatchPermit,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<bool> {
-    dispatch_inner(store, permit, "fixture-lease", |_| Ok(()), before_rename)
+    dispatch_inner(
+        store,
+        permit,
+        "fixture-lease",
+        None,
+        |_| Ok(()),
+        before_rename,
+    )
 }
 
 fn dispatch_inner(
     store: &StateStore,
     permit: DispatchPermit,
     lease: &str,
+    key: Option<&NativeIntentKey>,
     check: impl FnOnce(&Txn) -> io::Result<()>,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<bool> {
@@ -615,7 +823,7 @@ fn dispatch_inner(
         return Ok(false);
     }
     record.phase = Phase::Dispatched;
-    save(txn, &records, before_rename)?;
+    save(txn, &records, key, before_rename)?;
     Ok(true)
 }
 
@@ -630,7 +838,7 @@ fn cancel_before_dispatch_checked(
     intent: &NativeIntent,
     check: impl FnOnce(&Txn) -> io::Result<()>,
 ) -> io::Result<Cancellation> {
-    cancel_inner(store, intent, check, || Ok(()))
+    cancel_inner(store, intent, None, check, || Ok(()))
 }
 
 #[cfg(test)]
@@ -644,12 +852,13 @@ fn cancel_with(
     intent: &NativeIntent,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Cancellation> {
-    cancel_inner(store, intent, |_| Ok(()), before_rename)
+    cancel_inner(store, intent, None, |_| Ok(()), before_rename)
 }
 
 fn cancel_inner(
     store: &StateStore,
     intent: &NativeIntent,
+    key: Option<&NativeIntentKey>,
     check: impl FnOnce(&Txn) -> io::Result<()>,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Cancellation> {
@@ -670,7 +879,8 @@ fn cancel_inner(
         Phase::Dispatched | Phase::Verified => return Ok(Cancellation::DispatchStarted),
         Phase::Reserved => record.phase = Phase::Cancelled,
     }
-    save(txn, &records, before_rename)?;
+    record.recovery = None;
+    save(txn, &records, key, before_rename)?;
     Ok(Cancellation::Cancelled)
 }
 
@@ -685,7 +895,7 @@ pub(crate) fn confirm_checked(
     evidence: &str,
     check: impl FnOnce(&Txn) -> io::Result<()>,
 ) -> io::Result<Settlement> {
-    confirm_inner(store, intent, evidence, check, || Ok(()))
+    confirm_inner(store, intent, evidence, None, check, || Ok(()))
 }
 
 #[cfg(test)]
@@ -700,13 +910,14 @@ fn confirm_with(
     evidence: &str,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Settlement> {
-    confirm_inner(store, intent, evidence, |_| Ok(()), before_rename)
+    confirm_inner(store, intent, evidence, None, |_| Ok(()), before_rename)
 }
 
 fn confirm_inner(
     store: &StateStore,
     intent: &NativeIntent,
     evidence: &str,
+    key: Option<&NativeIntentKey>,
     check: impl FnOnce(&Txn) -> io::Result<()>,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Settlement> {
@@ -737,7 +948,8 @@ fn confirm_inner(
     }
     record.phase = Phase::Verified;
     record.proof = Some(evidence.to_owned());
-    save(txn, &records, before_rename)?;
+    record.recovery = None;
+    save(txn, &records, key, before_rename)?;
     Ok(Settlement::Verified)
 }
 
@@ -865,6 +1077,132 @@ mod tests {
         let stored = std::str::from_utf8(stored).unwrap();
         for value in ["actor-one", "tenant-1", "watcher-1", "input-1"] {
             assert!(!stored.contains(value));
+        }
+    }
+
+    #[test]
+    fn authenticated_recovery_survives_reopen_without_granting_another_dispatch() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let request = Uuid::new_v4();
+        let owner = ("member-a", "site-a");
+        let material = keyed_material(
+            "fixture-private-actor",
+            &["build", "registry", "query"],
+            b"private-original-plan",
+        );
+        let original = key
+            .derive(&store.begin().unwrap(), request, &material)
+            .unwrap();
+        let permit = match key
+            .reserve(&store, &original, owner, "lease-a", |_| Ok(()))
+            .unwrap()
+        {
+            Admission::Reserved(permit) => permit,
+            other => panic!("expected reservation, got {other:?}"),
+        };
+        let txn = store.begin().unwrap();
+        let raw = std::str::from_utf8(txn.get(NS, FILE).unwrap().unwrap()).unwrap();
+        for secret in [
+            "fixture-private-actor",
+            "private-original-plan",
+            "member-a",
+            "site-a",
+        ] {
+            assert!(!raw.contains(secret));
+        }
+        drop(txn);
+        let reopened = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        let recovered = key
+            .recover(&reopened, request, owner, |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert!(!recovered.dispatched);
+        assert!(recovered.intent == original);
+        assert_eq!(recovered.material["actor"], "fixture-private-actor");
+        assert_eq!(
+            serde_json::from_value::<Vec<u8>>(recovered.material["canonical_input"].clone())
+                .unwrap(),
+            b"private-original-plan"
+        );
+        assert!(key
+            .recover(&reopened, request, ("member-b", "site-a"), |_| Ok(()))
+            .is_err());
+        assert!(key
+            .recover(&reopened, request, ("member-a", "site-b"), |_| Ok(()))
+            .is_err());
+        assert!(key
+            .recover(&reopened, request, owner, |_| Err(invalid("revoked")))
+            .is_err());
+        assert!(key
+            .begin_dispatch(&reopened, permit, "lease-a", |_| Ok(()))
+            .unwrap());
+        let recovered = key
+            .recover(&lab.store(), request, owner, |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert!(recovered.dispatched);
+        assert!(recovered.intent == original);
+        assert_eq!(
+            key.reserve(&reopened, &recovered.intent, owner, "replacement", |_| Ok(
+                ()
+            ))
+            .unwrap(),
+            Admission::Pending
+        );
+        assert_eq!(
+            key.confirm(&reopened, &recovered.intent, owner, &hash('d'), |_| Ok(()))
+                .unwrap(),
+            Settlement::Verified
+        );
+        assert!(key
+            .recover(&reopened, request, owner, |_| Ok(()))
+            .unwrap()
+            .is_none());
+        let txn = reopened.begin().unwrap();
+        assert!(load(&txn).unwrap()[0].recovery.is_none());
+        assert!(key.verify(&txn).is_ok());
+    }
+
+    #[test]
+    fn valid_json_row_deletion_and_recovery_tampering_fail_closed() {
+        for deletion in [true, false] {
+            let lab = Lab::new();
+            let store = lab.store();
+            let key = NativeIntentKey::from_state_key(&[42; 32]);
+            key.provision_new(&store).unwrap();
+            let request = Uuid::new_v4();
+            let material = keyed_material("actor", &["build"], b"fixture");
+            let original = key
+                .derive(&store.begin().unwrap(), request, &material)
+                .unwrap();
+            let _permit = key
+                .reserve(&store, &original, ("member", "site"), "lease", |_| Ok(()))
+                .unwrap();
+            let mut txn = store.begin().unwrap();
+            let mut data: Value =
+                serde_json::from_slice(txn.get(NS, FILE).unwrap().unwrap()).unwrap();
+            if deletion {
+                data["records"] = json!([]);
+            } else {
+                let mut ciphertext = data["records"][0]["recovery"].as_str().unwrap().to_owned();
+                let last = ciphertext.pop().unwrap();
+                ciphertext.push(if last == 'a' { 'b' } else { 'a' });
+                data["records"][0]["recovery"] = json!(ciphertext);
+            }
+            txn.put(NS, FILE, serde_json::to_vec(&data).unwrap())
+                .unwrap();
+            txn.commit().unwrap();
+            assert!(key.verify(&store.begin().unwrap()).is_err());
+            assert!(key
+                .recover(&store, request, ("member", "site"), |_| Ok(()))
+                .is_err());
+            assert!(key
+                .reserve(&store, &original, ("member", "site"), "lease", |_| Ok(()))
+                .is_err());
         }
     }
 
