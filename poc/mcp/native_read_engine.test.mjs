@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Ajv from "ajv";
-import {nativeOperationRegistry as registry} from "./public_native_operations.mjs";
+import {nativeOperationRegistry as registry,createPublicNativeDispatcher} from "./public_native_operations.mjs";
 import {compileNativeContracts,createNativeReadExecutor} from "../native-api/read_executor.mjs";
 import {queryReadHandlers} from "../native-api/query_reads.mjs";
 import {createQueryReadEngine} from "./native_read_engine.mjs";
@@ -67,4 +67,24 @@ test("authorization, upstream failures and caller mutation are fail closed witho
  assert.equal((await pending).status,"OK");
  const fail=createQueryReadEngine(async()=>{throw Error("upstream data");});
  assert.deepEqual(await fail.execute(id,args,fail.revision),{status:"UPSTREAM_ERROR"});
+});
+
+test("public native dispatcher uses the same verified read path; no extra calls or writes",async()=>{
+ const calls=[];
+ const dispatch=createPublicNativeDispatcher({inspectInventoryCandidate:async(op,input)=>{
+  calls.push([op,input]);
+  const r=response();
+  if(op==="query.saved.test"){delete r.data.minimum_hits;delete r.data.threshold_met;}
+  return r;
+ }});
+ const invalid=[{...args,extra:true},{...args,end:args.start+3600001},{...args,start:Date.now()+1000,end:Date.now()+2000},{...args,id:"../wrong"}];
+ for(const input of invalid)assert.deepEqual(await dispatch(id,input),{status:"INVALID_INPUT"});
+ assert.equal(calls.length,0);
+ assert.equal((await dispatch(id,args)).status,"OK");
+ assert.equal((await dispatch("query.saved.test",args)).status,"OK");
+ assert.deepEqual(calls.map(([op])=>op),[id,"query.saved.test"]);
+ const denied=createPublicNativeDispatcher({inspectInventoryCandidate:async()=>({authenticated:false})});
+ assert.deepEqual(await denied(id,args),{status:"AUTH_REQUIRED"});
+ const wrong=createPublicNativeDispatcher({inspectInventoryCandidate:async()=>({status:"OK",data:{...response().data,id:"another"}})});
+ assert.deepEqual(await wrong(id,args),{status:"NOT_OBSERVED"});
 });

@@ -251,6 +251,9 @@ export const nativeOperationRegistry=createNativeRegistry(nativeOperationDefinit
 export const publicNativeOperations=nativeOperationRegistry.operations;
 
 export function createPublicNativeDispatcher(proof){
+ // The optional query engine loads only when this reviewed API slice is used.
+ // Keep Browser-only consumers independent of the MCP schema compiler.
+ let queryEngine;
  return async(id,parameters)=>{
   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype)return {status:"INVALID_INPUT"};
   if(!nativeOperationRegistry.operation(id,nativeOperationRegistry.revision))return {status:"UNVERIFIED_OPERATION"};
@@ -312,7 +315,14 @@ export function createPublicNativeDispatcher(proof){
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "query.saved.test":
-   case "ath.query.preview":
+   case "ath.query.preview":{
+    try{
+     queryEngine??=import("./native_read_engine.mjs").then(({createQueryReadEngine})=>
+      createQueryReadEngine((op,args)=>proof.inspectInventoryCandidate(op,args)));
+     const engine=await queryEngine;
+     return engine.execute(id,parameters,engine.revision);
+    }catch{return {status:"UPSTREAM_ERROR"};}
+   }
    case "ingestion.syslog.verify":
     return proof.inspectInventoryCandidate(id,parameters);
    case "parser.builtin.activate":{

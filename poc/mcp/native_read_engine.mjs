@@ -4,8 +4,8 @@ import {nativeOperationRegistry} from "./public_native_operations.mjs";
 import {compileNativeContracts,createNativeReadExecutor} from "../native-api/read_executor.mjs";
 import {queryReadHandlers} from "../native-api/query_reads.mjs";
 
-// This composition is exercised by component tests. The actual worker
-// integration is N2; no legacy Gateway or public MCP schema is changed here.
+// Shared composition for the reviewed Native API query slice. The dispatcher
+// supplies its existing bound proof. No public MCP schema or session policy changes.
 let compiled;
 function contracts(){
  if(compiled)return compiled;

@@ -229,12 +229,13 @@ export function createDpAdapter({account,effectGate,createProof,active,generatio
     const result=await guarded.inspectInventoryCandidate(operation,input);
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
   }
+  const executeNativeOperation=createPublicNativeDispatcher(guarded);
   function previewQuery(input){
     if(!input||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).length!==4||
        !["kind","id","start","end"].every(key=>Object.hasOwn(input,key))||
        !["saved_query","ath"].includes(input.kind))return {status:"INVALID_INPUT"};
     const {kind,id,start,end}=input;
-    return readBrowserInventory(kind==="ath"?"ath.query.preview":"query.saved.test",{id,start,end});
+    return executeNativeOperation(kind==="ath"?"ath.query.preview":"query.saved.test",{id,start,end});
   }
   const ui={
     search_events:input=>readBrowserInventory("event.search",input),
@@ -248,5 +249,5 @@ export function createDpAdapter({account,effectGate,createProof,active,generatio
     }
   };
   return {status:bound.status,proof:guarded,ui,
-    executeNativeOperation:createPublicNativeDispatcher(guarded)};
+    executeNativeOperation};
 }
