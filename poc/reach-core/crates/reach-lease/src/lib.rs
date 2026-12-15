@@ -19,7 +19,10 @@
 //! revocation independently of work completion. Worker cleanup is owned by
 //! the supervisor, independently of logical lease invalidation.
 
-use reach_state::StateStore;
+use reach_state::{
+    native_intent::{self, DispatchPermit, NativeIntent},
+    StateStore, Txn,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -390,6 +393,55 @@ impl LeaseManager {
         })
     }
 
+    /// Read the existing lease state under the native intent transaction's
+    /// lock. Revocation and the durable dispatch marker are serialized.
+    /// This is only logical lease validity; worker generation, AI control,
+    /// native identity, tenant and effect checks still belong to the caller.
+    fn check_native_lease(&self, txn: &Txn, lease: &Lease) -> io::Result<()> {
+        let state = Self::decode(txn.get(NAMESPACE, KEY)?).map_err(io::Error::other)?;
+        let live = state.sessions.get(&lease.session).is_some_and(|session| {
+            self.ttl_ms.is_none() || session.busy() || (self.clock)() < session.expires_at
+        });
+        if !live || state.leases.get(&lease.id) != Some(lease) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "native intent lease no longer current",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Internal native write admission. The caller derives the exact
+    /// actor/tenant/target/operation digests from its verified native context.
+    pub fn reserve_native(
+        &self,
+        lease: &Lease,
+        intent: &NativeIntent,
+    ) -> Result<native_intent::Admission, Error> {
+        Ok(native_intent::reserve_checked(
+            &self.store,
+            intent,
+            &lease.id,
+            |txn| self.check_native_lease(txn, lease),
+        )?)
+    }
+
+    /// Commit the dispatch marker only on the original current lease.
+    /// Revocation AFTER this marker remains an ambiguous effect boundary;
+    /// the worker must validate its current generation/authority at dispatch.
+    pub fn begin_native_dispatch(
+        &self,
+        lease: &Lease,
+        permit: DispatchPermit,
+    ) -> Result<bool, Error> {
+        Ok(native_intent::begin_dispatch_checked(
+            &self.store,
+            permit,
+            &lease.id,
+            |txn| self.check_native_lease(txn, lease),
+        )?)
+    }
+
     pub fn acquire_site(&self, session: &str, site: &str) -> Result<Lease, Error> {
         if site.is_empty() {
             return Err(Error::IllegalTransition("missing site"));
@@ -469,5 +521,100 @@ impl LeaseManager {
             }
             Ok(ids)
         })
+    }
+}
+
+#[cfg(test)]
+mod native_intent_tests {
+    use super::*;
+    use std::{fs, path::PathBuf};
+
+    struct Lab(PathBuf);
+
+    impl Lab {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("reach-native-lease-{}", Uuid::new_v4()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn manager(&self) -> LeaseManager {
+            LeaseManager::new(StateStore::open(self.0.join("state")).unwrap(), 5, 5, None)
+                .unwrap()
+        }
+    }
+
+    impl Drop for Lab {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn intent() -> NativeIntent {
+        NativeIntent::new(
+            Uuid::new_v4(),
+            &"a".repeat(64),
+            &"b".repeat(64),
+            &"c".repeat(64),
+        )
+        .unwrap()
+    }
+
+    fn permit(manager: &LeaseManager, lease: &Lease, intent: &NativeIntent) -> DispatchPermit {
+        match manager.reserve_native(lease, intent).unwrap() {
+            native_intent::Admission::Reserved(permit) => permit,
+            _ => panic!("expected native admission"),
+        }
+    }
+
+    #[test]
+    fn revoked_lease_cannot_start_reserved_write() {
+        let lab = Lab::new();
+        let manager = lab.manager();
+        let session = manager.open_session("member", "connection").unwrap();
+        let lease = manager.acquire_site(&session, "site").unwrap();
+        let request = intent();
+        let p = permit(&manager, &lease, &request);
+        manager.revoke("member").unwrap();
+        assert!(manager.begin_native_dispatch(&lease, p).is_err());
+        assert!(manager.reserve_native(&lease, &request).is_err());
+        let session = manager.open_session("member", "new-connection").unwrap();
+        let live = manager.acquire_site(&session, "site").unwrap();
+        assert_eq!(
+            manager.reserve_native(&live, &request).unwrap(),
+            native_intent::Admission::Pending
+        );
+    }
+
+    #[test]
+    fn another_live_lease_cannot_consume_original_permit() {
+        let lab = Lab::new();
+        let manager = lab.manager();
+        let session = manager.open_session("member", "connection").unwrap();
+        let first = manager.acquire_site(&session, "site").unwrap();
+        let request = intent();
+        let p = permit(&manager, &first, &request);
+        let session = manager.open_session("member", "connection").unwrap();
+        let other = manager.acquire_site(&session, "site").unwrap();
+        assert!(!manager.begin_native_dispatch(&other, p).unwrap());
+        assert_eq!(
+            manager.reserve_native(&first, &request).unwrap(),
+            native_intent::Admission::Pending
+        );
+    }
+
+    #[test]
+    fn live_lease_dispatches_once_and_replay_remains_pending() {
+        let lab = Lab::new();
+        let manager = lab.manager();
+        let session = manager.open_session("member", "connection").unwrap();
+        let lease = manager.acquire_site(&session, "site").unwrap();
+        let request = intent();
+        let p = permit(&manager, &lease, &request);
+        assert!(manager.begin_native_dispatch(&lease, p).unwrap());
+        assert_eq!(
+            manager.reserve_native(&lease, &request).unwrap(),
+            native_intent::Admission::Pending
+        );
     }
 }

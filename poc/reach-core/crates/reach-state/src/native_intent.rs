@@ -53,6 +53,7 @@ pub struct DispatchPermit {
     root: PathBuf,
     request: Uuid,
     nonce: Uuid,
+    lease: String,
 }
 
 impl std::fmt::Debug for DispatchPermit {
@@ -228,16 +229,44 @@ fn save(
 /// One atomic reservation. Both identical request replay and another request
 /// for an unresolved target are refused. Pending includes any crash before or
 /// after dispatch: absence of a response is never evidence of no effect.
-pub fn reserve(store: &StateStore, intent: &NativeIntent) -> io::Result<Admission> {
-    reserve_with(store, intent, || Ok(()))
+/// The trusted lease owner supplies a check against this exact transaction.
+/// It must not acquire another StateStore lock. The lease identifier binds
+/// the in-process permit to its original allocation, not to a new session.
+pub fn reserve_checked(
+    store: &StateStore,
+    intent: &NativeIntent,
+    lease: &str,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
+) -> io::Result<Admission> {
+    reserve_inner(store, intent, lease, check, || Ok(()))
 }
 
+#[cfg(test)]
+fn reserve(store: &StateStore, intent: &NativeIntent) -> io::Result<Admission> {
+    reserve_checked(store, intent, "fixture-lease", |_| Ok(()))
+}
+
+#[cfg(test)]
 fn reserve_with(
     store: &StateStore,
     intent: &NativeIntent,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Admission> {
+    reserve_inner(store, intent, "fixture-lease", |_| Ok(()), before_rename)
+}
+
+fn reserve_inner(
+    store: &StateStore,
+    intent: &NativeIntent,
+    lease: &str,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Admission> {
+    if lease.is_empty() || lease.len() > 128 {
+        return Err(invalid("invalid native intent lease"));
+    }
     let txn = store.begin()?;
+    check(&txn)?;
     let mut records = load(&txn)?;
     if let Some(existing) = records.iter().find(|r| r.intent.request == intent.request) {
         return Ok(if existing.intent != *intent {
@@ -271,25 +300,48 @@ fn reserve_with(
         root: store.root.clone(),
         request: intent.request,
         nonce,
+        lease: lease.to_owned(),
     }))
 }
 
 /// Consume the original permit and durably mark the dispatch boundary.
 /// The trusted caller must check the current lease before and after this
 /// operation. A crash or commit failure must never cause automatic dispatch.
-pub fn begin_dispatch(store: &StateStore, permit: DispatchPermit) -> io::Result<bool> {
-    begin_dispatch_with(store, permit, || Ok(()))
+pub fn begin_dispatch_checked(
+    store: &StateStore,
+    permit: DispatchPermit,
+    lease: &str,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
+) -> io::Result<bool> {
+    dispatch_inner(store, permit, lease, check, || Ok(()))
 }
 
+#[cfg(test)]
+fn begin_dispatch(store: &StateStore, permit: DispatchPermit) -> io::Result<bool> {
+    begin_dispatch_checked(store, permit, "fixture-lease", |_| Ok(()))
+}
+
+#[cfg(test)]
 fn begin_dispatch_with(
     store: &StateStore,
     permit: DispatchPermit,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<bool> {
-    if store.root != permit.root {
+    dispatch_inner(store, permit, "fixture-lease", |_| Ok(()), before_rename)
+}
+
+fn dispatch_inner(
+    store: &StateStore,
+    permit: DispatchPermit,
+    lease: &str,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<bool> {
+    if store.root != permit.root || permit.lease != lease {
         return Ok(false);
     }
     let txn = store.begin()?;
+    check(&txn)?;
     let mut records = load(&txn)?;
     let Some(record) = records
         .iter_mut()
