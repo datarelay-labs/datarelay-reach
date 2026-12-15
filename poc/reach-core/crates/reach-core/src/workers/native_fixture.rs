@@ -1104,6 +1104,68 @@ async fn run_fixture(mode: Fault) {
                 "../../tests/support/query_creation_profiles.json"
             ))
             .unwrap();
+            use crate::native::AthRead;
+            let read = |op| workers.read_native_ath(member, &id, &page, op, bounds());
+            let q = read(AthRead::SavedDefinition("query-compound")).await;
+            let w = read(AthRead::WatcherDefinition("watcher-compound")).await;
+            assert_eq!(q["status"], "OK", "{q}");
+            assert_eq!(w["status"], "OK", "{w}");
+            let qrev = q["data"]["definition_revision"].as_str().unwrap();
+            let wrev = w["data"]["definition_revision"].as_str().unwrap();
+            let profile = profiles[0]["revision"].as_str().unwrap();
+            let wrong = "0".repeat(64);
+            let preview = |id, definition_revision, profile_revision| AthRead::PinnedPreview {
+                id,
+                start: 1000,
+                end: 2000,
+                query_revision: qrev,
+                definition_revision,
+                profile_revision,
+            };
+            assert_eq!(
+                read(preview("query-compound", None, None)).await["status"],
+                "NOT_OBSERVED"
+            );
+            assert_eq!(
+                read(preview("query-compound", None, Some(&wrong))).await["status"],
+                "NOT_OBSERVED"
+            );
+            let tested = read(preview("query-compound", None, Some(profile))).await;
+            assert_eq!(
+                tested,
+                json!({"status":"OK","data":{"id":"query-compound","window_start":1000,"window_end":2000,"reported_total":3,"match_observed":true,"completeness":"unverified","query_revision":qrev,"profile_revision":profile}})
+            );
+            let tested = read(preview("watcher-compound", Some(wrev), Some(profile))).await;
+            assert_eq!(
+                tested,
+                json!({"status":"OK","data":{"id":"watcher-compound","window_start":1000,"window_end":2000,"reported_total":3,"match_observed":true,"completeness":"unverified","query_revision":qrev,"definition_revision":wrev,"query_id":"query-compound","minimum_hits":2,"threshold_met":true,"profile_revision":profile}})
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"preview-wrong-hit\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                read(preview("query-compound", None, Some(profile))).await["status"],
+                "UPSTREAM_ERROR"
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"preview-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"previewRequests":3,"validPreviews":3,"manualWrites":0,"writes":0,"creationWrites":0})
+            );
             let parameters = json!({"name":"New fixture compound query","expression":expression,"profile_revision":profiles[0]["revision"]});
             for bad in [
                 json!({"name":"New fixture compound query","expression":expression,"profile_revision":"0".repeat(64)}),
@@ -1496,6 +1558,7 @@ async fn run_fixture(mode: Fault) {
                 end: 2000,
                 query_revision,
                 definition_revision,
+                profile_revision: None,
             };
             let wrong = "0".repeat(64);
             assert_eq!(

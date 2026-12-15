@@ -91,7 +91,7 @@ test('native compound readback decodes and recompiles every branch with operand 
 });
 
 test('production compound admission is closed; synthetic profile is separately revision-pinned',async()=>{
- const {compileCreationQuery,verifyCreationQuery}=await import('./query_creation_profiles.mjs');
+ const {compileCreationQuery,verifyCreationQuery,compileHistoricalQuery}=await import('./query_creation_profiles.mjs');
  const {readFileSync}=await import('node:fs');
  const [{revision,profile}]=JSON.parse(readFileSync(new URL('../reach-core/crates/reach-core/tests/support/query_creation_profiles.json',import.meta.url),'utf8'));
  const c=createQueryCompiler(profile);
@@ -100,6 +100,7 @@ test('production compound admission is closed; synthetic profile is separately r
  const params={name:'Compound fixture',expression,profile_revision:revision};
  assert.equal(compileCreationQuery(params,profile.build),null);
  assert.equal(verifyCreationQuery(params,profile.build,c.compile(expression,revision)),false);
+ assert.equal(compileHistoricalQuery(c.compile(expression,revision),profile.build,revision),null);
  const {mkdtempSync,copyFileSync,rmSync}=await import('node:fs');
  const {tmpdir}=await import('node:os');
  const {join}=await import('node:path');
@@ -111,6 +112,12 @@ test('production compound admission is closed; synthetic profile is separately r
   const fixture=await import(pathToFileURL(join(dir,'query_creation_profiles.mjs')).href);
   const compiled=fixture.compileCreationQuery(params,profile.build);
   assert.deepEqual(compiled.conditions,c.compile(expression,revision));
+  assert.deepEqual(fixture.compileHistoricalQuery(compiled.conditions,profile.build,revision),compiled);
+  assert.equal(fixture.compileHistoricalQuery(compiled.conditions,'0'.repeat(64),revision),null);
+  assert.equal(fixture.compileHistoricalQuery(compiled.conditions,profile.build,'0'.repeat(64)),null);
+  const unsupported=structuredClone(compiled.conditions);
+  unsupported.conditions[0].conditions[1].op='>';
+  assert.equal(fixture.compileHistoricalQuery(unsupported,profile.build,revision),null);
   assert.equal(fixture.compileCreationQuery(params,'0'.repeat(64)),null);
   assert.equal(fixture.compileCreationQuery({...params,profile_revision:'0'.repeat(64)},profile.build),null);
   const observed=structuredClone(compiled.conditions);

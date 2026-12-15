@@ -1627,17 +1627,21 @@ pub(crate) fn validate_inspection(
             let p = &input["parameters"];
             let d = &body["data"];
             let ath = op == "internal.ath.query.preview";
+            let profile = p.get("profile_revision");
+            let extra = usize::from(profile.is_some());
             exact_page()
                 && eligible(site)
                 && body.as_object().is_some_and(|o| o.len() == 2)
                 && p.as_object()
-                    .is_some_and(|o| o.len() == if ath { 5 } else { 4 })
+                    .is_some_and(|o| o.len() == (if ath { 5 } else { 4 }) + extra)
                 && d.as_object()
-                    .is_some_and(|o| o.len() == if ath { 11 } else { 7 })
+                    .is_some_and(|o| o.len() == (if ath { 11 } else { 7 }) + extra)
                 && p["id"].as_str().is_some_and(valid_id)
                 && p["query_revision"].as_str().is_some_and(revision)
                 && d["id"] == p["id"]
                 && d["query_revision"] == p["query_revision"]
+                && profile.is_none_or(|v| v.as_str().is_some_and(revision))
+                && d.get("profile_revision") == profile
                 && d["window_start"] == p["start"]
                 && d["window_end"] == p["end"]
                 && p["start"]

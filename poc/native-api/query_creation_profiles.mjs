@@ -31,3 +31,19 @@ export function verifyCreationQuery(parameters,build,observed){
  try{return compilers.get(build).verifyReadback(parameters.expression,observed,planned.revision).status==="match";}
  catch{return false;}
 }
+
+// A build-specific creation profile alone does not qualify historical reads.
+// Every admitted predicate also needs an independent sample witness.
+export function compileHistoricalQuery(observed,build,revision){
+ const compiler=compilers.get(build);
+ if(!compiler||compiler.revision!==revision)return null;
+ try{
+  if(Buffer.byteLength(JSON.stringify(observed))>16384)return null;
+  const expression=compiler.decode(observed,revision);
+  if(!expression||compiler.verifyReadback(expression,observed,revision).status!=="match")return null;
+  if(!observed.conditions.every(b=>b.conditions.every(l=>l.value.length===1&&
+    ((l.field==="event_type"&&l.type==="string"&&l.op==="=="&&typeof l.value[0]==="string"&&!!l.value[0].trim())||
+     (l.field==="score"&&l.type==="number"&&l.op===">="&&Number.isFinite(l.value[0]))))))return null;
+  return {revision,conditions:structuredClone(observed)};
+ }catch{return null;}
+}

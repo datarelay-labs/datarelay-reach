@@ -18,7 +18,7 @@ function definition(minutes,name="Fixture ATH",queryId="query-1",hits=2){
 }
 let minutes=5,writes=0,validWrites=0,creationWrites=0,validCreations=0;
 const edit=process.argv.includes("--definition-edit"),replace=process.argv.includes("--query-replacement"),manualDispatch=process.argv.includes("--manual-dispatch")||process.argv.includes("--manual-lost"),manualLost=process.argv.includes("--manual-lost"),manual=process.argv.includes("--manual-plan")||manualDispatch;
-let manualWrites=0,validManualWrites=0,previewRequests=0,validPreviews=0,previewDrift=false,queryDrift=false;
+let manualWrites=0,validManualWrites=0,previewRequests=0,validPreviews=0,previewDrift=false,queryDrift=false,previewWrongHit=false;
 let watcherName="Fixture ATH",minimumHits=2,watcherQuery="query-1";
 const created=new Map();
 const competing=process.argv.includes("--creation-competing");
@@ -56,9 +56,10 @@ const server=https.createServer({key,cert},async(req,res)=>{
      tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes,watcherName,watcherQuery,minimumHits)),...(manual?{query_ids:[watcherQuery]}:{})};
  if(req.url==="/api/queries?cust_id="+identity.cust_id&&req.method==="GET")return json({data:await raceInventory("/api/queries",identity,[query,...[...created.values()].filter(x=>x.type==="query")])});
  if(req.url==="/api/queries/query-1"&&req.method==="GET")return json({data:query});
- if(req.url==="/api/queries/query-compound"&&req.method==="GET")return json({data:{...query,id:"query-compound",name:"Compound fixture",conditions:{
-   modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]},{field:"score",type:"number",op:">=",value:[70]}]},
-   {modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["http"]},{field:"score",type:"number",op:">=",value:[80]}]}]}}});
+ const compoundConditions={modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]},{field:"score",type:"number",op:">=",value:[70]}]},
+   {modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["http"]},{field:"score",type:"number",op:">=",value:[80]}]}]};
+ if(req.url==="/api/queries/query-compound"&&req.method==="GET")return json({data:{...query,id:"query-compound",name:"Compound fixture",conditions:compoundConditions}});
+ if(req.url==="/api/alert_watchers/watcher-compound"&&req.method==="GET")return json({data:{...watcher,id:"watcher-compound",name:"Compound ATH",conf:JSON.stringify(definition(5,"Compound ATH","query-compound",2))}});
  if(req.url==="/api/queries/query-unsupported"&&req.method==="GET")return json({data:{...query,id:"query-unsupported",expressions:{unexpected:true}}});
  if(req.url==="/api/alert_watchers/watcher-unsupported"&&req.method==="GET"){
    const conf=definition(minutes);conf.actions={custom:{unknown:true}};
@@ -79,10 +80,12 @@ const server=https.createServer({key,cert},async(req,res)=>{
    const chunks=[];for await(const chunk of req)chunks.push(chunk);
    let body;try{body=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
    const expected={type:"query",cust_id:identity.cust_id,data_source:["aella-ser-*"],time_range:{type:"absolute",from:1,to:2},conditions,limit:1};
-   if(!isDeepStrictEqual(body,expected))return json({},400);
+   const compound=isDeepStrictEqual(body,{...expected,conditions:compoundConditions});
+   if(!compound&&!isDeepStrictEqual(body,expected))return json({},400);
    validPreviews++;
    if(previewDrift)queryDrift=true;
-   return json({data:{total:3,results:[{_source:{tenantid:identity.cust_id,event_type:"fixture-event",timestamp:1500}}]}});
+   const sample=compound?{event_type:"http",score:previewWrongHit?79:80}:{event_type:"fixture-event"};
+   return json({data:{total:3,results:[{_source:{tenantid:identity.cust_id,...sample,timestamp:1500}}]}});
  }
  // Explicitly test only the two known fixture create bodies, not arbitrary writes.
  if(req.method==="GET"&&req.url.startsWith("/api/")){
@@ -145,6 +148,7 @@ commands.on("line",line=>{
  }
  if(line==="race-proof")process.stdout.write(JSON.stringify({accounts:[...raceAccounts].sort(),creationWrites,validCreations})+"\n");
  if(line==="preview-count")process.stdout.write(JSON.stringify({previewRequests,validPreviews,manualWrites,writes,creationWrites})+"\n");
+ if(line==="preview-wrong-hit"){previewWrongHit=true;process.stdout.write(JSON.stringify({wrongHit:true})+"\n");}
  if(line==="preview-drift"){previewDrift=true;process.stdout.write(JSON.stringify({drift:true})+"\n");}
  if(line==="preview-reset"){previewDrift=false;queryDrift=false;process.stdout.write(JSON.stringify({drift:false})+"\n");}
  if(line==="manual-count")process.stdout.write(JSON.stringify({manualWrites,validManualWrites,writes,creationWrites})+"\n");

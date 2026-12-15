@@ -49,3 +49,6 @@ Do not publish actual event payloads, account identifiers or credentials in this
 
 ## Next witness
 Read exact build, authorized tenant and supported index/field/operator combinations through normal product interfaces; capture version-bound typed condition requests and readback through the legitimate authenticated transport once integrated. Confirm actual query/test result semantics and limits. Only promote reviewed observed operations; do not infer endpoint routes, write methods or authorization from UI labels. P0 full ATH still requires durable write intent, action-free preview, complete configuration round-trip and controlled alert evidence.
+
+## Follow-up 2026-12-16 KST
+Owner Native Login was authenticated again (signed_in_by_user). Normal UI navigation re-established the AIO Automation page and the visible Automated Threat Hunting Playbooks table with an inactive row and Actions column. A transient navigation to Cases was also observed before returning to Automation; the Cases screen displayed All Open Cases. These are UI-only witnesses; no Run Now, activation, creation, or configuration changes were executed, and neither private endpoint contracts nor an attributable run receipt were observed. No real build profile is promoted from this observation.

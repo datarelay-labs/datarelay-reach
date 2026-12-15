@@ -69,6 +69,7 @@ pub(crate) enum AthRead<'a> {
         end: u64,
         query_revision: &'a str,
         definition_revision: Option<&'a str>,
+        profile_revision: Option<&'a str>,
     },
     SavedQuery(&'a str),
     SavedDefinition(&'a str),
@@ -129,13 +130,18 @@ impl AthRead<'_> {
                 end,
                 query_revision,
                 definition_revision,
+                profile_revision,
             } if valid_id(id)
                 && valid_preview_window(start, end)
                 && valid_revision(query_revision)
-                && definition_revision.is_none_or(valid_revision) =>
+                && definition_revision.is_none_or(valid_revision)
+                && profile_revision.is_none_or(valid_revision) =>
             {
                 let mut p =
                     json!({"id":id,"start":start,"end":end,"query_revision":query_revision});
+                if let Some(revision) = profile_revision {
+                    p["profile_revision"] = json!(revision);
+                }
                 if let Some(revision) = definition_revision {
                     p["definition_revision"] = json!(revision);
                 }

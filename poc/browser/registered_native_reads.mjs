@@ -8,7 +8,7 @@ import Ajv from "ajv";
 import {composeReadEngines} from "../native-api/read_engines.mjs";
 import {athReadRegistry} from "../native-api/ath_reads.mjs";
 import {inactiveAthBody,savedQueryCreateBody} from "./planned_body_permit.mjs";
-import {compileCreationQuery,verifyCreationQuery} from "../native-api/query_creation_profiles.mjs";
+import {compileCreationQuery,verifyCreationQuery,compileHistoricalQuery} from "../native-api/query_creation_profiles.mjs";
 
 const {createAthReadEngine,createQueryReadEngine}=composeReadEngines(Ajv);
 
@@ -191,7 +191,23 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    current={page,live,dispatch:makeDispatcher(bound,{createQueryReadEngine}),athReads:createAthReadEngine(async(id,args)=>{
     if(["internal.query.saved.test","internal.ath.query.preview"].includes(id)){
       if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
-      const value=await raw.inspectPinnedPreview(id,account,pin,args);
+      let compiled=null;
+      if(Object.hasOwn(args,"profile_revision")){
+        let queryId=args.id;
+        if(id==="internal.ath.query.preview"){
+          const w=await raw.inspectAthDefinition("ath.definition.read",account,pin,{id:args.id});
+          if(w?.status!=="OK")return readFailure(w);
+          if(w.data?.definition_revision!==args.definition_revision)return fail("REVISION_CHANGED");
+          queryId=w.data.query_id;
+        }
+        const q=await raw.inspectAthDefinition("query.saved.definition",account,pin,{id:queryId});
+        if(q?.status!=="OK")return readFailure(q);
+        if(q.data?.definition_revision!==args.query_revision)return fail("REVISION_CHANGED");
+        compiled=compileHistoricalQuery(q.data.conditions,buildDigest,args.profile_revision);
+        if(!compiled)return fail("NOT_OBSERVED");
+      }
+      if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+      const value=await raw.inspectPinnedPreview(id,account,pin,args,compiled);
       if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
       return value;
     }
