@@ -160,7 +160,7 @@ pub(crate) fn scaled_size(width: u16, height: u16, scale: Scale) -> Option<(u16,
         (width, height)
     };
     ((1..=3840).contains(&out_w) && (1..=2160).contains(&out_h))
-        .then(|| (out_w as u16, out_h as u16))
+        .then_some((out_w as u16, out_h as u16))
 }
 
 /// Resamples 8-bit RGBA pixels: an enlargement repeats each pixel (text stays as sharp as it was captured), a reduction

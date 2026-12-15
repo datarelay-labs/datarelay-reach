@@ -1630,6 +1630,27 @@ async fn a_member_has_an_allowance_of_submissions_that_no_account_can_extend() {
 }
 
 #[tokio::test]
+async fn a_worker_that_gives_up_an_active_session_ends_it_in_the_code_it_gave() {
+    // A worker reports an error of its own accord only when the session cannot go on. The session must end in that code, not
+    // stay "active" with a worker that is gone (every later tool call then fails as NOT_READY and says nothing of why).
+    let h = harness(4, 2);
+    h.login("rick", "Jump").await;
+    h.submit("rick", "Jump", b"a", b"b").await;
+    let probe = h.fake.probe(0);
+    probe.event(
+        "diagnostic",
+        json!({"kind": "session_failed", "cause": "protocol_rejected", "stage": "reactivation_stage"}),
+    );
+    probe.event("error", json!({"code": "PROTOCOL_REJECTED"}));
+    eventually(|| h.state("rick", "Jump").0 == "disconnected").await;
+    assert_eq!(
+        h.state("rick", "Jump"),
+        ("disconnected", Some("PROTOCOL_REJECTED"))
+    );
+    eventually(|| probe.gone.load(Ordering::SeqCst)).await;
+}
+
+#[tokio::test]
 async fn a_server_side_disconnect_ends_an_active_session_and_removes_its_worker() {
     let h = harness(4, 2);
     h.login("rick", "Jump").await;
