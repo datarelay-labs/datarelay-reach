@@ -341,6 +341,16 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
    if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="GET")
      return json({data:{id:"watcher-1",name:"Fixture ATH",cust_id:identity.cust_id,org_id:identity.org_id,
        tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(fixtureMinutes))}});
+   if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="PUT"){
+     mutations++;
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     const expected={name:"Fixture ATH",conf:JSON.stringify(definition(9)),cust_id:identity.cust_id,
+       tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false};
+     if(req.headers["x-isoc-native-effect"]!==undefined||Buffer.concat(chunks).toString()!==JSON.stringify(expected))
+       return json({},400);
+     fixtureMinutes=9;
+     return json({data:{id:"watcher-1"}});
+   }
    if(req.url==="/api/queries/_test"&&req.method==="POST"){
      const chunks=[];for await(const chunk of req)chunks.push(chunk);
      let received;try{received=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
@@ -412,10 +422,38 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
    assert.equal(witness.data.interval_minutes,8);
    assert.equal((await binding.executeRegisteredNativeRead(page.id,{operation:"ath.definition.schedule",parameters})).status,"UNVERIFIED_OPERATION");
    assert.equal((await binding.executeRegisteredNativeRead(page.id,{...ath,operation:"ath.run.manual"})).status,"UNVERIFIED_OPERATION");
+   assert.deepEqual([logins,queries,mutations],[1,2,0]);
+   // The private effect path is separate from native_read and uses only the
+   // exact cached plan from this allocation. The fixture server checks the
+   // original wire body, existing session cookie and absence of the marker.
+   const next={...parameters,expected_minutes:8,interval_minutes:9};
+   const planned=await binding.executeRegisteredNativeRead(page.id,{operation:"internal.ath.schedule.plan",parameters:next});
+   assert.equal(planned.status,"NATIVE_PLAN");
+   const effect={operation:"ath.definition.schedule",parameters:next,plan:planned.data};
+   assert.equal((await binding.executeRegisteredNativeEffect(page.id,{...effect,plan:{...planned.data,body_json:"{}"}})).status,"CONFLICT");
+   const evaluate=human.page.evaluate.bind(human.page);
+   human.page.evaluate=async(fn,input)=>{
+     if(fn!==browserRead||!input?.nativeEffect)return evaluate(fn,input);
+     const attempt=(body)=>evaluate(async({marker,body})=>{
+       try{await fetch("/api/alert_watchers/watcher-1",{method:"PUT",headers:{"Content-Type":"application/json","X-ISOC-Native-Effect":marker},body});return true;}
+       catch{return false;}
+     },{marker:input.nativeEffect,body});
+     assert.equal(await attempt("{}"),false,"wrong body must not be sent");
+     const result=await evaluate(fn,input);
+     assert.equal(await attempt(planned.data.body_json),false,"duplicate exact request must not be sent");
+     return result;
+   };
+   const executed=await binding.executeRegisteredNativeEffect(page.id,effect);
+   assert.deepEqual(executed,{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"OK"}});
+   assert.equal((await binding.executeRegisteredNativeEffect(page.id,effect)).status,"CONFLICT");
+   const verified=await binding.executeRegisteredNativeRead(page.id,{operation:"internal.ath.schedule.reconcile",
+     parameters:{...next,query_revision:planned.data.query_revision}});
+   assert.equal(verified.status,"OK");
+   assert.equal(verified.data.interval_minutes,9);
    foreign=true;
    assert.equal((await binding.executeRegisteredNativeRead(page.id,recover)).status,"AUTH_REQUIRED");
    assert.equal((await binding.executeRegisteredNativeRead(page.id,ath)).status,"AUTH_REQUIRED");
-   assert.deepEqual([logins,queries,mutations],[1,2,0]);
+   assert.deepEqual([logins,queries,mutations],[1,2,1]);
  }finally{
    try{await binding?.dispose();}finally{
      server.closeAllConnections();

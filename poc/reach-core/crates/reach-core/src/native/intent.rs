@@ -1,15 +1,19 @@
 //! Typed private ATH schedule evidence. No write admission or public tool
 //! is enabled by this parser. The Worker must establish native authority.
 use super::{eligible, valid_id};
-use crate::tools::{self, PageOutcome};
+use crate::{
+    pages::Bounds,
+    tools::{self, PageCall, PageOutcome},
+};
+use futures_util::future::BoxFuture;
 use reach_gateway::sites::Site;
 use reach_lease::{Lease, LeaseManager};
-use reach_state::native_intent::{Admission, RecoveredIntent};
+use reach_state::native_intent::{Admission, Cancellation, RecoveredIntent, Settlement};
 use reach_state::native_intent::{IntentMaterial, KeyedNativeIntent, NativeIntentKey};
 use reach_state::{StateStore, Txn};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io;
+use std::{io, time::Instant};
 use uuid::Uuid;
 
 const PLAN: &str = "internal.ath.schedule.plan";
@@ -92,7 +96,7 @@ struct PlanBody {
     active: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PlanData {
     body: Value,
@@ -321,6 +325,244 @@ impl AthPlan {
             return Err(denied());
         }
         Ok(data)
+    }
+}
+
+/// Internal transport, pinned by Core to one current registered allocation.
+/// There is no public effect route and no arbitrary operation chosen by MCP.
+pub(crate) trait NativeScheduleTransport {
+    fn current(&self) -> BoxFuture<'_, bool>;
+    fn call(&self, call: PageCall) -> BoxFuture<'_, PageOutcome>;
+}
+
+/// The trusted Core supplies the current site/lease and its existing state key.
+/// A transport failure after the durable boundary must leave the intent pending.
+pub(crate) struct ScheduleExecution<'a> {
+    pub store: &'a StateStore,
+    pub leases: &'a LeaseManager,
+    pub key: &'a NativeIntentKey,
+    pub lease: &'a Lease,
+    pub site: &'a Site,
+    pub page: &'a str,
+    pub request: Uuid,
+    pub parameters: Value,
+    pub bounds: Bounds,
+}
+
+impl ScheduleExecution<'_> {
+    fn available(&self) -> bool {
+        !self.bounds.cancellation.is_cancelled()
+            && self
+                .bounds
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                > 1100
+    }
+
+    async fn current(&self, transport: &dyn NativeScheduleTransport) -> bool {
+        self.available() && transport.current().await && self.available()
+    }
+
+    async fn call(
+        &self,
+        transport: &dyn NativeScheduleTransport,
+        operation: &str,
+        input: Value,
+    ) -> PageOutcome {
+        if !self.current(transport).await {
+            return PageOutcome::Gone;
+        }
+        let remaining = self
+            .bounds
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        if remaining <= 1100 {
+            return PageOutcome::Timeout;
+        }
+        let result = transport
+            .call(PageCall {
+                operation: operation.into(),
+                page: self.page.into(),
+                input,
+                deadline_ms: remaining - 1100,
+                cancellation: self.bounds.cancellation.clone(),
+            })
+            .await;
+        if self.current(transport).await {
+            result
+        } else {
+            PageOutcome::Gone
+        }
+    }
+
+    fn exact_body(&self, result: PageOutcome) -> Option<Value> {
+        match result {
+            PageOutcome::Done { body, pages } if pages.iter().any(|p| p == self.page) => Some(body),
+            _ => None,
+        }
+    }
+
+    /// One actual execution candidate, using the same allocation through
+    /// preflight, durable admission, effect and positive readback. This
+    /// method is internal only until the recovery and product gates pass.
+    pub(crate) async fn run(self, transport: &dyn NativeScheduleTransport) -> Value {
+        let status = tools::status;
+        let Ok(parameters) = serde_json::from_value::<Schedule>(self.parameters.clone()) else {
+            return status("INVALID_INPUT");
+        };
+        if self.request.is_nil()
+            || !valid_id(self.page)
+            || !eligible(self.site)
+            || !parameters.valid()
+            || parameters.expected_minutes == parameters.interval_minutes
+            || self.lease.site != self.site.site_id.to_string()
+        {
+            return status("INVALID_INPUT");
+        }
+        if !self.current(transport).await {
+            return status("ROUTE_UNAVAILABLE");
+        }
+        // A pending intent is never replayed. Recover its original plan before
+        // consulting current upstream state, which may already have changed.
+        match self
+            .leases
+            .recover_native(self.key, self.lease, self.request)
+        {
+            Ok(Some(recovered)) => {
+                return match AthPlan::restore(self.site, self.lease, &recovered) {
+                    Ok(plan) if plan.parameters == parameters => status("PENDING"),
+                    _ => status("CONFLICT"),
+                };
+            }
+            Ok(None) => {}
+            Err(_) => return status("OUTCOME_UNKNOWN"),
+        }
+        let planned = self
+            .call(
+                transport,
+                "native_read",
+                json!({
+                    "operation":PLAN,"parameters":self.parameters
+                }),
+            )
+            .await;
+        let Some(body) = self.exact_body(planned) else {
+            return status("ROUTE_UNAVAILABLE");
+        };
+        if body["status"] != "NATIVE_PLAN" {
+            return match body["status"].as_str() {
+                Some(
+                    code @ ("AUTH_REQUIRED" | "FORBIDDEN" | "CONFLICT" | "NOT_OBSERVED"
+                    | "REVISION_CHANGED" | "BROWSER_BUSY" | "INVALID_INPUT"),
+                ) => status(code),
+                _ => status("UPSTREAM_ERROR"),
+            };
+        }
+        let Ok(plan) = AthPlan::parse(self.site, &self.parameters, &body) else {
+            return status("UPSTREAM_ERROR");
+        };
+        if !self.current(transport).await {
+            return status("ROUTE_UNAVAILABLE");
+        }
+        let Ok((intent, admission)) =
+            plan.reserve(self.store, self.leases, self.lease, self.key, self.request)
+        else {
+            return status("OUTCOME_UNKNOWN");
+        };
+        let permit = match admission {
+            Admission::Reserved(permit) => permit,
+            Admission::Pending => return status("PENDING"),
+            Admission::Verified => return status("ALREADY_VERIFIED"),
+            Admission::Cancelled => return status("CANCELLED"),
+            Admission::Conflict => return status("CONFLICT"),
+            Admission::TargetBusy => return status("TARGET_BUSY"),
+            Admission::Capacity => return status("CAPACITY"),
+        };
+        if !self.current(transport).await {
+            // We still own the unused permit and have not attempted the
+            // durable dispatch transition. No other path can consume it.
+            return match self
+                .leases
+                .cancel_native_before_dispatch(self.key, self.lease, &intent)
+            {
+                Ok(Cancellation::Cancelled | Cancellation::AlreadyCancelled) => status("CANCELLED"),
+                _ => status("PENDING"),
+            };
+        }
+        // The committed marker is the sole permission to invoke the private
+        // effect transport. Even a failed/ambiguous marker is never retried.
+        if !matches!(
+            self.leases
+                .begin_native_dispatch(self.key, self.lease, permit),
+            Ok(true)
+        ) {
+            return status("OUTCOME_UNKNOWN");
+        }
+        let effect = self
+            .call(
+                transport,
+                "native_effect",
+                json!({
+                    "operation":SCHEDULE,"parameters":plan.parameters,"plan":plan.evidence
+                }),
+            )
+            .await;
+        let Some(effect) = self.exact_body(effect) else {
+            return status("PENDING");
+        };
+        if effect["status"] != "NATIVE_EFFECT_QUIESCED"
+            || effect.as_object().is_none_or(|o| o.len() != 2)
+            || effect["data"].as_object().is_none_or(|o| o.len() != 2)
+            || effect["data"]["admitted"] != true
+            || !matches!(
+                effect["data"]["evaluator_status"].as_str(),
+                Some("OK" | "OUTCOME_UNKNOWN")
+            )
+        {
+            return status("PENDING");
+        }
+        // A normal cancellation/deadline response does not prove local
+        // quiescence. Only the above private completed result permits
+        // same-allocation reconciliation, and no negative read clears it.
+        let mut recovery =
+            serde_json::to_value(&plan.parameters).expect("typed schedule is serializable");
+        recovery["query_revision"] = json!(plan.evidence.query_revision);
+        let witness = self
+            .call(
+                transport,
+                "native_read",
+                json!({
+                    "operation":RECONCILE,"parameters":recovery
+                }),
+            )
+            .await;
+        let Some(witness) = self.exact_body(witness) else {
+            return status("PENDING");
+        };
+        let Ok(witness) = plan.matching_witness(&witness) else {
+            return status("PENDING");
+        };
+        let Ok(witness) = serde_json::to_value(witness) else {
+            return status("PENDING");
+        };
+        let Ok(digest) =
+            self.key
+                .evidence_digest(&intent, (&self.lease.member, &self.lease.site), &witness)
+        else {
+            return status("PENDING");
+        };
+        if !self.current(transport).await {
+            return status("PENDING");
+        }
+        match self
+            .leases
+            .confirm_native(self.key, self.lease, &intent, &digest)
+        {
+            Ok(Settlement::Verified | Settlement::AlreadyVerified) => status("VERIFIED"),
+            _ => status("PENDING"),
+        }
     }
 }
 
@@ -576,6 +818,239 @@ mod tests {
         let mut moved = dp.clone();
         moved.origin = "https://other.example".into();
         assert!(AthPlan::restore(&moved, &lease, &recovered).is_err());
+    }
+
+    struct FixtureTransport<'a> {
+        manager: &'a LeaseManager,
+        key: &'a NativeIntentKey,
+        lease: &'a Lease,
+        request: Uuid,
+        responses: std::sync::Mutex<std::collections::VecDeque<PageOutcome>>,
+        calls: std::sync::Mutex<Vec<String>>,
+        fences: std::sync::atomic::AtomicUsize,
+        stale_at: usize,
+    }
+
+    impl NativeScheduleTransport for FixtureTransport<'_> {
+        fn current(&self) -> BoxFuture<'_, bool> {
+            Box::pin(async move {
+                self.fences
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                    + 1
+                    < self.stale_at
+            })
+        }
+        fn call(&self, call: PageCall) -> BoxFuture<'_, PageOutcome> {
+            Box::pin(async move {
+                assert_eq!(call.page, "p1");
+                assert!(call.deadline_ms > 0);
+                if call.operation == "native_effect" {
+                    // This is an independent StateStore transaction, not a
+                    // mocked permit: the marker must already be durable.
+                    let pending = self
+                        .manager
+                        .recover_native(self.key, self.lease, self.request)
+                        .unwrap()
+                        .unwrap();
+                    assert!(pending.dispatched);
+                    assert_eq!(call.input["operation"], SCHEDULE);
+                    assert_eq!(call.input["parameters"], params());
+                    assert_eq!(call.input["plan"], plan()["data"]);
+                } else if call.input["operation"] == RECONCILE {
+                    assert_eq!(
+                        call.input["parameters"]["query_revision"],
+                        plan()["data"]["query_revision"]
+                    );
+                } else {
+                    assert_eq!(call.input["operation"], PLAN);
+                }
+                self.calls.lock().unwrap().push(call.operation);
+                self.responses
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("unexpected transport call")
+            })
+        }
+    }
+
+    fn done(body: Value) -> PageOutcome {
+        PageOutcome::Done {
+            body,
+            pages: vec!["p1".into()],
+        }
+    }
+    fn effect(evaluator: &str) -> PageOutcome {
+        done(
+            json!({"status":"NATIVE_EFFECT_QUIESCED","data":{"admitted":true,"evaluator_status":evaluator}}),
+        )
+    }
+    fn fixture_witness() -> Value {
+        let mut data = plan()["data"].clone();
+        data.as_object_mut().unwrap().remove("body");
+        data.as_object_mut().unwrap().remove("body_json");
+        data["id"] = json!("watcher-1");
+        data["name"] = json!("Fixture ATH");
+        data["active"] = json!(false);
+        data["interval_minutes"] = json!(8);
+        json!({"status":"OK","data":data})
+    }
+
+    #[tokio::test]
+    async fn executor_uses_durable_marker_and_refuses_ambiguous_replay() {
+        let mut foreign = fixture_witness();
+        foreign["data"]["identity_binding"] = json!("e".repeat(64));
+        let scenarios = [
+            (
+                "success",
+                vec![done(plan()), effect("OK"), done(fixture_witness())],
+                usize::MAX,
+                "VERIFIED",
+                3,
+                Some(Admission::Verified),
+            ),
+            (
+                "lost-response-after-local-quiescence",
+                vec![
+                    done(plan()),
+                    effect("OUTCOME_UNKNOWN"),
+                    done(fixture_witness()),
+                ],
+                usize::MAX,
+                "VERIFIED",
+                3,
+                Some(Admission::Verified),
+            ),
+            (
+                "lost-worker-reply",
+                vec![done(plan()), PageOutcome::Timeout],
+                usize::MAX,
+                "PENDING",
+                2,
+                Some(Admission::Pending),
+            ),
+            (
+                "missing-quiescence",
+                vec![done(plan()), done(json!({"status":"OK"}))],
+                usize::MAX,
+                "PENDING",
+                2,
+                Some(Admission::Pending),
+            ),
+            (
+                "foreign-witness",
+                vec![done(plan()), effect("OK"), done(foreign)],
+                usize::MAX,
+                "PENDING",
+                3,
+                Some(Admission::Pending),
+            ),
+            (
+                "replaced-before-marker",
+                vec![done(plan())],
+                5,
+                "CANCELLED",
+                1,
+                Some(Admission::Cancelled),
+            ),
+            (
+                "replaced-after-marker",
+                vec![done(plan())],
+                6,
+                "PENDING",
+                1,
+                Some(Admission::Pending),
+            ),
+        ];
+        for (name, replies, stale_at, expected, count, expected_admission) in scenarios {
+            let dir = tempfile::tempdir().unwrap();
+            let store = StateStore::open(dir.path()).unwrap();
+            let key = NativeIntentKey::from_state_key(&[42; 32]);
+            key.provision_new(&store).unwrap();
+            let manager = LeaseManager::new(store.clone(), 5, 5, None).unwrap();
+            let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+            let session = manager.open_session("member", "conn").unwrap();
+            let lease = manager
+                .acquire_site(&session, &dp.site_id.to_string())
+                .unwrap();
+            let request = Uuid::new_v4();
+            let transport = FixtureTransport {
+                manager: &manager,
+                key: &key,
+                lease: &lease,
+                request,
+                responses: std::sync::Mutex::new(replies.into()),
+                calls: std::sync::Mutex::new(Vec::new()),
+                fences: std::sync::atomic::AtomicUsize::new(0),
+                stale_at,
+            };
+            let execution = |parameters: Value| ScheduleExecution {
+                store: &store,
+                leases: &manager,
+                key: &key,
+                lease: &lease,
+                site: &dp,
+                page: "p1",
+                request,
+                parameters,
+                bounds: Bounds {
+                    deadline: Instant::now() + std::time::Duration::from_secs(30),
+                    cancellation: tokio_util::sync::CancellationToken::new(),
+                },
+            };
+            assert_eq!(
+                execution(params()).run(&transport).await["status"],
+                expected,
+                "{name}"
+            );
+            assert_eq!(transport.calls.lock().unwrap().len(), count, "{name}");
+            assert!(transport.responses.lock().unwrap().is_empty(), "{name}");
+            assert!(
+                transport
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|op| *op == "native_effect")
+                    .count()
+                    <= 1
+            );
+            let original = AthPlan::parse(&dp, &params(), &plan()).unwrap();
+            assert_eq!(
+                Some(
+                    original
+                        .reserve(&store, &manager, &lease, &key, request)
+                        .unwrap()
+                        .1
+                ),
+                expected_admission,
+                "{name}"
+            );
+            if expected == "PENDING" {
+                assert!(
+                    manager
+                        .recover_native(&key, &lease, request)
+                        .unwrap()
+                        .unwrap()
+                        .dispatched
+                );
+                let replay = FixtureTransport {
+                    manager: &manager,
+                    key: &key,
+                    lease: &lease,
+                    request,
+                    responses: std::sync::Mutex::new(Default::default()),
+                    calls: std::sync::Mutex::new(Vec::new()),
+                    fences: std::sync::atomic::AtomicUsize::new(0),
+                    stale_at: usize::MAX,
+                };
+                assert_eq!(execution(params()).run(&replay).await["status"], "PENDING");
+                let mut altered = params();
+                altered["interval_minutes"] = json!(9);
+                assert_eq!(execution(altered).run(&replay).await["status"], "CONFLICT");
+                assert!(replay.calls.lock().unwrap().is_empty());
+            }
+        }
     }
 
     #[test]

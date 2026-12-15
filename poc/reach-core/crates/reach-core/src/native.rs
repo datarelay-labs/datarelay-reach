@@ -1,7 +1,7 @@
 //! Member-scoped routing for the first reviewed Native DP read slice.
 //! The browser worker remains the sole holder of the native sign-in.
 mod intent;
-pub(crate) use intent::validate_inspection;
+pub(crate) use intent::{validate_inspection, NativeScheduleTransport, ScheduleExecution};
 
 use crate::{
     pages::{self, Bounds},

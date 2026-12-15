@@ -130,6 +130,43 @@ pub(crate) struct Workers {
     artifact_usage: Arc<SharedUsage>,
 }
 
+/// An internal native effect transport never re-routes to a new browser.
+struct PinnedNative<'a> {
+    workers: &'a Workers,
+    member: &'a str,
+    site: &'a str,
+    worker: Arc<WorkerHandle>,
+    control: Arc<Control>,
+    lease: Lease,
+    record: Site,
+    generation: u64,
+}
+
+impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
+    fn current(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            self.workers
+                .native_route(self.member, self.site)
+                .await
+                .is_some_and(|(worker, control, lease, record)| {
+                    Arc::ptr_eq(&worker, &self.worker)
+                        && Arc::ptr_eq(&control, &self.control)
+                        && worker.generation() == self.generation
+                        && lease == self.lease
+                        && record == self.record
+                })
+        })
+    }
+
+    fn call(&self, call: PageCall) -> BoxFuture<'_, PageOutcome> {
+        Box::pin(Workers::call_on_worker(
+            self.worker.clone(),
+            self.control.clone(),
+            call,
+        ))
+    }
+}
+
 struct Live {
     lease: Lease,
     site: Site,
@@ -989,9 +1026,57 @@ impl Workers {
         Some((worker, control, lease, record))
     }
 
+    /// Private execution candidate. Public Native API write registration stays
+    /// disabled until the integrated recovery and real-DP gates are met.
+    #[allow(dead_code)]
+    pub(crate) async fn execute_native_schedule(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        request: Uuid,
+        parameters: Value,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let generation = worker.generation();
+        let transport = PinnedNative {
+            workers: self,
+            member,
+            site,
+            worker,
+            control,
+            lease,
+            record,
+            generation,
+        };
+        let key =
+            reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
+        crate::native::ScheduleExecution {
+            store: &self.settings.store,
+            leases: &self.settings.leases,
+            key: &key,
+            lease: &transport.lease,
+            site: &transport.record,
+            page,
+            request,
+            parameters,
+            bounds,
+        }
+        .run(&transport)
+        .await
+    }
+
     /// Runs one page operation in the member's open browser for the site. The operation keeps the browser awake;
     /// it ends with the caller's cancellation, and the worker's own deadline bounds it.
     pub(crate) async fn page_call(&self, member: &str, site: &str, call: PageCall) -> PageOutcome {
+        // Even an internal generic page caller cannot send a private effect;
+        // only the durable schedule executor may use this IPC operation.
+        if call.operation == "native_effect" {
+            return PageOutcome::Gone;
+        }
         if call.operation == "native_read" {
             let Some((worker, control, lease, record)) = self.native_route(member, site).await
             else {

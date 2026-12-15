@@ -650,6 +650,27 @@ impl NativeIntentKey {
         )
     }
 
+    /// Authenticate the already validated witness without persisting the
+    /// native response or a guessable unkeyed digest of its identity.
+    pub fn evidence_digest(
+        &self,
+        intent: &KeyedNativeIntent,
+        owner: (&str, &str),
+        witness: &Value,
+    ) -> io::Result<String> {
+        let bound = self.bind_owner(intent, owner)?;
+        self.digest_parts(
+            b"reach/native-intent/witness/v1",
+            &json!([
+                bound.request.to_string(),
+                bound.scope,
+                bound.target,
+                bound.intent,
+                witness
+            ]),
+        )
+    }
+
     pub fn confirm(
         &self,
         store: &StateStore,

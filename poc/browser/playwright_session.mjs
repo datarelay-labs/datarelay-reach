@@ -668,7 +668,16 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     try{return await registeredReads.execute(candidate,input);}
     finally{if(--activeActions===0)actionPage=null;}
   });
-  return Object.freeze({surface:generic?"browser":"native_api",...(registeredNativeAccount!==undefined?{executeRegisteredNativeRead}:{}),proof:guarded,ui,browserSettings,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation}:{}),readArtifact:markActivity(artifacts.read),exportArtifact:markActivity(artifacts.exportEntry),importArtifact:markActivity(artifacts.importEntry),dropArtifact:artifacts.dropEntry,humanReady,
+  const executeRegisteredNativeEffect=markActivity(async(pageId,input,signal)=>{
+    if(!registeredReads||phase!=="AI"||signal?.aborted)return {status:"AUTH_REQUIRED"};
+    const candidate=tabs?.app().find(entry=>entry.id===pageId)?.page;
+    if(!candidate)return {status:"AUTH_REQUIRED"};
+    if(activeActions)return {status:"BROWSER_BUSY"};
+    actionPage=candidate;activeActions++;
+    try{return await registeredReads.executeEffect(candidate,input,signal);}
+    finally{if(--activeActions===0)actionPage=null;}
+  });
+  return Object.freeze({surface:generic?"browser":"native_api",...(registeredNativeAccount!==undefined?{executeRegisteredNativeRead,executeRegisteredNativeEffect}:{}),proof:guarded,ui,browserSettings,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation}:{}),readArtifact:markActivity(artifacts.read),exportArtifact:markActivity(artifacts.exportEntry),importArtifact:markActivity(artifacts.importEntry),dropArtifact:artifacts.dropEntry,humanReady,
     clearClientState,beginReauthentication,
     cancelHuman:()=>{
       if(phase!=="HUMAN")return Promise.resolve();

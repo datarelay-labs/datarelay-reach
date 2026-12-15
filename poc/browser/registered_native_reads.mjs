@@ -1,5 +1,7 @@
-// Optional read-only native carrier in the existing registered browser.
-import {browserRead,createReadProof} from "./read_catalog.mjs";
+// Optional native carrier in the existing registered browser. Public reads remain read-only.
+import {randomUUID} from "node:crypto";
+import {isDeepStrictEqual} from "node:util";
+import {browserRead,buildDigest,createReadProof} from "./read_catalog.mjs";
 import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {createPublicNativeDispatcher,nativeOperationRegistry} from "../mcp/public_native_operations.mjs";
 import {inactiveAthBody} from "./planned_body_permit.mjs";
@@ -26,6 +28,67 @@ function scheduleInput(value,recovery){
 }
 function readFailure(value){return fail(failure.has(value?.status)?value.status:"UPSTREAM_ERROR");}
 const fail=status=>({status});
+const markerHeader="x-isoc-native-effect";
+const scheduleOperation="ath.definition.schedule";
+
+// Only a private, already validated plan may create this one-shot grant.
+// Keep normal browser traffic on its original route. The marker is never
+// forwarded to DP; the existing browser connection and native RBAC remain.
+async function runExactEffect(page,{url,bodyJson,live,signal,run}){
+ const marker=randomUUID(),pending=new Set();
+ let armed=true,admitted=false,forwarded=false,failed=false,installed=false;
+ async function handle(route){
+  const request=route.request();
+  const method=request.method(),target=request.url()===url;
+  let headers;
+  try{headers=request.headers();}catch{failed=true;await route.abort().catch(()=>{});return;}
+  const marked=Object.hasOwn(headers,markerHeader);
+  if(!marked){
+   if(armed&&target&&method==="PUT"){await route.abort().catch(()=>{});return;}
+   await route.fallback();return;
+  }
+  // Consume synchronously before any await. Never grant a second attempt.
+  let exact=false;
+  try{exact=armed&&!admitted&&!signal?.aborted&&live()&&target&&method==="PUT"&&
+    headers[markerHeader]===marker&&headers["content-type"]==="application/json"&&
+    request.frame()===page.mainFrame()&&request.postDataBuffer()?.equals(Buffer.from(bodyJson));}catch{}
+  if(!exact){await route.abort().catch(()=>{});return;}
+  admitted=true;
+  try{
+   const all=await request.allHeaders();
+   if(!armed||signal?.aborted||!live()||all[markerHeader]!==marker){
+    failed=true;await route.abort().catch(()=>{});return;
+   }
+   delete all[markerHeader];
+   await route.fallback({headers:all});
+   forwarded=true;
+  }catch{failed=true;await route.abort().catch(()=>{});}
+ }
+ const handler=route=>{
+  const task=handle(route).catch(async()=>{failed=true;await route.abort().catch(()=>{});});
+  pending.add(task);void task.finally(()=>pending.delete(task));
+  return task;
+ };
+ let outcome;
+ try{
+  await page.route("**/*",handler);installed=true;
+  if(!live()||signal?.aborted)throw Error("Native effect unavailable");
+  outcome=await run(marker);
+ }catch{failed=true;}
+ finally{
+  armed=false;
+  if(installed){try{await page.unroute("**/*",handler);}catch{failed=true;}}
+  await Promise.allSettled([...pending]);
+ }
+ if(failed||signal?.aborted||!live())return fail("OUTCOME_UNKNOWN");
+ const status=outcome?.status;
+ const evaluator_status=["OK","FORBIDDEN","AUTH_REQUIRED","CONFLICT","REVISION_CHANGED","NOT_OBSERVED",
+   "UNCHANGED","INVALID_INPUT","OUTCOME_UNKNOWN","UPSTREAM_ERROR"].includes(status)?status:"OUTCOME_UNKNOWN";
+ // This describes local evaluator/route quiescence only, not a remote commit
+ // or proof that no other browser/application effect occurred.
+ return {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:admitted&&forwarded,evaluator_status}};
+}
+
 const fingerprint=v=>v?.authenticated===true&&v.identity_match===true&&v.current_user_read===true&&
  typeof v.binding==="string"&&/^[a-f0-9]{64}$/.test(v.binding)?v.binding:null;
 
@@ -70,7 +133,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     return prior===null&&v?.authenticated===true&&v.identity_match===true&&v.current_user_read===true?
      {...v,binding:pin}:v;
    }},account);
-   current={page,live,dispatch:makeDispatcher(bound),raw,bound,pin};
+   current={page,live,dispatch:makeDispatcher(bound),raw,bound,pin,plan:null};
    return true;
   }catch{return false;}
  }
@@ -85,6 +148,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   if(!active||active.page!==page||!active.live()||phase()!=="AI")return fail("AUTH_REQUIRED");
   if(busy)return fail("BROWSER_BUSY");
   busy=true;
+  if(input.operation===planOperation)active.plan=null;
   try{
    let result;
    if(!internal)result=await active.dispatch(input.operation,input.parameters);
@@ -118,9 +182,41 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     }else result=readFailure(value);
    }
    if(current!==active||!active.live()||phase()!=="AI")return fail("AUTH_REQUIRED");
+   if(input.operation===planOperation&&result.status==="NATIVE_PLAN"){
+    // The original plan belongs to this page/epoch. A later planning call
+    // supersedes it; recovery and public previews never create a grant.
+    active.plan={parameters:structuredClone(inspection.parameters),data:structuredClone(result.data)};
+   }
    return result;
   }catch{return fail("UPSTREAM_ERROR");}
   finally{busy=false;}
  }
- return Object.freeze({attach,execute,clear});
+ // Private Core IPC only; never reachable from execute()/native_read.
+ async function executeEffect(page,input,signal){
+  if(!plain(input)||Reflect.ownKeys(input).length!==3||input.operation!==scheduleOperation||
+     !Object.hasOwn(input,"parameters")||!Object.hasOwn(input,"plan"))return fail("INVALID_INPUT");
+  const inspection=scheduleInput(input.parameters,false);
+  if(!inspection||!plain(input.plan))return fail("INVALID_INPUT");
+  const active=current;
+  const live=()=>current===active&&active?.page===page&&active.live()&&phase()==="AI";
+  if(!live()||signal?.aborted)return fail("AUTH_REQUIRED");
+  if(busy)return fail("BROWSER_BUSY");
+  const planned=active.plan;
+  if(!planned||!isDeepStrictEqual(planned.parameters,inspection.parameters)||
+     !isDeepStrictEqual(planned.data,input.plan))return fail("CONFLICT");
+  active.plan=null;busy=true;
+  try{
+   if((await active.bound.status()).authenticated!==true||!live()||signal?.aborted)return fail("AUTH_REQUIRED");
+   const data=planned.data,parameters=planned.parameters;
+   return await runExactEffect(page,{
+    url:origin+"/api/alert_watchers/"+encodeURIComponent(parameters.id),
+    bodyJson:data.body_json,live,signal,
+    run:marker=>page.evaluate(browserRead,{origin,op:{id:scheduleOperation,path:"/api/alert_watchers",method:"PUT"},
+      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,
+      nativeEffect:marker,nativeAthQueryRevision:data.query_revision}),
+   });
+  }catch{return fail("OUTCOME_UNKNOWN");}
+  finally{busy=false;}
+ }
+ return Object.freeze({attach,execute,executeEffect,clear});
 }

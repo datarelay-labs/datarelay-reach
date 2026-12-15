@@ -270,11 +270,12 @@ async function operation(name,args,signal){
    if(typeof id!=="string")return {status:"INVALID_INPUT"};
    return {body:{status:(await binding.dropArtifact(id)).status}};
  }
- if(name==="native_read"){
+ if(name==="native_read"||name==="native_effect"){
    if(!registered)return {status:"ROUTE_UNAVAILABLE"};
-   if(!binding||retired||typeof binding.executeRegisteredNativeRead!=="function")return {status:"AUTH_REQUIRED"};
+   const execute=name==="native_read"?binding?.executeRegisteredNativeRead:binding?.executeRegisteredNativeEffect;
+   if(!binding||retired||typeof execute!=="function")return {status:"AUTH_REQUIRED"};
    if(!text(args.pageId,128)||!object(args.input)||Object.keys(args).length!==2)return {status:"INVALID_INPUT"};
-   const outcome=await binding.executeRegisteredNativeRead(args.pageId,args.input);
+   const outcome=await execute(args.pageId,args.input,signal);
    return {body:jsonSafe(outcome),pageIds:binding.listPages().map(({id})=>id)};
  }
  if(registered&&siteOperations.has(name)){
@@ -390,7 +391,7 @@ function receive(frame,release){
  }
  const controller=new AbortController();
  const item={controller,deadline,timer:null,release,allocation:payload.operation==="open",
-   browserCall:pageOperations.has(payload.operation)||payload.operation==="native_read"};
+   browserCall:pageOperations.has(payload.operation)||["native_read","native_effect"].includes(payload.operation)};
  operations.set(id,item);
  function armDeadline(){
    item.timer=setTimeout(()=>{
