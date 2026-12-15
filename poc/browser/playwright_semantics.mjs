@@ -19,6 +19,11 @@ const flags=["disabled","checked","expanded","selected","pressed","invalid"];
 const internalRef=/^(?:f[0-9]+)?e[0-9]+$/u;
 export const observationLimits=Object.freeze({nodes:160,visited:480,text:180,bytes:16384,depth:12,ttlMs:300000,timeout:2000});
 export const defaultDenseNodeThreshold=6000;
+// What `render` (added to an observation by the navigation layer) can hold at its largest: every loading signal at once. A
+// page of controls reserves this much of its byte budget so that the answer with `render` still fits in `observationLimits.bytes`.
+export const renderBasis=Object.freeze(["document","requests","navigation","busy_region","progress_indicator","frames"]);
+export const renderSignals=Object.freeze(["document_loading","requests_in_flight","busy_region","navigation_pending","progress_indicator","frame_loading"]);
+const renderReserve=Object.freeze({state:"LOADING",signals:renderSignals,basis:renderBasis});
 const caps=observationLimits;
 const bytes=value=>Buffer.byteLength(JSON.stringify(value));
 const plain=value=>value&&Object.getPrototypeOf(value)===Object.prototype;
@@ -770,7 +775,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    // Allow for the largest core envelope on either the initial or cursor page.
    const envelope={...state.observed,view:state.view,revision:state.revision,
      credential_fields:counts.credential_fields,snapshot_ms:state.snapshotMs,format:"full",
-     items:[],truncated:false,next_cursor:cursor,counts,...partial};
+     items:[],truncated:false,next_cursor:cursor,counts,render:renderReserve,...partial};
    const end=readLimit(state.items,start,caps.bytes-bytes(envelope)+2);
    const items=state.items.slice(start,end);
    for(const item of items)if(state.pendingRefs.has(item.ref))

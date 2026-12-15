@@ -2,7 +2,7 @@ import {relateAddresses} from "./address_relation.mjs";
 import {measurePhase,startPhase,timedStep,trackSettleCause} from "../mcp/call_timing.mjs";
 import {baselineMainDocument,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter,setNavigationProbe} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
-import {defaultDenseNodeThreshold,createSemanticObserver,recordBrowserDiagnostic,staleReference} from "./playwright_semantics.mjs";
+import {defaultDenseNodeThreshold,createSemanticObserver,recordBrowserDiagnostic,staleReference,renderBasis,renderSignals} from "./playwright_semantics.mjs";
 import {refPressKeys,refPressModifiers,refTypeMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "./universal_policy.mjs";
 import {textDocumentLimits,textDocumentMediaType} from "./text_document.mjs";
 import {rowLimits} from "./page_extract.mjs";
@@ -440,11 +440,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         // finish. Say that the input went in and nothing is read, instead of a refusal that reads as if nothing happened.
         // The next read runs the check again before it shows anything.
         const publicFacts=publicContext&&allowNavigationRecovery&&result.data?.http_status!==undefined;
-        if(denial?.data?.credential_isolation&&effectStarted&&result.status==="OK"&&!publicFacts){
+        // A page whose main thread does not answer after the action was delivered is the same fact: the input reached the page,
+        // nothing could be read back. It is told as such, never as a browser failure that reads as if nothing happened.
+        const stalled=denial?.status==="BROWSER_UNAVAILABLE"&&denial.data?.reason==="page_unresponsive";
+        if((denial?.data?.credential_isolation||stalled)&&effectStarted&&result.status==="OK"&&!publicFacts){
           // Only what the call produced outside the page is kept: files it delivered and pages it opened.
           const {downloads,downloads_pending,download_failures,page_ids,opened_pages}=result.data??{};
-          // A document that is still being waited for is told apart from a check that could not finish.
-          return {status:"OUTCOME_UNVERIFIED",data:{reason:denial.data.reason==="document_loading"?"document_loading":"credential_isolation_unavailable",credential_isolation:"unavailable",
+          // A document that is still being waited for, and a page that does not answer, are told apart from a check that could not finish.
+          return {status:"OUTCOME_UNVERIFIED",data:{reason:stalled?"page_unresponsive":denial.data.reason==="document_loading"?"document_loading":"credential_isolation_unavailable",
+            ...(stalled?{}:{credential_isolation:"unavailable"}),
             effect:"dispatched",outcome_facts:{dispatched:true},...(downloads?{downloads}:{}),...(downloads_pending?{downloads_pending}:{}),...(download_failures?{download_failures}:{}),
             ...(page_ids?{page_ids,opened_pages}:{})}};
         }
@@ -1530,7 +1534,6 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   // What READY rests on. Application content readiness cannot be proven by anything generic, so READY is the absence of
   // every loading signal below and says so (`certainty`); a page that draws its content late after all of them are quiet is
   // outside what can be known without a witness (`browser_ready` with witnesses).
-  const renderBasis=Object.freeze(["document","requests","navigation","busy_region","progress_indicator","frames"]);
   // Visible, unfinished progress indicators in a frame: an element with the progressbar role (not at its maximum) or a
   // native indeterminate <progress>. Read in the page, so only what a person would see counts.
   const progressInFrame=()=>{
