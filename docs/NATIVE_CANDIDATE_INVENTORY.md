@@ -1,5 +1,8 @@
 # DataRelay Reach — Optional native operation inventory — Rev20
 
+## O-17 — Candidate migration policy
+The owner authorizes API development in parallel now; older timing restrictions are superseded. Inventory is evidence, not executable authority. Review each candidate for domain workflow necessity, native authorization, actual build semantics, input/output/effect and read-back before promotion; reject obsolete or duplicate candidates instead of automatically promoting all 32. Unreviewed candidates cannot be invoked. Use the common engine, not new branches in the legacy evaluator.
+
 The generic browser does not depend on a product-specific API catalog. Current optional Stellar Cyber operations are exposed only when supported by runtime discovery and native authorization. Source of truth: poc/mcp/public_native_operations.mjs and catalog_registry.mjs. poc/mcp/discovered_catalog.json is discovery evidence only; poc/browser/operation_catalog.json is PoC metadata, not production exposure authority. Do not promote private candidates, enumerate new routes or expand product-specific API coverage for initial browser qualification (O-05). Existing exposed supported operations retain separate regression and applicable actual public-surface verification.
 
 The following inventory describes retained source-backed operation groups; exact availability, schema, scope and verification status must be checked against current code and actual discovery. No claim of real-DP PASS from existence.

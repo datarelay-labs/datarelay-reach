@@ -1,5 +1,8 @@
 # DataRelay Reach — Current decisions — Rev20
 
+## O-17 — Owner directive 2026-12-15
+Start independent Stellar Native API development immediately; ChatGPT owns it, Claude retains Browser/RDP/Rust Core. Replace patchwork milestones with root-cause architecture and complete workflow slices. Supersedes older no-parallel-API and post-platform-start language. Standalone platform acceptance remains independent and final integration waits for compatible Core/worker contracts; no auth/permission changes, production deployment or release authorized. Keep one MCP, existing Native Login, no separate API worker, 66-operation contract and five helper contracts. See NATIVE_API_ARCHITECTURE.md.
+
 Authority: [PROJECT_CHARTER](PROJECT_CHARTER.md) holds the ten owner-confirmed decisions R20-D01–D10. This register records their engineering consequences, the engineering decisions already taken from evidence, the dependencies that genuinely remain, and the decisions still to settle from evidence. It is not a second product scope and authorizes no implementation or release.
 
 ## O-12 — Owner-confirmed direct Native RDP replacement

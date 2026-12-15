@@ -1,5 +1,19 @@
 # DataRelay Reach — Development roadmap — Rev20
 
+## O-17 — Native API execution lane (current, owner directive 2026-12-15)
+Parallel development is explicitly authorized. Claude continues existing MS-0–6, ChatGPT owns the independent API branch; one product, one shared contract, one Issue #2 coordination record. No change to standalone Browser/RDP acceptance. The old O-13 API-D01–06 sequence below is historical and mapped to these root-cause milestones; API-T01–08 remain mandatory. Do not add endpoint patches to the legacy monolith or duplicate shared runtime. Integration/qualification requires compatible exact Core candidate, not a reason to defer independent feature work.
+
+| Milestone | Structural outcome / completion |
+|---|---|
+| N1 | Immutable descriptor registry, one operation truth, generic validation and execution contract, legacy catalog parity (66 + five helpers), classify 32 private candidates; API-T01/T04. |
+| N2 | Authenticated worker execution and identity/lease binding, unified errors, bounded declarative collection and semantic validation; API-T01/T02/T04. No key, no second login. |
+| N3 | Durable Core-owned write intent/reconciliation, read-back, crash and concurrency correctness; API-T03/T04. No blind retry. |
+| N4 | Migrate complete domain workflows (Sensor, ATH, Receiver, Parser, Threat Hunting, Case/Alert, Connector, System); reuse proven descriptors, verify real builds, retire replaced legacy code per slice; API-T05/T06. |
+| N5 | Integrate one MCP, prove Core-only and Core+plugin, real AIO/POC APAC authorized read/write/readback and cleanup, actual clients, 1/5/10 members, performance and exact HEAD CI; API-T06. |
+| N6 | Authorized verified read discovery and adaptive selection, same contract, drift/invalidation, measured Browser/API comparison; API-T07/T08. |
+
+Start N1 now. No arbitrary inferred writes; no permanent two-engine migration, route-specific retries, API-key fallback, or fixed-version bypass. Unsupported target behavior is explicitly reported and addressed at the owning layer.
+
 Authority: the only execution order and exit conditions. Scope is PROJECT_CHARTER R20-D01–D10. One ACTIVE Issue #2 and PR #92. Technical basis is DESIGN; per-stage implementation units are in CODEX_IMPLEMENTATION; defects are in AUDIT_REMEDIATION; cases, metrics and thresholds are in TEST_PLAN. Stages are executed as bundles inside Issue #2; no per-finding Issue or Work Packet.
 
 - Owner decision 2026-12-12: concurrent connections per member, grant 24h idle / 48h max, member sign-in 24h idle, site browser stays open until the site's own session ends (no fixed idle close), LRU caps per connection and per service for registered sites
