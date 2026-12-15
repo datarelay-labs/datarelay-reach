@@ -1718,12 +1718,15 @@ async fn an_active_session_whose_worker_is_gone_without_a_word_does_not_go_on_sa
     let h = harness(4, 2);
     let _ = active(&h, "Jump").await;
     assert_eq!(h.state("rick", "Jump"), ("active", Some("ACTIVE")));
+    // A desktop that is open is what a restart of the Core would end: the deploy asks about it first.
+    assert_eq!(h.manager.live_count(), 1);
     h.fake.probe(0).die();
     eventually(|| h.state("rick", "Jump").0 == "disconnected").await;
     assert_eq!(
         h.state("rick", "Jump"),
         ("disconnected", Some("CONNECT_FAILED"))
     );
+    assert_eq!(h.manager.live_count(), 0);
 }
 
 #[tokio::test]

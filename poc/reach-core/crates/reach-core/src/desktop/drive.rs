@@ -692,6 +692,16 @@ impl Manager {
         }
     }
 
+    /// How many desktop sessions are open or being opened (not disconnected). Each holds a Windows sign-in that no
+    /// one saves, so a restart of the Core ends it and the person has to sign in again.
+    pub(crate) fn live_count(&self) -> usize {
+        self.lock()
+            .sessions
+            .values()
+            .filter(|entry| entry.session().state != "disconnected")
+            .count()
+    }
+
     /// Ends the active sessions whose worker or spool went over the session budget.
     pub(crate) async fn enforce_budgets(self: &Arc<Self>) {
         let manager = self.clone();

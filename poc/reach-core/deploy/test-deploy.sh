@@ -260,9 +260,12 @@ ok "a sign-in link handed out a moment ago is still a person's: exit 3" is "$RC"
 echo '{"signed_in":1,"saved":1,"with_person":1,"login_wait":0,"authenticating":1}' >"$S/sessions"
 run_deploy $SHA2
 ok "a person who started signing in is never let go: exit 3" is "$RC" 3
-echo '{"signed_in":3,"saved":3,"with_person":0}' >"$S/sessions"
+echo '{"signed_in":1,"saved":1,"with_person":0,"desktops":1}' >"$S/sessions"
 run_deploy $SHA2
-ok "every sign-in saved: the upgrade goes ahead" is "$RC" 0
+ok "an open desktop session (a Windows sign-in is never saved): exit 3" is "$RC" 3
+echo '{"signed_in":3,"saved":3,"with_person":0,"desktops":0}' >"$S/sessions"
+run_deploy $SHA2
+ok "every sign-in saved and no desktop open: the upgrade goes ahead" is "$RC" 0
 rm -f "$S/sessions"
 
 echo "== upgrade while the Core serves"
