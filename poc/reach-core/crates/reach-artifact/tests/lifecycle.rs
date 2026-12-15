@@ -369,3 +369,27 @@ fn pictures_end_with_their_lifetime_and_leave_nothing_in_the_spool() {
     f.store.close();
     assert_eq!(frame(&mut f, MIB), Err("AUTH_REQUIRED"));
 }
+
+/// A desktop session is ended when its frames and artifacts together pass its budget, so the store of a desktop is given
+/// less than the budget; a long job that never reads what it captured then stays inside it without a capture refused.
+#[test]
+fn a_store_given_less_than_the_session_budget_stays_inside_it_without_refusing_a_capture() {
+    let budget = 32 * MIB as u64;
+    let limits = Limits {
+        binding: budget,
+        file: budget,
+        ..Limits::default()
+    };
+    let mut f = plain("budget", limits);
+    for _ in 0..80 {
+        frame(&mut f, 9 * MIB).expect("an unread frame must not stop the next one");
+        assert!(f.store.file_usage().0 <= budget);
+        let on_disk: u64 = fs::read_dir(&f.directory)
+            .unwrap()
+            .flatten()
+            .flat_map(|dir| fs::read_dir(dir.path()).unwrap().flatten())
+            .map(|file| file.metadata().unwrap().len())
+            .sum();
+        assert!(on_disk <= budget, "{on_disk} bytes on disk");
+    }
+}

@@ -496,7 +496,11 @@ impl Manager {
                                 origin: format!("rdp:{}", row.id),
                                 evict_delivered: true,
                                 spool: Some(Spool::new(spool, usage.clone())),
-                                limits: Default::default(),
+                                limits: reach_artifact::Limits {
+                                    binding: budget::ARTIFACT_BYTES,
+                                    file: budget::ARTIFACT_BYTES,
+                                    ..reach_artifact::Limits::default()
+                                },
                                 shared: usage,
                             },
                         )

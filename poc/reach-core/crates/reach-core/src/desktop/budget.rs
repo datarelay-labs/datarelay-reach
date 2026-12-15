@@ -15,6 +15,12 @@ pub(crate) const MEMORY_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const FILES: u64 = 64;
 /// The frame and artifact bytes a session may hold on disk.
 pub(crate) const SPOOL_BYTES: u64 = 80 * 1024 * 1024;
+/// What the session's artifact store may hold of that. The rest is room for the frame the worker has written and the Core
+/// has not yet read (at most `MAX_FRAME_BYTES`, counted in the same budget): a store allowed to fill the whole budget would
+/// have the session ended for what it only kept to look at. Observations are given back for room (see the artifact
+/// store), so staying within this never stops a capture.
+pub(crate) const ARTIFACT_BYTES: u64 = 32 * 1024 * 1024;
+const _: () = assert!(ARTIFACT_BYTES + super::frame::MAX_FRAME_BYTES < SPOOL_BYTES);
 
 /// What a session uses now. A field is `None` when it could not be read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
