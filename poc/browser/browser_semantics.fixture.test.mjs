@@ -155,7 +155,9 @@ test("reference actions use the exact observed element and verify a native UI ou
    assert.equal(effects,1);
    const button=page.getByRole("tab",{name:"Timeline",exact:true});
    await button.evaluate(element=>{element.disabled=true;});
-   assert.equal((await ui.act_ref(timeline)).status,"CONTROL_NOT_READY");
+   const refused=await ui.act_ref(timeline);
+   assert.equal(refused.status,"ELEMENT_NOT_ACTIONABLE");
+   assert.equal(refused.data.reason,"disabled");
    await button.evaluate(element=>{element.disabled=false;element.after(element.cloneNode(true));});
    assert.equal((await ui.act_ref(timeline)).data.outcome,"TAB_SELECTED");
    assert.equal(await page.getByRole("tab",{name:"Timeline",exact:true}).last().getAttribute("aria-selected"),"false");
@@ -380,7 +382,7 @@ test("dynamic link refs reach only the originally observed destination inside th
    assert.deepEqual(requests,[["GET","/home"]]);
    const caseLink=page.getByRole("link",{name:"Open Case"});
    await caseLink.evaluate(node=>node.setAttribute("aria-disabled","true"));
-   assert.deepEqual(await open("Open Case"),{status:"CONTROL_NOT_READY"});
+   assert.deepEqual(await open("Open Case"),{status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}});
    await caseLink.evaluate(node=>node.removeAttribute("aria-disabled"));
    await caseLink.evaluate(node=>node.setAttribute("href","/cases/case-detail/case-2"));
    assertStale(await open("Open Case"),"element_changed");

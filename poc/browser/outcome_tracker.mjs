@@ -8,10 +8,16 @@ import {credentialSelector} from "./page_extract.mjs";
 const diagnosticTypes=new Set(["document","xhr","fetch","script","stylesheet","image","font"]);
 const ignoredTypes=new Set(["websocket","eventsource","media","ping"]);
 const observer=`(()=>{const key="__isocOutcome";if(window[key])return window[key].count;
-const state={count:0,last:performance.now()};const stamp=()=>{state.count+=1;state.last=performance.now();};
+const state={count:0,last:performance.now(),kinds:{childList:0,attributes:0,characterData:0},attributes:{}};
+// Attribute names come from the page: only a fixed vocabulary is counted, everything else is "other".
+const known=new Set(["class","style","hidden","disabled","href","src","title","role","id","tabindex","open","checked","selected","value"]);
+const bucket=name=>known.has(name)?name:name.startsWith("aria-")?"aria":name.startsWith("data-")?"data":"other";
+const stamp=records=>{state.count+=1;state.last=performance.now();
+ for(const record of records){state.kinds[record.type]+=1;
+  if(record.type==="attributes"){const name=bucket(record.attributeName??"");state.attributes[name]=(state.attributes[name]??0)+1;}}};
 new MutationObserver(stamp).observe(document,{subtree:true,childList:true,attributes:true,characterData:true});
 window[key]=state;return 0;})()`;
-const readActivity=`()=>{const s=window.__isocOutcome;return {origin:performance.timeOrigin,address:window.location?.href,documentUrl:performance.getEntriesByType("navigation")[0]?.name,count:s?s.count:-1,lastMutation:s?performance.timeOrigin+s.last:null,sampledAt:performance.now(),idle:s?performance.now()-s.last:-1,domLoaded:document.readyState!=="loading",loading:document.readyState!=="complete"};}`;
+const readActivity=`()=>{const s=window.__isocOutcome;return {origin:performance.timeOrigin,address:window.location?.href,documentUrl:performance.getEntriesByType("navigation")[0]?.name,count:s?s.count:-1,kinds:s?{...s.kinds}:null,attributes:s?{...s.attributes}:null,lastMutation:s?performance.timeOrigin+s.last:null,sampledAt:performance.now(),idle:s?performance.now()-s.last:-1,domLoaded:document.readyState!=="loading",loading:document.readyState!=="complete"};}`;
 const read=`(${readActivity})()`;
 
 // Fixed vocabulary shared by explicit navigation and reference activation.
@@ -242,9 +248,9 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
 
  // Call immediately before the native dispatch.
  async function begin(expect){
-  let origin=null,count=0,sampledAt=null;
-  try{await page.evaluate(observer);const value=await page.evaluate(read);origin=value.origin;count=value.count;sampledAt=value.sampledAt;}catch{}
-  const mark={url:page.url(),origin,count,sampledAt,startedAt:now(),requestSequence:sequence,responseSequence:mainDocumentResponse()?.sequence??0};
+  let origin=null,count=0,sampledAt=null,kinds=null,attributes=null;
+  try{await page.evaluate(observer);const value=await page.evaluate(read);origin=value.origin;count=value.count;sampledAt=value.sampledAt;kinds=value.kinds;attributes=value.attributes;}catch{}
+  const mark={url:page.url(),origin,count,kinds,attributes,sampledAt,startedAt:now(),requestSequence:sequence,responseSequence:mainDocumentResponse()?.sequence??0};
   if(expect){
    const before=await expect.measure().catch(()=>null);
    const current=await probe();
@@ -252,7 +258,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
     !navigating.has(page.mainFrame?.());
    mark.expect={...expect,absent:sameSample?before?.map(result=>result.absent):null};
    Object.assign(mark,{url:page.url(),origin:current?.origin??null,count:current?.count??0,
-    sampledAt:current?.sampledAt??null,startedAt:now(),dispatchAt:performance.now(),requestSequence:sequence,
+    kinds:current?.kinds??null,attributes:current?.attributes??null,sampledAt:current?.sampledAt??null,startedAt:now(),dispatchAt:performance.now(),requestSequence:sequence,
     responseSequence:mainDocumentResponse()?.sequence??0});
   }
   return mark;

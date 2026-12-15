@@ -29,6 +29,8 @@ test("error contracts use fixed guidance and distinguish denial, loading, sign-i
    ["STILL_LOADING",{credential_isolation:"unavailable"},"loading","after_wait"],
    ["AUTH_REQUIRED",{},"auth_required","after_user"],
    ["CONTROL_NOT_READY",{},"auth_required","after_user"],
+   // An element that cannot take the action is not a request for the person to return control (MCP-12).
+   ["ELEMENT_NOT_ACTIONABLE",{reason:"not_editable"},"conflict","after_observe"],
    ["INVALID_INPUT",{},"invalid_argument","after_fix"],
    ["OPERATION_TIMEOUT",{effect:"none"},"deadline","after_wait"],
    ["OPERATION_TIMEOUT",{effect:"unknown"},"deadline","after_observe"],

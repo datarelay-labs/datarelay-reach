@@ -1115,6 +1115,7 @@
       "DOWNLOAD_CANCELED",
       "DOWNLOAD_FAILED",
       "EFFECT_BLOCKED",
+      "ELEMENT_NOT_ACTIONABLE",
       "EXECUTION_FAILED",
       "FILE_HASH_MISMATCH",
       "FILE_QUOTA",
@@ -1203,7 +1204,7 @@
       "UNCHANGED",
       "active"
     ],
-    "contracts_sha256": "b7abf3a0404424fa8b36b8843e669e97b363ccd1ed07c499fc5b5db0d6b5ccab"
+    "contracts_sha256": "05741908dfe89cb18fdea419a08159ad79dd9fe9391d8b75fd239c4a4e45b185"
   },
   "state_files": {
     "oauth-grants.enc": {

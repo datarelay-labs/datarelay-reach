@@ -57,6 +57,7 @@ export const STATUS_CONTRACTS = Object.freeze({
   CONTROL_NOT_READY: control,
   CONTROL_UNAVAILABLE: unavailable,
   DEADLINE_REACHED: deadline,
+  ELEMENT_NOT_ACTIONABLE: contract("conflict", "after_observe", "The control cannot take this action now (disabled, read-only, covered or still moving). Observe the page again; the browser control is still yours, so do not ask the person to return it."),
   DIALOG_NOT_PENDING: notObserved,
   DIALOG_PENDING: contract("busy", "after_observe", "Inspect the pending dialog before taking another action."),
   DIALOG_UNAVAILABLE: unavailable,

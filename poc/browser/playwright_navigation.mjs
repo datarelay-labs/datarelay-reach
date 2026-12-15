@@ -1,3 +1,4 @@
+import {relateAddresses} from "./address_relation.mjs";
 import {measurePhase,startPhase,timedStep,trackSettleCause} from "../mcp/call_timing.mjs";
 import {baselineMainDocument,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter,setNavigationProbe} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
@@ -292,19 +293,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return a.origin===b.origin&&a.pathname===b.pathname&&a.hash===b.hash&&key(a)===key(b);
     }catch{return false;}
   }
-  // How a landed address relates to the one asked for (C32). "extended": the same page path with every asked parameter kept and
-  // only parameters (or a fragment) added, as an application adds defaults; "rewritten": the same page path with parameters
-  // renamed or dropped; "other": another origin or path.
-  function addressRelation(landed,target){
-    try{
-      const a=new URL(landed),b=new URL(target);
-      if(a.origin!==b.origin||a.pathname!==b.pathname)return "other";
-      if(sameAddress(landed,target))return "same";
-      const kept=[...b.searchParams].every(([name,value])=>a.searchParams.getAll(name).includes(value));
-      return kept&&(a.hash===b.hash||!b.hash)?"extended":"rewritten";
-    }catch{return "other";}
-  }
-  const reachedAddress=(landed,target)=>["same","extended"].includes(addressRelation(landed,target));
+  // How a landed address relates to the one asked for (C32); see address_relation.mjs.
+  const addressRelation=relateAddresses;
+  const reachedAddress=(landed,target)=>["same","extended","child"].includes(addressRelation(landed,target));
   const rewrittenAddress=(landed,target)=>addressRelation(landed,target)==="rewritten";
   function targetIsCurrent(target,pathnameOnly=false,allowPublicPath=false){
     const shown=scope();
@@ -710,7 +701,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const result=await inspect(point,hit?.target);
         if(generation!==clientGeneration)return stalePoint();
         if(result.status)return result;
-        if(kind!=="hover"&&result.enabled===false)return {status:"CONTROL_NOT_READY"};
+        if(kind!=="hover"&&result.enabled===false)return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
         return performance.now()>=deadline?{status:"DEADLINE_REACHED"}:null;
       };
       const move=point=>page.mouse.move(point.x,point.y);
@@ -846,7 +837,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(source.frame!==target.frame)return staleReference("frame_changed");
     if(!await current())return staleReference();
     if([source,target].some(entry=>!entry.locator||entry.data.role==="file"||!entry.data.enabled))
-      return {status:"CONTROL_NOT_READY"};
+      return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
     return leased(async()=>{
       let watch,dispatched=false,mark;
       let requested=false;
@@ -865,7 +856,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const [fromBox,toBox]=await Promise.all([source,target].map(entry=>
           entry.element.boundingBox({timeout:actionTimeout()})));
         if(!fromBox||!toBox||!await hittable(source)||!await hittable(target))
-          return {status:"CONTROL_NOT_READY"};
+          return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"covered_or_off_screen"}};
         const from=centre(fromBox),to=centre(toBox);
         await page.mouse.move(from.x,from.y);
         if(!await current())return staleReference();
@@ -904,7 +895,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           const next=centre(box);
           return next.x===point.x&&next.y===point.y&&await hittable(entry);
         };
-        if(!await sameCentre(source,from)||!await sameCentre(target,to))return {status:"CONTROL_NOT_READY"};
+        if(!await sameCentre(source,from)||!await sameCentre(target,to))return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"not_stable"}};
         if(!await current())return staleReference();
         if(expired())return {status:"DEADLINE_REACHED"};
         startOutcomeDispatch(mark);
@@ -971,7 +962,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       kind==="type"?["textbox","searchbox","combobox"].includes(role):kind==="check"?togglable.has(role):
       kind==="choose"?role==="combobox":kind==="press"?clickable.has(role)||fillable.has(role):kind==="select"?["tab","option","menuitem","menuitemradio","menuitemcheckbox"].includes(role):false);
     if(!applicable)return unsupportedAction();
-    if(!["hover","scroll"].includes(kind)&&(!data.enabled||!await element.isEnabled()))return {status:"CONTROL_NOT_READY"};
+    if(!["hover","scroll"].includes(kind)&&(!data.enabled||!await element.isEnabled()))return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
     if(!await stillCurrent())return staleReference();
     if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
     const shown={surface:data.surface,...(data.object?{object:data.object}:{}),ref:data.ref};
@@ -991,7 +982,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(selection&&await readSelection())
           return await stillCurrent()?{status:"OK",data:{...shown,outcome:"ALREADY_SELECTED",
             outcome_facts:{selected_confirmed:true,...unobservedExpectation(input.expect)}}}:staleReference();
-        if((kind==="fill"||kind==="type")&&!await element.isEditable())return {status:"CONTROL_NOT_READY"};
+        if((kind==="fill"||kind==="type")&&!await element.isEditable())return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"not_editable"}};
         const slider=kind==="slide"?await readSlider(element):null;
         if(kind==="slide"){
           if(!slider)return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{value_confirmed:"unknown"}}};
@@ -1229,14 +1220,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(data.clickable&&!["click","hover","dblclick","contextclick"].includes(input.kind))return unsupportedAction();
       if(input.kind==="upload"){
         if(!transfer||(input.drop?!locator:data.capture_only))return {status:"UPLOAD_TARGET_UNSUPPORTED"};
-        if(!data.enabled)return {status:"CONTROL_NOT_READY"};
+        if(!data.enabled)return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
         return leased(()=>settleExpected(input.expect,reservation,()=>
           transfer.attach(page,element,input.file_ids,stillCurrent,reservation?.expires,input.drop?locator:null)),data,reservation);
       }
       if(data.capture_only||data.role==="file")return unsupportedAction();
       if(input.kind==="wait"){
         return settleExpected(input.expect,reservation,async()=>{
-          try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"CONTROL_NOT_READY"};}
+          try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"not_stable"}};}
           return await stillCurrent()?{status:"OK",data:{...data,outcome:"VISIBLE_STABLE"}}:staleReference();
         });
       }
@@ -1244,7 +1235,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return navigationResult(()=>genericAct({...input,kind:"click"},data,element,stillCurrent,actionTimeout,reservation),reservation);
       if(input.kind==="open"){
         if(data.role!=="link"||frame!==page.mainFrame())return unsupportedAction();
-        if(!data.enabled||!await element.isEnabled())return {status:"CONTROL_NOT_READY"};
+        if(!data.enabled||!await element.isEnabled())return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
         const link=await element.evaluate(node=>{
           if(!(node instanceof HTMLAnchorElement)||node.hasAttribute("download"))return null;
           const href=node.getAttribute("href");

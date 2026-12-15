@@ -605,6 +605,13 @@ function fastElementIdentity(element,{selector,generic,link=false}){
 }
 
 const sameMutation=(left,right)=>left&&right&&left.origin===right.origin&&left.count===right.count;
+// What changed between two samples of the document's mutation counters: counts by kind and by attribute class (fixed
+// vocabulary, no page text), so a continuation refused for a changed page can be diagnosed from evidence.
+function mutationDelta(from,to){
+ if(!from?.kinds||!to?.kinds)return null;
+ const diff=(a,b)=>Object.fromEntries(Object.entries(b??{}).map(([key,value])=>[key,value-(a?.[key]??0)]).filter(([,value])=>value>0));
+ return {kinds:diff(from.kinds,to.kinds),attributes:diff(from.attributes,to.attributes)};
+}
 
 const detailArgs=(unnamed,generic,mixed)=>({selector:credentialFields,hint:unnamed&&!generic,generic,mixed,limit:caps.visited,depth:caps.depth});
 const fieldArgs=candidate=>({...controlValueOptions,candidate});
@@ -808,9 +815,13 @@ export function createSemanticObserver(page,fileTransfer=false,
      const state=active;
      if(!live(state,scope)||state.view!==view||state.cursor!==cursor)return stale();
      const mark=await mutationProbe?.();
-     if(mark&&!sameMutation(mark,state.mark))return stale();
+     const changedSince=(now)=>{
+       recordBrowserDiagnostic(page,{cursor_stale:"observation_changed",mutations:mutationDelta(state.mark,now)});
+       return stale();
+     };
+     if(mark&&!sameMutation(mark,state.mark))return changedSince(mark);
      if(!projectionCurrent(state)||!stableIsolation(state.isolation,isolation,state.dependencies))return stale();
-     if(mark&&!sameMutation(mark,await mutationProbe()))return stale();
+     if(mark){const after=await mutationProbe();if(!sameMutation(mark,after))return changedSince(after);}
      const denial=await finish(state.dependencies);
      if(denial)return denial;
      if(!live(state,scope)||!projectionCurrent(state))return stale();
@@ -1736,7 +1747,7 @@ export function createSemanticObserver(page,fileTransfer=false,
        }),expected);
        if(credential)return {status:"FORBIDDEN"};
        if(!await current()||!same)return stalePoint();
-       if(!found)return {status:"CONTROL_NOT_READY"};
+       if(!found)return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"no_control_at_point"}};
        if(inFrame){
          const node=await hit.getProperty("node");
          try{
