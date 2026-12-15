@@ -1,5 +1,6 @@
 // Synthetic loopback DP only. No real credentials, no external targets.
 import https from "node:https";
+import {isDeepStrictEqual} from "node:util";
 import {createInterface} from "node:readline";
 import {createRelayCertificate} from "../../../../../browser/pinned_browser_proxy.mjs";
 const {key,cert,pin}=await createRelayCertificate();
@@ -8,14 +9,15 @@ const identity={name:"fixture",user_id:"fixture-user",user_role:"tenant",cust_id
 const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
 ]}]};
-function definition(minutes){
+function definition(minutes,name="Fixture ATH",queryId="query-1"){
  const interval=minutes+"m",scheduled="{{ctx.trigger.scheduled_time}}";
- return {input:{search:{indices:["aella-ser-*"],reference:"query-1",aggs:{},
+ return {input:{search:{indices:["aella-ser-*"],reference:queryId,aggs:{},
    time_range:{range:{write_time:{gte:scheduled+"||-"+interval,lte:scheduled}}}}},
    trigger:{schedule:{interval}},condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},
-   actions:{},metadata:{name:"Fixture ATH",query_id:"query-1",interval:{type:"m",value:minutes},actions:{}}};
+   actions:{},metadata:{name,query_id:queryId,interval:{type:"m",value:minutes},actions:{}}};
 }
-let minutes=5,writes=0,validWrites=0;
+let minutes=5,writes=0,validWrites=0,creationWrites=0,validCreations=0;
+const created=new Map();
 let fault=process.argv.includes("--post-commit-503")||process.argv.includes("--hold-post-commit");
 const hold=process.argv.includes("--hold-post-commit");
 const server=https.createServer({key,cert},async(req,res)=>{
@@ -30,7 +32,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
  const query={id:"query-1",name:"Fixture query",type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions};
  const watcher={id:"watcher-1",name:"Fixture ATH",cust_id:identity.cust_id,org_id:identity.org_id,
      tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes))};
- if(req.url==="/api/queries?cust_id="+identity.cust_id&&req.method==="GET")return json({data:[query]});
+ if(req.url==="/api/queries?cust_id="+identity.cust_id&&req.method==="GET")return json({data:[query,...[...created.values()].filter(x=>x.type==="query")]});
  if(req.url==="/api/queries/query-1"&&req.method==="GET")return json({data:query});
  if(req.url==="/api/queries/query-compound"&&req.method==="GET")return json({data:{...query,id:"query-compound",name:"Compound fixture",conditions:{
    modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]},{field:"score",type:"number",op:">=",value:[70]}]},
@@ -40,7 +42,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
    const conf=definition(minutes);conf.actions={custom:{unknown:true}};
    return json({data:{...watcher,id:"watcher-unsupported",conf:JSON.stringify(conf)}});
  }
- if((req.url==="/api/alert_watchers"||req.url==="/api/alert_watchers?cust_id="+identity.cust_id)&&req.method==="GET")return json({data:[watcher]});
+ if((req.url==="/api/alert_watchers"||req.url==="/api/alert_watchers?cust_id="+identity.cust_id)&&req.method==="GET")return json({data:[watcher,...[...created.values()].filter(x=>x.type!=="query")]});
  if(req.url==="/api/watch_status?cust_id="+identity.cust_id&&req.method==="GET"){
    const run={track_rule_id:watcher.id,track_rule_name:watcher.name,org_id:identity.org_id,
      start_ts:1000,end_ts:2000,stages:{input:{summary:{status:"success"}},action:{summary:{status:"skipped"}}}};
@@ -51,9 +53,22 @@ const server=https.createServer({key,cert},async(req,res)=>{
    return json({data:{id:"watcher-1",name:"Fixture ATH",cust_id:identity.cust_id,org_id:identity.org_id,
      tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes))}});
  }
- // Count unexpected creation effects independently of the evaluator response.
- if(req.method==="POST"&&["/api/queries","/api/alert_watchers"].includes(req.url.split("?")[0])){
-   writes++;return json({},405);
+ // Explicitly test only the two known fixture create bodies, not arbitrary writes.
+ if(req.method==="GET"&&req.url.startsWith("/api/")){
+   const id=req.url.split("/").at(-1);
+   if(created.has(id))return json({data:created.get(id)});
+ }
+ if(req.method==="POST"&&["/api/queries","/api/alert_watchers"].includes(req.url)){
+   creationWrites++;
+   const chunks=[];for await(const chunk of req)chunks.push(chunk);
+   let body;try{body=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
+   const queryCreate=req.url==="/api/queries",id=queryCreate?"query-created":"watcher-created";
+   const expected=queryCreate?{name:"New fixture query",cust_id:identity.cust_id,conditions:{modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]}]}]}}:
+     {name:"New fixture ATH",conf:JSON.stringify(definition(5,"New fixture ATH","query-1")),cust_id:identity.cust_id,tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,created_user:"fixture"};
+   if(req.headers["x-isoc-native-effect"]!==undefined||req.headers["content-type"]!=="application/json"||!isDeepStrictEqual(body,expected)||created.has(id))return json({},400);
+   validCreations++;
+   created.set(id,{...body,id,org_id:identity.org_id,...(queryCreate?{type:"query"}:{})});
+   return json({data:{id}},201);
  }
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="PUT"){
    writes++;
@@ -72,6 +87,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
 server.listen(0,"127.0.0.1",()=>process.stdout.write(JSON.stringify({port:server.address().port,pin:"sha256//"+pin,build})+"\n"));
 const commands=createInterface({input:process.stdin});
 commands.on("line",line=>{
+ if(line==="creation-count")process.stdout.write(JSON.stringify({creationWrites,validCreations})+"\n");
  if(line==="count")process.stdout.write(JSON.stringify({writes,validWrites,minutes})+"\n");
  if(line==="healthy"){fault=false;process.stdout.write(JSON.stringify({healthy:true})+"\n");}
 });

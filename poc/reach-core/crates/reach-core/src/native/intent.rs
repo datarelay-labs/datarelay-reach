@@ -345,6 +345,130 @@ impl AthPlan {
     }
 }
 
+/// Closed set of private effects; no arbitrary method or operation is admitted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteKind {
+    Schedule,
+    AthCreate,
+    QueryCreate,
+}
+impl WriteKind {
+    fn from_effect(op: &str) -> Option<Self> {
+        match op {
+            SCHEDULE => Some(Self::Schedule),
+            "ath.definition.create" => Some(Self::AthCreate),
+            "query.saved.create" => Some(Self::QueryCreate),
+            _ => None,
+        }
+    }
+    fn plan(self) -> &'static str {
+        match self {
+            Self::Schedule => PLAN,
+            Self::AthCreate => CREATE_ATH_PLAN,
+            Self::QueryCreate => CREATE_QUERY_PLAN,
+        }
+    }
+    fn valid(self, parameters: &Value) -> bool {
+        match self {
+            Self::Schedule => serde_json::from_value::<Schedule>(parameters.clone())
+                .is_ok_and(|p| p.valid() && p.expected_minutes != p.interval_minutes),
+            _ => valid_creation_input(self.plan(), parameters),
+        }
+    }
+}
+enum WritePlan {
+    Schedule(AthPlan),
+    Creation(CreationPlan),
+}
+impl WritePlan {
+    fn parse(kind: WriteKind, site: &Site, parameters: &Value, body: &Value) -> io::Result<Self> {
+        match kind {
+            WriteKind::Schedule => AthPlan::parse(site, parameters, body).map(Self::Schedule),
+            _ => CreationPlan::parse(site, kind.plan(), parameters, body).map(Self::Creation),
+        }
+    }
+    fn restore(site: &Site, lease: &Lease, recovered: &RecoveredIntent) -> io::Result<Self> {
+        match WriteKind::from_effect(
+            recovered.material["operation"]
+                .as_str()
+                .ok_or_else(denied)?,
+        ) {
+            Some(WriteKind::Schedule) => {
+                AthPlan::restore(site, lease, recovered).map(Self::Schedule)
+            }
+            Some(_) => CreationPlan::restore(site, lease, recovered).map(Self::Creation),
+            None => Err(denied()),
+        }
+    }
+    fn matches(&self, kind: WriteKind, parameters: &Value) -> bool {
+        match self {
+            Self::Schedule(p) => {
+                kind == WriteKind::Schedule
+                    && serde_json::to_value(&p.parameters).ok().as_ref() == Some(parameters)
+            }
+            Self::Creation(p) => {
+                WriteKind::from_effect(p.operation) == Some(kind) && &p.parameters == parameters
+            }
+        }
+    }
+    fn reserve(&self, e: &ScheduleExecution<'_>) -> io::Result<(KeyedNativeIntent, Admission)> {
+        match self {
+            Self::Schedule(p) => p.reserve(e.store, e.leases, e.lease, e.key, e.request),
+            Self::Creation(p) => p.reserve(e.store, e.leases, e.lease, e.key, e.request),
+        }
+    }
+    fn effect(&self) -> Value {
+        match self {
+            Self::Schedule(p) => {
+                json!({"operation":SCHEDULE,"parameters":p.parameters,"plan":p.evidence})
+            }
+            Self::Creation(p) => {
+                json!({"operation":p.operation,"parameters":p.parameters,"plan":p.evidence})
+            }
+        }
+    }
+    fn readback(&self, assigned_id: Option<&str>) -> io::Result<Value> {
+        match self {
+            Self::Schedule(p) if assigned_id.is_none() => {
+                let mut parameters = serde_json::to_value(&p.parameters)?;
+                parameters["query_revision"] = json!(p.evidence.query_revision);
+                Ok(json!({"operation":RECONCILE,"parameters":parameters}))
+            }
+            Self::Creation(p) => {
+                let id = assigned_id.filter(|id| valid_id(id)).ok_or_else(denied)?;
+                let mut parameters = p.parameters.clone();
+                let scope = p.scope()?;
+                parameters.as_object_mut().ok_or_else(denied)?.extend(scope);
+                parameters["assigned_id"] = json!(id);
+                let operation = match p.operation {
+                    "ath.definition.create" => "internal.ath.create.reconcile",
+                    "query.saved.create" => "internal.query.create.reconcile",
+                    _ => return Err(denied()),
+                };
+                Ok(json!({"operation":operation,"parameters":parameters}))
+            }
+            _ => Err(denied()),
+        }
+    }
+    fn witness(&self, result: &Value, assigned_id: Option<&str>) -> io::Result<Value> {
+        match self {
+            Self::Schedule(p) if assigned_id.is_none() => {
+                Ok(serde_json::to_value(p.matching_witness(result)?)?)
+            }
+            Self::Creation(p) => {
+                let id = assigned_id.filter(|id| valid_id(id)).ok_or_else(denied)?;
+                let mut expected = p.scope()?;
+                expected.insert("id".into(), json!(id));
+                if *result != json!({"status":"OK","data":expected}) {
+                    return Err(denied());
+                }
+                Ok(result["data"].clone())
+            }
+            _ => Err(denied()),
+        }
+    }
+}
+
 /// Internal transport, pinned by Core to one current registered allocation.
 /// There is no public effect route and no arbitrary operation chosen by MCP.
 pub(crate) trait NativeScheduleTransport {
@@ -425,15 +549,28 @@ impl ScheduleExecution<'_> {
     /// preflight, durable admission, effect and positive readback. This
     /// method is internal only until the recovery and product gates pass.
     pub(crate) async fn run(self, transport: &dyn NativeScheduleTransport) -> Value {
+        self.run_kind(transport, WriteKind::Schedule).await
+    }
+
+    pub(crate) async fn run_creation(
+        self,
+        transport: &dyn NativeScheduleTransport,
+        operation: &str,
+    ) -> Value {
+        match WriteKind::from_effect(operation) {
+            Some(kind @ (WriteKind::AthCreate | WriteKind::QueryCreate)) => {
+                self.run_kind(transport, kind).await
+            }
+            _ => tools::status("INVALID_INPUT"),
+        }
+    }
+
+    async fn run_kind(self, transport: &dyn NativeScheduleTransport, kind: WriteKind) -> Value {
         let status = tools::status;
-        let Ok(parameters) = serde_json::from_value::<Schedule>(self.parameters.clone()) else {
-            return status("INVALID_INPUT");
-        };
         if self.request.is_nil()
             || !valid_id(self.page)
             || !eligible(self.site)
-            || !parameters.valid()
-            || parameters.expected_minutes == parameters.interval_minutes
+            || !kind.valid(&self.parameters)
             || self.lease.site != self.site.site_id.to_string()
         {
             return status("INVALID_INPUT");
@@ -459,8 +596,8 @@ impl ScheduleExecution<'_> {
             .recover_native(self.key, self.lease, self.request)
         {
             Ok(Some(recovered)) => {
-                return match AthPlan::restore(self.site, self.lease, &recovered) {
-                    Ok(plan) if plan.parameters == parameters => status("PENDING"),
+                return match WritePlan::restore(self.site, self.lease, &recovered) {
+                    Ok(plan) if plan.matches(kind, &self.parameters) => status("PENDING"),
                     _ => status("CONFLICT"),
                 };
             }
@@ -472,7 +609,7 @@ impl ScheduleExecution<'_> {
                 transport,
                 "native_read",
                 json!({
-                    "operation":PLAN,"parameters":self.parameters
+                    "operation":kind.plan(),"parameters":self.parameters
                 }),
             )
             .await;
@@ -488,15 +625,13 @@ impl ScheduleExecution<'_> {
                 _ => status("UPSTREAM_ERROR"),
             };
         }
-        let Ok(plan) = AthPlan::parse(self.site, &self.parameters, &body) else {
+        let Ok(plan) = WritePlan::parse(kind, self.site, &self.parameters, &body) else {
             return status("UPSTREAM_ERROR");
         };
         if !self.current(transport).await {
             return status("ROUTE_UNAVAILABLE");
         }
-        let Ok((intent, admission)) =
-            plan.reserve(self.store, self.leases, self.lease, self.key, self.request)
-        else {
+        let Ok((intent, admission)) = plan.reserve(&self) else {
             return status("OUTCOME_UNKNOWN");
         };
         let permit = match admission {
@@ -527,41 +662,55 @@ impl ScheduleExecution<'_> {
         ) {
             return status("OUTCOME_UNKNOWN");
         }
-        let effect = self
-            .call(
-                transport,
-                "native_effect",
-                json!({
-                    "operation":SCHEDULE,"parameters":plan.parameters,"plan":plan.evidence
-                }),
-            )
-            .await;
+        let effect = self.call(transport, "native_effect", plan.effect()).await;
         let Some(effect) = self.exact_body(effect) else {
             return status("PENDING");
         };
         if effect["status"] != "NATIVE_EFFECT_QUIESCED"
             || effect.as_object().is_none_or(|o| o.len() != 2)
-            || effect["data"].as_object().is_none_or(|o| o.len() != 2)
             || effect["data"]["admitted"] != true
-            || !matches!(
-                effect["data"]["evaluator_status"].as_str(),
-                Some("OK" | "OUTCOME_UNKNOWN")
-            )
         {
             return status("PENDING");
         }
-        // Persist the actual private completion before readback. A crash
-        // after this commit can recover without repeating the effect.
-        if !self.current(transport).await
-            || !matches!(
-                self.leases
-                    .mark_native_quiesced(self.key, self.lease, &intent),
-                Ok(true)
-            )
-        {
+        let data = &effect["data"];
+        let assigned_id = match &plan {
+            WritePlan::Schedule(_)
+                if data.as_object().is_some_and(|o| o.len() == 2)
+                    && matches!(
+                        data["evaluator_status"].as_str(),
+                        Some("OK" | "OUTCOME_UNKNOWN")
+                    ) =>
+            {
+                None
+            }
+            WritePlan::Creation(_)
+                if data.as_object().is_some_and(|o| o.len() == 3)
+                    && data["evaluator_status"] == "NATIVE_CREATION_RECEIPT" =>
+            {
+                let Some(id) = data["assigned_id"].as_str().filter(|id| valid_id(id)) else {
+                    return status("PENDING");
+                };
+                Some(id)
+            }
+            _ => return status("PENDING"),
+        };
+        // A creation receipt binds the assigned ID and quiescence atomically.
+        // No ID, no readback by name, no replay, no successful settlement.
+        if !self.current(transport).await {
             return status("PENDING");
         }
-        self.settle(transport, &plan, &intent).await
+        let marked = match assigned_id {
+            Some(id) => self
+                .leases
+                .mark_native_creation_receipt(self.key, self.lease, &intent, id),
+            None => self
+                .leases
+                .mark_native_quiesced(self.key, self.lease, &intent),
+        };
+        if !matches!(marked, Ok(true)) {
+            return status("PENDING");
+        }
+        self.settle(transport, &plan, &intent, assigned_id).await
     }
 
     /// A separate private recovery path takes only a discovered request ID.
@@ -589,7 +738,7 @@ impl ScheduleExecution<'_> {
         // Death, lease replacement and timeout alone are not quiescence.
         // Only a previously committed trusted completion permits readback.
         if !recovered.dispatched {
-            if AthPlan::restore(self.site, self.lease, &recovered).is_err()
+            if WritePlan::restore(self.site, self.lease, &recovered).is_err()
                 || !self.current(transport).await
             {
                 return status("PENDING");
@@ -606,40 +755,36 @@ impl ScheduleExecution<'_> {
         if !recovered.quiesced {
             return status("PENDING");
         }
-        let Ok(plan) = AthPlan::restore(self.site, self.lease, &recovered) else {
+        let Ok(plan) = WritePlan::restore(self.site, self.lease, &recovered) else {
             return status("PENDING");
         };
-        self.settle(transport, &plan, &recovered.intent).await
+        self.settle(
+            transport,
+            &plan,
+            &recovered.intent,
+            recovered.assigned_id.as_deref(),
+        )
+        .await
     }
 
     async fn settle(
         &self,
         transport: &dyn NativeScheduleTransport,
-        plan: &AthPlan,
+        plan: &WritePlan,
         intent: &KeyedNativeIntent,
+        assigned_id: Option<&str>,
     ) -> Value {
         let status = tools::status;
         // Local completion is not an upstream transaction receipt. Exact
         // positive witness and current authority are still required.
-        let mut recovery =
-            serde_json::to_value(&plan.parameters).expect("typed schedule is serializable");
-        recovery["query_revision"] = json!(plan.evidence.query_revision);
-        let witness = self
-            .call(
-                transport,
-                "native_read",
-                json!({
-                    "operation":RECONCILE,"parameters":recovery
-                }),
-            )
-            .await;
+        let Ok(recovery) = plan.readback(assigned_id) else {
+            return status("PENDING");
+        };
+        let witness = self.call(transport, "native_read", recovery).await;
         let Some(witness) = self.exact_body(witness) else {
             return status("PENDING");
         };
-        let Ok(witness) = plan.matching_witness(&witness) else {
-            return status("PENDING");
-        };
-        let Ok(witness) = serde_json::to_value(witness) else {
+        let Ok(witness) = plan.witness(&witness, assigned_id) else {
             return status("PENDING");
         };
         let Ok(digest) =
@@ -655,7 +800,10 @@ impl ScheduleExecution<'_> {
             .leases
             .confirm_native(self.key, self.lease, intent, &digest)
         {
-            Ok(Settlement::Verified | Settlement::AlreadyVerified) => status("VERIFIED"),
+            Ok(Settlement::Verified | Settlement::AlreadyVerified) => match assigned_id {
+                Some(id) => json!({"status":"VERIFIED","data":{"id":id}}),
+                None => status("VERIFIED"),
+            },
             _ => status("PENDING"),
         }
     }
@@ -676,8 +824,7 @@ fn recovery_parameters(input: &Value) -> io::Result<(Schedule, String)> {
     Ok((parameters, revision))
 }
 
-// Creation is deliberately plan-only until an identity-safe settlement
-// contract exists for server-assigned IDs. No reservation or dispatch here.
+// Private creation plans share the schedule executor's durable boundary.
 const CREATE_ATH_PLAN: &str = "internal.ath.create.plan";
 const CREATE_QUERY_PLAN: &str = "internal.query.create.plan";
 
@@ -718,11 +865,12 @@ pub(super) fn valid_creation_input(operation: &str, value: &Value) -> bool {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct CreationEvidence {
     body: Value,
     body_json: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     query_revision: Option<String>,
     build_revision: String,
     registry_revision: String,
@@ -832,6 +980,14 @@ impl CreationPlan {
             parameters: parameters.clone(),
             evidence: serde_json::from_value(result["data"].clone()).map_err(|_| denied())?,
         })
+    }
+
+    fn scope(&self) -> io::Result<serde_json::Map<String, Value>> {
+        let mut value = serde_json::to_value(&self.evidence)?;
+        let scope = value.as_object_mut().ok_or_else(denied)?;
+        scope.remove("body");
+        scope.remove("body_json");
+        Ok(std::mem::take(scope))
     }
 
     fn with_material<T>(
@@ -1392,6 +1548,186 @@ mod tests {
         data["active"] = json!(false);
         data["interval_minutes"] = json!(8);
         json!({"status":"OK","data":data})
+    }
+
+    #[tokio::test]
+    async fn creation_executor_persists_id_before_readback_and_never_replays() {
+        struct Carrier<'a> {
+            manager: &'a LeaseManager,
+            key: &'a NativeIntentKey,
+            lease: &'a Lease,
+            request: Uuid,
+            steps: std::sync::Mutex<std::collections::VecDeque<(String, Value, PageOutcome)>>,
+        }
+        impl NativeScheduleTransport for Carrier<'_> {
+            fn current(&self) -> BoxFuture<'_, bool> {
+                Box::pin(async { true })
+            }
+            fn call(&self, call: PageCall) -> BoxFuture<'_, PageOutcome> {
+                Box::pin(async move {
+                    let (op, input, result) = self
+                        .steps
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .expect("unexpected IPC");
+                    assert_eq!(call.operation, op);
+                    assert_eq!(call.input, input);
+                    if op == "native_effect" {
+                        let r = self
+                            .manager
+                            .recover_native(self.key, self.lease, self.request)
+                            .unwrap()
+                            .unwrap();
+                        assert!(r.dispatched && !r.quiesced && r.assigned_id.is_none());
+                    } else if input["parameters"]["assigned_id"].is_string() {
+                        let r = self
+                            .manager
+                            .recover_native(self.key, self.lease, self.request)
+                            .unwrap()
+                            .unwrap();
+                        assert!(r.dispatched && r.quiesced);
+                        assert_eq!(r.assigned_id.as_deref(), Some("assigned-42"));
+                    }
+                    result
+                })
+            }
+        }
+        for kind in [WriteKind::AthCreate, WriteKind::QueryCreate] {
+            for scenario in ["success", "timeout", "no-id", "foreign", "readback-lost"] {
+                let dir = tempfile::tempdir().unwrap();
+                let store = StateStore::open(dir.path()).unwrap();
+                let key = NativeIntentKey::from_state_key(&[42; 32]);
+                key.provision_new(&store).unwrap();
+                let manager = LeaseManager::new(store.clone(), 5, 5, None).unwrap();
+                let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+                let session = manager.open_session("member", "conn").unwrap();
+                let lease = manager
+                    .acquire_site(&session, &dp.site_id.to_string())
+                    .unwrap();
+                let request = Uuid::new_v4();
+                let mut evidence = plan();
+                let mut parameters = params();
+                if kind == WriteKind::AthCreate {
+                    parameters.as_object_mut().unwrap().remove("id");
+                    parameters
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("expected_minutes");
+                    evidence["data"]["body"]["created_user"] = json!("fixture");
+                } else {
+                    parameters = json!({"name":"Fixture query","event_type":"dns"});
+                    evidence["data"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("query_revision");
+                    evidence["data"]["body"] = json!({"name":"Fixture query","cust_id":"tenant-1","conditions":{"modifier":"or","conditions":[{"modifier":"and","conditions":[{"field":"event_type","type":"string","op":"==","value":["dns"]}]}]}});
+                }
+                evidence["data"]["body_json"] = json!(evidence["data"]["body"].to_string());
+                let operation = if kind == WriteKind::AthCreate {
+                    "ath.definition.create"
+                } else {
+                    "query.saved.create"
+                };
+                let mut scope = evidence["data"].as_object().unwrap().clone();
+                scope.remove("body");
+                scope.remove("body_json");
+                let mut read_params = parameters.clone();
+                read_params.as_object_mut().unwrap().extend(scope.clone());
+                read_params["assigned_id"] = json!("assigned-42");
+                let read_op = if kind == WriteKind::AthCreate {
+                    "internal.ath.create.reconcile"
+                } else {
+                    "internal.query.create.reconcile"
+                };
+                let read_input = json!({"operation":read_op,"parameters":read_params});
+                scope.insert("id".into(), json!("assigned-42"));
+                let witness = json!({"status":"OK","data":scope});
+                let mut wrong = witness.clone();
+                wrong["data"]["id"] = json!("another-id");
+                let mut steps = vec![
+                    (
+                        "native_read".into(),
+                        json!({"operation":kind.plan(),"parameters":parameters}),
+                        done(evidence.clone()),
+                    ),
+                    (
+                        "native_effect".into(),
+                        json!({"operation":operation,"parameters":parameters,"plan":evidence["data"]}),
+                        match scenario {
+                            "timeout" => PageOutcome::Timeout,
+                            "no-id" => effect("OUTCOME_UNKNOWN"),
+                            _ => done(
+                                json!({"status":"NATIVE_EFFECT_QUIESCED","data":{"admitted":true,"evaluator_status":"NATIVE_CREATION_RECEIPT","assigned_id":"assigned-42"}}),
+                            ),
+                        },
+                    ),
+                ];
+                if !matches!(scenario, "timeout" | "no-id") {
+                    steps.push((
+                        "native_read".into(),
+                        read_input.clone(),
+                        match scenario {
+                            "foreign" => done(wrong),
+                            "readback-lost" => PageOutcome::Timeout,
+                            _ => done(witness.clone()),
+                        },
+                    ));
+                }
+                let carrier = Carrier {
+                    manager: &manager,
+                    key: &key,
+                    lease: &lease,
+                    request,
+                    steps: std::sync::Mutex::new(steps.into()),
+                };
+                let execute = || ScheduleExecution {
+                    store: &store,
+                    leases: &manager,
+                    key: &key,
+                    lease: &lease,
+                    site: &dp,
+                    page: "p1",
+                    request,
+                    parameters: parameters.clone(),
+                    bounds: Bounds {
+                        deadline: Instant::now() + std::time::Duration::from_secs(30),
+                        cancellation: tokio_util::sync::CancellationToken::new(),
+                    },
+                };
+                let result = execute().run_creation(&carrier, operation).await;
+                if scenario == "success" {
+                    assert_eq!(
+                        result,
+                        json!({"status":"VERIFIED","data":{"id":"assigned-42"}})
+                    );
+                    assert_eq!(
+                        execute().run_creation(&carrier, operation).await["status"],
+                        "REQUEST_ID_IN_USE"
+                    );
+                } else {
+                    assert_eq!(result["status"], "PENDING", "{scenario}");
+                    assert_eq!(
+                        execute().run_creation(&carrier, operation).await["status"],
+                        "PENDING"
+                    );
+                    if matches!(scenario, "foreign" | "readback-lost") {
+                        carrier.steps.lock().unwrap().push_back((
+                            "native_read".into(),
+                            read_input,
+                            done(witness),
+                        ));
+                        assert_eq!(
+                            execute().recover(&carrier).await,
+                            json!({"status":"VERIFIED","data":{"id":"assigned-42"}})
+                        );
+                    } else {
+                        assert_eq!(execute().recover(&carrier).await["status"], "PENDING");
+                    }
+                }
+                assert!(carrier.steps.lock().unwrap().is_empty());
+            }
+        }
     }
 
     #[tokio::test]

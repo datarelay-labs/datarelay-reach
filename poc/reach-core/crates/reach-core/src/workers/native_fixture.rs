@@ -571,6 +571,82 @@ async fn run_fixture(mode: Fault) {
                 json!({"writes":0,"validWrites":0,"minutes":5})
             );
         }
+        if mode == Fault::None {
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"creation-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"creationWrites":0,"validCreations":0})
+            );
+            for (operation, parameters, assigned) in [
+                (
+                    "query.saved.create",
+                    json!({"name":"New fixture query","event_type":"dns"}),
+                    "query-created",
+                ),
+                (
+                    "ath.definition.create",
+                    json!({"name":"New fixture ATH","query_id":"query-1","interval_minutes":5,"minimum_hits":2}),
+                    "watcher-created",
+                ),
+            ] {
+                let creation_request = Uuid::new_v4();
+                let actual = workers
+                    .execute_native_creation(
+                        member,
+                        &id,
+                        &page,
+                        creation_request,
+                        (operation, parameters.clone()),
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(
+                    actual,
+                    json!({"status":"VERIFIED","data":{"id":assigned}}),
+                    "{actual}"
+                );
+                assert_eq!(
+                    workers
+                        .execute_native_creation(
+                            member,
+                            &id,
+                            &page,
+                            creation_request,
+                            (operation, parameters),
+                            bounds()
+                        )
+                        .await["status"],
+                    "REQUEST_ID_IN_USE"
+                );
+                assert_eq!(
+                    workers
+                        .native_schedule_receipt(member, &id, creation_request)
+                        .await,
+                    Some(reach_state::native_intent::TerminalReceipt::Verified)
+                );
+            }
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"creation-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"creationWrites":2,"validCreations":2})
+            );
+        }
         let (original_worker, _, original_lease, _) =
             workers.native_route(member, &id).await.unwrap();
         let answer = if held {

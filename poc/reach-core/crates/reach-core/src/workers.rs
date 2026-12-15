@@ -1181,6 +1181,49 @@ impl Workers {
         .await
     }
 
+    /// Private creation execution, fenced by the same current allocation.
+    #[allow(dead_code)]
+    pub(crate) async fn execute_native_creation(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        request: Uuid,
+        creation: (&str, Value),
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let (operation, parameters) = creation;
+        let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let generation = worker.generation();
+        let transport = PinnedNative {
+            workers: self,
+            member,
+            site,
+            worker,
+            control,
+            lease,
+            record,
+            generation,
+        };
+        let key =
+            reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
+        crate::native::ScheduleExecution {
+            store: &self.settings.store,
+            leases: &self.settings.leases,
+            key: &key,
+            lease: &transport.lease,
+            site: &transport.record,
+            page,
+            request,
+            parameters,
+            bounds,
+        }
+        .run_creation(&transport, operation)
+        .await
+    }
+
     /// Private, owner-scoped recovery inventory; never a public MCP tool.
     #[allow(dead_code)]
     pub(crate) async fn discover_native_pending(
