@@ -1,7 +1,7 @@
 //! Private tenant-bound SOC reads, shared registered Worker transport.
 use super::{valid_id, valid_preview_window};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
 #[allow(dead_code)]
 pub(crate) enum SocRead<'a> {
@@ -19,6 +19,11 @@ pub(crate) enum SocRead<'a> {
         end: u64,
         limit: u64,
         offset: u64,
+        min_score: Option<f64>,
+    },
+    Report {
+        start: u64,
+        end_exclusive: u64,
         min_score: Option<f64>,
     },
     Collection {
@@ -92,6 +97,22 @@ fn window(p: &Value) -> bool {
         && p.get("min_score")
             .is_none_or(|v| v.as_f64().is_some_and(|n| (0.0..=100.0).contains(&n)))
 }
+fn report_input(p: &Value) -> bool {
+    fields(p, &["start", "end_exclusive"], &["min_score"])
+        && p["start"]
+            .as_u64()
+            .zip(p["end_exclusive"].as_u64())
+            .is_some_and(|(s, e)| {
+                s % 60000 == 0
+                    && e % 60000 == 0
+                    && e > s
+                    && e - s <= 14400000
+                    && e <= crate::now()
+                    && e <= MAX_SAFE
+            })
+        && p.get("min_score")
+            .is_none_or(|v| v.as_f64().is_some_and(|n| (0.0..=100.0).contains(&n)))
+}
 fn page(p: &Value) -> bool {
     p["limit"]
         .as_u64()
@@ -108,6 +129,7 @@ fn input_ok(op: &str, p: &Value) -> bool {
         "event.search" => {
             fields(p, &["start", "end", "limit", "offset"], &["min_score"]) && window(p) && page(p)
         }
+        "internal.soc.event_report" => report_input(p),
         "event.count_by_minute" | "internal.soc.event_collection" => {
             fields(p, &["start", "end"], &["min_score"]) && window(p)
         }
@@ -133,6 +155,7 @@ pub(super) fn operation(op: &str) -> bool {
             | "event.search"
             | "event.count_by_minute"
             | "internal.soc.event_collection"
+            | "internal.soc.event_report"
             | "internal.soc.investigation"
     )
 }
@@ -158,6 +181,15 @@ impl SocRead<'_> {
             } => (
                 "event.search",
                 json!({"start":start,"end":end,"limit":limit,"offset":offset}),
+                min_score,
+            ),
+            Self::Report {
+                start,
+                end_exclusive,
+                min_score,
+            } => (
+                "internal.soc.event_report",
+                json!({"start":start,"end_exclusive":end_exclusive}),
                 min_score,
             ),
             Self::Collection {
@@ -360,6 +392,107 @@ fn timeline(p: &Value, d: &Value) -> bool {
                 })
         })
 }
+fn report(p: &Value, d: &Value) -> bool {
+    if !fields(
+        d,
+        &[
+            "start",
+            "end_exclusive",
+            "windows",
+            "summary",
+            "coverage",
+            "snapshot",
+            "completeness",
+        ],
+        &["min_score"],
+    ) || d["start"] != p["start"]
+        || d["end_exclusive"] != p["end_exclusive"]
+        || !match (p.get("min_score"), d.get("min_score")) {
+            (None, None) => true,
+            (Some(expected), Some(actual)) => actual
+                .as_f64()
+                .is_some_and(|n| Some(n) == expected.as_f64()),
+            _ => false,
+        }
+        || d["snapshot"] != "non_atomic"
+        || d["completeness"] != "unverified"
+    {
+        return false;
+    }
+    let (Some(mut start), Some(end), Some(windows)) = (
+        p["start"].as_u64(),
+        p["end_exclusive"].as_u64(),
+        d["windows"].as_array(),
+    ) else {
+        return false;
+    };
+    if windows.len() != (end - start).div_ceil(3600000) as usize {
+        return false;
+    }
+    let (
+        mut received,
+        mut retained,
+        mut duplicates,
+        mut unkeyed,
+        mut pages,
+        mut limited,
+        mut scored,
+        mut untyped,
+        mut histogram,
+    ) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u128);
+    let mut seen = HashSet::new();
+    let mut types = HashMap::<&str, u64>::new();
+    for w in windows {
+        let last = (start + 3600000).min(end) - 1;
+        let mut leaf = json!({"start":start,"end":last});
+        if let Some(v) = p.get("min_score") {
+            leaf["min_score"] = v.clone();
+        }
+        if !collection(&leaf, w) {
+            return false;
+        }
+        // Collection validated the shape and all numeric/row bounds.
+        let count = w["collected"].as_u64().unwrap();
+        let dup = w["duplicates"].as_u64().unwrap();
+        received += count + dup;
+        retained += count;
+        duplicates += dup;
+        unkeyed += w["unkeyed"].as_u64().unwrap();
+        pages += w["pages"].as_u64().unwrap();
+        limited += u64::from(w["coverage"] == "partial");
+        for r in w["items"].as_array().unwrap() {
+            if let Some(a) = r.get("alert") {
+                if !seen.insert((a["index"].as_str().unwrap(), a["id"].as_str().unwrap())) {
+                    return false;
+                }
+            }
+            scored += u64::from(r.get("score").is_some());
+            if let Some(t) = r["event_type"].as_str() {
+                *types.entry(t).or_default() += 1;
+            } else {
+                untyped += 1;
+            }
+        }
+        for b in w["timeline"]["items"].as_array().unwrap() {
+            histogram += u128::from(b["event_count"].as_u64().unwrap());
+        }
+        start = last + 1;
+    }
+    let mut sorted = types.into_iter().collect::<Vec<_>>();
+    sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let event_types = sorted
+        .iter()
+        .take(10)
+        .map(|(t, c)| json!({"event_type":t,"count":c}))
+        .collect::<Vec<_>>();
+    let other_typed = sorted.iter().skip(10).map(|(_, c)| *c).sum::<u64>();
+    d["coverage"] == (if limited > 0 { "partial" } else { "unverified" })
+        && d["summary"]
+            == json!({"rows_received":received,"rows_retained":retained,"duplicates":duplicates,
+            "unkeyed":unkeyed,"pages":pages,"limited_windows":limited,"scored":scored,"untyped":untyped,
+            "other_typed":other_typed,"event_types":event_types,"observed_histogram_sum":histogram.to_string()})
+}
+
 pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
     if !input_ok(op, p) || !fields(body, &["status", "data"], &[]) || body["status"] != "OK" {
         return false;
@@ -393,6 +526,7 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
         "event.search" => events(p, d),
         "event.count_by_minute" => timeline(p, d),
         "internal.soc.event_collection" => collection(p, d),
+        "internal.soc.event_report" => report(p, d),
         "internal.soc.investigation" => {
             let mut event = p.clone();
             event["offset"] = json!(0);
@@ -425,6 +559,65 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn report_recomputes_disjoint_evidence_and_exact_statistics() {
+        let input = SocRead::Report {
+            start: 0,
+            end_exclusive: 3660000,
+            min_score: Some(70.0),
+        }
+        .input()
+        .unwrap();
+        let p = &input["parameters"];
+        let op = input["operation"].as_str().unwrap();
+        let leaf = |start: u64, end: u64, id: &str| {
+            json!({"window_start":start,"window_end":end,
+            "items":[{"timestamp":end,"score":80,"event_type":"dns","alert":{"id":id,"index":"aella-ser-fixture"}}],
+            "collected":1,"duplicates":0,"unkeyed":0,"pages":1,"coverage":"unverified","reason":"coverage_unproven",
+            "completeness":"unverified","pagination":"unstable_snapshot","timeline":{"window_start":start,"window_end":end,
+                "completeness":"unverified","items":[{"minute_start":start,"event_count":MAX_SAFE}]}})
+        };
+        let data = json!({"status":"OK","data":{"start":0,"end_exclusive":3660000,"min_score":70,
+            "windows":[leaf(0,3599999,"e-1"),leaf(3600000,3659999,"e-2")],"coverage":"unverified",
+            "snapshot":"non_atomic","completeness":"unverified","summary":{"rows_received":2,"rows_retained":2,
+            "duplicates":0,"unkeyed":0,"pages":2,"limited_windows":0,"scored":2,"untyped":0,"other_typed":0,
+            "event_types":[{"event_type":"dns","count":2}],"observed_histogram_sum":"18014398509481982"}}});
+        assert!(valid_result(op, p, &data));
+        for (key, bad) in [
+            ("rows_retained", json!(3)),
+            ("limited_windows", json!(1)),
+            ("observed_histogram_sum", json!("18014398509481983")),
+            ("event_types", json!([])),
+        ] {
+            let mut t = data.clone();
+            t["data"]["summary"][key] = bad;
+            assert!(!valid_result(op, p, &t), "{key}");
+        }
+        let mut t = data.clone();
+        t["data"]["windows"][1]["items"][0]["alert"]["id"] = json!("e-1");
+        assert!(!valid_result(op, p, &t));
+        let mut t = data.clone();
+        t["data"]["windows"][1]["window_start"] = json!(3599999);
+        assert!(!valid_result(op, p, &t));
+        let mut t = data.clone();
+        t["data"]["min_score"] = json!(null);
+        assert!(!valid_result(op, p, &t));
+        assert!(SocRead::Report {
+            start: 1,
+            end_exclusive: 60000,
+            min_score: None
+        }
+        .input()
+        .is_none());
+        assert!(SocRead::Report {
+            start: 0,
+            end_exclusive: 14460000,
+            min_score: None
+        }
+        .input()
+        .is_none());
+    }
+
     #[test]
     fn collection_count_and_coverage_independent_validation() {
         let input = SocRead::Collection {

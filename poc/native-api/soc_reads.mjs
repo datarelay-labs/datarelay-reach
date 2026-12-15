@@ -1,4 +1,5 @@
 // Private SOC read descriptors. Existing reviewed native routes only.
+import {isDeepStrictEqual} from "node:util";
 import {createNativeRegistry} from "./registry.mjs";
 const obj=(properties,required=Object.keys(properties))=>({type:"object",properties,required,additionalProperties:false});
 const id={type:"string",pattern:"^[A-Za-z0-9_-]{1,128}$"};
@@ -26,6 +27,19 @@ const collection=obj({...windowOutput,items:{type:"array",maxItems:500,items:eve
  coverage:{enum:["partial","unverified"]},reason:{enum:["page_limit","coverage_unproven"]},
  pagination:{const:"unstable_snapshot"},timeline});
 
+// Report boundaries are half-open and minute-aligned. Each leaf uses the
+// existing inclusive native time filter, with no overlapping millisecond.
+const reportArgs=obj({start:time,end_exclusive:time,min_score:window.min_score},["start","end_exclusive"]);
+const reportCount={...time,maximum:2000};
+const reportSummary=obj({rows_received:reportCount,rows_retained:reportCount,duplicates:reportCount,
+ unkeyed:reportCount,pages:{...time,maximum:40},limited_windows:{...time,maximum:4},
+ scored:reportCount,untyped:reportCount,other_typed:reportCount,
+ event_types:{type:"array",maxItems:10,items:obj({event_type:name,count:{...reportCount,minimum:1}})},
+ observed_histogram_sum:{type:"string",pattern:"^(0|[1-9][0-9]{0,18})$"}});
+const reportData=obj({start:time,end_exclusive:time,min_score:window.min_score,
+ windows:{type:"array",minItems:1,maxItems:4,items:collection},summary:reportSummary,
+ coverage:{enum:["partial","unverified"]},snapshot:{const:"non_atomic"},completeness:unknown},
+ ["start","end_exclusive","windows","summary","coverage","snapshot","completeness"]);
 const spec=(operation_id,summary,parameters,data)=>({operation:{operation_id,summary,area:"soc",effect:"read",risk_class:"ordinary_read",native_auth_required:true},parameters,result_schema:obj({status:{const:"OK"},data})});
 export const socReadRegistry=createNativeRegistry([
  spec("case.list","List observed cases in the bound tenant",obj({}),obj({items:{type:"array",maxItems:50,items:caseRow},observed_count:{...time,maximum:50},completeness:unknown})),
@@ -34,11 +48,44 @@ export const socReadRegistry=createNativeRegistry([
  spec("event.search","Read a bounded native event page",obj(page,["start","end","limit","offset"]),eventPage),
  spec("event.count_by_minute","Read bounded native event counts",obj(window,["start","end"]),timeline),
  spec("internal.soc.event_collection","Collect bounded tenant event pages and independent minute counts",obj(window,["start","end"]),collection),
+ spec("internal.soc.event_report","Collect disjoint historical windows with observed event-type statistics",reportArgs,reportData),
  spec("internal.soc.investigation","Collect a witnessed case-alert relation and bounded tenant event context",obj({case_id:id,alert:ref,...window,limit:page.limit},["case_id","alert","start","end","limit"]),investigation)
 ],[]);
 const sameRef=(a,b)=>a?.id===b?.id&&a?.index===b?.index;
 const safeText=x=>typeof x==="string"&&Buffer.byteLength(x)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
 const validWindow=a=>a.end>a.start&&a.end-a.start<=3600000&&a.end<=Date.now();
+const validReport=a=>a.start%60000===0&&a.end_exclusive%60000===0&&a.end_exclusive>a.start&&
+ a.end_exclusive-a.start<=14400000&&a.end_exclusive<=Date.now();
+export function reportWindows(a){
+ const result=[];
+ for(let start=a.start;start<a.end_exclusive;){
+  const end=Math.min(start+3600000,a.end_exclusive)-1;
+  result.push({start,end,...(Object.hasOwn(a,"min_score")?{min_score:a.min_score}:{})});
+  start=end+1;
+ }
+ return result;
+}
+// Called only on validated leaf outputs. Retain the underlying evidence so the
+// independent Core validator can recompute statistics, not trust a summary.
+export function summarizeEventWindows(windows){
+ const seen=new Set(),types=new Map();
+ let rows_received=0,rows_retained=0,duplicates=0,unkeyed=0,pages=0,limited_windows=0,scored=0,untyped=0,histogram=0n;
+ for(const w of windows){
+  rows_received+=w.collected+w.duplicates;rows_retained+=w.collected;duplicates+=w.duplicates;
+  unkeyed+=w.unkeyed;pages+=w.pages;limited_windows+=Number(w.coverage==="partial");
+  for(const row of w.items){
+   if(row.alert){const key=row.alert.index+"/"+row.alert.id;if(seen.has(key))return null;seen.add(key);}
+   if(Object.hasOwn(row,"score"))scored++;
+   if(Object.hasOwn(row,"event_type"))types.set(row.event_type,(types.get(row.event_type)??0)+1);
+   else untyped++;
+  }
+  for(const b of w.timeline.items)histogram+=BigInt(b.event_count);
+ }
+ const sorted=[...types].sort((a,b)=>b[1]-a[1]||Buffer.compare(Buffer.from(a[0]),Buffer.from(b[0])));
+ const event_types=sorted.slice(0,10).map(([event_type,count])=>({event_type,count}));
+ const other_typed=sorted.slice(10).reduce((n,[,count])=>n+count,0);
+ return {rows_received,rows_retained,duplicates,unkeyed,pages,limited_windows,scored,untyped,other_typed,event_types,observed_histogram_sum:String(histogram)};
+}
 const exactWindow=(a,d)=>d.window_start===a.start&&d.window_end===a.end;
 const detail=(a,d)=>d.id===a.id&&(a.alert?sameRef(d.related_alert,a.alert)&&d.alert_count>0:!Object.hasOwn(d,"related_alert"));
 const alert=(a,d)=>sameRef(a,d);
@@ -61,6 +108,13 @@ const counts=(a,d)=>{
   prev=row.minute_start;return true;
  });
 };
+const collectedEvents=(a,d)=>{
+ const received=d.collected+d.duplicates;
+ return exactWindow(a,d)&&d.collected===d.items.length&&d.unkeyed===d.items.filter(row=>!row.alert).length&&
+  (d.duplicates===0||d.collected>d.unkeyed)&&eventRows(a,d.items)&&counts(a,d.timeline)&&
+  (d.coverage==="partial"?d.reason==="page_limit"&&d.pages===10&&received===500:
+    d.reason==="coverage_unproven"&&received>=(d.pages-1)*50&&received<d.pages*50);
+};
 const rule=(checkResult,checkInput=()=>true)=>Object.freeze({checkInput,checkResult});
 export const socReadHandlers=Object.freeze({
  "case.list":rule((_a,d)=>d.observed_count===d.items.length&&new Set(d.items.map(r=>r._id)).size===d.items.length&&d.items.every(r=>safeText(r.name))),
@@ -68,13 +122,14 @@ export const socReadHandlers=Object.freeze({
  "alert.detail":rule(alert),
  "event.search":rule(events,a=>validWindow(a)&&a.offset+a.limit<=500),
  "event.count_by_minute":rule(counts,validWindow),
- "internal.soc.event_collection":rule((a,d)=>{
-   const received=d.collected+d.duplicates;
-   return exactWindow(a,d)&&d.collected===d.items.length&&d.unkeyed===d.items.filter(row=>!row.alert).length&&
-    (d.duplicates===0||d.collected>d.unkeyed)&&eventRows(a,d.items)&&counts(a,d.timeline)&&
-    (d.coverage==="partial"?d.reason==="page_limit"&&d.pages===10&&received===500:
-      d.reason==="coverage_unproven"&&received>=(d.pages-1)*50&&received<d.pages*50);
- },validWindow),
+ "internal.soc.event_collection":rule(collectedEvents,validWindow),
+ "internal.soc.event_report":rule((a,d)=>{
+  const expected=reportWindows(a);
+  if(d.start!==a.start||d.end_exclusive!==a.end_exclusive||d.min_score!==a.min_score||
+     expected.length!==d.windows.length||!d.windows.every((w,i)=>collectedEvents(expected[i],w)))return false;
+  const summary=summarizeEventWindows(d.windows);
+  return summary!==null&&isDeepStrictEqual(summary,d.summary)&&d.coverage===(summary.limited_windows?"partial":"unverified");
+ },validReport),
  "internal.soc.investigation":rule((a,d)=>detail({id:a.case_id,alert:a.alert},d.case)&&alert(a.alert,d.alert)&&
    d.alert.timestamp>=a.start&&d.alert.timestamp<=a.end&&events({...a,offset:0},d.events)&&counts(a,d.timeline),validWindow)
 });

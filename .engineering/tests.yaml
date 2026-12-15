@@ -516,7 +516,7 @@ scenarios:
 
   - id: POC-NATIVE-SOC-001
     cost: medium
-    estimated_seconds: 75
+    estimated_seconds: 150
     timeout_seconds: 240
     agent_default: false
     scope: integration
@@ -535,6 +535,7 @@ scenarios:
       - "Case list rows require tenant/organization scope, aggregate total not projected; exact case-alert membership and alert read verified, both re-read after event collection"
       - "No inferred relationship or complete/atomic snapshot claim; invalid/foreign reference denied; fixture independently checks tenant filter, time/score, limits and zero mutation effects"
       - "Existing Collector composes up to 10 native 50-row pages with exact SER deduplication, retains unkeyed rows, independently validates coverage counters and collects separate minute counts; contradictory/moving pages or denied/failed leaves return no accumulated evidence"
+      - "Private report partitions minute-aligned half-open ranges into up to four disjoint inclusive native windows; up to 2000 retained rows and 40 pages, reject cross-window SER reuse and later denial, recompute observed type ranking and exact independent histogram sum from underlying evidence"
     release_gate: false
 
   - id: POC-NATIVE-CONDITION-WORKFLOW-001

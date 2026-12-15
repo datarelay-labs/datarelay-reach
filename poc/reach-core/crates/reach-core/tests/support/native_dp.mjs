@@ -72,6 +72,21 @@ const server=https.createServer({key,cert},async(req,res)=>{
      const d={timed_out:false,_shards:{failed:0}};
      if(q.size===1&&must.some(v=>isDeepStrictEqual(v.ids?.values,["alert-1"]))&&must.some(v=>v.term?._index==="aella-ser-fixture"))
        return json({data:{...d,hits:{hits:[{...ref,_source:{tenantid:identity.cust_id,timestamp:1500,score:85}}]}}});
+     if(socMode==="report"||socMode==="report-foreign"){
+       const range=must.find(v=>v.range?.timestamp)?.range.timestamp;
+       const start=range?.gte,end=range?.lte;
+       if(![0,3600000,7200000,10800000].includes(start)||end!==start+3599999||
+          !must.some(v=>v.range?.score?.gte===70))return json({},400);
+       if(q.size===0&&q.aggs?.events_by_minute?.date_histogram?.fixed_interval==="1m")
+         return json({data:{...d,aggregations:{events_by_minute:{buckets:[{key:start,doc_count:Number.MAX_SAFE_INTEGER}]}}}});
+       if(q.size!==50||!Number.isSafeInteger(q.from)||q.from<0||q.from>450||q.from%50!==0||
+          !isDeepStrictEqual(q.sort,[{timestamp:{order:"desc"}}]))return json({},400);
+       socOffsets.push([start,q.from]);
+       const items=Array.from({length:socMode==="report"?50:1},(_,i)=>({_id:"report-"+start+"-"+(q.from+i),_index:"aella-ser-fixture",
+          _source:{tenantid:socMode==="report-foreign"&&start===3600000?"foreign-fixture":identity.cust_id,
+            timestamp:end,score:80,event_name:"증거".repeat(42),event_type:"x".repeat(256)}}));
+       return json({data:{...d,hits:{hits:items}}});
+     }
      if(!must.some(v=>isDeepStrictEqual(v.range?.timestamp,{gte:1000,lte:2000}))||!must.some(v=>v.range?.score?.gte===70))return json({},400);
      if(q.size===0&&q.aggs?.events_by_minute?.date_histogram?.fixed_interval==="1m")
        return json({data:{...d,aggregations:{events_by_minute:{buckets:[{key:0,doc_count:1}]}}}});
@@ -208,7 +223,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
 server.listen(0,"127.0.0.1",()=>process.stdout.write(JSON.stringify({port:server.address().port,pin:"sha256//"+pin,build})+"\n"));
 const commands=createInterface({input:process.stdin});
 commands.on("line",line=>{
- if(line==="soc-full"||line==="soc-foreign"){socMode=line==="soc-full"?"full":"foreign";socOffsets=[];process.stdout.write(JSON.stringify({ready:true})+"\n");}
+ if(["soc-full","soc-foreign","soc-report","soc-report-foreign"].includes(line)){socMode=line.slice(4);socOffsets=[];process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="soc-offsets")process.stdout.write(JSON.stringify({offsets:socOffsets})+"\n");
 
  if(line==="lifecycle-active"){lifecycleActive=true;lifecycleMissing=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}

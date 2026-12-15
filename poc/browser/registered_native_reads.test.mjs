@@ -168,3 +168,41 @@ test("SOC collection uses bounded native pages and refuses invalid later evidenc
    mode=m;assert.deepEqual(await run(),{status});
  }
 });
+
+test("SOC report partitions exact minute-aligned windows and recomputes bounded observed statistics",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="normal",calls=[];
+ const H=3600000,minute=60000,base={start:0,end_exclusive:H+minute,min_score:70};
+ const row=(id,t,type)=>({timestamp:t,score:80,alert:{id,index:"aella-ser-fixture"},...(type===undefined?{}:{event_type:type})});
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({inspectInventoryCandidate:async(op,a)=>{
+   calls.push([op,a]);
+   if(a.start===H&&mode==="denied")return {status:"FORBIDDEN"};
+   if(op==="event.count_by_minute")return {status:"OK",data:{items:[{minute_start:a.start,event_count:Number.MAX_SAFE_INTEGER}],window_start:a.start,window_end:a.end,completeness:"unverified"}};
+   assert.equal(op,"event.search");assert.equal(a.min_score,70);
+   let items=[];
+   if(mode==="full")items=Array.from({length:50},(_,i)=>row("e-"+a.start+"-"+(a.offset+i),a.end,"dns"));
+   else if(a.start===0)items=[row("shared",a.end,"dns"),...Array.from({length:11},(_,i)=>row("e-"+i,a.start,"type-"+String(i).padStart(2,"0")))];
+   else items=[row(mode==="duplicate"?"shared":"next",a.start,"dns"),{timestamp:a.start,score:75}];
+   return {status:"OK",data:{items,window_start:a.start,window_end:a.end,offset:a.offset,limit:a.limit,pagination:"unstable_snapshot",completeness:"unverified"}};
+  }})
+ });
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const run=p=>carrier.execute(page,{operation:"internal.soc.event_report",parameters:p??base});
+ for(const invalid of [{...base,start:1},{...base,end_exclusive:H*4+minute},{...base,end_exclusive:0},{...base,tenant:"foreign"}])
+   assert.equal((await run(invalid)).status,"INVALID_INPUT");
+ assert.equal(calls.length,0);
+ const result=await run();
+ assert.equal(result.status,"OK");assert.equal(result.data.coverage,"unverified");
+ assert.deepEqual(result.data.windows.map(w=>[w.window_start,w.window_end]),[[0,H-1],[H,H+minute-1]]);
+ assert.deepEqual(calls.map(([op,a])=>[op,a.start,a.end]),[["event.search",0,H-1],["event.count_by_minute",0,H-1],["event.search",H,H+minute-1],["event.count_by_minute",H,H+minute-1]]);
+ const s=result.data.summary;
+ assert.equal(s.rows_retained,14);assert.equal(s.rows_received,14);assert.equal(s.unkeyed,1);assert.equal(s.untyped,1);assert.equal(s.scored,14);
+ assert.equal(s.event_types.length,10);assert.deepEqual(s.event_types[0],{event_type:"dns",count:2});assert.equal(s.other_typed,2);
+ assert.equal(s.observed_histogram_sum,"18014398509481982");
+ mode="full";calls=[];const full=await run({...base,end_exclusive:4*H});
+ assert.equal(full.status,"OK");assert.equal(full.data.summary.rows_retained,2000);assert.equal(full.data.summary.pages,40);
+ assert.equal(full.data.summary.limited_windows,4);assert.equal(full.data.coverage,"partial");assert.equal(calls.length,44);
+ mode="duplicate";assert.deepEqual(await run(),{status:"REVISION_CHANGED"});
+ mode="denied";assert.deepEqual(await run(),{status:"FORBIDDEN"});
+});

@@ -1161,6 +1161,109 @@ async fn run_fixture(mode: Fault) {
                 .await;
             assert_eq!(foreign["status"], "FORBIDDEN", "{foreign}");
             assert!(foreign.get("data").is_none());
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"soc-report\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
+            // A report is a separate bounded batch, not an ordinary 50s
+            // page operation. Verify the same caller deadline guard first.
+            let short = workers
+                .read_native_soc(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::Report {
+                        start: 0,
+                        end_exclusive: 14400000,
+                        min_score: Some(70.0),
+                    },
+                    crate::pages::Bounds {
+                        deadline: Instant::now() + Duration::from_millis(1000),
+                        cancellation: tokio_util::sync::CancellationToken::new(),
+                    },
+                )
+                .await;
+            assert_eq!(short["status"], "DEADLINE_REACHED");
+            assert!(short.get("data").is_none());
+            let began = Instant::now();
+            let report = workers
+                .read_native_soc(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::Report {
+                        start: 0,
+                        end_exclusive: 14400000,
+                        min_score: Some(70.0),
+                    },
+                    crate::pages::Bounds {
+                        deadline: Instant::now() + Duration::from_secs(120),
+                        cancellation: tokio_util::sync::CancellationToken::new(),
+                    },
+                )
+                .await;
+            assert_eq!(report["status"], "OK", "{}", report["status"]);
+            assert_eq!(report["data"]["summary"]["rows_retained"], 2000);
+            assert_eq!(report["data"]["summary"]["pages"], 40);
+            assert_eq!(report["data"]["summary"]["limited_windows"], 4);
+            assert_eq!(
+                report["data"]["summary"]["observed_histogram_sum"],
+                "36028797018963964"
+            );
+            assert_eq!(report["data"]["coverage"], "partial");
+            let size = serde_json::to_vec(&report).unwrap().len();
+            assert!(size > 1024 * 1024);
+            eprintln!(
+                "SOC full four-window report: {} bytes, {}ms",
+                size,
+                began.elapsed().as_millis()
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"soc-offsets\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap()["offsets"],
+                json!((0..4)
+                    .flat_map(|w| (0..10).map(move |i| [w * 3600000, i * 50]))
+                    .collect::<Vec<_>>())
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"soc-report-foreign\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
+            let foreign_report = workers
+                .read_native_soc(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::Report {
+                        start: 0,
+                        end_exclusive: 7200000,
+                        min_score: Some(70.0),
+                    },
+                    bounds(),
+                )
+                .await;
+            assert_eq!(foreign_report["status"], "FORBIDDEN");
+            assert!(foreign_report.get("data").is_none());
             let wrong = workers
                 .read_native_soc(
                     member,

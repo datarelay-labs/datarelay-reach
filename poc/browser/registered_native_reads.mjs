@@ -7,7 +7,7 @@ import {createPublicNativeDispatcher,nativeOperationRegistry} from "../mcp/publi
 import Ajv from "ajv";
 import {composeReadEngines} from "../native-api/read_engines.mjs";
 import {collectNativeEvents} from "../native-api/collector.mjs";
-import {socReadRegistry} from "../native-api/soc_reads.mjs";
+import {socReadRegistry,reportWindows,summarizeEventWindows} from "../native-api/soc_reads.mjs";
 import {athReadRegistry} from "../native-api/ath_reads.mjs";
 import {inactiveAthBody,savedQueryCreateBody} from "./planned_body_permit.mjs";
 import {compileCreationQuery,verifyCreationQuery,compileHistoricalQuery} from "../native-api/query_creation_profiles.mjs";
@@ -294,6 +294,19 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     return value;
    });
    const socReads=createSocReadEngine(async(id,args)=>{
+    if(id==="internal.soc.event_report"){
+      const windows=[];
+      for(const input of reportWindows(args)){
+        if(!live()||phase()!=="AI")return fail("AUTH_REQUIRED");
+        const result=await socReads.execute("internal.soc.event_collection",input,socReadRegistry.revision);
+        if(result.status!=="OK")return result;
+        windows.push(result.data);
+      }
+      const summary=summarizeEventWindows(windows);
+      if(summary===null)return fail("REVISION_CHANGED");
+      return {status:"OK",data:{...args,windows,summary,coverage:summary.limited_windows?"partial":"unverified",
+        snapshot:"non_atomic",completeness:"unverified"}};
+    }
     if(id==="internal.soc.event_collection"){
       const leaf=(operation,parameters)=>live()&&phase()==="AI"?socReads.execute(operation,parameters,socReadRegistry.revision):fail("AUTH_REQUIRED");
       const collected=await collectNativeEvents(args,(helper,parameters)=>helper==="native_search_events"?leaf("event.search",parameters):fail("UNVERIFIED_OPERATION"));
