@@ -116,9 +116,41 @@ async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_cre
     }
 }
 
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_creation_interruption_worker_loss() {
+    for ath in [false, true] {
+        run_fixture(Fault::CreationWorkerLoss(ath)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_creation_interruption_cancellation() {
+    for ath in [false, true] {
+        run_fixture(Fault::CreationCancellation(ath)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_creation_interruption_deadline() {
+    for ath in [false, true] {
+        run_fixture(Fault::CreationDeadline(ath)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_creation_interruption_core_loss() {
+    for ath in [false, true] {
+        run_fixture(Fault::CreationCoreLoss(ath)).await;
+    }
+}
+
 // Only the parent fixture invokes this isolated test subprocess. It uses
 // its own private config, synthetic session and loopback target, never a
-// running Reach service. The parent kills its own child after a witnessed PUT.
+// running Reach service. The parent kills its own child after a witnessed PUT or POST.
 #[tokio::test]
 #[ignore = "child of the private hard-Core-loss fixture only"]
 async fn native_core_loss_child() {
@@ -153,16 +185,36 @@ async fn native_core_loss_child() {
             .to_string()
             .as_bytes(),
     );
-    let result = workers
-        .execute_native_schedule(
-            member,
-            &id,
-            &page,
-            request,
-            fixture_params(),
-            fixture_bounds(),
-        )
-        .await;
+    let result = match std::env::var("REACH_NATIVE_CORE_LOSS_CREATION").as_deref() {
+        Ok("ath") | Ok("query") => {
+            let (operation, parameters, _) = fixture_creation(
+                std::env::var("REACH_NATIVE_CORE_LOSS_CREATION").unwrap() == "ath",
+            );
+            workers
+                .execute_native_creation(
+                    member,
+                    &id,
+                    &page,
+                    request,
+                    (operation, parameters),
+                    fixture_bounds(),
+                )
+                .await
+        }
+        Ok("schedule") => {
+            workers
+                .execute_native_schedule(
+                    member,
+                    &id,
+                    &page,
+                    request,
+                    fixture_params(),
+                    fixture_bounds(),
+                )
+                .await
+        }
+        _ => panic!("missing fixture effect kind"),
+    };
     panic!("child should be killed before effect response: {result}");
 }
 
@@ -203,15 +255,41 @@ enum Fault {
     CoreLoss,
     CreationResponseLost(bool),
     CreationReadbackLost(bool),
+    CreationWorkerLoss(bool),
+    CreationCancellation(bool),
+    CreationDeadline(bool),
+    CreationCoreLoss(bool),
 }
 
 async fn run_fixture(mode: Fault) {
     let fault = mode != Fault::None;
     let creation = match mode {
-        Fault::CreationResponseLost(ath) | Fault::CreationReadbackLost(ath) => Some(ath),
+        Fault::CreationResponseLost(ath)
+        | Fault::CreationReadbackLost(ath)
+        | Fault::CreationWorkerLoss(ath)
+        | Fault::CreationCancellation(ath)
+        | Fault::CreationDeadline(ath)
+        | Fault::CreationCoreLoss(ath) => Some(ath),
         _ => None,
     };
     let creation_receipt = matches!(mode, Fault::CreationReadbackLost(_));
+    let mode = match mode {
+        Fault::CreationWorkerLoss(_) => Fault::WorkerLoss,
+        Fault::CreationCancellation(_) => Fault::Cancellation,
+        Fault::CreationDeadline(_) => Fault::Deadline,
+        Fault::CreationCoreLoss(_) => Fault::CoreLoss,
+        mode => mode,
+    };
+    let count_command: &[u8] = if creation.is_some() {
+        b"creation-count\n"
+    } else {
+        b"count\n"
+    };
+    let valid_count = if creation.is_some() {
+        "validCreations"
+    } else {
+        "validWrites"
+    };
     let worker_loss = mode == Fault::WorkerLoss;
     let held = worker_loss
         || matches!(
@@ -224,7 +302,9 @@ async fn run_fixture(mode: Fault) {
         Command::new("node")
             .arg(project.join("tests/support/native_dp.mjs"))
             .args(if creation.is_some() {
-                Some(if creation_receipt {
+                Some(if held {
+                    "--hold-creation-post-commit"
+                } else if creation_receipt {
                     "--creation-readback-lost"
                 } else {
                     "--creation-response-lost"
@@ -309,6 +389,14 @@ async fn run_fixture(mode: Fault) {
                 .env("REACH_NATIVE_CORE_LOSS_CONFIG", &config)
                 .env("REACH_NATIVE_CORE_LOSS_SITE", &id)
                 .env("REACH_NATIVE_CORE_LOSS_REQUEST", request.to_string())
+                .env(
+                    "REACH_NATIVE_CORE_LOSS_CREATION",
+                    match creation {
+                        Some(true) => "ath",
+                        Some(false) => "query",
+                        None => "schedule",
+                    },
+                )
                 .stdout(Stdio::null())
                 .spawn()
                 .unwrap(),
@@ -324,11 +412,11 @@ async fn run_fixture(mode: Fault) {
                 .stdin
                 .as_mut()
                 .unwrap()
-                .write_all(b"count\n")
+                .write_all(count_command)
                 .unwrap();
             line.clear();
             output.read_line(&mut line).unwrap();
-            if serde_json::from_str::<Value>(&line).unwrap()["validWrites"] == 1 {
+            if serde_json::from_str::<Value>(&line).unwrap()[valid_count] == 1 {
                 break;
             }
             assert!(Instant::now() < deadline, "fixture did not commit");
@@ -411,6 +499,68 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(pending.len(), 1);
             assert_eq!(pending[0].request, request);
             assert!(pending[0].dispatched && !pending[0].quiesced);
+            if let Some(ath) = creation {
+                let (operation, parameters, _) = fixture_creation(ath);
+                let (_, _, lease, _) = workers.native_route(member, &id).await.unwrap();
+                let recovered = workers
+                    .settings
+                    .leases
+                    .recover_native(&key, &lease, request)
+                    .unwrap()
+                    .unwrap();
+                assert!(recovered.assigned_id.is_none());
+                assert_eq!(
+                    workers
+                        .reconcile_native_schedule(member, &id, &page, request, bounds())
+                        .await["status"],
+                    "PENDING"
+                );
+                assert_eq!(
+                    workers
+                        .execute_native_creation(
+                            member,
+                            &id,
+                            &page,
+                            request,
+                            (operation, parameters.clone()),
+                            bounds()
+                        )
+                        .await["status"],
+                    "PENDING"
+                );
+                let other = workers
+                    .execute_native_creation(
+                        member,
+                        &id,
+                        &page,
+                        Uuid::new_v4(),
+                        (operation, parameters),
+                        bounds(),
+                    )
+                    .await;
+                assert!(
+                    matches!(other["status"].as_str(), Some("CONFLICT" | "TARGET_BUSY")),
+                    "{other}"
+                );
+                assert!(workers
+                    .native_schedule_receipt(member, &id, request)
+                    .await
+                    .is_none());
+                fixture
+                    .0
+                    .stdin
+                    .as_mut()
+                    .unwrap()
+                    .write_all(count_command)
+                    .unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"creationWrites":1,"validCreations":1})
+                );
+                return;
+            }
             assert_eq!(
                 workers
                     .reconcile_native_schedule(member, &id, &page, request, bounds())
@@ -485,7 +635,7 @@ async fn run_fixture(mode: Fault) {
             _ => panic!("fixture worker activation refused"),
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
-        if let Some(ath) = creation {
+        if let Some(ath) = creation.filter(|_| !held) {
             let (operation, parameters, _) = fixture_creation(ath);
             let answer = workers
                 .execute_native_creation(
@@ -758,14 +908,32 @@ async fn run_fixture(mode: Fault) {
             }
             let effect_deadline = effect_bounds.deadline;
             let cancellation = effect_bounds.cancellation.clone();
-            let execute = workers.execute_native_schedule(
-                member,
-                &id,
-                &page,
-                request,
-                params.clone(),
-                effect_bounds,
-            );
+            let execute = async {
+                if let Some(ath) = creation {
+                    let (operation, parameters, _) = fixture_creation(ath);
+                    workers
+                        .execute_native_creation(
+                            member,
+                            &id,
+                            &page,
+                            request,
+                            (operation, parameters),
+                            effect_bounds,
+                        )
+                        .await
+                } else {
+                    workers
+                        .execute_native_schedule(
+                            member,
+                            &id,
+                            &page,
+                            request,
+                            params.clone(),
+                            effect_bounds,
+                        )
+                        .await
+                }
+            };
             let kill = async {
                 let deadline = Instant::now() + Duration::from_secs(15);
                 loop {
@@ -774,11 +942,11 @@ async fn run_fixture(mode: Fault) {
                         .stdin
                         .as_mut()
                         .unwrap()
-                        .write_all(b"count\n")
+                        .write_all(count_command)
                         .unwrap();
                     line.clear();
                     output.read_line(&mut line).unwrap();
-                    if serde_json::from_str::<Value>(&line).unwrap()["validWrites"] == 1 {
+                    if serde_json::from_str::<Value>(&line).unwrap()[valid_count] == 1 {
                         break;
                     }
                     assert!(Instant::now() < deadline, "fixture did not commit");
@@ -791,6 +959,15 @@ async fn run_fixture(mode: Fault) {
                     .unwrap();
                 assert_eq!(pending.len(), 1);
                 assert!(pending[0].dispatched && !pending[0].quiesced);
+                if creation.is_some() {
+                    let recovered = workers
+                        .settings
+                        .leases
+                        .recover_native(&key, &original_lease, request)
+                        .unwrap()
+                        .unwrap();
+                    assert!(recovered.assigned_id.is_none());
+                }
                 if worker_loss {
                     let worker = original_worker.clone();
                     assert!(

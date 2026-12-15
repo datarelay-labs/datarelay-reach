@@ -20,6 +20,7 @@ let minutes=5,writes=0,validWrites=0,creationWrites=0,validCreations=0;
 const created=new Map();
 let fault=process.argv.includes("--post-commit-503")||process.argv.includes("--hold-post-commit");
 const hold=process.argv.includes("--hold-post-commit");
+let holdCreation=process.argv.includes("--hold-creation-post-commit");
 let creationResponseLost=process.argv.includes("--creation-response-lost");
 let creationReadbackLost=process.argv.includes("--creation-readback-lost");
 const server=https.createServer({key,cert},async(req,res)=>{
@@ -70,6 +71,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
    if(req.headers["x-isoc-native-effect"]!==undefined||req.headers["content-type"]!=="application/json"||!isDeepStrictEqual(body,expected)||created.has(id))return json({},400);
    validCreations++;
    created.set(id,{...body,id,org_id:identity.org_id,...(queryCreate?{type:"query"}:{})});
+   if(holdCreation)return; // fixture-owned committed POST with deliberately held response
    return creationResponseLost?json({},503):json({data:{id}},201);
  }
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="PUT"){
@@ -91,6 +93,6 @@ const commands=createInterface({input:process.stdin});
 commands.on("line",line=>{
  if(line==="creation-count")process.stdout.write(JSON.stringify({creationWrites,validCreations})+"\n");
  if(line==="count")process.stdout.write(JSON.stringify({writes,validWrites,minutes})+"\n");
- if(line==="healthy"){fault=false;creationResponseLost=false;creationReadbackLost=false;process.stdout.write(JSON.stringify({healthy:true})+"\n");}
+ if(line==="healthy"){fault=false;holdCreation=false;creationResponseLost=false;creationReadbackLost=false;process.stdout.write(JSON.stringify({healthy:true})+"\n");}
 });
 commands.on("close",()=>process.exit(0));

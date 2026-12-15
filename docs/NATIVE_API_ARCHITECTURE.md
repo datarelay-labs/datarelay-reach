@@ -189,3 +189,8 @@ Evidence: 13 focused Rust tests (new test covers two kinds x five success/fault 
 ### WP2 — creation receipt loss versus readback loss
 
 The real loopback DP process fixture distinguishes two failures for both private create operations: an HTTP 503 returned after committing a POST (no assigned ID received), and an HTTP 503 on GET by ID after a successful POST receipt. After trusted graceful retirement and Core reassembly, a missing assigned ID must remain pending even if local quiescence is proven; an authenticated persisted ID permits exact-ID readback and verification. The fixture checks durable receipt presence, request replay refusal, terminal state, and exactly one upstream POST per case. These are synthetic DP fault-injection tests, not actual DP compatibility or forced process loss qualification.
+
+
+### WP2 — creation interruption before an assigned-ID receipt
+
+Both private create operations reuse the schedule process fault fixture with a separate synthetic POST hold point. The loopback server commits and independently counts the POST before Worker shutdown, caller cancellation, deadline expiry, or hard Core subprocess loss. Before interruption the ledger has a dispatched marker and no assigned ID; a replacement session cannot use the existing object's name as proof, cannot settle the original request or replay its POST. Trusted Worker retirement may establish local quiescence but does not establish a remote creation receipt. Hard Core loss still lacks trusted allocation retirement evidence. The new preflight/nightly scenario is separate from the existing schedule and graceful-restart scenarios. Actual DP compatibility and simultaneous independent member/DP account creation remain separate qualification tasks.
