@@ -157,7 +157,11 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
     Ok(records)
 }
 
-fn save(mut txn: Txn, records: &[Record]) -> io::Result<()> {
+fn save(
+    mut txn: Txn,
+    records: &[Record],
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let rows: Vec<_> = records
         .iter()
         .map(|r| {
@@ -177,13 +181,21 @@ fn save(mut txn: Txn, records: &[Record]) -> io::Result<()> {
         return Err(invalid("native intent ledger too large"));
     }
     txn.put(NS, FILE, bytes)?;
-    txn.commit()
+    txn.commit_with(before_rename)
 }
 
 /// One atomic reservation. Both identical request replay and another request
 /// for an unresolved target are refused. Pending includes any crash before or
 /// after dispatch: absence of a response is never evidence of no effect.
 pub fn reserve(store: &StateStore, intent: &NativeIntent) -> io::Result<Admission> {
+    reserve_with(store, intent, || Ok(()))
+}
+
+fn reserve_with(
+    store: &StateStore,
+    intent: &NativeIntent,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Admission> {
     let txn = store.begin()?;
     let mut records = load(&txn)?;
     if let Some(existing) = records.iter().find(|r| r.intent.request == intent.request) {
@@ -211,7 +223,7 @@ pub fn reserve(store: &StateStore, intent: &NativeIntent) -> io::Result<Admissio
         dispatched: false,
         proof: None,
     });
-    save(txn, &records)?;
+    save(txn, &records, before_rename)?;
     Ok(Admission::Reserved(DispatchPermit {
         root: store.root.clone(),
         request: intent.request,
@@ -223,6 +235,14 @@ pub fn reserve(store: &StateStore, intent: &NativeIntent) -> io::Result<Admissio
 /// The trusted caller must check the current lease before and after this
 /// operation. A crash or commit failure must never cause automatic dispatch.
 pub fn begin_dispatch(store: &StateStore, permit: DispatchPermit) -> io::Result<bool> {
+    begin_dispatch_with(store, permit, || Ok(()))
+}
+
+fn begin_dispatch_with(
+    store: &StateStore,
+    permit: DispatchPermit,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<bool> {
     if store.root != permit.root {
         return Ok(false);
     }
@@ -238,7 +258,7 @@ pub fn begin_dispatch(store: &StateStore, permit: DispatchPermit) -> io::Result<
         return Ok(false);
     }
     record.dispatched = true;
-    save(txn, &records)?;
+    save(txn, &records, before_rename)?;
     Ok(true)
 }
 
@@ -247,6 +267,15 @@ pub fn begin_dispatch(store: &StateStore, permit: DispatchPermit) -> io::Result<
 /// caller-supplied approval. No negative/timeout/cancel receipt clears a target.
 /// Future integration must enforce quiescence, authority and witness binding.
 pub fn confirm(store: &StateStore, intent: &NativeIntent, evidence: &str) -> io::Result<Settlement> {
+    confirm_with(store, intent, evidence, || Ok(()))
+}
+
+fn confirm_with(
+    store: &StateStore,
+    intent: &NativeIntent,
+    evidence: &str,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Settlement> {
     if !digest(evidence) {
         return Err(invalid("invalid native intent evidence"));
     }
@@ -269,7 +298,7 @@ pub fn confirm(store: &StateStore, intent: &NativeIntent, evidence: &str) -> io:
         });
     }
     record.proof = Some(evidence.to_owned());
-    save(txn, &records)?;
+    save(txn, &records, before_rename)?;
     Ok(Settlement::Verified)
 }
 
@@ -411,6 +440,56 @@ mod tests {
             Settlement::NotDispatched
         );
         assert!(begin_dispatch(&other.store(), other_permit).unwrap());
+    }
+
+    fn injected_failure() -> io::Result<()> {
+        Err(io::Error::other("injected before atomic publication"))
+    }
+
+    #[test]
+    fn reservation_publication_failure_never_returns_permit() {
+        let lab = Lab::new();
+        let i = intent();
+        assert!(reserve_with(&lab.store(), &i, injected_failure).is_err());
+        // No permit was returned and the transaction was not published.
+        let permit = reserved(&lab.store(), &i);
+        assert!(begin_dispatch(&lab.store(), permit).unwrap());
+    }
+
+    #[test]
+    fn dispatch_publication_failure_consumes_permit_and_preserves_pending() {
+        let lab = Lab::new();
+        let i = intent();
+        let permit = reserved(&lab.store(), &i);
+        assert!(begin_dispatch_with(&lab.store(), permit, injected_failure).is_err());
+        assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Pending);
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::NotDispatched
+        );
+        assert_eq!(
+            reserve(&lab.store(), &intent()).unwrap(),
+            Admission::TargetBusy
+        );
+    }
+
+    #[test]
+    fn settlement_publication_failure_never_unlocks_target() {
+        let lab = Lab::new();
+        let i = intent();
+        let permit = reserved(&lab.store(), &i);
+        assert!(begin_dispatch(&lab.store(), permit).unwrap());
+        assert!(confirm_with(&lab.store(), &i, &hash('d'), injected_failure).is_err());
+        assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Pending);
+        assert_eq!(
+            reserve(&lab.store(), &intent()).unwrap(),
+            Admission::TargetBusy
+        );
+        // Only trusted verified readback may settle; it never dispatches again.
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::Verified
+        );
     }
 
     #[test]
