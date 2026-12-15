@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {publicNativeOperations,nativeOperationRegistry,createPublicNativeDispatcher} from "./public_native_operations.mjs";
 import {nativeHelperTools} from "./native_helper_tools.mjs";
-import "../native-api/registry.test.mjs";
 
 import {BASELINE_SHA256} from "./contract/native_catalog_baseline.mjs";
 

@@ -1,0 +1,70 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import Ajv from "ajv";
+import {nativeOperationRegistry as registry} from "./public_native_operations.mjs";
+import {compileNativeContracts,createNativeReadExecutor} from "../native-api/read_executor.mjs";
+import {queryReadHandlers} from "../native-api/query_reads.mjs";
+import {createQueryReadEngine} from "./native_read_engine.mjs";
+
+const id="ath.query.preview",args={id:"ath-1",start:1000,end:2000};
+const response=()=>({status:"OK",data:{id:"ath-1",window_start:1000,window_end:2000,reported_total:4,match_observed:true,
+ completeness:"unverified",minimum_hits:3,threshold_met:true}});
+
+test("all 66 frozen operation contracts and five helpers compile without schema coercion",()=>{
+ const ajv=new Ajv({strictSchema:true,strictTypes:false,strictRequired:false,allowUnionTypes:true,ownProperties:true});
+ const c=compileNativeContracts(registry,schema=>ajv.compile(schema));
+ assert.equal(registry.operations.length,66);assert.equal(registry.helpers.length,5);
+ for(const op of registry.operations)assert.equal(typeof c.operation(op.operation.operation_id,c.revision).output,"function");
+ for(const helper of registry.helpers)assert.equal(typeof c.helper(helper.name,c.revision),"function");
+ assert.equal(c.operation(id,"stale"),undefined);
+ assert.throws(()=>createNativeReadExecutor({registry,contracts:c,handlers:{"ath.definition.create":queryReadHandlers[id]},dispatch:()=>{}}));
+});
+test("ATH and saved-query reads preserve contract, explicit identity and incomplete coverage",async()=>{
+ const e=createQueryReadEngine(async(op,input)=>{
+  assert.ok(Object.isFrozen(input));assert.equal(input.id,args.id);
+  const r=response();
+  if(op==="query.saved.test"){delete r.data.minimum_hits;delete r.data.threshold_met;}
+  return r;
+ });
+ for(const op of [id,"query.saved.test"]){
+  const r=await e.execute(op,args,e.revision);
+  assert.equal(r.status,"OK");assert.equal(r.data.completeness,"unverified");assert.ok(Object.isFrozen(r.data));
+ }
+ const zero=createQueryReadEngine(async()=>({status:"OK",data:{...response().data,reported_total:0,match_observed:false,threshold_met:false}}));
+ assert.equal((await zero.execute(id,args,zero.revision)).status,"OK");
+});
+test("invalid inputs and unverified or stale operations never reach transport",async()=>{
+ let calls=0;const e=createQueryReadEngine(async()=>{calls++;return response();});
+ const bad=[null,[],{}, {...args,id:"../x"}, {...args,id:""}, {...args,id:2}, {...args,start:"1000"}, {...args,start:-1},
+  {...args,start:2000}, {...args,end:999}, {...args,end:Infinity}, {...args,end:2**53}, {...args,start:1.5},
+  {...args,unused:true}, {...args,tenant:"other"}, {...args,extra:undefined},Object.create(args),{...args,[Symbol("x")]:1}];
+ for(const input of bad)assert.deepEqual(await e.execute(id,input,e.revision),{status:"INVALID_INPUT"});
+ assert.equal((await e.execute(id,args,"stale")).status,"REVISION_CHANGED");
+ for(const op of ["ath.run.manual","ath.definition.create","system.version","__proto__"])assert.equal((await e.execute(op,args,e.revision)).status,"UNVERIFIED_OPERATION");
+ assert.equal(calls,0);
+});
+test("schema-valid wrong entity/window/threshold never returns successful data",async()=>{
+ const mismatches=[{id:"another"},{window_start:999},{window_end:2001},{reported_total:0},{match_observed:false},{threshold_met:false},
+  {minimum_hits:5},{reported_total:2**53},{minimum_hits:2**53}];
+ for(const change of mismatches){
+  const e=createQueryReadEngine(async()=>({status:"OK",data:{...response().data,...change}}));
+  assert.deepEqual(await e.execute(id,args,e.revision),{status:"NOT_OBSERVED"});
+ }
+ const malformed=[null,{}, {status:"OK"},{status:"OK",data:{...response().data,completeness:"complete"}},
+  {status:"OK",data:{...response().data,reported_total:"4"}},{status:"OK",data:{...response().data,secret:"x"}}];
+ for(const result of malformed){
+  const e=createQueryReadEngine(async()=>result);
+  assert.deepEqual(await e.execute(id,args,e.revision),{status:"UPSTREAM_ERROR"});
+ }
+});
+test("authorization, upstream failures and caller mutation are fail closed without retry",async()=>{
+ for(const status of ["AUTH_REQUIRED","FORBIDDEN","NOT_OBSERVED","UPSTREAM_TIMEOUT","TENANT_UNCONFIRMED"]){
+  let calls=0;const e=createQueryReadEngine(async()=>{calls++;return {status,data:{untrusted:"discard"}};});
+  assert.deepEqual(await e.execute(id,args,e.revision),{status});assert.equal(calls,1);
+ }
+ const e=createQueryReadEngine(async(_id,input)=>{await Promise.resolve();assert.equal(input.id,"ath-1");return response();});
+ const mutable={...args};const pending=e.execute(id,mutable,e.revision);mutable.id="changed";
+ assert.equal((await pending).status,"OK");
+ const fail=createQueryReadEngine(async()=>{throw Error("upstream data");});
+ assert.deepEqual(await fail.execute(id,args,fail.revision),{status:"UPSTREAM_ERROR"});
+});
