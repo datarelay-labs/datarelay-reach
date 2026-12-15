@@ -379,6 +379,86 @@ fn a_registered_site_opens_hands_back_snapshots_and_restores() {
 
 #[test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback sockets"]
+fn a_signed_in_browser_is_handed_to_the_person_and_back_with_its_page_and_sign_in() {
+    let site = Site::start();
+    let policy = Arc::new(Policy {
+        asked: Mutex::new(Vec::new()),
+    });
+    let sup = worker_supervisor(Arc::clone(&policy));
+    let worker = spawn(&sup);
+    assert!(worker.request("allocate", json!({}), opts(30_000)).is_ok());
+    let directory = worker
+        .verified_profile()
+        .expect("the directory is verified");
+    let open = worker.request("open", open_arguments(&site, None), opts(90_000));
+    assert!(open.is_ok(), "open: {open:?}");
+    let socket = directory.join("viewer.sock");
+    hand_back(&worker, &socket);
+    let before = observe(&worker);
+    assert!(before.contains("Dashboard anonymous"), "{before}");
+
+    // The AI asks the person to take the browser: the same browser, with a viewer for one new lease.
+    let handed = worker.request("reauthenticate", json!({}), opts(60_000));
+    assert!(handed.is_ok(), "reauthenticate: {handed:?}");
+    let answer = handed.result.expect("reauthenticate result");
+    assert_eq!(answer["status"], "OK", "{answer}");
+    assert_eq!(answer["viewer"]["socket"], "viewer.sock");
+    // The AI has no page while the person has the browser, and a second hand-over changes nothing.
+    let pages = worker.request("pages", json!({}), opts(10_000));
+    assert_eq!(
+        pages.result.expect("pages")["pageIds"],
+        json!([]),
+        "the AI has no page during the hand-over"
+    );
+    let refused = worker.request(
+        "observe",
+        json!({ "pageId": "none", "input": { "view": "compact" } }),
+        opts(10_000),
+    );
+    assert_eq!(
+        refused.result.as_ref().map(|r| r["status"].clone()),
+        Some(json!("AUTH_REQUIRED")),
+        "{refused:?}"
+    );
+    let again = worker.request("reauthenticate", json!({}), opts(60_000));
+    assert_eq!(
+        again.result.as_ref().map(|r| r["status"].clone()),
+        Some(json!("BUSY")),
+        "{again:?}"
+    );
+
+    // The person returns control the way a first sign-in does; the AI has the page and the sign-in back.
+    hand_back(&worker, &socket);
+    let after = observe(&worker);
+    assert!(after.contains("Dashboard anonymous"), "{after}");
+    let snapshot = worker.request("close", json!({ "phase": "snapshot" }), opts(30_000));
+    let saved = worker.read_result(&snapshot).expect("snapshot result");
+    assert!(
+        saved["state"]["cookies"]
+            .as_array()
+            .is_some_and(|c| c.iter().any(|c| c["name"] == "session")),
+        "the sign-in is still there: {saved}"
+    );
+    // The AI can ask again once it has the browser back.
+    let once_more = worker.request("reauthenticate", json!({}), opts(60_000));
+    assert_eq!(
+        once_more.result.as_ref().map(|r| r["status"].clone()),
+        Some(json!("OK")),
+        "{once_more:?}"
+    );
+    assert!(worker
+        .request(
+            "close",
+            json!({ "phase": "dispose", "preserve": false }),
+            opts(30_000)
+        )
+        .is_ok());
+    assert!(worker.close(CloseMode::Graceful));
+    assert_eq!(sup.scheduler().status().0, 0);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback sockets"]
 fn a_hand_back_the_core_refuses_never_gives_the_ai_the_page() {
     let site = Site::start();
     let policy = Arc::new(Policy {

@@ -43,6 +43,18 @@ function registeredArguments(args){
    typeof nativeCertificateException==="boolean"&&typeof headless==="boolean"&&duration(loginTtlMs)&&(sessionTtlMs===null||duration(sessionTtlMs))&&
    (restore===undefined||object(restore))&&(locale===undefined||text(locale,64))&&(timezoneId===undefined||text(timezoneId,64));
 }
+// The viewer for one lease: the first sign-in, or the hand-over of a signed-in session (`reauthenticate`). The socket of the
+// lease before it has ended by then and gives way to the new one.
+let viewerServed=null;
+async function attachViewer({page,tabs,signal:lease,ready,loadIssue,cancelSignIn,returnControl}){
+ bindingReturn=returnControl;
+ await viewerServed?.close().catch(()=>{});
+ const host=createViewerDriverHost();
+ const served=await serveViewerDriver({path:join(directory,"viewer.sock"),
+   attachDriver:({onEnded})=>host.attach({page,tabs,signal:lease,ready,loadIssue,cancelSignIn,returnControl:requestHandBack,onEnded})});
+ viewerServed=served;
+ return Object.freeze({signal:lease,revoke:()=>served.driver.end(),close:()=>served.close()});
+}
 // The person's "return control" reaches the worker as a driver call. The Core must verify the session first, so the worker
 // announces it and waits for a verdict; the Core then asks for the actual return (return_control) and delivers the verdict.
 function requestHandBack(candidate){
@@ -152,13 +164,7 @@ async function operation(name,args,signal){
          resolveDestination:hostname=>decisions.park("site_destination",{hostname},decisionContext()),
          ...(restoreState===undefined?{}:{restoreState,onRestoreResult:result=>{restoreResult=result;}}),
          preserveOnDispose:()=>preserveFlag,
-         attachHuman:async({page,tabs,signal:lease,ready,loadIssue,cancelSignIn,returnControl})=>{
-           bindingReturn=returnControl;
-           const host=createViewerDriverHost();
-           const served=await serveViewerDriver({path:join(directory,"viewer.sock"),
-             attachDriver:({onEnded})=>host.attach({page,tabs,signal:lease,ready,loadIssue,cancelSignIn,returnControl:requestHandBack,onEnded})});
-           return Object.freeze({signal:lease,revoke:()=>served.driver.end(),close:()=>served.close()});
-         },
+         attachHuman:attachViewer,attachReauthentication:attachViewer,
          onDiagnostic:()=>diagnostic(),
          onClosed:reason=>{if(!retired){retired=true;decisions.close();emit("binding_ended",typeof reason==="string"?{reason}:{});}}
        });
@@ -194,6 +200,14 @@ async function operation(name,args,signal){
    if(!registered||!entry||typeof args.granted!=="boolean")return {status:"INVALID_STATE"};
    entry.settle(args.granted);
    return {status:"OK"};
+ }
+ if(name==="reauthenticate"){
+   // The Core hands the signed-in session to the person: the same browser, page and sign-in, with a viewer for one lease.
+   // The AI has no page until the person returns control, which comes back as `hand_back_requested` like a first sign-in.
+   if(!registered||!binding||retired||typeof binding.reauthenticate!=="function")return {status:"INVALID_STATE"};
+   try{await binding.reauthenticate(handBack=>handBack(),()=>{});}
+   catch(error){return {status:error?.message==="Native reauthentication unavailable"?"BUSY":"INVALID_STATE"};}
+   return {status:"OK",viewer:{socket:"viewer.sock"}};
  }
  if(name==="pages"){
    if(!binding||retired)return {status:"AUTH_REQUIRED"};

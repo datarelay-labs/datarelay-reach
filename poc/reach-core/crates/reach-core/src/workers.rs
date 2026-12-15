@@ -113,6 +113,19 @@ pub(crate) struct LiveState {
     pub(crate) restored: bool,
 }
 
+/// What asking the person to take over a signed-in browser came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Takeover {
+    /// The person has the browser now; the site's stable link opens its viewer.
+    Taken,
+    /// A browser action is still running, so the browser cannot be handed over yet; nothing changed.
+    Busy,
+    /// The browser could not be handed over: the AI keeps it, or the session ended.
+    Unavailable,
+    /// No such site is open for the member.
+    Required,
+}
+
 struct ArtifactSession(Arc<Control>);
 
 impl Env for ArtifactSession {
@@ -134,6 +147,9 @@ struct Control {
     /// acceptance of it is not confirmed.
     restored: AtomicBool,
     closed: AtomicBool,
+    /// The person has the browser by the AI's asking (`take_control`), not for a first sign-in: handing it back
+    /// proves no new sign-in, so a restored session stays unconfirmed.
+    handoff: AtomicBool,
     last_activity: Mutex<Instant>,
     return_attempt: Mutex<Option<HeaderMap>>,
     /// Held while the session's state is captured and written, so a periodic save never lands after the final one.
@@ -148,6 +164,7 @@ impl Control {
             ready: AtomicBool::new(ready),
             restored: AtomicBool::new(ready),
             closed: AtomicBool::new(false),
+            handoff: AtomicBool::new(false),
             last_activity: Mutex::new(Instant::now()),
             return_attempt: Mutex::new(None),
             save_lock: Mutex::new(()),
@@ -158,6 +175,35 @@ impl Control {
 
     fn touch(&self) {
         *self.last_activity.lock().unwrap() = Instant::now();
+    }
+
+    /// The AI gives its browser to the person: only a browser the AI has can be given, and only once.
+    fn claim_for_person(&self) -> bool {
+        let claimed = self
+            .ready
+            .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok();
+        if claimed {
+            self.handoff.store(true, Ordering::Release);
+            self.touch();
+        }
+        claimed
+    }
+
+    /// The worker handed nothing over: the AI keeps the browser.
+    fn keep_for_ai(&self) {
+        self.handoff.store(false, Ordering::Release);
+        self.ready.store(true, Ordering::Release);
+    }
+
+    /// The person returned control and the Core approved it. A browser the AI handed over proves no new sign-in, so a
+    /// restored session stays unconfirmed; a person who signed in replaces it.
+    fn returned_to_ai(&self) {
+        if !self.handoff.swap(false, Ordering::AcqRel) {
+            self.restored.store(false, Ordering::Release);
+        }
+        self.ready.store(true, Ordering::Release);
+        self.touch();
     }
 }
 
@@ -585,9 +631,7 @@ impl Workers {
                         );
                         match outcome {
                             HandBack::Approved => {
-                                control.restored.store(false, Ordering::Release);
-                                control.ready.store(true, Ordering::Release);
-                                control.touch();
+                                control.returned_to_ai();
                                 // The sign-in is saved as soon as it is handed back, so a crash before the first
                                 // periodic save does not lose it.
                                 let _saving = control.save_lock.lock().unwrap();
@@ -709,6 +753,97 @@ impl Workers {
             ready: entry.control.ready.load(Ordering::Acquire),
             restored: entry.control.restored.load(Ordering::Acquire),
         })
+    }
+
+    /// Hands the member's signed-in browser for the site to the person: the same browser, page and sign-in. The worker
+    /// shows a viewer for one new lease, the AI has no page until the person returns control (the same hand-back as a
+    /// first sign-in), and the site's stable link opens that viewer.
+    pub(crate) async fn take_control(&self, member: &str, site: &str) -> Takeover {
+        let (worker, control, origin) = {
+            let live = self.live.lock().await;
+            let Some(entry) = live.get(member).filter(|entry| {
+                entry.site.site_id.to_string() == site
+                    && !entry.control.closed.load(Ordering::Acquire)
+            }) else {
+                return Takeover::Required;
+            };
+            // One hand-over at a time; a browser the person already has needs none.
+            if !entry.control.claim_for_person() {
+                return Takeover::Taken;
+            }
+            (
+                entry.worker.clone(),
+                entry.control.clone(),
+                entry.site.origin.clone(),
+            )
+        };
+        let asked = worker.clone();
+        let reply = tokio::task::spawn_blocking(move || {
+            request(&asked, "reauthenticate", json!({}), 30_000)
+        })
+        .await;
+        let answer = match reply {
+            Ok(reply) if reply.is_ok() => reply.result,
+            // The worker did not answer: what it did is unknown, so the session ends rather than guess.
+            _ => {
+                control.closed.store(true, Ordering::Release);
+                return Takeover::Unavailable;
+            }
+        };
+        match answer.as_ref().and_then(|answer| answer["status"].as_str()) {
+            Some("OK") => (),
+            refused => {
+                // The worker handed nothing over: the AI keeps the browser.
+                control.keep_for_ai();
+                return if refused == Some("BUSY") {
+                    Takeover::Busy
+                } else {
+                    Takeover::Unavailable
+                };
+            }
+        }
+        let url = async {
+            let path = worker.verified_profile()?;
+            let socket = SocketDriver::connect(path.join("viewer.sock")).await.ok()?;
+            let view = self
+                .settings
+                .viewer
+                .attach(
+                    LeaseOptions {
+                        owner: member.to_owned(),
+                        secondary: false,
+                        generic: true,
+                        site_origin: Some(origin),
+                    },
+                    Arc::new(Driver {
+                        socket,
+                        control: control.clone(),
+                    }),
+                )
+                .ok()?;
+            Some(format!(
+                "{}/native-login/{}/",
+                self.settings.auth.origin(),
+                view.id
+            ))
+        }
+        .await;
+        // The worker waits for a person nobody can reach: end the session instead of leaving the AI without a browser.
+        let Some(url) = url else {
+            control.closed.store(true, Ordering::Release);
+            return Takeover::Unavailable;
+        };
+        let mut live = self.live.lock().await;
+        match live
+            .get_mut(member)
+            .filter(|entry| Arc::ptr_eq(&entry.worker, &worker))
+        {
+            Some(entry) => {
+                entry.viewer_url = url;
+                Takeover::Taken
+            }
+            None => Takeover::Unavailable,
+        }
     }
 
     /// Drops the member's saved sign-in for the site, so the next opening asks the person to sign in again.
@@ -1258,6 +1393,39 @@ mod tests {
         assert!(!verified_return(&auth, "bob", Some(&headers)));
         auth.close();
         assert!(!verified_return(&auth, "alice", Some(&headers)));
+    }
+
+    #[test]
+    fn the_browser_goes_to_the_person_once_and_comes_back_to_the_ai_with_its_sign_in() {
+        // A restored session: the AI has the browser and the application's acceptance is not confirmed.
+        let control = Control::new(true);
+        assert!(control.restored.load(Ordering::Acquire));
+        assert!(control.claim_for_person());
+        assert!(!control.ready.load(Ordering::Acquire), "the person has it");
+        assert!(
+            !control.claim_for_person(),
+            "a browser the person has is not handed over again"
+        );
+        control.returned_to_ai();
+        assert!(control.ready.load(Ordering::Acquire));
+        assert!(
+            control.restored.load(Ordering::Acquire),
+            "handing over and back proves no sign-in"
+        );
+        // A hand-over is one trip: the next return is a person's own sign-in again.
+        assert!(!control.handoff.load(Ordering::Acquire));
+        control.ready.store(false, Ordering::Release);
+        control.returned_to_ai();
+        assert!(
+            !control.restored.load(Ordering::Acquire),
+            "a person who signed in replaces the restored state"
+        );
+        // A worker that handed nothing over leaves the browser with the AI.
+        assert!(control.claim_for_person());
+        control.keep_for_ai();
+        assert!(control.ready.load(Ordering::Acquire));
+        assert!(!control.handoff.load(Ordering::Acquire));
+        assert!(control.claim_for_person(), "and it can be asked again");
     }
 
     #[test]

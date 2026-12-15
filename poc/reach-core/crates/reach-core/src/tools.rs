@@ -5,7 +5,7 @@
 //! `authenticate`, `logout`). The tools see the world only through [`Plane`], so every outcome can be exercised
 //! without a browser. A person who still has to sign in is always given the one stable link of the member's
 //! sign-in route, never a viewer address or an internal ticket.
-use crate::workers::{LiveState, Workers};
+use crate::workers::{LiveState, Takeover, Workers};
 use futures_util::future::BoxFuture;
 use reach_artifact::{ReadOptions, ReadOutcome, Reply, Ticket};
 use reach_compose::{Lending, Lent};
@@ -42,6 +42,8 @@ pub(crate) fn is_site_tool(name: &str) -> bool {
 pub(crate) trait Plane: Send + Sync {
     fn sites(&self, member: &str) -> Result<Vec<Site>, Status>;
     fn live<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Option<LiveState>>;
+    /// Asks the person to take over the member's signed-in browser for the site: the same browser, page and sign-in.
+    fn take_control<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, Takeover>;
     fn register<'a>(
         &'a self,
         member: &'a str,
@@ -664,11 +666,19 @@ async fn managed(
                     record["status"] = json!("OK");
                     sign_in_state(plane, record)
                 }
-                // Taking the browser from the AI while it is signed in needs the worker to hand its session over;
-                // the worker protocol has no such operation yet, so the Core says so instead of pretending.
-                Some(live) if live.site == id => {
-                    json!({"status": "CONTROL_UNAVAILABLE", "site_id": id})
-                }
+                // The AI has a signed-in browser: the worker hands the same session to the person.
+                Some(live) if live.site == id => match plane.take_control(member, &id).await {
+                    Takeover::Taken => {
+                        let mut record = current_status(plane, member, &site).await;
+                        record["status"] = json!("OK");
+                        sign_in_state(plane, record)
+                    }
+                    Takeover::Busy => json!({"status": "BUSY", "site_id": id}),
+                    Takeover::Unavailable => {
+                        json!({"status": "CONTROL_UNAVAILABLE", "site_id": id})
+                    }
+                    Takeover::Required => json!({"status": "SESSION_REQUIRED", "site_id": id}),
+                },
                 _ => json!({"status": "SESSION_REQUIRED", "site_id": id}),
             }
         }
@@ -775,6 +785,10 @@ impl Plane for CorePlane {
 
     fn live<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Option<LiveState>> {
         Box::pin(self.workers.live_state(member))
+    }
+
+    fn take_control<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, Takeover> {
+        Box::pin(self.workers.take_control(member, id))
     }
 
     fn register<'a>(
@@ -962,6 +976,8 @@ pub(crate) mod tests {
         pub(crate) live: Option<LiveState>,
         pub(crate) opened: Vec<(String, bool)>,
         pub(crate) closed: Vec<String>,
+        /// How many times the person was asked to take the AI's browser.
+        pub(crate) takeovers: u32,
         pub(crate) forgotten: Vec<String>,
         pub(crate) registered: Vec<Entry>,
         pub(crate) amended: Vec<(Uuid, Option<Change>)>,
@@ -1003,6 +1019,8 @@ pub(crate) mod tests {
         pub(crate) lend_refused: Mutex<Option<String>>,
         /// How many files the stand-in browser has been lent.
         pub(crate) lent_serial: AtomicU64,
+        /// What asking the person to take over the AI's browser comes to (nothing, unless the test says so).
+        pub(crate) takeover: Mutex<Option<Takeover>>,
     }
 
     /// The browser as the receiver of lent files: records what it is given and keeps nothing.
@@ -1064,7 +1082,13 @@ pub(crate) mod tests {
                 clock: std::sync::Arc::new(AtomicI64::new(1_700_000_000_000)),
                 lend_refused: Mutex::new(None),
                 lent_serial: AtomicU64::new(0),
+                takeover: Mutex::new(None),
             }
+        }
+        /// Handing the AI's browser to the person ends this way.
+        pub(crate) fn taking(self, outcome: Takeover) -> Self {
+            *self.takeover.lock().unwrap() = Some(outcome);
+            self
         }
         /// Lets `ms` milliseconds pass for the store.
         pub(crate) fn advance(&self, ms: i64) {
@@ -1199,6 +1223,23 @@ pub(crate) mod tests {
                         ready: state.ready,
                         restored: state.restored,
                     })
+            })
+        }
+        fn take_control<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Takeover> {
+            Box::pin(async {
+                let answer = self
+                    .takeover
+                    .lock()
+                    .unwrap()
+                    .unwrap_or(Takeover::Unavailable);
+                let mut world = self.world.lock().unwrap();
+                world.takeovers += 1;
+                if answer == Takeover::Taken {
+                    if let Some(live) = world.live.as_mut() {
+                        live.ready = false;
+                    }
+                }
+                answer
             })
         }
         fn register<'a>(
@@ -1934,13 +1975,44 @@ pub(crate) mod tests {
         assert_eq!(answer["control"], "human");
         assert_eq!(answer["control_url"], link(&docs));
         assert_eq!(answer["login_url"], link(&docs));
-        // The AI has a signed-in browser: handing it over is not available from the worker yet.
+        assert_eq!(plane.world.lock().unwrap().takeovers, 0);
+        // The AI has a signed-in browser: the worker hands the same session to the person.
         let ai = Fake::new(vec![docs.clone()]).with_live(true, false, &docs);
+        // The worker could not: the answer says so and the AI keeps the browser.
         let answer = call(&ai, "site_request_control", json!({"site_id": "Docs"})).await;
         assert_eq!(
             answer,
             json!({"status": "CONTROL_UNAVAILABLE", "site_id": docs.site_id})
         );
+        for (outcome, status) in [
+            (Takeover::Busy, "BUSY"),
+            (Takeover::Required, "SESSION_REQUIRED"),
+        ] {
+            let plane = Fake::new(vec![docs.clone()])
+                .with_live(true, false, &docs)
+                .taking(outcome);
+            let answer = call(&plane, "site_request_control", json!({"site_id": "Docs"})).await;
+            assert_eq!(answer, json!({"status": status, "site_id": docs.site_id}));
+            let state = plane.live("alice").await.unwrap();
+            assert!(
+                state.ready,
+                "a refused hand-over leaves the browser with the AI"
+            );
+        }
+        let taken = Fake::new(vec![docs.clone()])
+            .with_live(true, false, &docs)
+            .taking(Takeover::Taken);
+        let answer = call(&taken, "site_request_control", json!({"site_id": "Docs"})).await;
+        assert_eq!(answer["status"], "OK", "{answer}");
+        assert_eq!(answer["control"], "human");
+        assert_eq!(answer["auth_state"], "login_required");
+        assert_eq!(answer["control_url"], link(&docs));
+        assert_eq!(answer["login_url"], link(&docs));
+        assert_eq!(taken.world.lock().unwrap().takeovers, 1);
+        // Asked again, the person already has it: no second hand-over.
+        let again = call(&taken, "site_request_control", json!({"site_id": "Docs"})).await;
+        assert_eq!(again["control"], "human", "{again}");
+        assert_eq!(taken.world.lock().unwrap().takeovers, 1);
         // A site that is not open, or another site's browser, has no session to hand over.
         let other = Fake::new(vec![docs.clone(), mail.clone()]).with_live(true, false, &mail);
         for plane in [&other, &Fake::new(vec![docs.clone()])] {
@@ -1949,6 +2021,7 @@ pub(crate) mod tests {
                 answer,
                 json!({"status": "SESSION_REQUIRED", "site_id": docs.site_id})
             );
+            assert_eq!(plane.world.lock().unwrap().takeovers, 0);
         }
         let unknown = call(&ai, "site_request_control", json!({"site_id": "Nowhere"})).await;
         assert_eq!(unknown["status"], "SITE_UNAVAILABLE");
