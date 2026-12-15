@@ -1,5 +1,5 @@
 use crate::worker::Frame;
-use flate2::{Compression, write::ZlibEncoder};
+use flate2::{Compression, write::DeflateEncoder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -290,30 +290,165 @@ fn filter_into(kind: u8, row: &[u8], above: &[u8], out: &mut [u8]) {
     }
 }
 
+/// A picture of at least this many bytes is compressed in bands, each on a thread of its own.
+const BAND_MIN_BYTES: usize = 1 << 20;
+const MAX_BANDS: usize = 4;
+
+/// One horizontal band of the picture: its rows filtered and deflated as a stream of their own that ends on a byte
+/// boundary, so that the bands follow one another inside one zlib stream.
+struct Band {
+    deflated: Vec<u8>,
+    /// The Adler-32 and the length of what the band holds before deflate: the filtered rows.
+    adler: u32,
+    length: usize,
+}
+
+/// The Adler-32 of `data` carrying on from `state` (1 for nothing yet).
+fn adler_update(state: u32, data: &[u8]) -> u32 {
+    const BASE: u32 = 65_521;
+    // The most bytes that can be summed before the sums must be reduced, so that nothing overflows.
+    const RUN: usize = 5552;
+    let (mut a, mut b) = (state & 0xffff, state >> 16);
+    for run in data.chunks(RUN) {
+        for byte in run {
+            a += u32::from(*byte);
+            b += a;
+        }
+        a %= BASE;
+        b %= BASE;
+    }
+    (b << 16) | a
+}
+
+/// The Adler-32 of two pieces of data one after the other, from the Adler-32 of each and the length of the second.
+fn adler_combine(first: u32, second: u32, second_length: usize) -> u32 {
+    const BASE: u64 = 65_521;
+    let remainder = second_length as u64 % BASE;
+    let mut low = u64::from(first & 0xffff);
+    let mut high = (remainder * low) % BASE;
+    low += u64::from(second & 0xffff) + BASE - 1;
+    high += u64::from(first >> 16) + u64::from(second >> 16) + BASE - remainder;
+    if low >= BASE {
+        low -= BASE;
+    }
+    if low >= BASE {
+        low -= BASE;
+    }
+    if high >= BASE << 1 {
+        high -= BASE << 1;
+    }
+    if high >= BASE {
+        high -= BASE;
+    }
+    (low | (high << 16)) as u32
+}
+
+/// Filters and deflates rows `rows` of the picture; the last band ends the deflate stream, the others leave it open
+/// on a byte boundary for the band that follows.
+fn encode_band(
+    frame: &Frame<'_>,
+    rows: std::ops::Range<usize>,
+    last: bool,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> io::Result<Band> {
+    let stride = usize::from(frame.width) * BPP;
+    let mut deflater = DeflateEncoder::new(Vec::new(), Compression::fast());
+    // Each row is filtered against its neighbours (PNG filters Sub, Up and Paeth, or none) before deflate, which is
+    // what makes a desktop's flat areas small. The pixels are unchanged: this is the same lossless picture, only
+    // smaller, so that it stays within what a person or an AI can be shown.
+    let mut filtered = [vec![0u8; stride + 1], vec![0u8; stride + 1]];
+    let mut previous: &[u8] = if rows.start == 0 {
+        &[]
+    } else {
+        &frame.pixels[(rows.start - 1) * stride..rows.start * stride]
+    };
+    let (mut adler, mut length) = (1u32, 0usize);
+    for row in frame.pixels[rows.start * stride..rows.end * stride].chunks_exact(stride) {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let line = &filtered[filter_row(row, previous, &mut filtered)];
+        deflater.write_all(line)?;
+        adler = adler_update(adler, line);
+        length += line.len();
+        previous = row;
+    }
+    let deflated = if last {
+        deflater.finish()?
+    } else {
+        // A sync flush ends the data so far on a byte boundary without ending the stream.
+        deflater.flush()?;
+        std::mem::take(deflater.get_mut())
+    };
+    Ok(Band {
+        deflated,
+        adler,
+        length,
+    })
+}
+
 pub(crate) fn encode_png(
     frame: &Frame<'_>,
-    cancelled: impl Fn() -> bool,
+    cancelled: impl Fn() -> bool + Sync,
+) -> io::Result<EncodedCapture> {
+    let bytes = usize::from(frame.width) * BPP * usize::from(frame.height);
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    encode_png_in_bands(
+        frame,
+        cancelled,
+        (bytes / BAND_MIN_BYTES).clamp(1, MAX_BANDS.min(cores)),
+    )
+}
+
+fn encode_png_in_bands(
+    frame: &Frame<'_>,
+    cancelled: impl Fn() -> bool + Sync,
+    bands: usize,
 ) -> io::Result<EncodedCapture> {
     if !valid_dimensions(frame) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let (width, height) = (frame.width, frame.height);
-    let stride = usize::from(width) * 4;
-    let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
-    // Each row is filtered against its neighbours (PNG filters Sub, Up and Paeth, or none) before deflate, which is
-    // what makes a desktop's flat areas small. The pixels are unchanged: this is the same lossless picture, only
-    // smaller, so that it stays within what a person or an AI can be shown.
-    let mut filtered = [vec![0u8; stride + 1], vec![0u8; stride + 1]];
-    let mut previous: &[u8] = &[];
-    for row in frame.pixels.chunks_exact(stride) {
-        if cancelled() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        let best = filter_row(row, previous, &mut filtered);
-        compressed.write_all(&filtered[best])?;
-        previous = row;
+    let rows = usize::from(height);
+    let per_band = rows.div_ceil(bands.clamp(1, rows));
+    let ranges: Vec<_> = (0..rows)
+        .step_by(per_band)
+        .map(|start| start..(start + per_band).min(rows))
+        .collect();
+    let last = ranges.len() - 1;
+    let cancelled = &cancelled;
+    let results: Vec<io::Result<Band>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = ranges
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(index, range)| {
+                let range = range.clone();
+                scope.spawn(move || encode_band(frame, range, index == last, cancelled))
+            })
+            .collect();
+        // The first band is done on this thread while the others are on theirs.
+        let mut results = vec![encode_band(frame, ranges[0].clone(), last == 0, cancelled)];
+        results.extend(handles.into_iter().map(|handle| {
+            handle
+                .join()
+                .unwrap_or_else(|_| Err(io::ErrorKind::Other.into()))
+        }));
+        results
+    });
+    let mut data = vec![0x78, 0x01];
+    let (mut adler, mut length) = (1u32, 0usize);
+    for band in results {
+        let band = band?;
+        data.extend_from_slice(&band.deflated);
+        adler = if length == 0 {
+            band.adler
+        } else {
+            adler_combine(adler, band.adler, band.length)
+        };
+        length += band.length;
     }
-    let data = compressed.finish()?;
+    data.extend_from_slice(&adler.to_be_bytes());
     if data.len() + 57 > MAX_CAPTURE_BYTES {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -606,6 +741,74 @@ mod tests {
             above = line;
         }
         assert_eq!(decoded.read(&mut row).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_picture_compressed_in_bands_is_the_same_picture_in_one_valid_zlib_stream() {
+        use std::io::Read;
+        let (width, height) = (37u16, 101u16);
+        let stride = usize::from(width) * 4;
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let pixels: Vec<u8> = (0..stride * usize::from(height))
+            .map(|i| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                // Runs, gradients and noise, so that every filter gets chosen somewhere.
+                match (i / stride) % 3 {
+                    0 => 90,
+                    1 => (i % 251) as u8,
+                    _ => (seed >> 33) as u8,
+                }
+            })
+            .collect();
+        let frame = Frame {
+            width,
+            height,
+            revision: 3,
+            damage: [0, 0, width, height],
+            pixels: &pixels,
+        };
+        for bands in [1, 2, 3, 4, 7, 200] {
+            let capture = encode_png_in_bands(&frame, || false, bands).unwrap();
+            let size = u32::from_be_bytes(capture.png[33..37].try_into().unwrap()) as usize;
+            // The decoder checks the zlib header and the Adler-32 over everything, so a wrong combination of the
+            // bands' sums fails here.
+            let mut decoded = flate2::read::ZlibDecoder::new(&capture.png[41..41 + size]);
+            let mut all = Vec::new();
+            decoded.read_to_end(&mut all).unwrap();
+            assert_eq!(
+                all.len(),
+                (stride + 1) * usize::from(height),
+                "{bands} bands"
+            );
+            let mut above = Vec::new();
+            for (original, row) in pixels
+                .chunks_exact(stride)
+                .zip(all.chunks_exact(stride + 1))
+            {
+                let line = unfilter(row[0], &row[1..], &above);
+                assert_eq!(line, original, "{bands} bands");
+                above = line;
+            }
+        }
+    }
+
+    #[test]
+    fn the_adler_sums_of_the_parts_combine_into_the_sum_of_the_whole() {
+        let data: Vec<u8> = (0..20_000u32).map(|i| (i * 7 + i / 13) as u8).collect();
+        for split in [0, 1, 5551, 5552, 5553, 12_345, 19_999, 20_000] {
+            let (first, second) = data.split_at(split);
+            assert_eq!(
+                adler_combine(
+                    adler_update(1, first),
+                    adler_update(1, second),
+                    second.len()
+                ),
+                adler_update(1, &data),
+                "split at {split}"
+            );
+        }
     }
 
     #[test]
