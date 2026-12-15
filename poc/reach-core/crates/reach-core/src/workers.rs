@@ -236,6 +236,9 @@ struct Control {
     /// The person has the browser by the AI's asking (`take_control`), not for a first sign-in: handing it back
     /// proves no new sign-in, so a restored session stays unconfirmed.
     handoff: AtomicBool,
+    /// A person has the browser in front of them: a viewer was opened on it or the person's input reached it. A
+    /// browser nobody has looked at yet is only waiting for a sign-in and holds nothing of anyone's.
+    engaged: AtomicBool,
     last_activity: Mutex<Instant>,
     /// The browser's own locale and time zone, as the worker last reported them.
     settings: Mutex<Option<Value>>,
@@ -259,6 +262,7 @@ impl Control {
             restored: AtomicBool::new(ready),
             closed: AtomicBool::new(false),
             handoff: AtomicBool::new(false),
+            engaged: AtomicBool::new(false),
             last_activity: Mutex::new(Instant::now()),
             settings: Mutex::new(None),
             end_reason: Mutex::new(None),
@@ -281,6 +285,33 @@ impl Control {
         *self.last_activity.lock().unwrap() = Instant::now();
     }
 
+    /// A person is looking at this browser or typing into it.
+    fn engage(&self) {
+        self.engaged.store(true, Ordering::Release);
+        self.touch();
+    }
+
+    /// What the session is, in the words an operator needs before a restart (see `Phase`).
+    fn phase(&self) -> Phase {
+        if self.closed.load(Ordering::Acquire) {
+            Phase::Ended
+        } else if !self.ready.load(Ordering::Acquire) {
+            if self.handoff.load(Ordering::Acquire) {
+                Phase::HandedOver
+            } else if self.engaged.load(Ordering::Acquire) {
+                Phase::Authenticating
+            } else {
+                Phase::LoginWait
+            }
+        } else {
+            match *self.save_note.lock().unwrap() {
+                "saved" => Phase::Saved,
+                "" => Phase::SavePending,
+                _ => Phase::SaveIncomplete,
+            }
+        }
+    }
+
     /// The AI gives its browser to the person: only a browser the AI has can be given, and only once.
     fn claim_for_person(&self) -> bool {
         let claimed = self
@@ -289,6 +320,7 @@ impl Control {
             .is_ok();
         if claimed {
             self.handoff.store(true, Ordering::Release);
+            self.engaged.store(true, Ordering::Release);
             self.touch();
         }
         claimed
@@ -297,6 +329,7 @@ impl Control {
     /// The worker handed nothing over: the AI keeps the browser.
     fn keep_for_ai(&self) {
         self.handoff.store(false, Ordering::Release);
+        self.engaged.store(false, Ordering::Release);
         self.ready.store(true, Ordering::Release);
     }
 
@@ -306,6 +339,7 @@ impl Control {
         if !self.handoff.swap(false, Ordering::AcqRel) {
             self.restored.store(false, Ordering::Release);
         }
+        self.engaged.store(false, Ordering::Release);
         self.ready.store(true, Ordering::Release);
         self.touch();
     }
@@ -339,6 +373,7 @@ impl ViewerDriver for Driver {
         self.socket.load_issue()
     }
     fn open_stream(&self) -> BoxFuture<'_, Result<ViewerStream, u16>> {
+        self.control.engage();
         ViewerDriver::open_stream(&self.socket)
     }
 
@@ -382,7 +417,7 @@ impl ViewerDriver for Driver {
                 return answer;
             }
             if matches!(call, DriverCall::Input(..) | DriverCall::SwitchTab(_)) {
-                self.control.touch();
+                self.control.engage();
             }
             self.socket.call(call).await
         })
@@ -639,7 +674,10 @@ impl Workers {
     /// The browsers open now, as counts only.
     pub(crate) async fn session_counts(&self) -> SessionCounts {
         let live = self.live.lock().await;
-        tally(live.values().map(|entry| entry.control.as_ref()))
+        tally(
+            live.values().map(|entry| entry.control.as_ref()),
+            LOGIN_WAIT_GRACE,
+        )
     }
 
     /// Why a site the member had open ended on its own, and whether a saved sign-in is kept for it.
@@ -748,7 +786,7 @@ impl Workers {
                 "kind":"registered", "origin":target.origin, "pin":target.pin,
                 "connectAddress":target.connect_address,
                 "nativeCertificateException":target.source == reach_netproxy::policy::Source::Operator,
-                "headless":headless, "loginTtlMs":900_000, "sessionTtlMs":86_400_000, "idleTtlMs":null,
+                "headless":headless, "loginTtlMs":LOGIN_TTL.as_millis() as u64, "sessionTtlMs":86_400_000, "idleTtlMs":null,
                 "proxy":proxy_arguments
             });
             if let Some(account) = native_account {
@@ -1504,6 +1542,11 @@ impl Workers {
                     )
                 } else if entry.worker.ended().is_some() {
                     Some("worker_exited".to_owned())
+                } else if entry.control.phase() == Phase::LoginWait
+                    && entry.control.last_activity.lock().unwrap().elapsed() >= LOGIN_TTL
+                {
+                    // Nobody started the sign-in in the time given: the browser holds nothing and goes.
+                    Some("login_wait_expired".to_owned())
                 } else if entry.control.last_activity.lock().unwrap().elapsed()
                     >= idle_limit(
                         self.settings.idle,
@@ -1879,6 +1922,32 @@ fn wall_clock_ms() -> i64 {
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
+/// How long a browser may wait for a person to sign in (the worker ends it at the same time).
+const LOGIN_TTL: Duration = Duration::from_secs(900);
+
+/// How long a browser that waits for a sign-in nobody has started still counts as a person's: a sign-in link was
+/// just handed out and may be opened any moment (the shortest link lives ten minutes). After that the browser holds
+/// nothing of anyone's, so it does not hold up a restart; it leaves by itself when the sign-in time is over.
+const LOGIN_WAIT_GRACE: Duration = Duration::from_secs(600);
+
+/// What a session is, as far as a restart is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Open on its sign-in page and no person has looked at it: nothing of anyone's is in it.
+    LoginWait,
+    /// A person is signing in (the viewer is open or their input has arrived): a restart would end it.
+    Authenticating,
+    /// The person has the signed-in browser by the AI's asking: a restart would end it.
+    HandedOver,
+    /// Signed in, and the saved copy is current: a restart brings it back.
+    Saved,
+    /// Signed in, and nothing has been saved yet.
+    SavePending,
+    /// Signed in, and the last save did not write all of it (it failed, was refused or is partial).
+    SaveIncomplete,
+    Ended,
+}
+
 /// What an operator may ask before restarting the Core: how many browsers are signed in, how many of those have
 /// their sign-in saved (a restart brings them back), and how many the person holds (a sign-in in progress or a
 /// hand-over, which a restart would end).
@@ -1886,20 +1955,46 @@ fn wall_clock_ms() -> i64 {
 pub(crate) struct SessionCounts {
     pub signed_in: usize,
     pub saved: usize,
+    /// Sessions a restart would cost a person something: a sign-in in progress, a hand-over, or a sign-in link
+    /// handed out a moment ago (`LOGIN_WAIT_GRACE`). The operator's check reads this and `signed_in - saved`.
     pub with_person: usize,
+    /// Of those, the ones in the middle of a sign-in or a hand-over.
+    pub authenticating: usize,
+    /// Browsers open on a sign-in page that nobody has started, however long they have waited.
+    pub login_wait: usize,
+    /// Signed in with nothing saved yet.
+    pub save_pending: usize,
+    /// Signed in and the last save was not complete (failed, refused or partial).
+    pub save_incomplete: usize,
 }
 
-fn tally<'a>(controls: impl IntoIterator<Item = &'a Control>) -> SessionCounts {
+fn tally<'a>(controls: impl IntoIterator<Item = &'a Control>, grace: Duration) -> SessionCounts {
     let mut counts = SessionCounts::default();
     for control in controls {
-        if control.closed.load(Ordering::Acquire) {
-            continue;
-        }
-        if control.ready.load(Ordering::Acquire) {
-            counts.signed_in += 1;
-            counts.saved += usize::from(control.saved_sign_in());
-        } else {
-            counts.with_person += 1;
+        match control.phase() {
+            Phase::Ended => (),
+            Phase::LoginWait => {
+                counts.login_wait += 1;
+                if control.last_activity.lock().unwrap().elapsed() < grace {
+                    counts.with_person += 1;
+                }
+            }
+            Phase::Authenticating | Phase::HandedOver => {
+                counts.authenticating += 1;
+                counts.with_person += 1;
+            }
+            Phase::Saved => {
+                counts.signed_in += 1;
+                counts.saved += 1;
+            }
+            Phase::SavePending => {
+                counts.signed_in += 1;
+                counts.save_pending += 1;
+            }
+            Phase::SaveIncomplete => {
+                counts.signed_in += 1;
+                counts.save_incomplete += 1;
+            }
         }
     }
     counts
@@ -2538,15 +2633,65 @@ mod tests {
         let signing_in = Control::new(false);
         let ended = Control::new(true);
         ended.closed.store(true, Ordering::Release);
+        signing_in.engage();
         assert_eq!(
-            tally([&saved, &unsaved, &signing_in, &ended]),
+            tally([&saved, &unsaved, &signing_in, &ended], LOGIN_WAIT_GRACE),
             SessionCounts {
                 signed_in: 2,
                 saved: 1,
-                with_person: 1
+                with_person: 1,
+                authenticating: 1,
+                save_pending: 1,
+                ..SessionCounts::default()
             }
         );
-        assert_eq!(tally([]), SessionCounts::default());
+        assert_eq!(tally([], LOGIN_WAIT_GRACE), SessionCounts::default());
+    }
+
+    #[test]
+    fn a_sign_in_page_nobody_started_stops_counting_as_a_person_once_its_link_has_had_its_time() {
+        let waiting = Control::new(false);
+        assert_eq!(waiting.phase(), Phase::LoginWait);
+        let fresh = tally([&waiting], Duration::from_secs(600));
+        assert_eq!(
+            (fresh.with_person, fresh.login_wait),
+            (1, 1),
+            "a link just handed out may be opened any moment"
+        );
+        let stale = tally([&waiting], Duration::ZERO);
+        assert_eq!(
+            (stale.with_person, stale.login_wait),
+            (0, 1),
+            "past its time it holds nothing of anyone's and does not hold up a restart"
+        );
+        waiting.engage();
+        assert_eq!(waiting.phase(), Phase::Authenticating);
+        let started = tally([&waiting], Duration::ZERO);
+        assert_eq!(
+            (started.with_person, started.authenticating, started.login_wait),
+            (1, 1, 0),
+            "a person who began signing in is never let go, however long ago the link was handed out"
+        );
+    }
+
+    #[test]
+    fn a_hand_over_is_a_person_s_and_the_save_words_tell_what_a_restart_would_lose() {
+        let held = Control::new(true);
+        assert_eq!(held.phase(), Phase::SavePending);
+        assert!(held.claim_for_person());
+        assert_eq!(held.phase(), Phase::HandedOver);
+        held.returned_to_ai();
+        assert_eq!(held.phase(), Phase::SavePending);
+        for (note, phase) in [
+            ("saved", Phase::Saved),
+            ("saved_partial", Phase::SaveIncomplete),
+            ("snapshot_failed", Phase::SaveIncomplete),
+        ] {
+            *held.save_note.lock().unwrap() = note;
+            assert_eq!(held.phase(), phase, "{note}");
+        }
+        held.closed.store(true, Ordering::Release);
+        assert_eq!(held.phase(), Phase::Ended);
     }
 
     #[test]

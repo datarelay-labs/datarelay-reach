@@ -249,6 +249,17 @@ ok "the Core keeps serving the old release" bash -c "[[ \$(readlink '$T/rel/reac
 echo '{"signed_in":1,"saved":1,"with_person":1}' >"$S/sessions"
 run_deploy $SHA2
 ok "a person in the middle of signing in: exit 3" is "$RC" 3
+echo '{"signed_in":1,"saved":1,"with_person":0,"login_wait":1,"authenticating":0}' >"$S/sessions"
+run_deploy $SHA2
+ok "a sign-in page nobody started (past its link's time) holds nothing: the upgrade goes ahead" is "$RC" 0
+setup
+run_deploy $SHA1
+echo '{"signed_in":1,"saved":1,"with_person":1,"login_wait":1,"authenticating":0}' >"$S/sessions"
+run_deploy $SHA2
+ok "a sign-in link handed out a moment ago is still a person's: exit 3" is "$RC" 3
+echo '{"signed_in":1,"saved":1,"with_person":1,"login_wait":0,"authenticating":1}' >"$S/sessions"
+run_deploy $SHA2
+ok "a person who started signing in is never let go: exit 3" is "$RC" 3
 echo '{"signed_in":3,"saved":3,"with_person":0}' >"$S/sessions"
 run_deploy $SHA2
 ok "every sign-in saved: the upgrade goes ahead" is "$RC" 0
