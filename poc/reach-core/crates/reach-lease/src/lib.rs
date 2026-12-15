@@ -539,8 +539,7 @@ mod native_intent_tests {
         }
 
         fn manager(&self) -> LeaseManager {
-            LeaseManager::new(StateStore::open(self.0.join("state")).unwrap(), 5, 5, None)
-                .unwrap()
+            LeaseManager::new(StateStore::open(self.0.join("state")).unwrap(), 5, 5, None).unwrap()
         }
     }
 

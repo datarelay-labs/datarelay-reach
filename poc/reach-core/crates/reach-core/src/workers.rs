@@ -642,6 +642,11 @@ impl Workers {
         )
         .map_err(|_| SiteActivation::OutcomeUnknown)?;
         let headless = settings.headless;
+        let native_account = if site.kind == reach_gateway::sites::Kind::Dp {
+            site.account.clone()
+        } else {
+            None
+        };
         let offered = saved.is_some();
         // The browser reaches the network only through this proxy: it decides every address, pins the site's
         // certificate and relays every byte. It exists before the worker and ends with it.
@@ -684,6 +689,9 @@ impl Workers {
                 "headless":headless, "loginTtlMs":900_000, "sessionTtlMs":86_400_000, "idleTtlMs":null,
                 "proxy":proxy_arguments
             });
+            if let Some(account) = native_account {
+                args["registeredNativeAccount"] = json!(account);
+            }
             if let Some(saved) = saved {
                 let allocated = request(&worker, "allocate", json!({}), 10_000);
                 if !allocated.is_ok() {
