@@ -55,7 +55,7 @@ function page(res,body,status=200) {
   return res.status(status).type("html").send('<!doctype html><html lang="en"><meta charset="utf-8">'+
     '<title>DataRelay Reach</title>'+body);
 }
-const invalid = res => page(res,"<h1>Desktop sign-in unavailable</h1>",400);
+const invalid = res => page(res,"<h1>Desktop sign-in unavailable</h1><p>This sign-in link is not valid. It may already have been used, it may have expired, or it may belong to another account.</p><p>Ask your AI to request a new desktop sign-in.</p>",400);
 const hidden = (name,value) => '<input type="hidden" name="'+name+'" value="'+value+'">';
 const notify = (diagnose,event) => { try { diagnose?.(event); } catch {} };
 

@@ -269,7 +269,7 @@
       "cookies": [
         "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=60"
       ],
-      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>DataRelay Reach</title><h1>Desktop sign-in unavailable</h1>"
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>DataRelay Reach</title><h1>Desktop sign-in unavailable</h1><p>This sign-in link is not valid. It may already have been used, it may have expired, or it may belong to another account.</p><p>Ask your AI to request a new desktop sign-in.</p>"
     },
     "credentials": {
       "status": 200,
@@ -299,7 +299,7 @@
       "cookies": [
         "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=60"
       ],
-      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>DataRelay Reach</title><h1>Desktop sign-in unavailable</h1>"
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>DataRelay Reach</title><h1>Desktop sign-in unavailable</h1><p>This sign-in link is not valid. It may already have been used, it may have expired, or it may belong to another account.</p><p>Ask your AI to request a new desktop sign-in.</p>"
     },
     "bad_form": {
       "status": 400,
@@ -314,7 +314,7 @@
       "cookies": [
         "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=60"
       ],
-      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>DataRelay Reach</title><h1>Desktop sign-in unavailable</h1>"
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>DataRelay Reach</title><h1>Desktop sign-in unavailable</h1><p>This sign-in link is not valid. It may already have been used, it may have expired, or it may belong to another account.</p><p>Ask your AI to request a new desktop sign-in.</p>"
     },
     "submitted": {
       "status": 200,
@@ -346,7 +346,7 @@
       "cookies": [
         "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=60"
       ],
-      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>DataRelay Reach</title><h1>Desktop sign-in unavailable</h1>"
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>DataRelay Reach</title><h1>Desktop sign-in unavailable</h1><p>This sign-in link is not valid. It may already have been used, it may have expired, or it may belong to another account.</p><p>Ask your AI to request a new desktop sign-in.</p>"
     }
   },
   "site": {

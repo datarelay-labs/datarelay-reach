@@ -27,6 +27,8 @@ const conflict = contract("conflict", "after_observe", "Check the current state 
 const limit = contract("limit", "after_fix", "Reduce the request or free capacity before trying again.");
 
 export const STATUS_CONTRACTS = Object.freeze({
+  ACCOUNT_DISABLED: contract("denied", "never", "Stop. The account is disabled; someone with authority over it must re-enable it. Do not try again automatically."),
+  ACCOUNT_LOCKED: contract("denied", "never", "Stop. The account is locked out; someone with authority over it must unlock it or the lockout must end. Do not try again automatically."),
   ACCOUNT_RESTRICTED: denied,
   ADDRESS_REQUIRED: invalid,
   AMBIGUOUS_SITE: invalid,
@@ -37,6 +39,7 @@ export const STATUS_CONTRACTS = Object.freeze({
   ASSIGNMENT_MISMATCH: conflict,
   AUTH_FAILED: signIn,
   AUTH_REQUIRED: signIn,
+  AUTH_RESULT_UNKNOWN: contract("effect_unverified", "after_user", "The credentials may have been evaluated. Do not try again automatically; ask the person whether to sign in again."),
   BAD_CONTROL: invalid,
   BAD_FRAME: invalid,
   BAD_SECRET: contract("auth_required", "after_user", "Ask the person to re-enter their credentials."),
@@ -94,6 +97,7 @@ export const STATUS_CONTRACTS = Object.freeze({
   OUTCOME_UNKNOWN: unverified,
   OUTCOME_UNVERIFIED: unverified,
   OVERRIDE_NOT_SAVED: notObserved,
+  PASSWORD_EXPIRED: contract("denied", "never", "Stop. The password has expired or must be changed; the person must change it before signing in. Do not try again automatically."),
   PENDING_READBACK: unverified,
   PRECONDITION_FAILED: conflict,
   PREVIEW_TOO_LARGE: limit,

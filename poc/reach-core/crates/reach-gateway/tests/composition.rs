@@ -397,12 +397,7 @@ fn member_cookie(auth: &MemberAuth, member: &str) -> String {
 struct Desktop(AtomicUsize);
 impl Backend for Desktop {
     fn begin<'a>(&'a self, _: &'a str, _: &'a desktop::Target) -> BoxFuture<'a, Outcome> {
-        Box::pin(async {
-            Outcome {
-                status: "AUTH_REQUIRED",
-                retry_in_s: None,
-            }
-        })
+        Box::pin(async { Outcome::new("AUTH_REQUIRED") })
     }
     fn awaiting_credentials(&self, _: &str, _: &desktop::Target) -> bool {
         true
@@ -419,10 +414,7 @@ impl Backend for Desktop {
                 credentials.fields() == (b"human".as_slice(), PASSWORD.as_bytes(), b"".as_slice())
             );
             self.0.fetch_add(1, Ordering::Relaxed);
-            Outcome {
-                status: "ACTIVE",
-                retry_in_s: None,
-            }
+            Outcome::new("ACTIVE")
         })
     }
     fn close_member<'a>(&'a self, _: &'a str) -> BoxFuture<'a, bool> {
@@ -508,6 +500,144 @@ async fn desktop_node_exchanges_and_one_use_console_bound_credentials() {
     submitted.compare(&row["submitted"]);
     replayed.compare(&row["replayed"]);
     assert_eq!(backend.0.load(Ordering::Relaxed), 1);
+}
+
+/// A desktop whose answers are scripted, one per submission.
+struct Scripted {
+    answers: Mutex<Vec<Outcome>>,
+    begun: AtomicUsize,
+}
+impl Backend for Scripted {
+    fn begin<'a>(&'a self, _: &'a str, _: &'a desktop::Target) -> BoxFuture<'a, Outcome> {
+        self.begun.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async { Outcome::new("AUTH_REQUIRED") })
+    }
+    fn awaiting_credentials(&self, _: &str, _: &desktop::Target) -> bool {
+        true
+    }
+    fn submit<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a desktop::Target,
+        _: Credentials,
+    ) -> BoxFuture<'a, Outcome> {
+        Box::pin(async move { self.answers.lock().unwrap().remove(0) })
+    }
+    fn close_member<'a>(&'a self, _: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { true })
+    }
+}
+
+fn form_of(text: &str) -> (String, String) {
+    let action = text
+        .split_once("action=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    let csrf = text
+        .split_once("name=\"csrf\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    (action, csrf)
+}
+
+#[tokio::test]
+async fn a_failed_sign_in_explains_itself_and_a_typo_gets_a_new_one_use_form_while_budget_remains()
+{
+    let budget = |left, shared| {
+        Some(desktop::Budget {
+            left,
+            of: 2,
+            window_s: 1800,
+            shared,
+        })
+    };
+    let backend = Arc::new(Scripted {
+        answers: Mutex::new(vec![
+            Outcome {
+                status: "AUTH_FAILED",
+                retry_in_s: None,
+                budget: budget(1, false),
+            },
+            Outcome {
+                status: "AUTH_FAILED",
+                retry_in_s: Some(1740),
+                budget: budget(0, true),
+            },
+        ]),
+        begun: AtomicUsize::new(0),
+    });
+    let auth = member_auth();
+    let alice = member_cookie(&auth, "alice");
+    let login = DesktopLogin::new(auth, backend.clone());
+    let app = login.router();
+    let Issue::Login { url, .. } = login
+        .issue(
+            "alice",
+            desktop::Target {
+                id: "office".into(),
+                alias: "Office".into(),
+                fingerprint_prefix: "0123456789ab".into(),
+            },
+        )
+        .await
+    else {
+        panic!("fixture issue");
+    };
+    let first_path = url.strip_prefix(ORIGIN).unwrap().to_owned();
+    let (_, csrf) = form_of(&call(&app, &first_path, Some(&alice), None, &[]).await.text);
+    let post = [("origin", "null"), ("sec-fetch-site", "same-origin")];
+    let body = format!("csrf={csrf}&username=human&password={PASSWORD}");
+    let failed = call(&app, &first_path, Some(&alice), Some(&body), &post).await;
+    assert_eq!(failed.code, 200);
+    for expected in [
+        "<h1>AUTH_FAILED</h1>",
+        "1 of 2 failed attempts left in 30 minutes",
+        "for this desktop's local account",
+        "not the Windows lockout counter",
+        "has been used",
+        "<form",
+    ] {
+        assert!(
+            failed.text.contains(expected),
+            "{expected}: {}",
+            failed.text
+        );
+    }
+    // Nothing typed or secret is on the page.
+    assert!(!failed.text.contains(PASSWORD) && !failed.text.contains("human"));
+    // The first link is spent; the new form belongs to the same person and posts to a new one-use link.
+    let (second_path, second_csrf) = form_of(&failed.text);
+    assert_ne!(second_path, first_path);
+    assert_eq!(
+        call(&app, &first_path, Some(&alice), Some(&body), &post)
+            .await
+            .code,
+        400
+    );
+    let body = format!("csrf={second_csrf}&username=human&password={PASSWORD}");
+    let spent = call(&app, &second_path, Some(&alice), Some(&body), &post).await;
+    for expected in [
+        "<h1>AUTH_FAILED</h1>",
+        "0 of 2 failed attempts left",
+        "shared by every desktop that uses this domain account",
+        "another attempt in about 29 minutes",
+    ] {
+        assert!(spent.text.contains(expected), "{expected}: {}", spent.text);
+    }
+    assert!(
+        !spent.text.contains("<form"),
+        "no form once the budget is spent"
+    );
+    // The re-entry form came from a new connection (a connection with no credentials is not an attempt).
+    assert!(backend.begun.load(Ordering::Relaxed) >= 3);
 }
 
 struct Net;

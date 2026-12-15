@@ -88,10 +88,7 @@ impl AuthorizeOwner for MemberViewer {
 struct Unavailable;
 
 fn desktop_unavailable() -> desktop_login::Outcome {
-    desktop_login::Outcome {
-        status: "ROUTE_UNAVAILABLE",
-        retry_in_s: None,
-    }
+    desktop_login::Outcome::new("ROUTE_UNAVAILABLE")
 }
 
 impl desktop_login::Backend for Unavailable {
@@ -210,22 +207,6 @@ fn assemble_with(
             .with_member_workers(config.member_workers.unwrap_or(4))
             .with_memory_stress(StressLimits::default()),
     );
-    let desktop_service = match (&roster.desktop, &config.rdp) {
-        (Some(raw), Some(runtime)) => {
-            let targets = Arc::new(desktop::Targets::new(raw, &roster.members)?);
-            let manager = desktop::Manager::new(
-                targets.clone(),
-                Arc::new(
-                    desktop::WorkerSpawner::new(runtime.clone())?.with_scheduler(scheduler.clone()),
-                ),
-                runtime.capacity,
-                runtime.member_capacity,
-            );
-            Some(desktop::Desktop::new(auth.clone(), targets, manager))
-        }
-        (None, None) => None,
-        _ => return Err(invalid("desktop targets and the rdp runtime go together")),
-    };
     let owner = config
         .owner
         .as_ref()
@@ -263,6 +244,30 @@ fn assemble_with(
     private_dir(&metadata_dir)?;
     private_dir(&artifact_root)?;
     let store = StateStore::open(&metadata_dir)?;
+    // The desktop service keeps its failed-attempt record in the state store, so it is built once the store is open.
+    let desktop_service = match (&roster.desktop, &config.rdp) {
+        (Some(raw), Some(runtime)) => {
+            let targets = Arc::new(desktop::Targets::new(raw, &roster.members)?);
+            let policies = desktop::Policies::from_config(
+                runtime.auth_policy.as_ref(),
+                Some(&targets.aliases()),
+            )?;
+            let manager = desktop::Manager::configured(
+                targets.clone(),
+                Arc::new(
+                    desktop::WorkerSpawner::new(runtime.clone())?.with_scheduler(scheduler.clone()),
+                ),
+                runtime.capacity,
+                runtime.member_capacity,
+                policies,
+                &state_key,
+                Arc::new(desktop::StateLedger(store.clone())),
+            );
+            Some(desktop::Desktop::new(auth.clone(), targets, manager))
+        }
+        (None, None) => None,
+        _ => return Err(invalid("desktop targets and the rdp runtime go together")),
+    };
     let leases = Arc::new(
         LeaseManager::new(store.clone(), 20, 4, None)
             .map_err(|_| invalid("lease state unavailable"))?,

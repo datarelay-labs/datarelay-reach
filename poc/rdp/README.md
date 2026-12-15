@@ -54,7 +54,7 @@ revision matches. Invalid framebuffer data returns `BAD_FRAME`. The engine sends
 the transport permits it. The public viewer and integrated source-of-truth acceptance remain MS-6 work.
 
 Connection and session errors use fixed codes: `ADDRESS_REQUIRED`, `CONNECT_FAILED`, `CONNECT_TIMEOUT`, `PROTOCOL_REJECTED`,
-`CERTIFICATE_MISMATCH`, `AUTH_FAILED`, `ACCOUNT_RESTRICTED`, `SESSION_LIMIT`, `DISCONNECTED_BY_SERVER` and `CANCELLED`.
+`CERTIFICATE_MISMATCH`, `AUTH_FAILED`, `ACCOUNT_LOCKED`, `ACCOUNT_DISABLED`, `PASSWORD_EXPIRED`, `ACCOUNT_RESTRICTED`, `SESSION_LIMIT`, `DISCONNECTED_BY_SERVER` and `CANCELLED`.
 A server end after activation produces one terminal error. A local interruption during authentication returns `CANCELLED`.
 A local disconnect while active returns `status disconnected`.
 
@@ -173,9 +173,31 @@ a ten-minute, one-use link to the human-only member-authenticated form. `desktop
 belongs to one member and target. Form and secret buffers are wiped. JavaScript strings from parsing the form cannot be
 reliably zeroed and their references are dropped as soon as possible.
 
-The manager limits submissions to two per member and target in 15 minutes, and six per member per hour. `AUTH_FAILED` or
-`ACCOUNT_RESTRICTED` blocks subsequent submissions for the same member and target for five minutes. These limits and login
-tokens live in memory and reset on restart.
+Core protects accounts from failed sign-in attempts with an assistive guard, not a Windows policy: the target's own
+Windows or Active Directory policy decides who may sign in and when an account locks, and Reach never changes or
+bypasses it. The guard is one module (`desktop/policy.rs`) with these rules:
+
+- The record is per account. A domain account (realm and name known) is shared by every desktop that uses it; an account
+  with no realm is a local account of that one desktop. Names are kept only as keyed hashes in the Core state store, so
+  the allowance survives a Core or worker restart and is never reset by concurrent requests.
+- An attempt is reserved before the credentials leave Core and the record is written first. A second submission while one
+  is in flight is refused, and credentials the guard refuses are dropped unused. The AI never receives or retries
+  credentials; every attempt is the person's own submission at the Native Login form.
+- Only what is known counts. `AUTH_FAILED` counts; a lockout the server reported (`ACCOUNT_LOCKED`) makes the account wait for
+  the configured hold; `ACCOUNT_DISABLED`, `PASSWORD_EXPIRED` and `ACCOUNT_RESTRICTED` mean the password was accepted or
+  the account cannot sign in, so they do not count and need an administrator or the person to act. Connection,
+  certificate and worker failures before the credentials were sent do not count. If the credentials were sent and no
+  answer arrived the result is `AUTH_RESULT_UNKNOWN`, counted conservatively, never retried automatically.
+- A typo with budget left needs no wait: the result page offers a new one-use form for the same member and desktop at once.
+- Defaults (conservative, not AT Secu's and not any product-wide Windows policy): 2 failed attempts per account in 30
+  minutes, a 30 minute hold after a reported lockout, and 12 submissions per member per hour as an abuse limit.
+  `rdp.auth_policy` in the Core configuration overrides them for all desktops (`account`), the member (`member`), or one
+  desktop alias (`targets`); values outside their ranges are refused by `check`.
+- The page shows Reach's own remaining budget, which is not the Windows lockout counter.
+
+The legacy Node manager keeps its own fixed limits (two submissions per member and target in 15 minutes, six per member per
+hour, and a five-minute block after `AUTH_FAILED` or `ACCOUNT_RESTRICTED`, all in memory and reset on restart); it is
+superseded by the Core guard above and goes with the Node gateway. Login tokens live in memory and expire in ten minutes.
 
 ## MS-5 resources and hand-off
 

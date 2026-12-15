@@ -608,6 +608,19 @@ struct Harness {
 }
 
 fn harness(capacity: usize, member_capacity: usize) -> Harness {
+    harness_with(
+        capacity,
+        member_capacity,
+        Arc::new(super::policy::MemoryLedger::default()),
+    )
+}
+
+/// A harness whose failed-attempt record is `store`, which a second harness may share (a restart).
+fn harness_with(
+    capacity: usize,
+    member_capacity: usize,
+    store: Arc<dyn super::policy::LedgerStore>,
+) -> Harness {
     NOW.with(|now| now.set(0));
     let targets = Arc::new(
         Targets::new(
@@ -625,12 +638,14 @@ fn harness(capacity: usize, member_capacity: usize) -> Harness {
         .unwrap(),
     );
     let fake = Fake::new();
-    let manager = Manager::with_clock(
+    let manager = Manager::with_ledger(
         targets.clone(),
         fake.clone(),
         capacity,
         member_capacity,
         clock,
+        Policies::builtin(),
+        store,
     );
     // The members' sign-ins keep the same time as the sessions, so that a viewer that is left expires with them.
     let auth = MemberAuth::new(
@@ -686,8 +701,38 @@ impl Harness {
             .await
     }
 
+    async fn submit_in(
+        &self,
+        member: &str,
+        alias: &str,
+        user: &[u8],
+        password: &[u8],
+        domain: &[u8],
+    ) -> Outcome {
+        self.manager
+            .submit(
+                member,
+                &self.row(member, alias),
+                Credentials::from_parts(user, password, domain),
+            )
+            .await
+    }
+
     fn state(&self, member: &str, alias: &str) -> (&'static str, Option<&'static str>) {
         self.manager.state(member, &self.row(member, alias))
+    }
+}
+
+/// A record that cannot be written.
+struct Unwritable;
+
+impl super::policy::LedgerStore for Unwritable {
+    fn load(&self) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    fn save(&self, _: Vec<u8>) -> std::io::Result<()> {
+        Err(std::io::Error::other("disk full"))
     }
 }
 
@@ -1445,43 +1490,61 @@ async fn a_login_reaches_active_and_the_worker_gets_exactly_one_credential_recor
 }
 
 #[tokio::test]
-async fn a_refused_attempt_ends_the_session_and_starts_the_cooldown() {
+async fn a_wrong_password_ends_the_session_and_a_typo_may_be_corrected_at_once() {
     let h = harness(4, 2);
     h.fake.script(Script::standard().answering(|probe| {
         probe.event("status", json!({"state": "authenticating"}));
         probe.event("error", json!({"code": "AUTH_FAILED"}));
     }));
     h.login("rick", "Jump").await;
+    let first = h.submit("rick", "Jump", b"alice", b"wrong").await;
+    assert_eq!(first.status, "AUTH_FAILED");
+    let budget = first.budget.unwrap();
     assert_eq!(
-        h.submit("rick", "Jump", b"alice", b"wrong").await.status,
-        "AUTH_FAILED"
+        (budget.left, budget.of, budget.window_s, budget.shared),
+        (1, 2, 1800, false)
     );
     assert_eq!(
         h.state("rick", "Jump"),
         ("disconnected", Some("AUTH_FAILED"))
     );
     eventually(|| h.fake.probe(0).gone.load(Ordering::SeqCst)).await;
-    // Five minutes of cooldown for this desktop only.
+    // The allowance is not spent: a new form is available at once, with no fixed cooldown.
+    assert_eq!(h.login("rick", "Jump").await.status, "AUTH_REQUIRED");
+    advance(60_000);
+    let second = h.submit("rick", "Jump", b"alice", b"wrong again").await;
+    assert_eq!(second.status, "AUTH_FAILED");
+    assert_eq!(second.budget.unwrap().left, 0);
+    eventually(|| h.fake.probe(1).gone.load(Ordering::SeqCst)).await;
+    // Now the account waits until its oldest failure leaves the window, for this account only.
     let wait = h.login("rick", "Jump").await;
-    assert_eq!((wait.status, wait.retry_in_s), ("RETRY_LATER", Some(300)));
+    assert_eq!((wait.status, wait.retry_in_s), ("RETRY_LATER", Some(1740)));
     assert_eq!(h.login("rick", "Lab").await.status, "AUTH_REQUIRED");
-    advance(299_000);
+    advance(1_739_000);
     assert_eq!(h.login("rick", "Jump").await.retry_in_s, Some(1));
     advance(1_001);
     assert_eq!(h.login("rick", "Jump").await.status, "AUTH_REQUIRED");
 }
 
 #[tokio::test]
-async fn account_restriction_and_other_worker_codes_map_to_the_fixed_vocabulary() {
-    for (sent, expected, cooldown) in [
-        ("ACCOUNT_RESTRICTED", "ACCOUNT_RESTRICTED", true),
+async fn worker_codes_map_to_the_fixed_vocabulary_and_only_a_known_lockout_makes_the_account_wait()
+{
+    for (sent, expected, waits) in [
+        ("ACCOUNT_LOCKED", "ACCOUNT_LOCKED", true),
+        ("ACCOUNT_DISABLED", "ACCOUNT_DISABLED", false),
+        ("PASSWORD_EXPIRED", "PASSWORD_EXPIRED", false),
+        ("ACCOUNT_RESTRICTED", "ACCOUNT_RESTRICTED", false),
         ("CERTIFICATE_MISMATCH", "CERTIFICATE_MISMATCH", false),
         ("SESSION_LIMIT", "SESSION_LIMIT", false),
-        ("SOMETHING_ELSE", "CONNECT_FAILED", false),
-        ("BAD_SECRET", "CONNECT_FAILED", false),
+        // The worker's answer is not one that is known, after the credentials were sent: not known to be refused.
+        ("SOMETHING_ELSE", "AUTH_RESULT_UNKNOWN", false),
+        ("BAD_SECRET", "AUTH_RESULT_UNKNOWN", false),
     ] {
         let h = harness(4, 2);
         h.fake.script(Script::standard().answering(match sent {
+            "ACCOUNT_LOCKED" => |p| p.event("error", json!({"code": "ACCOUNT_LOCKED"})),
+            "ACCOUNT_DISABLED" => |p| p.event("error", json!({"code": "ACCOUNT_DISABLED"})),
+            "PASSWORD_EXPIRED" => |p| p.event("error", json!({"code": "PASSWORD_EXPIRED"})),
             "ACCOUNT_RESTRICTED" => |p| p.event("error", json!({"code": "ACCOUNT_RESTRICTED"})),
             "CERTIFICATE_MISMATCH" => |p| p.event("error", json!({"code": "CERTIFICATE_MISMATCH"})),
             "SESSION_LIMIT" => |p| p.event("error", json!({"code": "SESSION_LIMIT"})),
@@ -1495,7 +1558,13 @@ async fn account_restriction_and_other_worker_codes_map_to_the_fixed_vocabulary(
             "{sent}"
         );
         let retried = h.login("rick", "Jump").await;
-        assert_eq!(retried.status == "RETRY_LATER", cooldown, "{sent}");
+        assert_eq!(retried.status == "RETRY_LATER", waits, "{sent}");
+        if waits {
+            // A confirmed lockout is honoured for the configured hold.
+            assert_eq!(retried.retry_in_s, Some(1800), "{sent}");
+            advance(1_800_001);
+            assert_eq!(h.login("rick", "Jump").await.status, "AUTH_REQUIRED");
+        }
     }
 }
 
@@ -1512,40 +1581,26 @@ async fn a_capture_refusal_during_the_attempt_does_not_end_it() {
 }
 
 #[tokio::test]
-async fn two_attempts_in_a_quarter_hour_use_a_desktop_up_and_six_an_hour_use_the_member_up() {
+async fn a_member_has_an_allowance_of_submissions_that_no_account_can_extend() {
     let h = harness(8, 4);
+    // A refusal that is not about the password does not touch any account's budget, but it is still a submission.
     h.fake.script(Script::standard().answering(|probe| {
-        probe.event("error", json!({"code": "CONNECT_FAILED"}));
+        probe.event("error", json!({"code": "CERTIFICATE_MISMATCH"}));
     }));
-    for _ in 0..2 {
-        h.login("rick", "Jump").await;
-        assert_eq!(
-            h.submit("rick", "Jump", b"a", b"b").await.status,
-            "CONNECT_FAILED"
-        );
+    for n in 0..12u8 {
+        assert_eq!(h.login("rick", "Jump").await.status, "AUTH_REQUIRED", "{n}");
+        let out = h.submit("rick", "Jump", &[b'a', b'a' + n], b"b").await;
+        assert_eq!(out.status, "CERTIFICATE_MISMATCH", "{n}");
+        assert_eq!(out.budget.unwrap().left, 2, "{n}");
         advance(1_000);
     }
-    let wait = h.login("rick", "Jump").await;
+    let wait = h.login("rick", "Lab").await;
     assert_eq!(wait.status, "RETRY_LATER");
-    assert_eq!(wait.retry_in_s, Some(898));
-    // Another desktop is not affected, until the member's six attempts are spent.
-    for alias in ["Lab", "Third"] {
-        for _ in 0..2 {
-            assert_eq!(h.login("rick", alias).await.status, "AUTH_REQUIRED");
-            assert_eq!(
-                h.submit("rick", alias, b"a", b"b").await.status,
-                "CONNECT_FAILED"
-            );
-        }
-    }
-    let member_wait = h.login("rick", "Fourth").await;
-    assert_eq!(member_wait.status, "RETRY_LATER");
-    assert!(member_wait.retry_in_s.unwrap() > 898);
-    // The other member has its own allowance.
+    assert!(wait.retry_in_s.unwrap() > 3_000);
+    // The other member has their own allowance.
     assert_eq!(h.login("tester2", "Lab").await.status, "AUTH_REQUIRED");
     advance(60 * 60_000);
-    assert_eq!(h.login("rick", "Fourth").await.status, "AUTH_REQUIRED");
-    assert_eq!(h.login("rick", "Jump").await.status, "AUTH_REQUIRED");
+    assert_eq!(h.login("rick", "Lab").await.status, "AUTH_REQUIRED");
 }
 
 #[tokio::test]
@@ -1580,11 +1635,11 @@ async fn a_worker_that_dies_takes_its_session_down_without_a_status_of_success()
     h.login("rick", "Lab").await;
     assert_eq!(
         h.submit("rick", "Lab", b"a", b"b").await.status,
-        "CONNECT_FAILED"
+        "AUTH_RESULT_UNKNOWN"
     );
     assert_eq!(
         h.state("rick", "Lab"),
-        ("disconnected", Some("CONNECT_FAILED"))
+        ("disconnected", Some("AUTH_RESULT_UNKNOWN"))
     );
 }
 
@@ -1690,7 +1745,7 @@ async fn credentials_without_a_login_or_with_bad_fields_never_reach_a_worker() {
 }
 
 #[tokio::test]
-async fn an_attempt_that_never_ends_is_reported_as_a_timeout_and_closed() {
+async fn an_attempt_that_never_ends_is_reported_as_unknown_counted_and_closed() {
     let h = harness(4, 2);
     h.fake.script(Script::standard().answering(|_| ()));
     h.manager.set_auth_wait(Duration::from_millis(300));
@@ -1698,12 +1753,12 @@ async fn an_attempt_that_never_ends_is_reported_as_a_timeout_and_closed() {
     let started = std::time::Instant::now();
     assert_eq!(
         h.submit("rick", "Jump", b"a", b"b").await.status,
-        "CONNECT_TIMEOUT"
+        "AUTH_RESULT_UNKNOWN"
     );
     assert!(started.elapsed() >= Duration::from_millis(300));
     assert_eq!(
         h.state("rick", "Jump"),
-        ("disconnected", Some("CONNECT_TIMEOUT"))
+        ("disconnected", Some("AUTH_RESULT_UNKNOWN"))
     );
     eventually(|| h.fake.probe(0).gone.load(Ordering::SeqCst)).await;
 }
@@ -1872,13 +1927,15 @@ async fn a_limited_login_reports_when_to_try_again() {
     h.fake.script(
         Script::standard().answering(|probe| probe.event("error", json!({"code": "AUTH_FAILED"}))),
     );
-    h.login("rick", "Jump").await;
-    h.submit("rick", "Jump", b"a", b"b").await;
+    for _ in 0..2 {
+        h.login("rick", "Jump").await;
+        h.submit("rick", "Jump", b"a", b"b").await;
+    }
     let reply = h
         .desktop
         .tool("rick", "desktop_login", &json!({"target": "Jump"}))
         .await;
-    assert_eq!(reply, json!({"status": "RETRY_LATER", "retry_in_s": 300}));
+    assert_eq!(reply, json!({"status": "RETRY_LATER", "retry_in_s": 1800}));
 }
 
 #[tokio::test]
@@ -1927,6 +1984,7 @@ fn spawner(root: &Path, script: &str, sha: Option<&str>) -> WorkerSpawner {
         directory: root.join("run"),
         capacity: 4,
         member_capacity: 2,
+        auth_policy: None,
     })
     .unwrap()
     .with_hello(Duration::from_millis(400))
@@ -2083,6 +2141,7 @@ fn startup_removes_only_directories_of_launchers_that_are_gone() {
         directory: run.clone(),
         capacity: 1,
         member_capacity: 1,
+        auth_policy: None,
     };
     let found = WorkerSpawner::new(runtime.clone()).unwrap();
     assert!(found
@@ -2126,6 +2185,7 @@ fn the_runtime_directory_must_be_private() {
         directory: run,
         capacity: 1,
         member_capacity: 1,
+        auth_policy: None,
     };
     assert!(WorkerSpawner::new(runtime).is_err());
 }
@@ -2154,6 +2214,7 @@ fn the_real_worker_starts_answers_hello_refuses_a_swapped_binary_and_retires_cle
         directory: run.clone(),
         capacity: 2,
         member_capacity: 1,
+        auth_policy: None,
     };
 
     // A binary that is not the pinned build is refused before anything starts.
@@ -3589,4 +3650,119 @@ async fn a_desktop_that_is_not_active_has_nothing_to_hand_over() {
     let shut = drive(&h, "site_request_control", json!({"site_id": "Jump"})).await;
     assert_eq!(shut, json!({"status": "AUTH_REQUIRED"}));
     assert!(!h.desktop.view.holds("rick", &h.row("rick", "Jump").id));
+}
+
+// ---- the authentication attempt policy ----------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_domain_account_shares_its_budget_across_desktops_and_a_local_one_does_not() {
+    let h = harness(4, 2);
+    h.fake.script(
+        Script::standard().answering(|probe| probe.event("error", json!({"code": "AUTH_FAILED"}))),
+    );
+    h.login("rick", "Jump").await;
+    let first = h.submit_in("rick", "Jump", b"alice", b"x", b"CORP").await;
+    let budget = first.budget.unwrap();
+    assert_eq!((budget.left, budget.shared), (1, true));
+    h.login("rick", "Jump").await;
+    // The same account in another spelling of the realm is the same account.
+    assert_eq!(
+        h.submit_in("rick", "Jump", b"ALICE", b"y", b"corp")
+            .await
+            .budget
+            .unwrap()
+            .left,
+        0
+    );
+    // Another desktop has no form wait of its own, but the account's failures follow it there.
+    assert_eq!(h.login("rick", "Lab").await.status, "AUTH_REQUIRED");
+    let blocked = h.submit_in("rick", "Lab", b"alice", b"z", b"CORP").await;
+    assert_eq!(
+        (blocked.status, blocked.retry_in_s),
+        ("RETRY_LATER", Some(1800))
+    );
+    assert_eq!(
+        h.fake.last().secret_count(),
+        0,
+        "credentials never left Core"
+    );
+    assert_eq!(
+        h.state("rick", "Lab"),
+        ("disconnected", Some("RETRY_LATER"))
+    );
+    // A local account of that desktop (no realm) is a different account.
+    assert_eq!(h.login("rick", "Lab").await.status, "AUTH_REQUIRED");
+    let local = h.submit("rick", "Lab", b"alice", b"z").await;
+    assert_eq!(local.status, "AUTH_FAILED");
+    let budget = local.budget.unwrap();
+    assert_eq!((budget.left, budget.shared), (1, false));
+}
+
+#[tokio::test]
+async fn an_attempt_that_cannot_be_recorded_is_never_sent() {
+    let h = harness_with(4, 2, Arc::new(Unwritable));
+    h.login("rick", "Jump").await;
+    let out = h.submit("rick", "Jump", b"a", b"b").await;
+    assert_eq!(out.status, "CONNECT_FAILED");
+    assert_eq!(h.fake.last().secret_count(), 0);
+    assert_eq!(h.state("rick", "Jump").0, "disconnected");
+}
+
+#[tokio::test]
+async fn the_budget_survives_a_restart_of_the_core() {
+    let store: Arc<dyn super::policy::LedgerStore> =
+        Arc::new(super::policy::MemoryLedger::default());
+    let before = harness_with(4, 2, store.clone());
+    before.fake.script(
+        Script::standard().answering(|probe| probe.event("error", json!({"code": "AUTH_FAILED"}))),
+    );
+    for _ in 0..2 {
+        before.login("rick", "Jump").await;
+        before.submit("rick", "Jump", b"alice", b"x").await;
+    }
+    drop(before);
+    let after = harness_with(4, 2, store);
+    let wait = after.login("rick", "Jump").await;
+    assert_eq!((wait.status, wait.retry_in_s), ("RETRY_LATER", Some(1800)));
+}
+
+#[tokio::test]
+async fn a_second_submission_while_one_is_in_flight_is_refused_and_sends_nothing() {
+    let h = harness(4, 2);
+    h.fake.script(Script::standard().answering(|_| ()));
+    h.manager.set_auth_wait(Duration::from_millis(300));
+    h.login("rick", "Jump").await;
+    let (a, b) = tokio::join!(
+        h.submit("rick", "Jump", b"alice", b"one"),
+        h.submit("rick", "Jump", b"alice", b"two")
+    );
+    let mut statuses = [a.status, b.status];
+    statuses.sort_unstable();
+    assert_eq!(statuses, ["AUTH_RESULT_UNKNOWN", "NOT_AUTHENTICATING"]);
+    assert_eq!(h.fake.probe(0).secret_count(), 1);
+}
+
+#[tokio::test]
+async fn concurrent_attempts_on_one_account_cannot_overspend_its_budget() {
+    let h = harness(4, 4);
+    h.fake.script(Script::standard().answering(|_| ()));
+    h.manager.set_auth_wait(Duration::from_millis(200));
+    h.login("rick", "Jump").await;
+    h.login("rick", "Lab").await;
+    h.login("rick", "Third").await;
+    let (a, b, c) = tokio::join!(
+        h.submit_in("rick", "Jump", b"alice", b"1", b"CORP"),
+        h.submit_in("rick", "Lab", b"alice", b"2", b"CORP"),
+        h.submit_in("rick", "Third", b"alice", b"3", b"CORP")
+    );
+    let mut sent = [a, b, c]
+        .iter()
+        .filter(|out| out.status != "RETRY_LATER")
+        .count();
+    assert_eq!(sent, 2, "two attempts fit the budget of two");
+    sent = 0;
+    for n in 0..3 {
+        sent += h.fake.probe(n).secret_count();
+    }
+    assert_eq!(sent, 2, "and only two credential records left Core");
 }

@@ -12,10 +12,12 @@
 //! There is no fallback path: when the worker cannot be started or verified the session fails closed. RDP
 //! credentials only ever arrive from the human Native Login form and are written once to the worker's private
 //! stream.
+use self::policy::{AccountKey, Ledger, LedgerStore, Verdict};
 use crate::config::{invalid, private_dir, DesktopRoster, DesktopRuntime};
+use crate::observe;
 use futures_util::future::BoxFuture;
 use reach_artifact::{ArtifactStore, Env, SharedUsage};
-use reach_gateway::desktop_login::{self, Credentials, DesktopLogin, Issue, Outcome};
+use reach_gateway::desktop_login::{self, Budget, Credentials, DesktopLogin, Issue, Outcome};
 use reach_gateway::desktop_viewer::DesktopViewer;
 use reach_gateway::member::MemberRecord;
 use reach_netproxy::ip::{any_contains, Cidr, Ip};
@@ -44,11 +46,6 @@ use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
 const MINUTE: u64 = 60_000;
-const TARGET_COUNT: usize = 2;
-const TARGET_WINDOW: u64 = 15 * MINUTE;
-const MEMBER_COUNT: usize = 6;
-const MEMBER_WINDOW: u64 = 60 * MINUTE;
-const COOLDOWN: u64 = 5 * MINUTE;
 /// A session nobody touched for this long is closed (the Node supervisor's `idleMs`).
 const IDLE: u64 = 5 * MINUTE;
 /// A session older than this is closed (the Node supervisor's `lifetimeMs`).
@@ -59,10 +56,14 @@ const AUTH_WAIT: Duration = Duration::from_secs(120);
 const SECRET_BYTES: usize = 2048;
 
 /// The fixed result vocabulary of a desktop session (`desktopResults`).
-const RESULTS: [&str; 21] = [
+const RESULTS: [&str; 25] = [
     "AUTH_REQUIRED",
     "ACTIVE",
     "AUTH_FAILED",
+    "ACCOUNT_LOCKED",
+    "ACCOUNT_DISABLED",
+    "PASSWORD_EXPIRED",
+    "AUTH_RESULT_UNKNOWN",
     "ACCOUNT_RESTRICTED",
     "CERTIFICATE_MISMATCH",
     "CONNECT_FAILED",
@@ -84,8 +85,11 @@ const RESULTS: [&str; 21] = [
 ];
 
 /// What the worker may report for a credential attempt (`AUTH_RESULTS`).
-const AUTH_RESULTS: [&str; 10] = [
+const AUTH_RESULTS: [&str; 13] = [
     "AUTH_FAILED",
+    "ACCOUNT_LOCKED",
+    "ACCOUNT_DISABLED",
+    "PASSWORD_EXPIRED",
     "ACCOUNT_RESTRICTED",
     "SESSION_LIMIT",
     "DISCONNECTED_BY_SERVER",
@@ -113,10 +117,7 @@ pub(crate) fn is_sha256(text: &str) -> bool {
 }
 
 fn outcome(status: &'static str) -> Outcome {
-    Outcome {
-        status,
-        retry_in_s: None,
-    }
+    Outcome::new(status)
 }
 
 // ---- targets ------------------------------------------------------------------------------------
@@ -235,6 +236,15 @@ impl Targets {
         };
         let ip = ip.normalized();
         !any_contains(&self.forbidden, &ip) && any_contains(&self.allowed, &ip)
+    }
+
+    /// Every desktop's alias, in lower case.
+    pub(crate) fn aliases(&self) -> std::collections::HashSet<String> {
+        self.by_member
+            .values()
+            .flatten()
+            .map(|row| row.alias.trim().to_lowercase())
+            .collect()
     }
 
     pub(crate) fn for_member(&self, member: &str) -> &[Arc<Row>] {
@@ -738,17 +748,17 @@ fn transition(session: &mut Session, state: &'static str, result: Option<&'stati
 }
 
 #[derive(Default)]
-struct Attempts {
-    times: Vec<u64>,
-    until: u64,
-}
-
-#[derive(Default)]
 struct Inner {
     sessions: HashMap<(String, String), Arc<Entry>>,
-    attempts: HashMap<(String, String), Attempts>,
-    members: HashMap<String, Vec<u64>>,
     shutdown: bool,
+}
+
+/// The clock of the sessions (monotonic) and the time of day, for what must outlive a restart.
+type Clocks = (fn() -> u64, fn() -> u64);
+
+/// The time of day in milliseconds, for what must outlive a restart.
+fn epoch_ms() -> u64 {
+    crate::now()
 }
 
 fn monotonic_ms() -> u64 {
@@ -762,6 +772,12 @@ pub(crate) struct Manager {
     capacity: usize,
     member_capacity: usize,
     clock: fn() -> u64,
+    /// The time of day, for the failed-attempt record (which outlives the process).
+    wall: fn() -> u64,
+    policies: Policies,
+    record_key: [u8; 32],
+    ledger: Mutex<Ledger>,
+    store: Arc<dyn LedgerStore>,
     auth_wait_ms: std::sync::atomic::AtomicU64,
     counts: Arc<Counts>,
     inner: Mutex<Inner>,
@@ -771,6 +787,31 @@ pub(crate) struct Manager {
 }
 
 impl Manager {
+    /// The manager of a running Core: the failed-attempt record is kept in `store` (and survives a restart), and
+    /// the account names in it are hashed under a key derived from `state_key`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn configured(
+        targets: Arc<Targets>,
+        spawner: Arc<dyn Spawner>,
+        capacity: usize,
+        member_capacity: usize,
+        policies: Policies,
+        state_key: &[u8; 32],
+        store: Arc<dyn LedgerStore>,
+    ) -> Arc<Self> {
+        Self::build(
+            targets,
+            spawner,
+            capacity,
+            member_capacity,
+            (monotonic_ms, epoch_ms),
+            policies,
+            policy::record_key(state_key),
+            store,
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn new(
         targets: Arc<Targets>,
         spawner: Arc<dyn Spawner>,
@@ -780,6 +821,7 @@ impl Manager {
         Self::with_clock(targets, spawner, capacity, member_capacity, monotonic_ms)
     }
 
+    #[cfg(test)]
     pub(crate) fn with_clock(
         targets: Arc<Targets>,
         spawner: Arc<dyn Spawner>,
@@ -787,12 +829,82 @@ impl Manager {
         member_capacity: usize,
         clock: fn() -> u64,
     ) -> Arc<Self> {
+        Self::with_ledger(
+            targets,
+            spawner,
+            capacity,
+            member_capacity,
+            clock,
+            Policies::builtin(),
+            Arc::new(policy::MemoryLedger::default()),
+        )
+    }
+
+    /// A manager with its own limits and its own record, which a test can hand to the next manager (a restart).
+    #[cfg(test)]
+    pub(crate) fn with_ledger(
+        targets: Arc<Targets>,
+        spawner: Arc<dyn Spawner>,
+        capacity: usize,
+        member_capacity: usize,
+        clock: fn() -> u64,
+        policies: Policies,
+        store: Arc<dyn LedgerStore>,
+    ) -> Arc<Self> {
+        Self::build(
+            targets,
+            spawner,
+            capacity,
+            member_capacity,
+            (clock, clock),
+            policies,
+            [7; 32],
+            store,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        targets: Arc<Targets>,
+        spawner: Arc<dyn Spawner>,
+        capacity: usize,
+        member_capacity: usize,
+        (clock, wall): Clocks,
+        policies: Policies,
+        record_key: [u8; 32],
+        store: Arc<dyn LedgerStore>,
+    ) -> Arc<Self> {
+        let ledger = match store.load() {
+            Ok(Some(bytes)) => match Ledger::load(&bytes) {
+                Ok(ledger) => {
+                    observe::event(
+                        "desktop_attempts_loaded",
+                        &[("accounts", &ledger.accounts())],
+                    );
+                    ledger
+                }
+                Err(_) => {
+                    observe::event("desktop_attempts_reset", &[("reason", &"unreadable")]);
+                    Ledger::default()
+                }
+            },
+            Ok(None) => Ledger::default(),
+            Err(_) => {
+                observe::event("desktop_attempts_reset", &[("reason", &"unavailable")]);
+                Ledger::default()
+            }
+        };
         Arc::new(Self {
             targets,
             spawner,
             capacity,
             member_capacity,
             clock,
+            wall,
+            policies,
+            record_key,
+            ledger: Mutex::new(ledger),
+            store,
             auth_wait_ms: std::sync::atomic::AtomicU64::new(AUTH_WAIT.as_millis() as u64),
             counts: Arc::default(),
             inner: Mutex::default(),
@@ -832,34 +944,74 @@ impl Manager {
         })
     }
 
-    /// The limit that applies now to (member, target), if any.
-    fn retry(&self, inner: &mut Inner, member: &str, id: &str) -> Option<Outcome> {
-        let now = (self.clock)();
-        let own = inner.attempts.get_mut(&(member.to_owned(), id.to_owned()));
-        let (target_until, cooldown) = match own {
-            Some(own) => {
-                own.times.retain(|at| at + TARGET_WINDOW > now);
-                let until = if own.times.len() >= TARGET_COUNT {
-                    own.times[0] + TARGET_WINDOW
-                } else {
-                    0
-                };
-                (until, own.until)
-            }
-            None => (0, 0),
-        };
-        let recent = inner.members.entry(member.to_owned()).or_default();
-        recent.retain(|at| at + MEMBER_WINDOW > now);
-        let member_until = if recent.len() >= MEMBER_COUNT {
-            recent[0] + MEMBER_WINDOW
-        } else {
-            0
-        };
-        let until = target_until.max(member_until).max(cooldown);
-        (until > now).then(|| Outcome {
+    /// Whether a sign-in link may be issued now: the member's own allowance and, when this member last tried an
+    /// account on this desktop, that account's. Nothing is tried here, so nothing is counted.
+    fn gate(&self, member: &str, row: &Row) -> Option<Outcome> {
+        let now = (self.wall)();
+        let limit = self.policies.account(&row.alias);
+        let wait =
+            self.ledger
+                .lock()
+                .unwrap()
+                .form_wait(member, &row.id, limit, &self.policies, now)?;
+        Some(Outcome {
             status: "RETRY_LATER",
-            retry_in_s: Some((until - now).div_ceil(1000)),
+            retry_in_s: Some(wait.seconds(now)),
+            budget: None,
         })
+    }
+
+    fn shown(&self, budget: policy::Budget, account: &AccountKey) -> Budget {
+        Budget {
+            left: budget.left,
+            of: budget.of,
+            window_s: budget.window_s,
+            shared: account.shared(),
+        }
+    }
+
+    /// Writes the record. A failure is reported and returned; the caller decides what it means.
+    fn keep(&self, ledger: &Ledger) -> std::io::Result<()> {
+        ledger.save().and_then(|bytes| self.store.save(bytes))
+    }
+
+    /// Records how an attempt ended and tells the person what is left.
+    fn settle_attempt(
+        &self,
+        member: &str,
+        row: &Row,
+        account: &AccountKey,
+        reservation: policy::Reservation,
+        verdict: Verdict,
+        status: &str,
+    ) -> Budget {
+        let limit = self.policies.account(&row.alias);
+        let now = (self.wall)();
+        let (budget, kept) = {
+            let mut ledger = self.ledger.lock().unwrap();
+            ledger.settle(account, reservation, verdict, limit, now);
+            (ledger.budget(account, limit, now), self.keep(&ledger))
+        };
+        if kept.is_err() {
+            observe::event(
+                "desktop_attempts_unsaved",
+                &[("member", &member), ("after", &"settle")],
+            );
+        }
+        let verdict = format!("{verdict:?}").to_lowercase();
+        observe::event(
+            "desktop_auth_attempt",
+            &[
+                ("member", &member),
+                ("target", &row.alias),
+                ("account", &account.short()),
+                ("result", &status),
+                ("verdict", &verdict),
+                ("left", &budget.left),
+                ("shared", &account.shared()),
+            ],
+        );
+        self.shown(budget, account)
     }
 
     /// Ends the entry's worker (blocking). `true` when nothing is left behind.
@@ -990,7 +1142,7 @@ impl Manager {
             {
                 return outcome("SESSION_BUSY");
             }
-            if let Some(wait) = self.retry(&mut inner, member, &row.id) {
+            if let Some(wait) = self.gate(member, row) {
                 return wait;
             }
             if previous_state == Some("auth_required") {
@@ -1014,11 +1166,11 @@ impl Manager {
             outcome(status)
         };
         {
-            let mut inner = self.lock();
+            let inner = self.lock();
             if entry.session().cancelled || inner.shutdown {
                 return outcome("CANCELLED");
             }
-            if let Some(wait) = self.retry(&mut inner, member, &row.id) {
+            if let Some(wait) = self.gate(member, row) {
                 transition(&mut entry.session(), "disconnected", None);
                 return wait;
             }
@@ -1127,6 +1279,10 @@ impl Manager {
     }
 
     /// Hands the one-use credentials to the worker and waits for the attempt to end.
+    ///
+    /// The attempt is reserved against the account's allowance (and the member's) before anything is sent, and the
+    /// record is written before the credentials leave Core. An attempt that the allowance does not permit is
+    /// refused with the time it may be made, and the credentials are dropped unused.
     pub(crate) async fn submit(
         self: &Arc<Self>,
         member: &str,
@@ -1134,13 +1290,18 @@ impl Manager {
         credentials: Credentials,
     ) -> Outcome {
         let key = (member.to_owned(), row.id.clone());
+        let account = {
+            let (username, _, domain) = credentials.fields();
+            policy::account_key(&self.record_key, &row.id, domain, username)
+        };
+        let Some(account) = account else {
+            drop(credentials);
+            return outcome("BAD_SECRET");
+        };
         let (entry, live) = {
-            let mut inner = self.lock();
+            let inner = self.lock();
             if inner.shutdown || !self.targets.allows(member, row) {
                 return outcome("NOT_AUTHENTICATING");
-            }
-            if let Some(wait) = self.retry(&mut inner, member, &row.id) {
-                return wait;
             }
             let Some(entry) = inner.sessions.get(&key).cloned() else {
                 return outcome("NOT_AUTHENTICATING");
@@ -1156,23 +1317,68 @@ impl Manager {
                 session.touched = now;
                 session.live.clone()
             };
-            inner
-                .attempts
-                .entry(key.clone())
-                .or_default()
-                .times
-                .push(now);
-            inner
-                .members
-                .entry(member.to_owned())
-                .or_default()
-                .push(now);
             (entry, live)
+        };
+        let limit = self.policies.account(&row.alias);
+        let reserved = {
+            let mut ledger = self.ledger.lock().unwrap();
+            let now = (self.wall)();
+            match ledger.reserve(member, &row.id, &account, limit, &self.policies, now) {
+                Ok(reservation) => match self.keep(&ledger) {
+                    Ok(()) => Ok(reservation),
+                    Err(_) => {
+                        ledger.settle(&account, reservation, Verdict::Uncounted, limit, now);
+                        Err(None)
+                    }
+                },
+                Err(wait) => Err(Some((wait, now, ledger.budget(&account, limit, now)))),
+            }
+        };
+        let reservation = match reserved {
+            Ok(reservation) => reservation,
+            Err(blocked) => {
+                drop(credentials);
+                let status = if blocked.is_some() {
+                    "RETRY_LATER"
+                } else {
+                    "CONNECT_FAILED"
+                };
+                transition(&mut entry.session(), "disconnected", Some(status));
+                self.retire(&entry, false).await;
+                return match blocked {
+                    Some((wait, now, budget)) => {
+                        observe::event(
+                            "desktop_auth_blocked",
+                            &[
+                                ("member", &member),
+                                ("target", &row.alias),
+                                ("account", &account.short()),
+                                ("why", &wait.why.name()),
+                                ("retry_in_s", &wait.seconds(now)),
+                            ],
+                        );
+                        Outcome {
+                            status,
+                            retry_in_s: Some(wait.seconds(now)),
+                            budget: Some(self.shown(budget, &account)),
+                        }
+                    }
+                    None => {
+                        // Credentials are never sent that the record could not be told about.
+                        observe::event(
+                            "desktop_attempts_unsaved",
+                            &[("member", &member), ("after", &"reserve")],
+                        );
+                        outcome(status)
+                    }
+                };
+            }
         };
         let (username, password, domain) = credentials.fields();
         let record = secret_record(username, password, domain);
         drop(credentials);
-        let mut status = match (record, live) {
+        let mut delivered = false;
+        let status = match (record, live) {
             (None, _) => "BAD_SECRET",
             (Some(mut record), Some(live)) => {
                 // The supervisor owns the bytes from here and wipes them after the write.
@@ -1181,6 +1387,7 @@ impl Manager {
                     .send_secret(std::mem::take(&mut *record))
                     .is_ok()
                 {
+                    delivered = true;
                     self.await_attempt(&entry).await
                 } else {
                     "CONNECT_FAILED"
@@ -1188,10 +1395,8 @@ impl Manager {
             }
             (Some(_), None) => "CONNECT_FAILED",
         };
-        if ["AUTH_FAILED", "ACCOUNT_RESTRICTED"].contains(&status) {
-            let until = (self.clock)() + COOLDOWN;
-            self.lock().attempts.entry(key).or_default().until = until;
-        }
+        let (verdict, mut status) = policy::judge(status, delivered);
+        let budget = self.settle_attempt(member, row, &account, reservation, verdict, status);
         let stopping = {
             let inner = self.lock();
             entry.session().cancelled || inner.shutdown
@@ -1212,10 +1417,14 @@ impl Manager {
             if status == "ACTIVE" {
                 status = "CONNECT_FAILED";
             }
-            transition(&mut entry.session(), "disconnected", Some(status));
+            transition(&mut entry.session(), "disconnected", Some(fixed(status)));
             self.retire(&entry, false).await;
         }
-        outcome(status)
+        Outcome {
+            status,
+            retry_in_s: None,
+            budget: Some(budget),
+        }
     }
 
     async fn await_attempt(&self, entry: &Arc<Entry>) -> &'static str {
@@ -1519,12 +1728,14 @@ impl Desktop {
 }
 
 mod budget;
+pub(crate) use policy::{Policies, StateLedger};
 /// What a desktop does for the AI is the public tool catalogue's own tools, routed by `mcp`; what it does for the
 /// person is the native viewer's, in `view`. Both are driven through `drive`, under the one gate in `control`.
 mod control;
 mod drive;
 mod frame;
 mod mcp;
+mod policy;
 #[cfg(test)]
 mod tests;
 mod view;

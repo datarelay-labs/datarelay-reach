@@ -1077,6 +1077,8 @@
   },
   "status": {
     "contracts": [
+      "ACCOUNT_DISABLED",
+      "ACCOUNT_LOCKED",
       "ACCOUNT_RESTRICTED",
       "ADDRESS_REQUIRED",
       "AMBIGUOUS_SITE",
@@ -1087,6 +1089,7 @@
       "ASSIGNMENT_MISMATCH",
       "AUTH_FAILED",
       "AUTH_REQUIRED",
+      "AUTH_RESULT_UNKNOWN",
       "BAD_CONTROL",
       "BAD_FRAME",
       "BAD_SECRET",
@@ -1144,6 +1147,7 @@
       "OUTCOME_UNKNOWN",
       "OUTCOME_UNVERIFIED",
       "OVERRIDE_NOT_SAVED",
+      "PASSWORD_EXPIRED",
       "PENDING_READBACK",
       "PRECONDITION_FAILED",
       "PREVIEW_TOO_LARGE",
@@ -1199,7 +1203,7 @@
       "UNCHANGED",
       "active"
     ],
-    "contracts_sha256": "0cfe19a3ad9116d98bca3c7dd7dd039bec0f2ca96b6f3d9f5cad9633c8788127"
+    "contracts_sha256": "b7abf3a0404424fa8b36b8843e669e97b363ccd1ed07c499fc5b5db0d6b5ccab"
   },
   "state_files": {
     "oauth-grants.enc": {

@@ -53,9 +53,31 @@ impl Credentials {
     }
 }
 
+/// What is left of an account's allowance of failed attempts, as Reach counts it. It is Reach's own safety limit
+/// and not the Windows lockout counter, and the page says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget {
+    pub left: u32,
+    pub of: u32,
+    pub window_s: u64,
+    /// The account is a domain account, so the allowance is shared by every desktop that uses it.
+    pub shared: bool,
+}
+
 pub struct Outcome {
     pub status: &'static str,
     pub retry_in_s: Option<u64>,
+    pub budget: Option<Budget>,
+}
+
+impl Outcome {
+    pub const fn new(status: &'static str) -> Self {
+        Self {
+            status,
+            retry_in_s: None,
+            budget: None,
+        }
+    }
 }
 
 pub enum Issue {
@@ -166,10 +188,7 @@ impl DesktopLogin {
 }
 
 fn cancelled() -> Outcome {
-    Outcome {
-        status: "CANCELLED",
-        retry_in_s: None,
-    }
+    Outcome::new("CANCELLED")
 }
 
 fn digest(value: &str) -> Hash {
@@ -224,7 +243,10 @@ fn page(code: u16, body: &str) -> Response {
 }
 
 fn invalid() -> Response {
-    page(400, "<h1>Desktop sign-in unavailable</h1>")
+    page(
+        400,
+        "<h1>Desktop sign-in unavailable</h1><p>This sign-in link is not valid. It may already have been used, it may have expired, or it may belong to another account.</p><p>Ask your AI to request a new desktop sign-in.</p>",
+    )
 }
 
 async fn invalid_route() -> Response {
@@ -283,9 +305,19 @@ fn form(login: DesktopLogin, token: &str, request: Request) -> Response {
         return with_cookie(invalid(), cookie);
     };
     ticket.proof = Some((key, digest(&csrf)));
-    let alias = escape(&ticket.target.alias);
-    let prefix = escape(&ticket.target.fingerprint_prefix);
-    with_cookie(page(200, &format!("<h1>{alias}</h1><p>Certificate fingerprint prefix {prefix}</p><form method=\"post\" action=\"{path}\" autocomplete=\"off\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>Remote username <input name=\"username\" autocomplete=\"off\" required></label> <label>Remote password <input name=\"password\" type=\"password\" autocomplete=\"new-password\" required></label> <label>Domain (optional) <input name=\"domain\" autocomplete=\"off\"></label> <button>Sign in</button></form>")), cookie)
+    let html = login_form(
+        &ticket.target.alias,
+        &ticket.target.fingerprint_prefix,
+        &path,
+        &csrf,
+    );
+    with_cookie(page(200, &html), cookie)
+}
+
+/// The sign-in form of one desktop, posting to the one-use `path`.
+fn login_form(alias: &str, fingerprint_prefix: &str, path: &str, csrf: &str) -> String {
+    let (alias, prefix) = (escape(alias), escape(fingerprint_prefix));
+    format!("<h1>{alias}</h1><p>Certificate fingerprint prefix {prefix}</p><form method=\"post\" action=\"{path}\" autocomplete=\"off\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>Remote username <input name=\"username\" autocomplete=\"off\" required></label> <label>Remote password <input name=\"password\" type=\"password\" autocomplete=\"new-password\" required></label> <label>Domain (optional) <input name=\"domain\" autocomplete=\"off\"></label> <button>Sign in</button></form>")
 }
 
 fn parse_form(bytes: &[u8]) -> Option<(Hash, Credentials)> {
@@ -450,6 +482,10 @@ async fn submit_authenticated(
         "AUTH_REQUIRED"
         | "ACTIVE"
         | "AUTH_FAILED"
+        | "ACCOUNT_LOCKED"
+        | "ACCOUNT_DISABLED"
+        | "PASSWORD_EXPIRED"
+        | "AUTH_RESULT_UNKNOWN"
         | "ACCOUNT_RESTRICTED"
         | "CERTIFICATE_MISMATCH"
         | "CONNECT_FAILED"
@@ -470,16 +506,127 @@ async fn submit_authenticated(
         | "CLEANUP_FAILED" => result.status,
         _ => "CONNECT_FAILED",
     };
-    let seconds = if code == "RETRY_LATER" {
-        result
-            .retry_in_s
-            .filter(|n| *n <= 9_007_199_254_740_991)
-            .map(|n| format!(" {n}"))
-            .unwrap_or_default()
+    // A wrong password with allowance left may be corrected on the spot: a new one-use form for the same person
+    // and desktop. Nothing is sent until the person submits it, so the AI has no part in the retry.
+    let again = if code == "AUTH_FAILED" && result.budget.is_some_and(|budget| budget.left > 0) {
+        reopen(login, member, &target, key).await
     } else {
-        String::new()
+        None
     };
-    page(200, &format!("<h1>{code}{seconds}</h1>"))
+    let mut body = result_html(
+        code,
+        result.retry_in_s.filter(|n| *n <= 9_007_199_254_740_991),
+        result.budget,
+        again.is_some(),
+    );
+    if let Some((path, csrf)) = &again {
+        body.push_str(&login_form(
+            &target.alias,
+            &target.fingerprint_prefix,
+            path,
+            csrf,
+        ));
+    }
+    page(200, &body)
+}
+
+/// A new one-use ticket for the same member, desktop and browser session, once the desktop is waiting for
+/// credentials again (a connection with no credentials is not an attempt).
+async fn reopen(
+    login: &DesktopLogin,
+    member: &str,
+    target: &Target,
+    key: Hash,
+) -> Option<(String, String)> {
+    let fingerprint = login.auth.member_fingerprint(member)?;
+    if login.backend.begin(member, target).await.status != "AUTH_REQUIRED" {
+        return None;
+    }
+    let (token, csrf) = (random()?, random()?);
+    let mut tickets = login.tickets();
+    if login.auth.member_fingerprint(member).as_ref() != Some(&fingerprint)
+        || !login.backend.awaiting_credentials(member, target)
+    {
+        return None;
+    }
+    tickets.retain(|_, ticket| ticket.member != member || ticket.target.id != target.id);
+    tickets.insert(
+        digest(&token),
+        Ticket {
+            member: member.into(),
+            member_fingerprint: fingerprint,
+            target: target.clone(),
+            expires: login.auth.clock_ms().saturating_add(TTL),
+            proof: Some((key, digest(&csrf))),
+        },
+    );
+    Some((format!("{PREFIX}/{token}"), csrf))
+}
+
+/// What the person is told after an attempt: the result, why, whether Reach allows another try and when, what is
+/// left of Reach's own allowance, whether the account is known to be locked, who must act, and that the link is
+/// spent. Every sentence is fixed text, so nothing a desktop or a person typed reaches the page.
+fn result_html(
+    code: &str,
+    seconds: Option<u64>,
+    budget: Option<Budget>,
+    form_below: bool,
+) -> String {
+    if code == "ACTIVE" {
+        return "<h1>ACTIVE</h1>".to_owned();
+    }
+    let cause = match code {
+        "AUTH_FAILED" => "The desktop did not accept the username or password. It did not say whether the account is locked.",
+        "ACCOUNT_LOCKED" => "Windows reported that this account is locked out. This comes from the desktop's own answer.",
+        "ACCOUNT_DISABLED" => "Windows reported that this account is disabled.",
+        "PASSWORD_EXPIRED" => "Windows reported that this password has expired or must be changed before signing in.",
+        "ACCOUNT_RESTRICTED" => "The desktop refused this account (for example its sign-in hours, the workstation, or remote desktop permission).",
+        "AUTH_RESULT_UNKNOWN" => "The credentials were sent but the desktop's answer did not arrive, so it is not known whether they were accepted. Reach counted this as a possible failed attempt.",
+        "CERTIFICATE_MISMATCH" => "The desktop's certificate is not the one Reach has pinned for it. No password was tried.",
+        "CONNECT_FAILED" | "CONNECT_TIMEOUT" => "Reach could not reach the desktop in time. No password was tried.",
+        "PROTOCOL_REJECTED" => "The desktop did not accept the way Reach connects to it. No password was tried.",
+        "SESSION_LIMIT" => "There is no free session for this sign-in right now.",
+        "RETRY_LATER" => "Reach is holding sign-in attempts for now. No password was tried.",
+        _ => "The sign-in did not complete.",
+    };
+    let mut html = format!("<h1>{code}</h1><p>{cause}</p>");
+    if matches!(
+        code,
+        "ACCOUNT_LOCKED" | "ACCOUNT_DISABLED" | "PASSWORD_EXPIRED" | "ACCOUNT_RESTRICTED"
+    ) {
+        html.push_str("<p>Someone with authority over the account must act before it can sign in: unlock it, re-enable it, change the password, or allow this sign-in. Trying again will not help.</p>");
+    }
+    if code == "ACCOUNT_LOCKED" {
+        html.push_str("<p>Reach pauses attempts for this account while the lockout may last.</p>");
+    }
+    if code != "ACTIVE" {
+        if let Some(budget) = budget {
+            let minutes = budget.window_s.div_ceil(60);
+            let scope = if budget.shared {
+                "shared by every desktop that uses this domain account"
+            } else {
+                "for this desktop's local account"
+            };
+            html.push_str(&format!("<p>Reach's own safety limit: {} of {} failed attempts left in {minutes} minutes, {scope}. This is not the Windows lockout counter.</p>", budget.left, budget.of));
+        }
+    }
+    if let Some(seconds) = seconds {
+        let minutes = seconds.div_ceil(60);
+        let wait = if minutes <= 1 {
+            "less than a minute".to_owned()
+        } else {
+            format!("about {minutes} minutes")
+        };
+        html.push_str(&format!("<p>Reach will allow another attempt in {wait}. Ask your AI to request a new sign-in then.</p>"));
+    }
+    if code != "ACTIVE" {
+        if form_below {
+            html.push_str("<p>This sign-in link has been used. You can try again with the new form below; check the username, domain and password first.</p>");
+        } else {
+            html.push_str("<p>This sign-in link has been used. Ask your AI to request a new desktop sign-in when you are ready.</p>");
+        }
+    }
+    html
 }
 
 fn renew(

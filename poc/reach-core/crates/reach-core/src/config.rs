@@ -2,7 +2,7 @@ use reach_gateway::member::MemberRecord;
 use reach_netproxy::PolicyConfig;
 use serde::Deserialize;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     env,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read},
@@ -108,6 +108,40 @@ pub(crate) struct DesktopRuntime {
     pub directory: PathBuf,
     pub capacity: usize,
     pub member_capacity: usize,
+    /// How hard the desktop sign-in protects an account from failed attempts. Everything has a conservative default.
+    #[serde(default)]
+    pub auth_policy: Option<AuthPolicyConfig>,
+}
+
+/// The failed-attempt allowance of one account (`max_failures` in `window_s`) and how long a lockout the target
+/// reported is honoured (`locked_hold_s`). What is left out is the default.
+#[derive(Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AccountPolicyConfig {
+    pub max_failures: Option<u32>,
+    pub window_s: Option<u64>,
+    pub locked_hold_s: Option<u64>,
+}
+
+/// A member's own allowance of submissions, which guards against abuse and not against any one account's lockout.
+#[derive(Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MemberPolicyConfig {
+    pub max_submissions: Option<u32>,
+    pub window_s: Option<u64>,
+}
+
+#[derive(Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AuthPolicyConfig {
+    /// The default for every desktop.
+    #[serde(default)]
+    pub account: AccountPolicyConfig,
+    #[serde(default)]
+    pub member: MemberPolicyConfig,
+    /// Overrides by desktop alias (any case).
+    #[serde(default)]
+    pub targets: BTreeMap<String, AccountPolicyConfig>,
 }
 
 /// The central roster's `rdp` block: the address allow-list and the targets with the members who may use them.

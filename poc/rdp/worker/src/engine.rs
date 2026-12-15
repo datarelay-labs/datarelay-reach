@@ -74,13 +74,15 @@ pub(crate) fn classify(failure: Failure) -> ErrorCode {
         Failure::Protocol => ErrorCode::ProtocolRejected,
         Failure::Pin => ErrorCode::CertificateMismatch,
         Failure::Credssp(Some(TOO_MANY_SESSIONS)) => ErrorCode::SessionLimit,
+        // Reported by the server itself; each says who must act, so they are told apart from a wrong password.
+        Failure::Credssp(Some(NStatusCode::ACCOUNT_LOCKED_OUT)) => ErrorCode::AccountLocked,
+        Failure::Credssp(Some(NStatusCode::ACCOUNT_DISABLED)) => ErrorCode::AccountDisabled,
+        Failure::Credssp(Some(
+            NStatusCode::PASSWORD_EXPIRED | NStatusCode::PASSWORD_MUST_CHANGE,
+        )) => ErrorCode::PasswordExpired,
         Failure::RemoteDesktopDenied
         | Failure::Credssp(Some(
-            NStatusCode::ACCOUNT_DISABLED
-            | NStatusCode::ACCOUNT_LOCKED_OUT
-            | NStatusCode::PASSWORD_EXPIRED
-            | NStatusCode::PASSWORD_MUST_CHANGE
-            | NStatusCode::ACCOUNT_RESTRICTION
+            NStatusCode::ACCOUNT_RESTRICTION
             | NStatusCode::INVALID_LOGON_HOURS
             | NStatusCode::INVALID_WORKSTATION
             | NStatusCode::LOGON_NOT_GRANTED
@@ -782,10 +784,19 @@ mod tests {
         ] {
             assert_eq!(classify(input), expected);
         }
+        for (status, expected) in [
+            (NStatusCode::ACCOUNT_DISABLED, ErrorCode::AccountDisabled),
+            (NStatusCode::ACCOUNT_LOCKED_OUT, ErrorCode::AccountLocked),
+            (NStatusCode::PASSWORD_EXPIRED, ErrorCode::PasswordExpired),
+            (
+                NStatusCode::PASSWORD_MUST_CHANGE,
+                ErrorCode::PasswordExpired,
+            ),
+        ] {
+            assert_eq!(classify(Credssp(Some(status))), expected);
+        }
         for status in [
-            NStatusCode::ACCOUNT_DISABLED,
-            NStatusCode::ACCOUNT_LOCKED_OUT,
-            NStatusCode::PASSWORD_EXPIRED,
+            NStatusCode::ACCOUNT_RESTRICTION,
             NStatusCode::INVALID_LOGON_HOURS,
             NStatusCode::INVALID_WORKSTATION,
             NStatusCode::LOGON_TYPE_NOT_GRANTED,

@@ -63,7 +63,8 @@ pub fn check_config(config: &Config) -> io::Result<CheckReport> {
         .map_err(invalid)?;
     match (&roster.desktop, &config.rdp) {
         (Some(raw), Some(runtime)) => {
-            desktop::Targets::new(raw, &roster.members)?;
+            let targets = desktop::Targets::new(raw, &roster.members)?;
+            desktop::Policies::from_config(runtime.auth_policy.as_ref(), Some(&targets.aliases()))?;
             desktop_runtime(runtime)?;
         }
         (None, None) => (),
