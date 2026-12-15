@@ -400,13 +400,20 @@ fn assemble_with(
     }
     runtime.serve(enrollment.clone());
     let health_workers = workers.clone();
+    let health_desktops = desktop_manager.clone();
     let mut authorization = Router::new().route(
         "/health",
         get(move || {
             let workers = health_workers.clone();
+            let desktops = health_desktops.clone();
             async move {
                 // Counts only: what a restart would lose, for an operator (the deploy asks before it restarts).
-                Json(json!({"status":"ok","sessions":workers.session_counts().await}))
+                // `desktops` are the desktop sessions open or opening: a Windows sign-in is never saved, so a restart
+                // ends each of them.
+                let mut sessions = json!(workers.session_counts().await);
+                sessions["desktops"] =
+                    json!(desktops.as_ref().map_or(0, |manager| manager.live_count()));
+                Json(json!({"status":"ok","sessions":sessions}))
             }
         }),
     );

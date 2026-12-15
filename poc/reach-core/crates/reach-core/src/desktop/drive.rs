@@ -21,7 +21,21 @@ const CAPTURE_DEADLINE_MS: u64 = 15_000;
 const RESIZE_DEADLINE_MS: u64 = 10_000;
 /// The least time between two resizes of one desktop.
 const RESIZE_SPACING_MS: u64 = 1_000;
+/// How long a desktop is given to take the size it was asked for: the server answers a resize with its own
+/// deactivation and reactivation, which takes a moment, and until then the desktop still has the old size.
+#[cfg(not(test))]
+const RESIZE_SETTLE_MS: u64 = 10_000;
+#[cfg(test)]
+const RESIZE_SETTLE_MS: u64 = 1_000;
+/// How long the desktop must have gone without a new picture, after it has the size, for it to count as painted:
+/// the server repaints the whole screen after a resize over a second or so, and RDP does not say when it is done.
+#[cfg(not(test))]
+const RESIZE_QUIET_MS: u64 = 500;
+#[cfg(test)]
+const RESIZE_QUIET_MS: u64 = 100;
 const MAX_REVISION: u64 = 1 << 53;
+/// The longest side of the small look that waits for a resized desktop; a look is not reported as a capture.
+const LOOK_EDGE: u16 = 64;
 
 /// What became of one input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +143,7 @@ fn grab(
     if let Some(times) = request.zoom {
         args["zoom"] = json!(times);
     }
+    let asked_at = Instant::now();
     let reply = live.handle.request(
         "capture",
         args,
@@ -137,6 +152,7 @@ fn grab(
             cancel: None,
         },
     );
+    let round_us = asked_at.elapsed().as_micros() as u64;
     match reply.status.as_str() {
         "NOT_MODIFIED" if request.since.is_some() => {
             entry.session().touched = now;
@@ -167,10 +183,32 @@ fn grab(
     let Some(directory) = live.dir.as_ref() else {
         return Grabbed::Failed("NOT_READY");
     };
+    let reading = Instant::now();
     let Ok(png) = frame::read(&directory.join("frames"), &frame.spool) else {
         manager.breach(entry, "BAD_FRAME");
         return Grabbed::Failed("BAD_FRAME");
     };
+    if request.max_edge != Some(LOOK_EDGE) {
+        // Where the time of one capture went, so that a slow one can be told from a slow desktop, without any pixel.
+        let picture = frame.picture();
+        let (copy_us, shape_us, encode_us, publish_us) = frame
+            .timing
+            .map_or((0, 0, 0, 0), |[a, b, c, d]| (a, b, c, d));
+        observe::event(
+            "desktop_capture",
+            &[
+                ("desktop", &format!("{}x{}", frame.width, frame.height)),
+                ("picture", &format!("{}x{}", picture.0, picture.1)),
+                ("bytes", &png.len()),
+                ("round_us", &round_us),
+                ("worker_copy_us", &copy_us),
+                ("worker_shape_us", &shape_us),
+                ("worker_encode_us", &encode_us),
+                ("worker_publish_us", &publish_us),
+                ("read_us", &(reading.elapsed().as_micros() as u64)),
+            ],
+        );
+    }
     Grabbed::Frame(Box::new(frame), png)
 }
 
@@ -592,6 +630,76 @@ impl Manager {
         })
         .await
         .unwrap_or(Err("NOT_READY"))
+    }
+
+    /// Waits until the desktop has the size that was asked for. A resize is taken when the worker has sent it; the
+    /// server then deactivates and reactivates the session at the new size, and until that is done the desktop still
+    /// has the old size (or none, while it is being reactivated). `Ok(true)` once the desktop has the size,
+    /// `Ok(false)` when the time given is over and it still has not (the server may keep its own size), and the
+    /// session's refusal when it ended meanwhile. The looks it takes are small and are not kept.
+    pub(crate) async fn settle(
+        self: &Arc<Self>,
+        member: &str,
+        row: &Arc<Row>,
+        width: u32,
+        height: u32,
+    ) -> Result<bool, &'static str> {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(RESIZE_SETTLE_MS);
+        // The revision the desktop was last seen at, once it had the size, and since when it has stayed there.
+        let mut seen: Option<(u64, tokio::time::Instant)> = None;
+        let mut sized = false;
+        loop {
+            let Some((entry, live)) = self.active(member, row) else {
+                return Err("NOT_READY");
+            };
+            let (manager, now) = (self.clone(), (self.clock)());
+            let look = CaptureRequest {
+                max_edge: Some(LOOK_EDGE),
+                ..CaptureRequest::default()
+            };
+            let grabbed =
+                tokio::task::spawn_blocking(move || grab(&manager, &entry, &live, look, now))
+                    .await
+                    .map_err(|_| "NOT_READY")?;
+            match grabbed {
+                Grabbed::Frame(frame, _) if (frame.width, frame.height) == (width, height) => {
+                    sized = true;
+                    let now = tokio::time::Instant::now();
+                    match seen {
+                        Some((revision, since))
+                            if revision == frame.revision
+                                && now - since >= Duration::from_millis(RESIZE_QUIET_MS) =>
+                        {
+                            return Ok(true);
+                        }
+                        Some((revision, _)) if revision == frame.revision => (),
+                        _ => seen = Some((frame.revision, now)),
+                    }
+                }
+                Grabbed::Frame(..) => {
+                    sized = false;
+                    seen = None;
+                }
+                Grabbed::NotModified | Grabbed::Failed("NOT_READY") => (),
+                Grabbed::Failed(code) => return Err(code),
+            }
+            if tokio::time::Instant::now() >= deadline {
+                // Still painting at the time given is told as it is: the size is the desktop's, the picture may be
+                // incomplete. Without the size, the server kept its own.
+                return Ok(sized);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// How many desktop sessions are open or being opened (not disconnected). Each holds a Windows sign-in that no
+    /// one saves, so a restart of the Core ends it and the person has to sign in again.
+    pub(crate) fn live_count(&self) -> usize {
+        self.lock()
+            .sessions
+            .values()
+            .filter(|entry| entry.session().state != "disconnected")
+            .count()
     }
 
     /// Ends the active sessions whose worker or spool went over the session budget.

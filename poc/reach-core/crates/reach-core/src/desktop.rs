@@ -1166,7 +1166,14 @@ impl Manager {
                     ],
                 );
                 if session.state != "disconnected" && !session.cancelled {
-                    transition(&mut session, "disconnected", None);
+                    // An active session whose worker is gone without a word did not end well: it must not go on
+                    // saying it was active (`last_result` still holds the word of the sign-in).
+                    let lost = session.state == "active";
+                    transition(
+                        &mut session,
+                        "disconnected",
+                        lost.then_some("CONNECT_FAILED"),
+                    );
                 }
             }
         }

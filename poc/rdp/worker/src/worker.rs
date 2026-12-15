@@ -310,6 +310,7 @@ impl<W: AsyncWrite + Unpin> Control<W> {
             self.error(ErrorCode::BadFrame).await?;
             return Ok(false);
         };
+        let copy_started = std::time::Instant::now();
         let stride = usize::from(width) * 4;
         let left = usize::from(x) * 4;
         let right = left + usize::from(png_width) * 4;
@@ -321,10 +322,12 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         {
             snapshot.extend_from_slice(&row[left..right]);
         }
+        let copy_us = copy_started.elapsed().as_micros() as u64;
         let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop = cancelled.clone();
         let job = tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            let shaping = std::time::Instant::now();
             let shaped = spool::resample(
                 &snapshot,
                 usize::from(png_width),
@@ -332,7 +335,9 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                 usize::from(out_width),
                 usize::from(out_height),
             );
-            spool::encode_png(
+            let shape_us = shaping.elapsed().as_micros() as u64;
+            let encoding = std::time::Instant::now();
+            let png = spool::encode_png(
                 &Frame {
                     width: out_width,
                     height: out_height,
@@ -341,7 +346,8 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                     pixels: &shaped,
                 },
                 || stop.load(std::sync::atomic::Ordering::Relaxed) || request.expired(),
-            )
+            )?;
+            Ok::<_, io::Error>((png, shape_us, encoding.elapsed().as_micros() as u64))
         });
         let outcome = self
             .pending(
@@ -356,7 +362,8 @@ impl<W: AsyncWrite + Unpin> Control<W> {
             .await;
         cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
         match outcome? {
-            Pending::Settled(Ok(png)) if !request.expired() => {
+            Pending::Settled(Ok((png, shape_us, encode_us))) if !request.expired() => {
+                let publishing = std::time::Instant::now();
                 let spool = match self.spool.publish(request.id, self.wire.generation, png) {
                     Ok(handle) => handle,
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -369,11 +376,14 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                         return Ok(true);
                     }
                 };
+                let publish_us = publishing.elapsed().as_micros() as u64;
                 let [x, y, damage_width, damage_height] = damage;
                 let mut result = json!({
                     "width":width, "height":height, "format":"png",
                     "capturedAt":captured_at, "revision":revision,
                     "damage":{"x":x,"y":y,"width":damage_width,"height":damage_height},
+                    // Where the time of this capture went inside the worker, in microseconds.
+                    "timing":{"copy_us":copy_us,"shape_us":shape_us,"encode_us":encode_us,"publish_us":publish_us},
                 });
                 if let Some([rx, ry, rw, rh]) = region {
                     result["region"] = json!({"x":rx,"y":ry,"width":rw,"height":rh});

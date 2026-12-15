@@ -484,9 +484,12 @@ impl Desktop {
             return Err(classify(Failure::Protocol));
         };
         let mut buf = WriteBuf::new();
-        let written = sequence
-            .step(&pdu, self.wire.last_read_at(), &mut buf)
-            .map_err(|error| connector_failure(error, false))?;
+        let stepped = if pdu.is_empty() {
+            sequence.step_no_input(&mut buf)
+        } else {
+            sequence.step(&pdu, self.wire.last_read_at(), &mut buf)
+        };
+        let written = stepped.map_err(|error| connector_failure(error, false))?;
         match sequence.connection_activation_state() {
             ConnectionActivationState::Finalized {
                 desktop_size,
@@ -555,18 +558,40 @@ impl Session for Desktop {
             "active_read"
         };
         if let Some(sequence) = &self.reactivation {
-            let hint = sequence
-                .next_pdu_hint()
-                .ok_or_else(|| classify(Failure::Protocol))?;
+            let finalizing = matches!(
+                sequence.connection_activation_state(),
+                ConnectionActivationState::ConnectionFinalization { .. }
+            );
+            let Some(hint) = sequence.next_pdu_hint() else {
+                return match reactivation_without_hint(finalizing) {
+                    // The sequence is in a state where it sends its next PDU and waits for nothing: its step takes no
+                    // input (IronRDP's own driver does the same with `step_no_input`). An empty packet says so.
+                    ReactivationTurn::Send => Ok(Packet::Reactivation(Bytes::new())),
+                    ReactivationTurn::Stuck => {
+                        self.mark = "reactivation_no_hint";
+                        Err(classify(Failure::Protocol))
+                    }
+                };
+            };
             let read = self.wire.read_by_hint(hint);
-            let bytes = tokio::time::timeout_at(
-                self.reactivation_deadline
-                    .ok_or_else(|| classify(Failure::Protocol))?,
-                read,
-            )
-            .await
-            .map_err(|_| classify(Failure::Timeout))?
-            .map_err(active_read_failure)?;
+            let Some(deadline) = self.reactivation_deadline else {
+                self.mark = "reactivation_no_deadline";
+                return Err(classify(Failure::Protocol));
+            };
+            let bytes = match tokio::time::timeout_at(deadline, read).await {
+                Err(_) => return Err(classify(Failure::Timeout)),
+                Ok(Ok(bytes)) => bytes,
+                Ok(Err(error)) => {
+                    // Where the read failed, in fixed words: which part of the sequence, what kind of failure, and what
+                    // kind of frame was next on the wire (its first byte says only which framing it uses).
+                    self.mark = reactivation_read_stage(
+                        finalizing,
+                        &error,
+                        self.wire.peek().first().copied(),
+                    );
+                    return Err(active_read_failure(error));
+                }
+            };
             return Ok(Packet::Reactivation(bytes));
         }
         self.wire
@@ -714,11 +739,78 @@ impl Session for Desktop {
     }
 }
 
+/// What the reactivation sequence does when it has no PDU shape to wait for.
+#[derive(Debug, PartialEq, Eq)]
+enum ReactivationTurn {
+    /// It is in a "send" state of the connection finalization: its next step makes a PDU from no input.
+    Send,
+    /// It is in no state that can go on (consumed, finalized, redirected): a defect, not something to wait for.
+    Stuck,
+}
+
+fn reactivation_without_hint(finalizing: bool) -> ReactivationTurn {
+    if finalizing {
+        ReactivationTurn::Send
+    } else {
+        ReactivationTurn::Stuck
+    }
+}
+
+/// The words that say where a read of the reactivation sequence failed (see `Session::failure_stage`).
+fn reactivation_read_stage(finalizing: bool, error: &io::Error, first: Option<u8>) -> &'static str {
+    let source = error.get_ref();
+    let decode = source.is_some_and(|source| source.is::<ironrdp::core::DecodeError>());
+    let pdu = source.is_some_and(|source| source.is::<pdu::PduError>());
+    // The framing of the next frame: an X.224 frame starts with 3, a fast-path frame with a zero action.
+    let frame = match first {
+        Some(3) => 0,
+        Some(byte) if byte & 3 == 0 => 1,
+        Some(_) => 2,
+        None => 3,
+    };
+    const STAGES: [[&str; 8]; 2] = [
+        [
+            "reactivation_read_caps_decode_x224",
+            "reactivation_read_caps_decode_fastpath",
+            "reactivation_read_caps_decode_other",
+            "reactivation_read_caps_decode_empty",
+            "reactivation_read_caps_pdu",
+            "reactivation_read_caps_invalid_data",
+            "reactivation_read_caps_eof",
+            "reactivation_read_caps_io",
+        ],
+        [
+            "reactivation_read_final_decode_x224",
+            "reactivation_read_final_decode_fastpath",
+            "reactivation_read_final_decode_other",
+            "reactivation_read_final_decode_empty",
+            "reactivation_read_final_pdu",
+            "reactivation_read_final_invalid_data",
+            "reactivation_read_final_eof",
+            "reactivation_read_final_io",
+        ],
+    ];
+    let column = if decode {
+        frame
+    } else if pdu {
+        4
+    } else {
+        match error.kind() {
+            io::ErrorKind::InvalidData => 5,
+            io::ErrorKind::UnexpectedEof => 6,
+            _ => 7,
+        }
+    };
+    STAGES[usize::from(finalizing)][column]
+}
+
 fn active_read_failure(error: io::Error) -> ErrorCode {
-    if error
-        .get_ref()
-        .is_some_and(|source| source.is::<pdu::PduError>())
-    {
+    // A frame the server sent that cannot be read (its header does not decode, a PDU is malformed) is a protocol
+    // violation, whichever of IronRDP's two error types says so; the length of a frame is found with a decoder that
+    // reports `DecodeError`, the PDUs themselves with `PduError`.
+    if error.get_ref().is_some_and(|source| {
+        source.is::<pdu::PduError>() || source.is::<ironrdp::core::DecodeError>()
+    }) {
         return classify(Failure::Protocol);
     }
     classify(match error.kind() {
@@ -733,6 +825,74 @@ fn active_read_failure(error: io::Error) -> ErrorCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reactivation_in_a_send_state_steps_without_input_until_it_waits_for_the_server() {
+        use ironrdp::connector::{ConnectionFinalizationSequence, Sequence as _};
+        let mut sequence = ConnectionFinalizationSequence::new(1003, 1004, 66_538);
+        let mut buf = ironrdp::core::WriteBuf::new();
+        let mut sent = 0;
+        // Synchronize, Control Cooperate, Request Control and Font List are all sent with no PDU read in between.
+        while sequence.next_pdu_hint().is_none() {
+            assert!(sent < 8, "the sequence never came to wait for the server");
+            buf.clear();
+            let written = sequence
+                .step_no_input(&mut buf)
+                .expect("a send state steps");
+            assert!(written.size().is_some());
+            sent += 1;
+        }
+        assert_eq!(sent, 4);
+        // That is what the engine does when the sequence is finalizing and has no hint; any other state is stuck.
+        assert_eq!(reactivation_without_hint(true), ReactivationTurn::Send);
+        assert_eq!(reactivation_without_hint(false), ReactivationTurn::Stuck);
+    }
+
+    #[test]
+    fn a_failed_reactivation_read_says_where_in_the_sequence_and_what_framing_was_next() {
+        let decode = |kind| {
+            io::Error::other(ironrdp::core::DecodeError::new(
+                "x",
+                ironrdp::core::DecodeErrorKind::Other { description: kind },
+            ))
+        };
+        assert_eq!(
+            reactivation_read_stage(false, &decode("d"), Some(3)),
+            "reactivation_read_caps_decode_x224"
+        );
+        assert_eq!(
+            reactivation_read_stage(true, &decode("d"), Some(0x01)),
+            "reactivation_read_final_decode_other"
+        );
+        assert_eq!(
+            reactivation_read_stage(true, &decode("d"), Some(0x00)),
+            "reactivation_read_final_decode_fastpath"
+        );
+        assert_eq!(
+            reactivation_read_stage(true, &decode("d"), None),
+            "reactivation_read_final_decode_empty"
+        );
+        let pdu = io::Error::other(pdu::PduError::new(
+            "x",
+            pdu::PduErrorKind::Other { description: "d" },
+        ));
+        assert_eq!(
+            reactivation_read_stage(false, &pdu, Some(3)),
+            "reactivation_read_caps_pdu"
+        );
+        assert_eq!(
+            reactivation_read_stage(false, &io::ErrorKind::InvalidData.into(), Some(3)),
+            "reactivation_read_caps_invalid_data"
+        );
+        assert_eq!(
+            reactivation_read_stage(false, &io::ErrorKind::UnexpectedEof.into(), None),
+            "reactivation_read_caps_eof"
+        );
+        assert_eq!(
+            reactivation_read_stage(false, &io::ErrorKind::BrokenPipe.into(), Some(3)),
+            "reactivation_read_caps_io"
+        );
+    }
 
     #[test]
     fn credential_bearing_connector_guard_has_no_formatter() {
@@ -777,6 +937,35 @@ mod tests {
         )
         .unwrap();
         assert_eq!(peer.sent, b"CredSSP");
+    }
+
+    #[test]
+    fn a_frame_that_cannot_be_read_is_a_protocol_violation_and_a_closed_connection_is_the_servers_end()
+     {
+        let decode = io::Error::other(ironrdp::core::DecodeError::new(
+            "x",
+            ironrdp::core::DecodeErrorKind::Other { description: "d" },
+        ));
+        let pdu = io::Error::other(pdu::PduError::new(
+            "x",
+            pdu::PduErrorKind::Other { description: "d" },
+        ));
+        assert_eq!(active_read_failure(decode), ErrorCode::ProtocolRejected);
+        assert_eq!(active_read_failure(pdu), ErrorCode::ProtocolRejected);
+        assert_eq!(
+            active_read_failure(io::ErrorKind::InvalidData.into()),
+            ErrorCode::ProtocolRejected
+        );
+        for kind in [
+            io::ErrorKind::UnexpectedEof,
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::BrokenPipe,
+        ] {
+            assert_eq!(
+                active_read_failure(kind.into()),
+                ErrorCode::DisconnectedByServer
+            );
+        }
     }
 
     #[test]
