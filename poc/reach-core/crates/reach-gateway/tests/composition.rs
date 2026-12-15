@@ -444,7 +444,8 @@ async fn desktop_node_exchanges_and_one_use_console_bound_credentials() {
     else {
         panic!("fixture issue");
     };
-    assert_eq!(expires_in_s, 600);
+    // The sign-in link waits 30 minutes (4a543c1); the fixture still said 10.
+    assert_eq!(expires_in_s, 1800);
     let path = url.strip_prefix(ORIGIN).unwrap();
     let token = path.rsplit('/').next().unwrap();
     let fixture = vectors();
