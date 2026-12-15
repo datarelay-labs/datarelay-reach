@@ -14,9 +14,10 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reach_artifact::{text::is_file_id, ReadOptions, ReadOutcome, FILE_CHUNK};
-use reach_gateway::mcp::BindingReply;
+use reach_gateway::mcp::{resource_failure, BindingReply};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::{collections::HashMap, sync::Mutex};
 
 const CHUNK_MIN: u64 = 1024;
 /// A picture a model can look at: larger ones are fetched as bytes and looked at elsewhere.
@@ -149,7 +150,7 @@ async fn read<S: ArtifactSource + ?Sized>(
     let (metadata, bytes, range_start, ticket) = match outcome {
         ReadOutcome::Expired(record) => {
             let mut answer = Map::new();
-            for key in ["status", "expired_at", "message"] {
+            for key in ["status", "expired_at", "message", "kind"] {
                 if let Some(value) = record.get(key) {
                     answer.insert(key.into(), value.clone());
                 }
@@ -420,9 +421,10 @@ pub(crate) async fn resource<S: ArtifactSource + ?Sized>(
         },
         limit: wanted.offset.is_none().then_some(WHOLE_LIMIT),
     };
-    let read = read(source, member, site, &wanted.id, &request)
-        .await
-        .ok()?;
+    let read = match read(source, member, site, &wanted.id, &request).await {
+        Ok(read) => read,
+        Err(answer) => return failed(&answer, wanted),
+    };
     if !read
         .uri
         .starts_with(&format!("isoc-artifact://{}/", wanted.kind))
@@ -433,11 +435,14 @@ pub(crate) async fn resource<S: ArtifactSource + ?Sized>(
     let mut resource = read.resource;
     match wanted.offset {
         None => {
-            let whole = total <= WHOLE_LIMIT
-                && read
-                    .chunk
-                    .as_ref()
-                    .is_none_or(|chunk| chunk.offset == 0 && chunk.next_offset.is_none());
+            // More than a message may carry: the client is told where to read it in pieces.
+            if total > WHOLE_LIMIT {
+                return Some(busy());
+            }
+            let whole = read
+                .chunk
+                .as_ref()
+                .is_none_or(|chunk| chunk.offset == 0 && chunk.next_offset.is_none());
             if !whole {
                 return None;
             }
@@ -450,6 +455,91 @@ pub(crate) async fn resource<S: ArtifactSource + ?Sized>(
     }
     resource["uri"] = json!(uri);
     Some(json!({"contents": [resource]}))
+}
+
+/// The protocol error for a whole read that is not offered now: too large to carry in one message, or too many whole
+/// reads under way (the Node gateway's `maxWholeReads`). It points at the chunked tool.
+pub(crate) fn busy() -> Value {
+    resource_failure(
+        -32603,
+        "Artifact read busy; fetch large artifacts in chunks with artifact_fetch",
+        json!({"status": "ARTIFACT_READ_BUSY", "use": "artifact_fetch"}),
+    )
+}
+
+/// What a failed read means to a resource read: an artifact that has expired (and was this kind of artifact) says so,
+/// a busy store points at the chunked tool, anything else is as if there were no such artifact.
+fn failed(answer: &Value, wanted: &ResourceUri) -> Option<Value> {
+    match answer["status"].as_str()? {
+        "ARTIFACT_EXPIRED" if answer["kind"] == wanted.kind => {
+            let message = answer["message"].as_str()?;
+            Some(resource_failure(
+                -32602,
+                message,
+                json!({
+                    "status": "ARTIFACT_EXPIRED",
+                    "expired_at": answer["expired_at"],
+                    "message": message,
+                }),
+            ))
+        }
+        "ARTIFACT_READ_BUSY" => Some(busy()),
+        _ => None,
+    }
+}
+
+/// How many whole reads (up to 8 MiB each, copied and encoded) one member may have under way at once.
+const MAX_WHOLE_READS: usize = 2;
+
+/// The whole reads under way, by member, so parallel readers cannot hold several large responses at once.
+#[derive(Default)]
+pub(crate) struct WholeReads(Mutex<HashMap<String, usize>>);
+
+/// A place among a member's whole reads; it is given back when dropped, however the read ends.
+pub(crate) struct WholeRead<'a> {
+    reads: &'a WholeReads,
+    member: String,
+}
+
+impl WholeReads {
+    pub(crate) fn enter(&self, member: &str) -> Option<WholeRead<'_>> {
+        let mut held = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let count = held.entry(member.to_owned()).or_insert(0);
+        if *count >= MAX_WHOLE_READS {
+            return None;
+        }
+        *count += 1;
+        Some(WholeRead {
+            reads: self,
+            member: member.to_owned(),
+        })
+    }
+}
+
+impl Drop for WholeRead<'_> {
+    fn drop(&mut self) {
+        let mut held = self
+            .reads
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(count) = held.get_mut(&self.member) {
+            *count -= 1;
+            if *count == 0 {
+                held.remove(&self.member);
+            }
+        }
+    }
+}
+
+impl ResourceUri {
+    /// Read from the start to the end in one message (a file read by range is not).
+    pub(crate) fn whole(&self) -> bool {
+        self.offset.is_none()
+    }
 }
 
 /// A resource read for the member: the artifact the URI names, in the site it names (else the member's open browser).
@@ -698,7 +788,13 @@ pub(crate) async fn serve<S: ArtifactSource + ?Sized>(
     };
     let read = match read(source, member, &site, id, &request).await {
         Ok(read) => read,
-        Err(answer) => return reply(answer),
+        Err(mut answer) => {
+            // The kind is for a resource read to match against its URI; the tool's answer never shows it.
+            if let Some(answer) = answer.as_object_mut() {
+                answer.remove("kind");
+            }
+            return reply(answer);
+        }
     };
     if view {
         let mut facts = read.summary.clone();
@@ -1255,6 +1351,78 @@ mod tests {
         let closed = Fake::new(vec![]);
         let uri = format!("isoc-artifact://capture/{capture}");
         assert!(read_resource(&closed, &uri).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_resource_that_cannot_be_handed_out_says_why_and_where_to_read_it_instead() {
+        let (_, plane) = docs_plane();
+        let plane = plane.worker_capture("w1", png(10, 20, 4096));
+        let capture = plane.stored("w1");
+        let (plane, small) = file(plane, "d1", &[7u8; 300]);
+        // More than one message may carry: the client is pointed at the chunked tool, and the chunk is still readable.
+        let huge: Vec<u8> = vec![3u8; 8 * 1024 * 1024 + 1];
+        let (plane, large) = file(plane, "d2", &huge);
+        let uri = format!("isoc-artifact://download/{large}");
+        assert_eq!(read_resource(&plane, &uri).await, Some(busy()));
+        let error = &busy()["error"];
+        assert_eq!(error["code"], -32603);
+        assert_eq!(
+            error["data"],
+            json!({"status": "ARTIFACT_READ_BUSY", "use": "artifact_fetch"})
+        );
+        let ranged = read_resource(&plane, &format!("{uri}?offset=0"))
+            .await
+            .unwrap();
+        assert!(ranged.get("error").is_none() && ranged["contents"][0]["blob"].is_string());
+
+        // An artifact whose time has passed says so, but only to a URI that names its kind.
+        plane.advance(2 * 60 * 60 * 1000);
+        let gone = read_resource(&plane, &format!("isoc-artifact://download/{small}"))
+            .await
+            .expect("an expired file is not an unknown one");
+        assert_eq!(gone["error"]["code"], -32602);
+        assert_eq!(gone["error"]["data"]["status"], "ARTIFACT_EXPIRED");
+        assert!(gone["error"]["data"]["expired_at"].is_string());
+        assert_eq!(gone["error"]["message"], gone["error"]["data"]["message"]);
+        assert!(gone["error"]["data"].get("kind").is_none());
+        assert!(
+            read_resource(&plane, &format!("isoc-artifact://capture/{small}"))
+                .await
+                .is_none()
+        );
+        let shot = read_resource(&plane, &format!("isoc-artifact://capture/{capture}"))
+            .await
+            .unwrap();
+        assert_eq!(shot["error"]["message"], "Capture it again.");
+        assert!(
+            read_resource(&plane, &format!("isoc-artifact://download/{capture}"))
+                .await
+                .is_none()
+        );
+        // The tool's own answer for the same artifact does not show the kind.
+        let fetched = call(&plane, "artifact_fetch", json!({"id": small})).await;
+        assert_eq!(fetched["status"], "ARTIFACT_EXPIRED");
+        assert!(fetched.get("kind").is_none(), "{fetched}");
+    }
+
+    #[test]
+    fn a_member_has_a_few_whole_reads_under_way_and_gets_the_place_back_when_one_ends() {
+        let reads = WholeReads::default();
+        let first = reads.enter("alice").expect("first");
+        let second = reads.enter("alice").expect("second");
+        assert!(reads.enter("alice").is_none(), "a third is turned away");
+        let other = reads
+            .enter("bob")
+            .expect("another member has places of their own");
+        drop(first);
+        let third = reads.enter("alice").expect("a place is given back");
+        assert!(reads.enter("alice").is_none());
+        drop((second, third, other));
+        assert!(
+            reads.0.lock().unwrap().is_empty(),
+            "nothing is kept for members with no reads"
+        );
+        assert!(reads.enter("alice").is_some());
     }
 
     fn body_of(reply: BindingReply) -> (bool, Value) {

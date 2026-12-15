@@ -207,8 +207,20 @@ impl BindingRuntime for Linking {
         uri: &'a str,
     ) -> BoxFuture<'a, Option<Value>> {
         Box::pin(async move {
-            (identity.member == "a" && uri == "isoc-artifact://capture/known")
-                .then(|| json!({"contents":[{"uri":uri,"mimeType":"text/plain","text":"seen"}]}))
+            if identity.member != "a" {
+                return None;
+            }
+            match uri {
+                "isoc-artifact://capture/known" => {
+                    Some(json!({"contents":[{"uri":uri,"mimeType":"text/plain","text":"seen"}]}))
+                }
+                "isoc-artifact://capture/busy" => Some(reach_gateway::mcp::resource_failure(
+                    -32603,
+                    "Artifact read busy",
+                    json!({"status": "ARTIFACT_READ_BUSY", "use": "artifact_fetch"}),
+                )),
+                _ => None,
+            }
         })
     }
 }
@@ -268,6 +280,15 @@ async fn a_client_is_offered_resource_links_only_from_the_protocol_that_follows_
             )
             .await;
             assert_eq!(unknown["error"]["code"], -32602, "{version}");
+            assert!(unknown["error"].get("data").is_none(), "{version}");
+            let busy = json_body(
+                request(app.clone(), "POST", a, Some(&sid), read("isoc-artifact://capture/busy", 5)).await,
+            )
+            .await;
+            assert_eq!(busy["error"]["code"], -32603, "{version}");
+            assert_eq!(busy["error"]["message"], "Artifact read busy", "{version}");
+            assert_eq!(busy["error"]["data"]["use"], "artifact_fetch", "{version}");
+            assert!(busy.get("result").is_none(), "{version}");
         }
     })
     .await

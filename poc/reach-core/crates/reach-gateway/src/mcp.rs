@@ -65,6 +65,22 @@ pub enum BindingReply {
     Result(Value),
 }
 
+/// What a resource read answers when the artifact exists but cannot be handed out (gone, or too much to give whole right
+/// now), as opposed to `None` (nothing by that name). The gateway turns it into the protocol error with this code,
+/// message and data.
+pub fn resource_failure(code: i32, message: &str, data: Value) -> Value {
+    json!({"error": {"code": code, "message": message, "data": data}})
+}
+
+fn failure_of(value: &Value) -> Option<(i32, &str, &Value)> {
+    let error = value.get("error")?;
+    Some((
+        i32::try_from(error["code"].as_i64()?).ok()?,
+        error["message"].as_str()?,
+        &error["data"],
+    ))
+}
+
 pub trait BindingRuntime: Send + Sync {
     fn authorize<'a>(&'a self, bearer: &'a str) -> BoxFuture<'a, Option<Identity>>;
     fn capabilities(&self, identity: &Identity) -> Option<BindingCapabilities>;
@@ -528,7 +544,12 @@ impl Mcp {
                     .runtime
                     .resource(&pending.session.owner, &pending.id, uri);
                 match tokio::time::timeout(self.config.request_timeout, read).await {
-                    Ok(Some(value)) if !pending.session.lifetime.is_cancelled() => value,
+                    Ok(Some(value)) if !pending.session.lifetime.is_cancelled() => {
+                        if let Some((code, message, data)) = failure_of(&value) {
+                            return Some(rpc_error(id, code, message, Some(data.clone())));
+                        }
+                        value
+                    }
                     _ => return Some(rpc_error(id, -32602, "Resource unavailable", None)),
                 }
             }

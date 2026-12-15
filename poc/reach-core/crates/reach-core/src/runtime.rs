@@ -34,6 +34,8 @@ pub(crate) struct CoreRuntime {
     plane: Option<Arc<dyn Plane>>,
     /// The member's desktops, when the deployment serves any.
     desktop: Option<desktop::Desktop>,
+    /// The whole resource reads under way, by member.
+    whole_reads: artifacts::WholeReads,
 }
 
 /// The member record a grant carries, in the form the Node gateway wrote (`{"m":member,"f":fingerprint}`), so a
@@ -59,6 +61,7 @@ impl CoreRuntime {
             enrollment: OnceLock::new(),
             plane: None,
             desktop: None,
+            whole_reads: artifacts::WholeReads::default(),
         }
     }
 
@@ -195,6 +198,15 @@ impl BindingRuntime for CoreRuntime {
             let member = &identity.member;
             self.auth.member_fingerprint(member)?;
             let wanted = artifacts::parse_resource(uri)?;
+            // A whole read copies and encodes up to 8 MiB, so a member has only a few under way at once.
+            let _place = if wanted.whole() {
+                match self.whole_reads.enter(member) {
+                    Some(place) => Some(place),
+                    None => return Some(artifacts::busy()),
+                }
+            } else {
+                None
+            };
             if let (Some(desktop), Some(site)) = (&self.desktop, wanted.site.as_deref()) {
                 if let Some(answer) = desktop
                     .resource(member, site, &wanted, uri, self.plane.as_deref())
@@ -526,6 +538,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_member_with_whole_reads_under_way_is_told_to_read_in_chunks() {
+        let runtime = with_desktops();
+        let id = "11111111-1111-4111-8111-111111111111";
+        let whole = format!("isoc-artifact://download/{id}");
+        let ranged = format!("{whole}?offset=0");
+        let read = |member: &'static str, uri: String| {
+            let runtime = &runtime;
+            async move { runtime.resource(&identity(member), "session", &uri).await }
+        };
+        // Nothing is open, so there is nothing to read; that is not a busy answer.
+        assert!(read("alice", whole.clone()).await.is_none());
+        let first = runtime.whole_reads.enter("alice").unwrap();
+        let second = runtime.whole_reads.enter("alice").unwrap();
+        assert_eq!(read("alice", whole.clone()).await, Some(artifacts::busy()));
+        // A range is not a whole read, and another member's reads are their own.
+        assert!(read("alice", ranged).await.is_none());
+        assert!(read("bob", whole.clone()).await.is_none());
+        drop(first);
+        assert!(read("alice", whole.clone()).await.is_none());
+        drop(second);
     }
 
     #[tokio::test]
