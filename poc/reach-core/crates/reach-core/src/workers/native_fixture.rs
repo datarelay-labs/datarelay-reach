@@ -192,6 +192,12 @@ async fn private_native_query_replacement() {
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_ath_lifecycle() {
+    run_fixture(Fault::AthLifecycle).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_soc_investigation() {
     run_fixture(Fault::SocRead).await;
 }
@@ -385,6 +391,7 @@ enum Fault {
     WorkflowCoreLoss(u8),
     ManualPlan,
     SocRead,
+    AthLifecycle,
     ManualDispatch(bool),
     QueryRename(u8),
 }
@@ -405,8 +412,10 @@ async fn run_fixture(mode: Fault) {
     let manual_lost = mode == Fault::ManualDispatch(true);
     let manual = mode == Fault::ManualPlan || manual_dispatch;
     let soc = mode == Fault::SocRead;
+    let lifecycle = mode == Fault::AthLifecycle;
     let fault = mode != Fault::None
         && !soc
+        && !lifecycle
         && !compound
         && !edit
         && !clone
@@ -937,6 +946,94 @@ async fn run_fixture(mode: Fault) {
             _ => panic!("fixture worker activation refused"),
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
+        if lifecycle {
+            use crate::native::AthRead;
+            let initial = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::WatcherDefinition("watcher-1"),
+                    bounds(),
+                )
+                .await;
+            let query = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::SavedDefinition("query-1"),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(initial["status"], "OK", "{initial}");
+            assert_eq!(query["status"], "OK", "{query}");
+            let old = initial["data"]["definition_revision"].as_str().unwrap();
+            let qr = query["data"]["definition_revision"].as_str().unwrap();
+            let run = |rev, active| {
+                workers.read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::Lifecycle {
+                        id: "watcher-1",
+                        definition_revision: rev,
+                        query_revision: qr,
+                        expected_active: active,
+                    },
+                    bounds(),
+                )
+            };
+            let result = run(old, false).await;
+            assert_eq!(result["status"], "OK", "{result}");
+            assert_eq!(result["data"]["manual"]["state"], "observed");
+            assert_eq!(result["data"]["scheduled"]["state"], "observed");
+            assert_eq!(result["data"]["attribution"], "unverified");
+            assert_eq!(run(old, true).await["status"], "REVISION_CHANGED");
+            let mut command = |cmd: &[u8]| {
+                fixture.0.stdin.as_mut().unwrap().write_all(cmd).unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
+            };
+            // The synthetic upstream changes its own state; no Native effect.
+            command(b"lifecycle-active\n");
+            assert_eq!(run(old, false).await["status"], "REVISION_CHANGED");
+            let active = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::WatcherDefinition("watcher-1"),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(active["status"], "OK", "{active}");
+            assert_eq!(active["data"]["active"], true);
+            let new = active["data"]["definition_revision"].as_str().unwrap();
+            let evidence = run(new, true).await;
+            assert_eq!(evidence["status"], "OK", "{evidence}");
+            assert_eq!(evidence["data"]["manual"]["state"], "not_observed");
+            assert_eq!(evidence["data"]["scheduled"]["run"]["kind"], "scheduled");
+            command(b"lifecycle-drift\n");
+            assert_eq!(run(new, true).await["status"], "REVISION_CHANGED");
+            command(b"lifecycle-denied\n");
+            assert_eq!(run(new, true).await["status"], "FORBIDDEN");
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"preview-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let counts: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(counts["writes"], 0);
+            assert_eq!(counts["creationWrites"], 0);
+            assert_eq!(counts["manualWrites"], 0);
+            return;
+        }
         if soc {
             use crate::native::SocRead;
             let list = workers

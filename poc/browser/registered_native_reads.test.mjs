@@ -100,3 +100,36 @@ test("SOC investigation binds exact reference and returns only observed non-atom
    mode=m;caseReads=0;assert.equal((await run("internal.soc.investigation",p)).status,status);
  }
 });
+
+test("ATH lifecycle checks exact state and revisions without attributing history",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="ok",reads=0,historyCalls=0;
+ const rev="b".repeat(64),queryRev="c".repeat(64);
+ const watcher={id:"w",name:"Fixture",active:false,query_id:"q",interval_minutes:5,minimum_hits:2,definition_revision:rev,definition_kind:"single_query_threshold_actionless"};
+ const query={id:"q",name:"Fixture query",definition_revision:queryRev,semantics:"unverified",conditions:{modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]}]}]}};
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin}),
+    inspectAthDefinition:async(op,_a,_p,args)=>{
+      if(op==="ath.definition.read"){assert.equal(args.id,"w");reads++;return {status:"OK",data:{...watcher,...(mode==="drift"&&reads===2?{active:true}: {})}};}
+      assert.equal(args.id,"q");return {status:"OK",data:query};
+    }}),
+  bindIdentity:()=>({status:async()=>({authenticated:true}),inspectInventoryCandidate:async(op,args)=>{
+    assert.equal(op,"ath.run.history");historyCalls++;
+    if(mode==="denied")return {status:"FORBIDDEN"};
+    if(mode==="no_manual"&&args.kind==="manual")return {status:"NOT_OBSERVED"};
+    return {status:"OK",data:{id:"w",kind:args.kind,start_ts:100,end_ts:200,stages:{input:"success",action:"skipped"}}};
+  }})
+ });
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const params={id:"w",definition_revision:rev,query_revision:queryRev,expected_active:false};
+ const run=p=>carrier.execute(page,{operation:"internal.ath.lifecycle",parameters:p});
+ assert.equal((await run({...params,expected_active:true})).status,"REVISION_CHANGED");
+ assert.equal(historyCalls,0);
+ assert.equal((await run({...params,query_revision:"d".repeat(64)})).status,"REVISION_CHANGED");
+ assert.equal(historyCalls,0);
+ const result=await run(params);
+ assert.equal(result.status,"OK");assert.equal(result.data.manual.run.kind,"manual");assert.equal(result.data.scheduled.run.kind,"scheduled");assert.equal(result.data.attribution,"unverified");
+ mode="no_manual";const missing=await run(params);
+ assert.deepEqual(missing.data.manual,{state:"not_observed"});assert.equal(missing.data.scheduled.state,"observed");
+ mode="drift";reads=0;assert.equal((await run(params)).status,"REVISION_CHANGED");
+ mode="denied";assert.deepEqual(await run(params),{status:"FORBIDDEN"});
+});

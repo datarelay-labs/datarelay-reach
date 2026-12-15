@@ -197,6 +197,32 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
      {...v,binding:pin}:v;
    }},account);
    const athReads=createAthReadEngine(async(id,args)=>{
+    if(id==="internal.ath.lifecycle"){
+      const leaf=(operation,parameters)=>live()&&phase()==="AI"?athReads.execute(operation,parameters,athReadRegistry.revision):fail("AUTH_REQUIRED");
+      const watcher=()=>leaf("ath.definition.read",{id:args.id});
+      const first=await watcher();
+      if(first.status!=="OK")return first;
+      const w=first.data;
+      if(w.definition_revision!==args.definition_revision||w.active!==args.expected_active)return fail("REVISION_CHANGED");
+      const query=()=>leaf("query.saved.definition",{id:w.query_id});
+      const q=await query();
+      if(q.status!=="OK")return q;
+      if(q.data.definition_revision!==args.query_revision)return fail("REVISION_CHANGED");
+      const history={};
+      for(const kind of ["manual","scheduled"]){
+        const result=await leaf("ath.run.history",{id:args.id,kind});
+        if(result.status==="NOT_OBSERVED")history[kind]={state:"not_observed"};
+        else if(result.status!=="OK")return result;
+        else history[kind]={state:"observed",run:result.data};
+      }
+      const afterQuery=await query();
+      if(afterQuery.status!=="OK")return afterQuery;
+      const after=await watcher();
+      if(after.status!=="OK")return after;
+      if(!isDeepStrictEqual(q.data,afterQuery.data)||!isDeepStrictEqual(w,after.data))return fail("REVISION_CHANGED");
+      return {status:"OK",data:{definition:after.data,query:{id:q.data.id,definition_revision:q.data.definition_revision},
+        ...history,snapshot:"non_atomic",attribution:"unverified",completeness:"unverified"}};
+    }
     if(id==="internal.query.dependencies"){
       const leaf=(operation,parameters)=>athReads.execute(operation,parameters,athReadRegistry.revision);
       const query=()=>leaf("query.saved.definition",{id:args.id});

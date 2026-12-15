@@ -2260,6 +2260,66 @@ fn valid_query_dependencies(p: &Value, body: &Value) -> bool {
     seen.len() <= 32 && d["inventory_count"] == json!(seen.len())
 }
 
+fn valid_ath_lifecycle(p: &Value, body: &Value) -> bool {
+    let d = &body["data"];
+    let w = &d["definition"];
+    let q = &d["query"];
+    let positive = |v: &Value| v.as_u64().is_some_and(|n| (1..=MAX_SAFE).contains(&n));
+    if !p.as_object().is_some_and(|o| o.len() == 4)
+        || !p["id"].as_str().is_some_and(valid_id)
+        || !p["expected_active"].is_boolean()
+        || !["definition_revision", "query_revision"]
+            .iter()
+            .all(|k| p[*k].as_str().is_some_and(revision))
+        || !body.as_object().is_some_and(|o| o.len() == 2)
+        || !d.as_object().is_some_and(|o| o.len() == 7)
+        || d["snapshot"] != "non_atomic"
+        || d["attribution"] != "unverified"
+        || d["completeness"] != "unverified"
+        || !w.as_object().is_some_and(|o| o.len() == 8)
+        || w["id"] != p["id"]
+        || w["active"] != p["expected_active"]
+        || w["definition_revision"] != p["definition_revision"]
+        || w["definition_kind"] != "single_query_threshold_actionless"
+        || !w["name"].as_str().is_some_and(|s| bounded(s, 256))
+        || !w["query_id"].as_str().is_some_and(valid_id)
+        || !positive(&w["interval_minutes"])
+        || !positive(&w["minimum_hits"])
+        || !q.as_object().is_some_and(|o| o.len() == 2)
+        || q["id"] != w["query_id"]
+        || q["definition_revision"] != p["query_revision"]
+    {
+        return false;
+    }
+    ["manual", "scheduled"].iter().all(|kind| {
+        let h = &d[*kind];
+        if h["state"] == "not_observed" {
+            return h.as_object().is_some_and(|o| o.len() == 1);
+        }
+        let r = &h["run"];
+        h["state"] == "observed"
+            && h.as_object().is_some_and(|o| o.len() == 2)
+            && r.as_object().is_some_and(|o| o.len() == 5)
+            && r["id"] == p["id"]
+            && r["kind"] == *kind
+            && positive(&r["start_ts"])
+            && positive(&r["end_ts"])
+            && r["end_ts"].as_u64() >= r["start_ts"].as_u64()
+            && r["stages"].as_object().is_some_and(|o| {
+                !o.is_empty()
+                    && o.iter().all(|(k, v)| {
+                        matches!(
+                            k.as_str(),
+                            "schedule" | "check" | "input" | "condition" | "action"
+                        ) && matches!(
+                            v.as_str(),
+                            Some("success" | "failure" | "partial" | "skipped")
+                        )
+                    })
+            })
+    })
+}
+
 pub(crate) fn validate_inspection(
     site: &Site,
     page: &str,
@@ -2351,6 +2411,10 @@ pub(crate) fn validate_inspection(
             exact_page() && valid_rename_plan(site, &input["parameters"], body)
         }
         (Some("internal.query.rename.plan"), Some("OK" | "UNCHANGED")) => false,
+        (Some("internal.ath.lifecycle"), Some("OK")) => {
+            exact_page() && eligible(site) && valid_ath_lifecycle(&input["parameters"], body)
+        }
+        (Some("internal.ath.lifecycle"), Some("UNCHANGED")) => false,
         (Some("internal.query.dependencies"), Some("OK")) => {
             exact_page() && eligible(site) && valid_query_dependencies(&input["parameters"], body)
         }

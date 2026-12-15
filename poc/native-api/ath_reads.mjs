@@ -26,7 +26,15 @@ const impactData=object({id,query_revision:revision,inventory_count:{type:"integ
  references:{type:"array",maxItems:32,items:impactRow},
  other_observed:{type:"array",maxItems:32,items:impactRow},
  unresolved:{type:"array",maxItems:32,items:unresolvedRow},completeness:{const:"unverified"}});
+const definitionData=object({id,name,active:{type:"boolean"},query_id:id,interval_minutes:time,minimum_hits:time,
+ definition_revision:revision,definition_kind:{const:"single_query_threshold_actionless"}});
+const historyData=object({id,kind,start_ts:time,end_ts:time,stages:stageSchema});
+const historyObservation={oneOf:[object({state:{const:"observed"},run:historyData}),object({state:{const:"not_observed"}})]};
+const lifecycleArgs=object({id,definition_revision:revision,query_revision:revision,expected_active:{type:"boolean"}});
+const lifecycleData=object({definition:definitionData,query:object({id,definition_revision:revision}),
+ manual:historyObservation,scheduled:historyObservation,snapshot:{const:"non_atomic"},attribution:{const:"unverified"},completeness:{const:"unverified"}});
 export const athReadRegistry=createNativeRegistry([
+ spec("internal.ath.lifecycle","Verify pinned ATH configuration and observe manual and scheduled execution history",lifecycleArgs,lifecycleData),
  spec("internal.query.dependencies","Inspect observed ATH dependencies of a revision-pinned saved query",object({id,query_revision:revision}),impactData),
  spec("internal.query.saved.test","Test a revision-pinned saved query over a bounded historical window",object({...windowArgs,profile_revision:revision},Object.keys(windowArgs)),object({...previewData,profile_revision:revision},Object.keys(previewData))),
  spec("internal.ath.query.preview","Preview a revision-pinned actionless ATH and saved query",object({...windowArgs,definition_revision:revision,profile_revision:revision},[...Object.keys(windowArgs),"definition_revision"]),object({...previewData,definition_revision:revision,query_id:id,minimum_hits:time,threshold_met:{type:"boolean"},profile_revision:revision},[...Object.keys(previewData),"definition_revision","query_id","minimum_hits","threshold_met"])),
@@ -35,12 +43,11 @@ export const athReadRegistry=createNativeRegistry([
  spec("alert.watcher.list","List scoped ATH summaries",object({}),inventory(true)),
  spec("alert.watcher.detail","Read scoped ATH summary",object({id}),summary(true)),
  spec("ath.run.history","Read one observed manual or scheduled run",object({id,kind}),
-  object({id,kind,start_ts:time,end_ts:time,stages:stageSchema})),
+  historyData),
  spec("query.saved.definition","Inspect saved native condition tree without execution promotion",object({id}),
   object({id,name,conditions:tree,definition_revision:revision,semantics:{const:"unverified"}})),
  spec("ath.definition.read","Inspect exact actionless single-query threshold definition",object({id}),
-  object({id,name,active:{type:"boolean"},query_id:id,interval_minutes:time,minimum_hits:time,
-   definition_revision:revision,definition_kind:{const:"single_query_threshold_actionless"}}))
+  definitionData)
 ],[]);
 const text=value=>typeof value==="string"&&Buffer.byteLength(value)<=256&&
  !/[\u0000-\u001f\u007f-\u009f]/u.test(value);
@@ -51,6 +58,13 @@ const rule=checkResult=>Object.freeze({checkInput:()=>true,checkResult});
 const validWindow=args=>args.end>args.start&&args.end-args.start<=3600000&&args.end<=Date.now();
 const pinnedResult=(a,d)=>d.id===a.id&&d.window_start===a.start&&d.window_end===a.end&&d.query_revision===a.query_revision&&d.profile_revision===a.profile_revision&&d.match_observed===(d.reported_total>0);
 export const athReadHandlers=Object.freeze({
+ "internal.ath.lifecycle":rule((a,d)=>{
+   const w=d.definition,q=d.query;
+   return detail(a,w)&&w.active===a.expected_active&&w.definition_revision===a.definition_revision&&
+    q.id===w.query_id&&q.definition_revision===a.query_revision&&["manual","scheduled"].every(kind=>{
+      const history=d[kind];return history.state==="not_observed"||(history.run.id===a.id&&history.run.kind===kind&&history.run.end_ts>=history.run.start_ts);
+    });
+ }),
  "internal.query.dependencies":rule((a,d)=>{
    const rows=[...d.references,...d.other_observed,...d.unresolved];
    return d.id===a.id&&d.query_revision===a.query_revision&&rows.length===d.inventory_count&&

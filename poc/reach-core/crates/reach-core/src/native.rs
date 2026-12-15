@@ -77,6 +77,12 @@ pub(crate) enum AthRead<'a> {
         id: &'a str,
         query_revision: &'a str,
     },
+    Lifecycle {
+        id: &'a str,
+        definition_revision: &'a str,
+        query_revision: &'a str,
+        expected_active: bool,
+    },
     SavedQuery(&'a str),
     SavedDefinition(&'a str),
     Watchers,
@@ -158,6 +164,21 @@ impl AthRead<'_> {
                         "internal.query.saved.test"
                     },
                     p,
+                )
+            }
+            Self::Lifecycle {
+                id,
+                definition_revision,
+                query_revision,
+                expected_active,
+            } if valid_id(id)
+                && valid_revision(definition_revision)
+                && valid_revision(query_revision) =>
+            {
+                (
+                    "internal.ath.lifecycle",
+                    json!({"id":id,"definition_revision":definition_revision,
+                    "query_revision":query_revision,"expected_active":expected_active}),
                 )
             }
             Self::QueryDependencies { id, query_revision }

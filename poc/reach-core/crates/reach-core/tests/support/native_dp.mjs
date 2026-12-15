@@ -22,6 +22,7 @@ const workflow=process.argv.includes("--condition-workflow");
 let workflowHoldCreate=process.argv.includes("--workflow-hold-create"),workflowHoldPreview=process.argv.includes("--workflow-hold-preview"),workflowHoldReplace=process.argv.includes("--workflow-hold-replace");
 let workflowPreviewBlocked=workflow&&!workflowHoldCreate&&!workflowHoldPreview&&!workflowHoldReplace;
 let dependencyMode=false,dependencyDrift=false,dependencyReads=0;
+let lifecycleActive=false,lifecycleMissing=false,lifecycleDrift=false,lifecycleReads=0,lifecycleDenied=false;
 let renameWrites=0,validRenames=0,queryName="Fixture query",renameFault=process.argv.includes("--rename-lost"),renameDrift=process.argv.includes("--rename-drift");
 let manualWrites=0,validManualWrites=0,previewRequests=0,validPreviews=0,previewDrift=false,queryDrift=false,previewWrongHit=false;
 let watcherName="Fixture ATH",minimumHits=2,watcherQuery="query-1";
@@ -80,7 +81,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
  }
  const query={id:"query-1",name:queryDrift?"Changed fixture query":queryName,type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions};
  const watcher={id:"watcher-1",name:watcherName,cust_id:identity.cust_id,org_id:identity.org_id,
-     tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes,watcherName,watcherQuery,minimumHits)),...((manual||workflow)?{query_ids:[watcherQuery]}:{})};
+     tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:lifecycleActive,conf:JSON.stringify(definition(minutes,watcherName,watcherQuery,minimumHits)),...((manual||workflow)?{query_ids:[watcherQuery]}:{})};
  if(req.url==="/api/queries?cust_id="+identity.cust_id&&req.method==="GET")return json({data:await raceInventory("/api/queries",identity,[query,...[...created.values()].filter(x=>x.type==="query")])});
  if(req.url==="/api/queries/query-1"&&req.method==="GET"){
    if(renameFault&&validRenames)return json({},503);
@@ -100,13 +101,15 @@ const server=https.createServer({key,cert},async(req,res)=>{
    {...watcher,id:"watcher-unsupported"},
  ]:[]),...[...created.values()].filter(x=>x.type!=="query")])});
  if(req.url==="/api/watch_status?cust_id="+identity.cust_id&&req.method==="GET"){
+   if(lifecycleDenied)return json({},403);
    const run={track_rule_id:watcher.id,track_rule_name:watcher.name,org_id:identity.org_id,
      start_ts:validManualWrites?3000:1000,end_ts:validManualWrites?4000:2000,stages:{input:{summary:{status:"success"}},action:{summary:{status:"skipped"}}}};
-   return json({data:{run_history:[{...run,last_manual:run,history:[{...run,start_ts:900}]}]}});
+   return json({data:{run_history:[{...run,...(lifecycleMissing?{}:{last_manual:run}),history:[{...run,start_ts:900}]}]}});
  }
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="GET"){
    if(fault&&validWrites>0)return json({},503);
    if(dependencyDrift&&++dependencyReads>1)return json({data:{...watcher,conf:JSON.stringify(definition(6,watcherName,watcherQuery,minimumHits))}});
+   if(lifecycleDrift&&++lifecycleReads>1)return json({data:{...watcher,active:!lifecycleActive}});
    return json({data:watcher});
  }
  if(req.method==="POST"&&req.url==="/api/queries/_test"){
@@ -190,6 +193,10 @@ const server=https.createServer({key,cert},async(req,res)=>{
 server.listen(0,"127.0.0.1",()=>process.stdout.write(JSON.stringify({port:server.address().port,pin:"sha256//"+pin,build})+"\n"));
 const commands=createInterface({input:process.stdin});
 commands.on("line",line=>{
+ if(line==="lifecycle-active"){lifecycleActive=true;lifecycleMissing=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
+ if(line==="lifecycle-drift"){lifecycleDrift=true;lifecycleReads=0;process.stdout.write(JSON.stringify({ready:true})+"\n");}
+ if(line==="lifecycle-denied"){lifecycleDrift=false;lifecycleDenied=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
+
  if(competing&&(line==="arm-race-ath"||line==="arm-race-query")){
    racePath=line==="arm-race-ath"?"/api/alert_watchers":"/api/queries";
    process.stdout.write(JSON.stringify({armed:true})+"\n");
