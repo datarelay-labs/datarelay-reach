@@ -31,7 +31,7 @@ fn bounded(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Schedule {
     id: String,
@@ -118,6 +118,50 @@ impl PlanData {
     }
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct WitnessData {
+    id: String,
+    name: String,
+    active: bool,
+    interval_minutes: u64,
+    query_revision: String,
+    build_revision: String,
+    registry_revision: String,
+    identity_binding: String,
+    tenant_id: String,
+    organization_id: String,
+}
+
+impl WitnessData {
+    fn parse(parameters: &Schedule, query_revision: &str, result: &Value) -> io::Result<Self> {
+        if result["status"] != "OK" || result.as_object().is_none_or(|o| o.len() != 2) {
+            return Err(denied());
+        }
+        let data: Self = serde_json::from_value(result["data"].clone()).map_err(|_| denied())?;
+        if !parameters.valid()
+            || data.id != parameters.id
+            || data.name != parameters.name
+            || data.active
+            || data.interval_minutes != parameters.interval_minutes
+            || data.query_revision != query_revision
+            || ![
+                &data.query_revision,
+                &data.build_revision,
+                &data.registry_revision,
+                &data.identity_binding,
+            ]
+            .into_iter()
+            .all(|r| revision(r))
+            || !valid_id(&data.tenant_id)
+            || !bounded(&data.organization_id, 256)
+        {
+            return Err(denied());
+        }
+        Ok(data)
+    }
+}
+
 struct AthPlan {
     origin: String,
     parameters: Schedule,
@@ -197,6 +241,40 @@ impl AthPlan {
     ) -> io::Result<KeyedNativeIntent> {
         self.with_material(|material| key.derive(txn, request, material))
     }
+
+    /// A positive witness for a different actor, native build, registry,
+    /// query or scope is not settlement evidence for this intent. A mismatch
+    /// never proves no effect. The caller must additionally prove quiescence
+    /// and recheck the current lease/worker authority.
+    #[allow(dead_code)]
+    fn matching_witness(&self, result: &Value) -> io::Result<WitnessData> {
+        let e = &self.evidence;
+        let data = WitnessData::parse(&self.parameters, &e.query_revision, result)?;
+        if data.build_revision != e.build_revision
+            || data.registry_revision != e.registry_revision
+            || data.identity_binding != e.identity_binding
+            || data.tenant_id != e.tenant_id
+            || data.organization_id != e.organization_id
+        {
+            return Err(denied());
+        }
+        Ok(data)
+    }
+}
+
+fn recovery_parameters(input: &Value) -> io::Result<(Schedule, String)> {
+    let mut input = input.clone();
+    let revision = input
+        .as_object_mut()
+        .and_then(|v| v.remove("query_revision"))
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .filter(|v| revision(v))
+        .ok_or_else(denied)?;
+    let parameters: Schedule = serde_json::from_value(input).map_err(|_| denied())?;
+    if !parameters.valid() || parameters.interval_minutes == parameters.expected_minutes {
+        return Err(denied());
+    }
+    Ok((parameters, revision))
 }
 
 /// Keep the private plan evidence behind the same Worker/lease/site/page
@@ -215,19 +293,37 @@ pub(crate) fn validate_inspection(
     else {
         return outcome;
     };
-    if operation == Some(PLAN) && body["status"] == "NATIVE_PLAN" {
-        if !pages.iter().any(|id| id == page)
-            || AthPlan::parse(site, &input["parameters"], body).is_err()
-        {
-            return PageOutcome::Bare(tools::status("UPSTREAM_ERROR"));
+    let exact_page = || pages.iter().any(|id| id == page);
+    let valid = match (operation, body["status"].as_str()) {
+        (Some(PLAN), Some("NATIVE_PLAN")) => {
+            exact_page() && AthPlan::parse(site, &input["parameters"], body).is_ok()
         }
-    } else if operation == Some(RECONCILE)
-        && body["status"] == "OK"
-        && !pages.iter().any(|id| id == page)
-    {
-        return PageOutcome::Bare(tools::status("UPSTREAM_ERROR"));
+        (Some(PLAN), Some("UNCHANGED")) => {
+            exact_page()
+                && eligible(site)
+                && serde_json::from_value::<Schedule>(input["parameters"].clone()).is_ok_and(|p| {
+                    p.valid()
+                        && p.interval_minutes == p.expected_minutes
+                        && *body
+                            == json!({"status":"UNCHANGED","data":{"id":p.id,"name":p.name,
+                        "active":false,"interval_minutes":p.interval_minutes}})
+                })
+        }
+        (Some(RECONCILE), Some("OK")) => {
+            exact_page()
+                && eligible(site)
+                && recovery_parameters(&input["parameters"])
+                    .is_ok_and(|(p, rev)| WitnessData::parse(&p, &rev, body).is_ok())
+        }
+        (_, Some("NATIVE_PLAN")) => false,
+        (Some(PLAN), Some("OK")) => false,
+        _ => true,
+    };
+    if valid {
+        outcome
+    } else {
+        PageOutcome::Bare(tools::status("UPSTREAM_ERROR"))
     }
-    outcome
 }
 
 #[cfg(test)]
@@ -295,6 +391,67 @@ mod tests {
         let mut other = params();
         other["expected_minutes"] = json!(8);
         assert!(AthPlan::parse(&dp, &other, &result).is_err());
+    }
+
+    #[test]
+    fn recovery_requires_original_positive_scope_and_revision() {
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let original = plan();
+        let parsed = AthPlan::parse(&dp, &params(), &original).unwrap();
+        let mut parameters = params();
+        parameters["query_revision"] = original["data"]["query_revision"].clone();
+        let input = json!({"operation":RECONCILE,"parameters":parameters});
+        let mut data = original["data"].clone();
+        data.as_object_mut().unwrap().remove("body");
+        data.as_object_mut().unwrap().remove("body_json");
+        data["id"] = json!("watcher-1");
+        data["name"] = json!("Fixture ATH");
+        data["active"] = json!(false);
+        data["interval_minutes"] = json!(8);
+        let witness = json!({"status":"OK","data":data});
+        assert!(parsed.matching_witness(&witness).is_ok());
+        let check = |body: Value| {
+            validate_inspection(
+                &dp,
+                "p1",
+                &input,
+                PageOutcome::Done {
+                    body,
+                    pages: vec!["p1".into()],
+                },
+            )
+        };
+        assert!(matches!(check(witness.clone()), PageOutcome::Done { .. }));
+        for (field, value) in [
+            ("query_revision", json!("e".repeat(64))),
+            ("build_revision", json!("e".repeat(64))),
+            ("registry_revision", json!("e".repeat(64))),
+            ("identity_binding", json!("e".repeat(64))),
+            ("tenant_id", json!("tenant-2")),
+            ("organization_id", json!("org-2")),
+            ("active", json!(true)),
+            ("interval_minutes", json!(5)),
+            ("id", json!("watcher-2")),
+        ] {
+            let mut bad = witness.clone();
+            bad["data"][field] = value;
+            assert!(parsed.matching_witness(&bad).is_err(), "{field}");
+        }
+        let mut bad = witness.clone();
+        bad["data"]["query_revision"] = json!("e".repeat(64));
+        assert_eq!(
+            check(bad),
+            PageOutcome::Bare(tools::status("UPSTREAM_ERROR"))
+        );
+        let mut bad = witness.clone();
+        bad["data"]["unexpected"] = json!(true);
+        assert_eq!(
+            check(bad),
+            PageOutcome::Bare(tools::status("UPSTREAM_ERROR"))
+        );
+        assert!(parsed
+            .matching_witness(&json!({"status":"NOT_OBSERVED"}))
+            .is_err());
     }
 
     #[test]
