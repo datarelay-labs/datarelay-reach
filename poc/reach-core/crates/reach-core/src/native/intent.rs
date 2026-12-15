@@ -1623,6 +1623,45 @@ pub(crate) fn validate_inspection(
             exact_page() && valid_manual_plan(site, &input["parameters"], body)
         }
         (Some("internal.ath.manual.plan"), Some("OK" | "UNCHANGED")) => false,
+        (Some(op @ ("internal.query.saved.test" | "internal.ath.query.preview")), Some("OK")) => {
+            let p = &input["parameters"];
+            let d = &body["data"];
+            let ath = op == "internal.ath.query.preview";
+            exact_page()
+                && eligible(site)
+                && body.as_object().is_some_and(|o| o.len() == 2)
+                && p.as_object()
+                    .is_some_and(|o| o.len() == if ath { 5 } else { 4 })
+                && d.as_object()
+                    .is_some_and(|o| o.len() == if ath { 11 } else { 7 })
+                && p["id"].as_str().is_some_and(valid_id)
+                && p["query_revision"].as_str().is_some_and(revision)
+                && d["id"] == p["id"]
+                && d["query_revision"] == p["query_revision"]
+                && d["window_start"] == p["start"]
+                && d["window_end"] == p["end"]
+                && p["start"]
+                    .as_u64()
+                    .zip(p["end"].as_u64())
+                    .is_some_and(|(s, e)| super::valid_preview_window(s, e))
+                && d["completeness"] == "unverified"
+                && d["reported_total"]
+                    .as_u64()
+                    .is_some_and(|n| n <= MAX_SAFE && d["match_observed"] == json!(n > 0))
+                && (!ath
+                    || (p["definition_revision"].as_str().is_some_and(revision)
+                        && d["definition_revision"] == p["definition_revision"]
+                        && d["query_id"].as_str().is_some_and(valid_id)
+                        && d["minimum_hits"].as_u64().is_some_and(|h| {
+                            h > 0
+                                && h <= MAX_SAFE
+                                && d["threshold_met"]
+                                    == json!(d["reported_total"].as_u64().is_some_and(|n| n >= h))
+                        })))
+        }
+        (Some("internal.query.saved.test" | "internal.ath.query.preview"), Some("UNCHANGED")) => {
+            false
+        }
         (_, Some("NATIVE_PLAN")) => false,
         (Some(PLAN), Some("OK")) => false,
         _ => true,

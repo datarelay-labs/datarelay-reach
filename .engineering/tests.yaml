@@ -483,6 +483,7 @@ scenarios:
       - "Private manual ATH run inspection pins original definition and query revisions, builds exact candidate body, rejects stale revision, and emits zero POST/PUT requests; no effect grant or causal history settlement"
       - "Private durable manual run uses exact one-shot POST; normal acknowledgement persists unverified, lost response with advanced history remains pending, no replay or competing watcher effect; mixed creation/manual ledger records remain recoverable"
       - "Native history rollback boundary: pre-ack backup refused after v7 acknowledgement; identical-history restore allowed; exact binary authenticates without provisioning; mocked deployment refuses incompatible downgrade or Node fallback without discarding ledger"
+      - "Private revision-pinned historical test/ATH preview verifies exact original query and watcher revisions, rejects stale inputs before querying and drift during testing, and independently counts read-only test requests separately from all mutations"
     release_gate: false
 
   - id: POC-WORKER-BENCH-001

@@ -18,7 +18,11 @@ const tree=object({modifier:{const:"or"},conditions:{type:"array",minItems:1,max
 const spec=(operation_id,summary,parameters,data)=>({operation:{operation_id,summary,area:"detection",
  effect:"read",risk_class:"ordinary_read",native_auth_required:true},parameters,
  result_schema:object({status:{const:"OK"},data})});
+const windowArgs={id,start:{type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER},end:time,query_revision:revision};
+const previewData={id,window_start:windowArgs.start,window_end:time,reported_total:windowArgs.start,match_observed:{type:"boolean"},completeness:{const:"unverified"},query_revision:revision};
 export const athReadRegistry=createNativeRegistry([
+ spec("internal.query.saved.test","Test a revision-pinned saved query over a bounded historical window",object(windowArgs),object(previewData)),
+ spec("internal.ath.query.preview","Preview a revision-pinned actionless ATH and saved query",object({...windowArgs,definition_revision:revision}),object({...previewData,definition_revision:revision,query_id:id,minimum_hits:time,threshold_met:{type:"boolean"}})),
  spec("query.saved.list","List scoped saved query summaries",object({}),inventory(false)),
  spec("query.saved.detail","Read scoped saved query summary",object({id}),summary(false)),
  spec("alert.watcher.list","List scoped ATH summaries",object({}),inventory(true)),
@@ -37,7 +41,11 @@ const row=value=>text(value.name);
 const list=(_args,data)=>data.items.every(row)&&new Set(data.items.map(v=>v.id)).size===data.items.length;
 const detail=(args,data)=>data.id===args.id&&row(data);
 const rule=checkResult=>Object.freeze({checkInput:()=>true,checkResult});
+const validWindow=args=>args.end>args.start&&args.end-args.start<=3600000&&args.end<=Date.now();
+const pinnedResult=(a,d)=>d.id===a.id&&d.window_start===a.start&&d.window_end===a.end&&d.query_revision===a.query_revision&&d.match_observed===(d.reported_total>0);
 export const athReadHandlers=Object.freeze({
+ "internal.query.saved.test":Object.freeze({checkInput:validWindow,checkResult:pinnedResult}),
+ "internal.ath.query.preview":Object.freeze({checkInput:validWindow,checkResult:(a,d)=>pinnedResult(a,d)&&d.definition_revision===a.definition_revision&&d.threshold_met===(d.reported_total>=d.minimum_hits)}),
  "query.saved.list":rule(list),
  "query.saved.detail":rule(detail),
  "alert.watcher.list":rule(list),

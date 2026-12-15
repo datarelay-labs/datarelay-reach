@@ -1484,6 +1484,83 @@ async fn run_fixture(mode: Fault) {
             original_definition_revision = definition["data"]["definition_revision"]
                 .as_str()
                 .map(str::to_owned);
+            let query_definition = read(AthRead::SavedDefinition("query-1")).await;
+            assert_eq!(query_definition["status"], "OK", "{query_definition}");
+            let query_revision = query_definition["data"]["definition_revision"]
+                .as_str()
+                .unwrap();
+            let definition_revision = original_definition_revision.as_deref().unwrap();
+            let preview = |id, query_revision, definition_revision| AthRead::PinnedPreview {
+                id,
+                start: 1000,
+                end: 2000,
+                query_revision,
+                definition_revision,
+            };
+            let wrong = "0".repeat(64);
+            assert_eq!(
+                read(preview("query-1", &wrong, None)).await["status"],
+                "REVISION_CHANGED"
+            );
+            assert_eq!(
+                read(preview("watcher-1", query_revision, Some(&wrong))).await["status"],
+                "REVISION_CHANGED"
+            );
+            let tested = read(preview("query-1", query_revision, None)).await;
+            assert_eq!(
+                tested,
+                json!({"status":"OK","data":{"id":"query-1","window_start":1000,"window_end":2000,"reported_total":3,"match_observed":true,"completeness":"unverified","query_revision":query_revision}})
+            );
+            let tested = read(preview(
+                "watcher-1",
+                query_revision,
+                Some(definition_revision),
+            ))
+            .await;
+            assert_eq!(
+                tested,
+                json!({"status":"OK","data":{"id":"watcher-1","window_start":1000,"window_end":2000,"reported_total":3,"match_observed":true,"completeness":"unverified","query_revision":query_revision,"definition_revision":definition_revision,"query_id":"query-1","minimum_hits":2,"threshold_met":true}})
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"preview-drift\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                read(preview(
+                    "watcher-1",
+                    query_revision,
+                    Some(definition_revision)
+                ))
+                .await["status"],
+                "REVISION_CHANGED"
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"preview-reset\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"preview-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"previewRequests":3,"validPreviews":3,"manualWrites":0,"writes":0,"creationWrites":0})
+            );
             let compound = read(AthRead::SavedDefinition("query-compound")).await;
             assert_eq!(compound["status"], "OK", "{compound}");
             assert_eq!(compound["data"]["semantics"], "unverified");

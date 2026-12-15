@@ -35,6 +35,15 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+fn valid_revision(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn valid_preview_window(start: u64, end: u64) -> bool {
+    end > start && end - start <= 3600000 && end <= crate::now() && end <= 9_007_199_254_740_991
+}
+
 /// Private typed inventory route, not the public MCP operation catalog.
 #[allow(dead_code)]
 pub(crate) enum AthRead<'a> {
@@ -53,6 +62,13 @@ pub(crate) enum AthRead<'a> {
         id: &'a str,
         expected_name: &'a str,
         definition_revision: &'a str,
+    },
+    PinnedPreview {
+        id: &'a str,
+        start: u64,
+        end: u64,
+        query_revision: &'a str,
+        definition_revision: Option<&'a str>,
     },
     SavedQuery(&'a str),
     SavedDefinition(&'a str),
@@ -105,6 +121,31 @@ impl AthRead<'_> {
                 (
                     "internal.ath.manual.plan",
                     json!({"id":id,"expected_name":expected_name,"definition_revision":definition_revision}),
+                )
+            }
+            Self::PinnedPreview {
+                id,
+                start,
+                end,
+                query_revision,
+                definition_revision,
+            } if valid_id(id)
+                && valid_preview_window(start, end)
+                && valid_revision(query_revision)
+                && definition_revision.is_none_or(valid_revision) =>
+            {
+                let mut p =
+                    json!({"id":id,"start":start,"end":end,"query_revision":query_revision});
+                if let Some(revision) = definition_revision {
+                    p["definition_revision"] = json!(revision);
+                }
+                (
+                    if definition_revision.is_some() {
+                        "internal.ath.query.preview"
+                    } else {
+                        "internal.query.saved.test"
+                    },
+                    p,
                 )
             }
             Self::SavedQuery(id) if valid_id(id) => ("query.saved.detail", json!({"id":id})),

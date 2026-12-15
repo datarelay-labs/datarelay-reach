@@ -189,6 +189,12 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
      {...v,binding:pin}:v;
    }},account);
    current={page,live,dispatch:makeDispatcher(bound,{createQueryReadEngine}),athReads:createAthReadEngine(async(id,args)=>{
+    if(["internal.query.saved.test","internal.ath.query.preview"].includes(id)){
+      if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+      const value=await raw.inspectPinnedPreview(id,account,pin,args);
+      if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+      return value;
+    }
     if(!["query.saved.definition","ath.definition.read"].includes(id))return bound.inspectInventoryCandidate(id,args);
     if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await raw.inspectAthDefinition(id,account,pin,args);

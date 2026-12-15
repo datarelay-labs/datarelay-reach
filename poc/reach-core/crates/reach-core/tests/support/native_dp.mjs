@@ -18,7 +18,7 @@ function definition(minutes,name="Fixture ATH",queryId="query-1",hits=2){
 }
 let minutes=5,writes=0,validWrites=0,creationWrites=0,validCreations=0;
 const edit=process.argv.includes("--definition-edit"),replace=process.argv.includes("--query-replacement"),manualDispatch=process.argv.includes("--manual-dispatch")||process.argv.includes("--manual-lost"),manualLost=process.argv.includes("--manual-lost"),manual=process.argv.includes("--manual-plan")||manualDispatch;
-let manualWrites=0,validManualWrites=0;
+let manualWrites=0,validManualWrites=0,previewRequests=0,validPreviews=0,previewDrift=false,queryDrift=false;
 let watcherName="Fixture ATH",minimumHits=2,watcherQuery="query-1";
 const created=new Map();
 const competing=process.argv.includes("--creation-competing");
@@ -51,7 +51,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/auth/build_hash"&&req.method==="GET")return json({data:build});
  if(!authenticated)return json({},401);
  if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
- const query={id:"query-1",name:"Fixture query",type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions};
+ const query={id:"query-1",name:queryDrift?"Changed fixture query":"Fixture query",type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions};
  const watcher={id:"watcher-1",name:watcherName,cust_id:identity.cust_id,org_id:identity.org_id,
      tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes,watcherName,watcherQuery,minimumHits)),...(manual?{query_ids:[watcherQuery]}:{})};
  if(req.url==="/api/queries?cust_id="+identity.cust_id&&req.method==="GET")return json({data:await raceInventory("/api/queries",identity,[query,...[...created.values()].filter(x=>x.type==="query")])});
@@ -73,6 +73,16 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="GET"){
    if(fault&&validWrites>0)return json({},503);
    return json({data:watcher});
+ }
+ if(req.method==="POST"&&req.url==="/api/queries/_test"){
+   previewRequests++;
+   const chunks=[];for await(const chunk of req)chunks.push(chunk);
+   let body;try{body=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
+   const expected={type:"query",cust_id:identity.cust_id,data_source:["aella-ser-*"],time_range:{type:"absolute",from:1,to:2},conditions,limit:1};
+   if(!isDeepStrictEqual(body,expected))return json({},400);
+   validPreviews++;
+   if(previewDrift)queryDrift=true;
+   return json({data:{total:3,results:[{_source:{tenantid:identity.cust_id,event_type:"fixture-event",timestamp:1500}}]}});
  }
  // Explicitly test only the two known fixture create bodies, not arbitrary writes.
  if(req.method==="GET"&&req.url.startsWith("/api/")){
@@ -134,6 +144,9 @@ commands.on("line",line=>{
    process.stdout.write(JSON.stringify({armed:true})+"\n");
  }
  if(line==="race-proof")process.stdout.write(JSON.stringify({accounts:[...raceAccounts].sort(),creationWrites,validCreations})+"\n");
+ if(line==="preview-count")process.stdout.write(JSON.stringify({previewRequests,validPreviews,manualWrites,writes,creationWrites})+"\n");
+ if(line==="preview-drift"){previewDrift=true;process.stdout.write(JSON.stringify({drift:true})+"\n");}
+ if(line==="preview-reset"){previewDrift=false;queryDrift=false;process.stdout.write(JSON.stringify({drift:false})+"\n");}
  if(line==="manual-count")process.stdout.write(JSON.stringify({manualWrites,validManualWrites,writes,creationWrites})+"\n");
  if(line==="creation-count")process.stdout.write(JSON.stringify({creationWrites,validCreations})+"\n");
  if(line==="count")process.stdout.write(JSON.stringify({writes,validWrites,minutes})+"\n");
