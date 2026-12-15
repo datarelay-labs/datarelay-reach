@@ -3,6 +3,8 @@ use crate::{
     now,
     tools::{ArtifactAnswer, ArtifactOp, PageCall, PageOutcome},
 };
+#[cfg(test)]
+mod native_fixture;
 mod public;
 use axum::http::HeaderMap;
 use futures_util::future::BoxFuture;

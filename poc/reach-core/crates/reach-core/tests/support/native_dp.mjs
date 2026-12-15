@@ -1,0 +1,49 @@
+// Synthetic loopback DP only. No real credentials, no external targets.
+import https from "node:https";
+import {createInterface} from "node:readline";
+import {createRelayCertificate} from "../../../../../browser/pinned_browser_proxy.mjs";
+const {key,cert,pin}=await createRelayCertificate();
+const build="reach-private-native-process-fixture-v1";
+const identity={name:"fixture",user_id:"fixture-user",user_role:"tenant",cust_id:"tenant-fixture",org_id:"org-fixture"};
+const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
+  {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
+]}]};
+function definition(minutes){
+ const interval=minutes+"m",scheduled="{{ctx.trigger.scheduled_time}}";
+ return {input:{search:{indices:["aella-ser-*"],reference:"query-1",aggs:{},
+   time_range:{range:{write_time:{gte:scheduled+"||-"+interval,lte:scheduled}}}}},
+   trigger:{schedule:{interval}},condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},
+   actions:{},metadata:{name:"Fixture ATH",query_id:"query-1",interval:{type:"m",value:minutes},actions:{}}};
+}
+let minutes=5,writes=0,validWrites=0;
+const server=https.createServer({key,cert},async(req,res)=>{
+ const json=(data,status=200)=>res.writeHead(status,{"content-type":"application/json"}).end(JSON.stringify(data));
+ const authenticated=/(?:^|;\s*)fixture_session=valid(?:;|$)/u.test(req.headers.cookie??"");
+ if(req.url==="/"&&req.method==="GET")
+   return res.writeHead(200,{"content-type":"text/html"}).end("<main>Registered synthetic DP fixture</main>");
+ if(req.url==="/auth/is_authenticated"&&req.method==="GET")return json({isAuthenticated:authenticated});
+ if(req.url==="/auth/build_hash"&&req.method==="GET")return json({data:build});
+ if(!authenticated)return json({},401);
+ if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
+ if(req.url==="/api/queries/query-1"&&req.method==="GET")
+   return json({data:{id:"query-1",name:"Fixture query",type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions}});
+ if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="GET")
+   return json({data:{id:"watcher-1",name:"Fixture ATH",cust_id:identity.cust_id,org_id:identity.org_id,
+     tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes))}});
+ if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="PUT"){
+   writes++;
+   const chunks=[];for await(const chunk of req)chunks.push(chunk);
+   const expected={name:"Fixture ATH",conf:JSON.stringify(definition(8)),cust_id:identity.cust_id,
+     tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false};
+   const valid=req.headers["x-isoc-native-effect"]===undefined&&req.headers["content-type"]==="application/json"&&
+      Buffer.concat(chunks).toString()===JSON.stringify(expected)&&minutes===5;
+   if(!valid)return json({},400);
+   validWrites++;minutes=8;
+   return json({data:{id:"watcher-1"}});
+ }
+ return json({},404);
+});
+server.listen(0,"127.0.0.1",()=>process.stdout.write(JSON.stringify({port:server.address().port,pin:"sha256//"+pin,build})+"\n"));
+const commands=createInterface({input:process.stdin});
+commands.on("line",line=>{if(line==="count")process.stdout.write(JSON.stringify({writes,validWrites,minutes})+"\n");});
+commands.on("close",()=>process.exit(0));

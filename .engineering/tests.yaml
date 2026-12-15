@@ -423,6 +423,28 @@ scenarios:
       - Member Console, registered sites, trusted consent, operation confirmation and CIMD replay Node browser vectors
     release_gate: false
 
+  - id: POC-NATIVE-PROCESS-001
+    cost: medium
+    estimated_seconds: 60
+    timeout_seconds: 300
+    agent_default: false
+    scope: integration
+    name: Private Native API Core to Chromium durable execution
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_schedule_runs_through_real_worker_and_durable_ledger -- --ignored"
+    invariants:
+      - "Loopback-only synthetic DP and isolated fixture catalog; production build and TLS verification unchanged"
+      - "Real Rust Core, state transaction, lease, Node Worker IPC and Chromium restored HttpOnly session execute one exact ATH schedule change"
+      - "Exact readback settles the authenticated ledger; repeated request sends no second PUT and the Worker is closed"
+    release_gate: false
+
   - id: POC-WORKER-BENCH-001
     cost: cheap
     estimated_seconds: 3

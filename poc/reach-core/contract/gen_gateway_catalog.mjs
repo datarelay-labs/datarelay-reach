@@ -14,6 +14,7 @@ export async function gatewayCatalog() {
     special: {
       register: errorContract("AUTH_REQUIRED", {reason:"site_registration_required"}),
       isolation: errorContract("FORBIDDEN", {credential_isolation:"unavailable"}),
+      pageUnresponsive: errorContract("BROWSER_UNAVAILABLE", {reason:"page_unresponsive"}),
       dispatchedDeadline: errorContract("OPERATION_TIMEOUT", {effect:"unknown"}),
       invalid: errorContract("INVALID_FIXTURE"),
       fallback: errorContract("UNKNOWN_FIXTURE"),

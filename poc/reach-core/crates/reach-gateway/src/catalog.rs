@@ -84,6 +84,9 @@ pub fn error_contract(status: &str, data: &Value) -> Option<&'static Value> {
         {
             &special["isolation"]
         }
+        "BROWSER_UNAVAILABLE" if data["reason"] == "page_unresponsive" => {
+            &special["pageUnresponsive"]
+        }
         "DEADLINE_REACHED" | "OPERATION_TIMEOUT"
             if matches!(data["effect"].as_str(), Some("dispatched" | "unknown")) =>
         {
@@ -145,6 +148,24 @@ mod tests {
                 initialize(Some(extended), "2025-06-18")
             );
         }
+    }
+
+    #[test]
+    fn page_unresponsive_and_private_effect_quiescence_are_not_success() {
+        let unavailable = error_contract(
+            "BROWSER_UNAVAILABLE",
+            &json!({"reason":"page_unresponsive"}),
+        )
+        .unwrap();
+        assert_eq!(unavailable["class"], "unavailable");
+        assert_eq!(unavailable["retry"], "after_wait");
+        assert_eq!(
+            error_contract("BROWSER_UNAVAILABLE", &json!({})).unwrap()["retry"],
+            "after_observe"
+        );
+        let effect = error_contract("NATIVE_EFFECT_QUIESCED", &json!({})).unwrap();
+        assert_eq!(effect["class"], "effect_unverified");
+        assert_eq!(effect["retry"], "never");
     }
 
     #[test]
