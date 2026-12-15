@@ -68,6 +68,10 @@ pub(crate) trait Plane: Send + Sync {
     fn closed_for_room(&self, _member: &str, _id: &str) -> Option<bool> {
         None
     }
+    /// Why the site ended on its own and whether its sign-in is kept; `None` when it did not.
+    fn ended(&self, _member: &str, _id: &str) -> Option<(String, bool)> {
+        None
+    }
     /// What the member's latest opening closed to make room, reported once: the site and whether its sign-in was saved.
     fn take_made_room(&self, _member: &str) -> Vec<(String, bool)> {
         Vec::new()
@@ -250,6 +254,9 @@ fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveS
             // Closed to make room for another site: the sign-in is saved, and using the site again restores it.
             if let Some(saved) = plane.closed_for_room(member, &site.site_id.to_string()) {
                 record["closed_reason"] = json!("capacity");
+                record["saved_sign_in"] = json!(saved);
+            } else if let Some((reason, saved)) = plane.ended(member, &site.site_id.to_string()) {
+                record["closed_reason"] = json!(reason);
                 record["saved_sign_in"] = json!(saved);
             }
         }
@@ -858,6 +865,9 @@ impl Plane for CorePlane {
 
     fn closed_for_room(&self, member: &str, id: &str) -> Option<bool> {
         self.workers.evicted(member, id)
+    }
+    fn ended(&self, member: &str, id: &str) -> Option<(String, bool)> {
+        self.workers.ended(member, id)
     }
 
     fn browser_settings<'a>(

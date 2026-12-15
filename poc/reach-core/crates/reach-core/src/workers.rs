@@ -119,6 +119,9 @@ pub(crate) struct Workers {
     /// Sites closed to make room for another, with whether their sign-in was saved first; kept until the site is
     /// opened or closed again.
     evicted: std::sync::Mutex<HashMap<(String, String), bool>>,
+    /// Why a site the member had open ended on its own (idle, expired, the worker's own reason), kept until the
+    /// site is opened or closed again.
+    ended: std::sync::Mutex<HashMap<(String, String), String>>,
     /// What the member's latest opening closed to make room, until a reply has reported it once.
     made_room: std::sync::Mutex<HashMap<String, Vec<(String, bool)>>>,
     /// The members' public Web contexts (see [`public`]).
@@ -185,6 +188,8 @@ struct Control {
     last_activity: Mutex<Instant>,
     /// The browser's own locale and time zone, as the worker last reported them.
     settings: Mutex<Option<Value>>,
+    /// Why the worker's browser ended, as the worker said it (a short token), when it did.
+    end_reason: Mutex<Option<String>>,
     return_attempt: Mutex<Option<HeaderMap>>,
     /// Held while the session's state is captured and written, so a periodic save never lands after the final one.
     save_lock: Mutex<()>,
@@ -201,6 +206,7 @@ impl Control {
             handoff: AtomicBool::new(false),
             last_activity: Mutex::new(Instant::now()),
             settings: Mutex::new(None),
+            end_reason: Mutex::new(None),
             return_attempt: Mutex::new(None),
             save_lock: Mutex::new(()),
             last_save: Mutex::new(Instant::now()),
@@ -383,6 +389,7 @@ impl Workers {
             stopping,
             live: Default::default(),
             evicted: Default::default(),
+            ended: Default::default(),
             made_room: Default::default(),
             public: Default::default(),
             artifact_usage: Default::default(),
@@ -505,6 +512,10 @@ impl Workers {
             .lock()
             .unwrap()
             .remove(&(member.to_owned(), id.to_owned()));
+        self.ended
+            .lock()
+            .unwrap()
+            .remove(&(member.to_owned(), id.to_owned()));
         loop {
             let mine = live.keys().filter(|(owner, _)| owner == member).count();
             if mine < self.settings.site_capacity {
@@ -539,6 +550,31 @@ impl Workers {
                 .or_default()
                 .push((victim.1, saved));
         }
+    }
+
+    /// Why a site the member had open ended on its own, and whether a saved sign-in is kept for it.
+    pub(crate) fn ended(&self, member: &str, site: &str) -> Option<(String, bool)> {
+        let reason = self
+            .ended
+            .lock()
+            .unwrap()
+            .get(&(member.to_owned(), site.to_owned()))
+            .cloned()?;
+        let saved = self
+            .settings
+            .registry
+            .list(member)
+            .ok()
+            .is_some_and(|sites| {
+                sites.iter().any(|stored| {
+                    stored.site_id.to_string() == site
+                        && self.settings.store.begin().is_ok_and(|tx| {
+                            tx.get("session-state", &state_path(member, stored))
+                                .is_ok_and(|bytes| bytes.is_some())
+                        })
+                })
+            });
+        Some((reason, saved))
     }
 
     /// Whether a site the member had open was closed to make room for another, and kept its sign-in.
@@ -615,7 +651,7 @@ impl Workers {
                 "kind":"registered", "origin":target.origin, "pin":target.pin,
                 "connectAddress":target.connect_address,
                 "nativeCertificateException":target.source == reach_netproxy::policy::Source::Operator,
-                "headless":headless, "loginTtlMs":300_000, "sessionTtlMs":86_400_000, "idleTtlMs":null,
+                "headless":headless, "loginTtlMs":900_000, "sessionTtlMs":86_400_000, "idleTtlMs":null,
                 "proxy":proxy_arguments
             });
             if let Some(saved) = saved {
@@ -704,6 +740,7 @@ impl Workers {
                 };
                 match event.name.as_str() {
                     "binding_ended" => {
+                        *control.end_reason.lock().unwrap() = reason_token(&event.data["reason"]);
                         control.closed.store(true, Ordering::Release);
                     }
                     "hand_back_requested" => {
@@ -1013,16 +1050,37 @@ impl Workers {
             .iter_mut()
             .filter_map(|(member, entry)| {
                 entry.artifacts.tick();
-                (entry.control.closed.load(Ordering::Acquire)
-                    || entry.worker.ended().is_some()
-                    || (entry.control.last_activity.lock().unwrap().elapsed()
-                        >= self.settings.idle
-                        && entry.control.return_attempt.lock().unwrap().is_none()))
-                .then(|| member.clone())
+                let reason = if entry.control.closed.load(Ordering::Acquire) {
+                    Some(
+                        entry
+                            .control
+                            .end_reason
+                            .lock()
+                            .unwrap()
+                            .clone()
+                            .unwrap_or_else(|| "ended".to_owned()),
+                    )
+                } else if entry.worker.ended().is_some() {
+                    Some("worker_exited".to_owned())
+                } else if entry.control.last_activity.lock().unwrap().elapsed()
+                    >= self.settings.idle
+                    && entry.control.return_attempt.lock().unwrap().is_none()
+                {
+                    Some("idle".to_owned())
+                } else {
+                    None
+                };
+                reason.map(|reason| (member.clone(), reason))
             })
             .collect();
-        for member in expired {
+        for (member, reason) in expired {
             if let Some(entry) = live.remove(&member) {
+                eprintln!(
+                    "Reach Core session ended: site {} reason {reason} signed_in {}",
+                    entry.site.site_id,
+                    entry.control.ready.load(Ordering::Acquire)
+                );
+                self.ended.lock().unwrap().insert(member, reason);
                 let _ = self.close(entry, true).await;
             }
         }
@@ -1192,6 +1250,10 @@ impl Workspace for Workers {
                 .lock()
                 .unwrap()
                 .retain(|(owner, _), _| owner != member);
+            self.ended
+                .lock()
+                .unwrap()
+                .retain(|(owner, _), _| owner != member);
             self.made_room.lock().unwrap().remove(member);
             let deleted = (|| {
                 let sites = self
@@ -1218,6 +1280,7 @@ impl Workspace for Workers {
             let key = (member.to_owned(), site.to_owned());
             let mut live = self.live.lock().await;
             self.evicted.lock().unwrap().remove(&key);
+            self.ended.lock().unwrap().remove(&key);
             if let Some(entry) = live.remove(&key) {
                 return self.close(entry, true).await;
             }
@@ -1296,6 +1359,15 @@ fn wall_clock_ms() -> i64 {
 
 fn state_path(member: &str, site: &Site) -> String {
     format!("{}/{}.enc", legacy::member_hash(member), site.site_id)
+}
+
+/// A short token the worker gave as its reason (letters, digits and underscores only), nothing else.
+fn reason_token(value: &Value) -> Option<String> {
+    let text = value.as_str()?;
+    (!text.is_empty()
+        && text.len() <= 40
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    .then(|| text.to_owned())
 }
 
 fn valid_expiry(state: &Value) -> bool {
@@ -1409,6 +1481,10 @@ fn save_state(
 ) -> io::Result<bool> {
     let snapshot = request(worker, "close", json!({"phase":"snapshot"}), 10_000);
     if !snapshot.is_ok() {
+        eprintln!(
+            "Reach Core session not saved: site {} the browser gave no snapshot",
+            site.site_id
+        );
         return Err(io::Error::other("browser snapshot unavailable"));
     }
     let result = worker
@@ -1471,10 +1547,25 @@ fn persist(
 ) -> io::Result<bool> {
     let mut state = result["state"].take();
     if !state.is_object() {
+        eprintln!(
+            "Reach Core session not saved: site {} the browser reported no state",
+            site.site_id
+        );
         return Ok(false);
     }
     state["nativeExpiresAt"] = result["sessionExpiresAt"].take();
     if !valid_expiry(&state) {
+        let seconds = |name: &str| {
+            state[name]
+                .as_u64()
+                .map(|end| end as i64 / 1000 - now() as i64 / 1000)
+        };
+        eprintln!(
+            "Reach Core session not saved: site {} its expiry has passed (native in {:?} s, upstream in {:?} s)",
+            site.site_id,
+            seconds("nativeExpiresAt"),
+            seconds("upstreamExpiresAt")
+        );
         return Ok(false);
     }
     let aad = legacy::saved_sign_in_aad(member, &site.site_id.to_string(), &site.origin)?;
@@ -1651,6 +1742,19 @@ mod tests {
 
     fn live_cookie() -> Value {
         json!({"name":"s","value":"v"})
+    }
+
+    #[test]
+    fn the_workers_reason_for_ending_is_kept_only_as_a_short_token() {
+        assert_eq!(
+            reason_token(&json!("UPSTREAM_EXPIRED")).as_deref(),
+            Some("UPSTREAM_EXPIRED")
+        );
+        assert_eq!(reason_token(&json!("idle")).as_deref(), Some("idle"));
+        assert!(reason_token(&json!("has a space")).is_none());
+        assert!(reason_token(&json!("x".repeat(41))).is_none());
+        assert!(reason_token(&json!("")).is_none());
+        assert!(reason_token(&json!(7)).is_none());
     }
 
     #[test]
