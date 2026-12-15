@@ -183,11 +183,7 @@ pub fn reserve(store: &StateStore, intent: &NativeIntent) -> io::Result<Admissio
 /// confirms the effect. The proof is a digest of the validated witness, NOT
 /// caller-supplied approval. No negative/timeout/cancel receipt clears a target.
 /// Future integration must enforce quiescence, authority and witness binding.
-pub fn confirm(
-    store: &StateStore,
-    intent: &NativeIntent,
-    evidence: &str,
-) -> io::Result<Settlement> {
+pub fn confirm(store: &StateStore, intent: &NativeIntent, evidence: &str) -> io::Result<Settlement> {
     if !digest(evidence) {
         return Err(invalid("invalid native intent evidence"));
     }
@@ -299,7 +295,7 @@ mod tests {
     }
 
     #[test]
-    fn corrupted_or_oversized_ledger_refuses_new_admission() {
+    fn corrupted_ledger_refuses_new_admission() {
         let lab = Lab::new();
         let store = lab.store();
         let mut txn = store.begin().unwrap();
@@ -309,12 +305,13 @@ mod tests {
     }
 
     #[test]
-    fn failed_persistence_cannot_grant_reservation() {
+    fn conflicting_state_path_cannot_grant_reservation() {
         let lab = Lab::new();
         let store = lab.store();
         // A directory at the reserved file path is a conflict, not empty state.
         let mut txn = store.begin().unwrap();
-        txn.put(NS, "ledger.json/child", b"record".to_vec()).unwrap();
+        txn.put(NS, "ledger.json/child", b"record".to_vec())
+            .unwrap();
         txn.commit().unwrap();
         assert!(reserve(&store, &intent()).is_err());
     }
