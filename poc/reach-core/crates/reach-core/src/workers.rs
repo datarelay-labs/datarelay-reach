@@ -1071,6 +1071,78 @@ impl Workers {
         .await
     }
 
+    /// Private, owner-scoped recovery inventory; never a public MCP tool.
+    #[allow(dead_code)]
+    pub(crate) async fn discover_native_pending(
+        &self,
+        member: &str,
+        site: &str,
+    ) -> Option<Vec<reach_state::native_intent::PendingIntent>> {
+        use crate::native::NativeScheduleTransport;
+        let (worker, control, lease, record) = self.native_route(member, site).await?;
+        let generation = worker.generation();
+        let transport = PinnedNative {
+            workers: self,
+            member,
+            site,
+            worker,
+            control,
+            lease,
+            record,
+            generation,
+        };
+        let key =
+            reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
+        let pending = self
+            .settings
+            .leases
+            .discover_native(&key, &transport.lease)
+            .ok()?;
+        transport.current().await.then_some(pending)
+    }
+
+    /// No plan or effect IPC: recover the original durable plan and verify
+    /// its positive readback only after persisted local quiescence.
+    #[allow(dead_code)]
+    pub(crate) async fn reconcile_native_schedule(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        request: Uuid,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let generation = worker.generation();
+        let transport = PinnedNative {
+            workers: self,
+            member,
+            site,
+            worker,
+            control,
+            lease,
+            record,
+            generation,
+        };
+        let key =
+            reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
+        crate::native::ScheduleExecution {
+            store: &self.settings.store,
+            leases: &self.settings.leases,
+            key: &key,
+            lease: &transport.lease,
+            site: &transport.record,
+            page,
+            request,
+            parameters: Value::Null,
+            bounds,
+        }
+        .recover(&transport)
+        .await
+    }
+
     /// Runs one page operation in the member's open browser for the site. The operation keeps the browser awake;
     /// it ends with the caller's cancellation, and the worker's own deadline bounds it.
     pub(crate) async fn page_call(&self, member: &str, site: &str, call: PageCall) -> PageOutcome {

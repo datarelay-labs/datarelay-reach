@@ -438,11 +438,12 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_schedule_runs_through_real_worker_and_durable_ledger -- --ignored"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_schedule_runs_through_real_worker_and_durable_ledger -- --ignored --test-threads=1"
     invariants:
       - "Loopback-only synthetic DP and isolated fixture catalog; production build and TLS verification unchanged"
       - "Real Rust Core, state transaction, lease, Node Worker IPC and Chromium restored HttpOnly session execute one exact ATH schedule change"
       - "Exact readback settles the authenticated ledger; repeated request sends no second PUT and the Worker is closed"
+      - "Post-commit 503 and failed readback stay pending; after Core reassembly and a replacement Worker lease, owner discovery and exact read-only reconciliation settle with one total PUT"
     release_gate: false
 
   - id: POC-WORKER-BENCH-001

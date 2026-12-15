@@ -451,6 +451,35 @@ impl LeaseManager {
         )
     }
 
+    /// Owner-scoped discovery, with no permission to dispatch or settle.
+    pub fn discover_native(
+        &self,
+        key: &NativeIntentKey,
+        lease: &Lease,
+    ) -> Result<Vec<native_intent::PendingIntent>, Error> {
+        Ok(
+            key.discover(&self.store, (&lease.member, &lease.site), |txn| {
+                self.check_native_lease(txn, lease)
+            })?,
+        )
+    }
+
+    /// Record trusted local completion evidence on the original current lease.
+    pub fn mark_native_quiesced(
+        &self,
+        key: &NativeIntentKey,
+        lease: &Lease,
+        intent: &KeyedNativeIntent,
+    ) -> Result<bool, Error> {
+        Ok(key.mark_quiesced(
+            &self.store,
+            intent,
+            (&lease.member, &lease.site),
+            &lease.id,
+            |txn| self.check_native_lease(txn, lease),
+        )?)
+    }
+
     /// Commit the dispatch marker only on the original current lease.
     /// Revocation AFTER this marker remains an ambiguous effect boundary;
     /// the worker must validate its current generation/authority at dispatch.
@@ -686,6 +715,9 @@ mod native_intent_tests {
         let request = intent(&manager);
         let p = permit(&manager, &lease, &request);
         assert!(manager.begin_native_dispatch(&key(), &lease, p).unwrap());
+        assert!(manager
+            .mark_native_quiesced(&key(), &lease, &request)
+            .unwrap());
         manager.revoke("member").unwrap();
         let evidence = "d".repeat(64);
         assert!(manager
@@ -787,6 +819,63 @@ mod native_intent_tests {
         assert!(manager.begin_native_dispatch(&wrong, &lease, p).is_err());
         assert_eq!(
             manager.reserve_native(&key(), &lease, &request).unwrap(),
+            native_intent::Admission::Pending
+        );
+    }
+
+    #[test]
+    fn discovery_is_owner_scoped_and_replacement_cannot_invent_quiescence() {
+        let lab = Lab::new();
+        let manager = lab.manager();
+        let session = manager.open_session("member", "connection").unwrap();
+        let lease = manager.acquire_site(&session, "site").unwrap();
+        let request = intent(&manager);
+        let p = permit(&manager, &lease, &request);
+        let rows = manager.discover_native(&key(), &lease).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].dispatched && !rows[0].quiesced);
+        assert!(!manager
+            .mark_native_quiesced(&key(), &lease, &request)
+            .unwrap());
+        assert!(manager.begin_native_dispatch(&key(), &lease, p).unwrap());
+        let rows = manager.discover_native(&key(), &lease).unwrap();
+        assert!(rows[0].dispatched && !rows[0].quiesced);
+        manager.revoke("member").unwrap();
+        assert!(manager.discover_native(&key(), &lease).is_err());
+        assert!(manager
+            .mark_native_quiesced(&key(), &lease, &request)
+            .is_err());
+        let stranger = manager.open_session("other", "connection").unwrap();
+        let foreign = manager.acquire_site(&stranger, "site").unwrap();
+        assert!(manager
+            .discover_native(&key(), &foreign)
+            .unwrap()
+            .is_empty());
+        manager.close_session(&stranger).unwrap();
+        drop(manager);
+        let manager =
+            LeaseManager::new(StateStore::open(lab.0.join("state")).unwrap(), 5, 5, None).unwrap();
+        let session = manager.open_session("member", "replacement").unwrap();
+        let wrong_site = manager.acquire_site(&session, "other-site").unwrap();
+        assert!(manager
+            .discover_native(&key(), &wrong_site)
+            .unwrap()
+            .is_empty());
+        let replacement = manager.acquire_site(&session, "site").unwrap();
+        assert_eq!(manager.discover_native(&key(), &replacement).unwrap(), rows);
+        assert!(!manager
+            .mark_native_quiesced(&key(), &replacement, &request)
+            .unwrap());
+        assert_eq!(
+            manager
+                .confirm_native(&key(), &replacement, &request, &"d".repeat(64))
+                .unwrap(),
+            native_intent::Settlement::NotQuiesced
+        );
+        assert_eq!(
+            manager
+                .reserve_native(&key(), &replacement, &request)
+                .unwrap(),
             native_intent::Admission::Pending
         );
     }

@@ -523,9 +523,62 @@ impl ScheduleExecution<'_> {
         {
             return status("PENDING");
         }
-        // A normal cancellation/deadline response does not prove local
-        // quiescence. Only the above private completed result permits
-        // same-allocation reconciliation, and no negative read clears it.
+        // Persist the actual private completion before readback. A crash
+        // after this commit can recover without repeating the effect.
+        if !self.current(transport).await
+            || !matches!(
+                self.leases
+                    .mark_native_quiesced(self.key, self.lease, &intent),
+                Ok(true)
+            )
+        {
+            return status("PENDING");
+        }
+        self.settle(transport, &plan, &intent).await
+    }
+
+    /// A separate private recovery path takes only a discovered request ID.
+    /// The durable original plan, not new input or a new preflight, is used.
+    pub(crate) async fn recover(self, transport: &dyn NativeScheduleTransport) -> Value {
+        let status = tools::status;
+        if self.request.is_nil()
+            || !valid_id(self.page)
+            || !eligible(self.site)
+            || self.lease.site != self.site.site_id.to_string()
+        {
+            return status("INVALID_INPUT");
+        }
+        if !self.current(transport).await {
+            return status("ROUTE_UNAVAILABLE");
+        }
+        let recovered = match self
+            .leases
+            .recover_native(self.key, self.lease, self.request)
+        {
+            Ok(Some(recovered)) => recovered,
+            Ok(None) => return status("NOT_OBSERVED"),
+            Err(_) => return status("OUTCOME_UNKNOWN"),
+        };
+        // Death, lease replacement and timeout alone are not quiescence.
+        // Only a previously committed trusted completion permits readback.
+        if !recovered.dispatched || !recovered.quiesced {
+            return status("PENDING");
+        }
+        let Ok(plan) = AthPlan::restore(self.site, self.lease, &recovered) else {
+            return status("PENDING");
+        };
+        self.settle(transport, &plan, &recovered.intent).await
+    }
+
+    async fn settle(
+        &self,
+        transport: &dyn NativeScheduleTransport,
+        plan: &AthPlan,
+        intent: &KeyedNativeIntent,
+    ) -> Value {
+        let status = tools::status;
+        // Local completion is not an upstream transaction receipt. Exact
+        // positive witness and current authority are still required.
         let mut recovery =
             serde_json::to_value(&plan.parameters).expect("typed schedule is serializable");
         recovery["query_revision"] = json!(plan.evidence.query_revision);
@@ -549,7 +602,7 @@ impl ScheduleExecution<'_> {
         };
         let Ok(digest) =
             self.key
-                .evidence_digest(&intent, (&self.lease.member, &self.lease.site), &witness)
+                .evidence_digest(intent, (&self.lease.member, &self.lease.site), &witness)
         else {
             return status("PENDING");
         };
@@ -558,7 +611,7 @@ impl ScheduleExecution<'_> {
         }
         match self
             .leases
-            .confirm_native(self.key, self.lease, &intent, &digest)
+            .confirm_native(self.key, self.lease, intent, &digest)
         {
             Ok(Settlement::Verified | Settlement::AlreadyVerified) => status("VERIFIED"),
             _ => status("PENDING"),
@@ -1049,6 +1102,89 @@ mod tests {
                 altered["interval_minutes"] = json!(9);
                 assert_eq!(execution(altered).run(&replay).await["status"], "CONFLICT");
                 assert!(replay.calls.lock().unwrap().is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn restart_recovery_reads_only_after_durable_local_completion() {
+        for quiesced in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = StateStore::open(dir.path()).unwrap();
+            let key = NativeIntentKey::from_state_key(&[42; 32]);
+            key.provision_new(&store).unwrap();
+            let manager = LeaseManager::new(store.clone(), 5, 5, None).unwrap();
+            let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+            let session = manager.open_session("member", "conn").unwrap();
+            let lease = manager
+                .acquire_site(&session, &dp.site_id.to_string())
+                .unwrap();
+            let request = Uuid::new_v4();
+            let original = AthPlan::parse(&dp, &params(), &plan()).unwrap();
+            let (intent, admission) = original
+                .reserve(&store, &manager, &lease, &key, request)
+                .unwrap();
+            let Admission::Reserved(permit) = admission else {
+                panic!("expected reservation")
+            };
+            assert!(manager.begin_native_dispatch(&key, &lease, permit).unwrap());
+            if quiesced {
+                assert!(manager.mark_native_quiesced(&key, &lease, &intent).unwrap());
+            }
+            manager.revoke("member").unwrap();
+            drop(manager);
+            let store = StateStore::open(dir.path()).unwrap();
+            let manager = LeaseManager::new(store.clone(), 5, 5, None).unwrap();
+            let session = manager.open_session("member", "replacement").unwrap();
+            let lease = manager
+                .acquire_site(&session, &dp.site_id.to_string())
+                .unwrap();
+            let inventory = manager.discover_native(&key, &lease).unwrap();
+            assert_eq!(inventory.len(), 1);
+            assert_eq!(inventory[0].request, request);
+            assert_eq!(inventory[0].quiesced, quiesced);
+            let mut foreign = fixture_witness();
+            foreign["data"]["identity_binding"] = json!("e".repeat(64));
+            let replies = if quiesced {
+                vec![done(foreign), done(fixture_witness())]
+            } else {
+                vec![]
+            };
+            let transport = FixtureTransport {
+                manager: &manager,
+                key: &key,
+                lease: &lease,
+                request,
+                responses: std::sync::Mutex::new(replies.into()),
+                calls: std::sync::Mutex::new(vec![]),
+                fences: std::sync::atomic::AtomicUsize::new(0),
+                stale_at: usize::MAX,
+            };
+            let execution = || ScheduleExecution {
+                store: &store,
+                leases: &manager,
+                key: &key,
+                lease: &lease,
+                site: &dp,
+                page: "p1",
+                request,
+                parameters: Value::Null,
+                bounds: Bounds {
+                    deadline: Instant::now() + std::time::Duration::from_secs(30),
+                    cancellation: tokio_util::sync::CancellationToken::new(),
+                },
+            };
+            assert_eq!(execution().recover(&transport).await["status"], "PENDING");
+            assert_eq!(manager.discover_native(&key, &lease).unwrap().len(), 1);
+            if quiesced {
+                assert_eq!(execution().recover(&transport).await["status"], "VERIFIED");
+                assert!(manager.discover_native(&key, &lease).unwrap().is_empty());
+                assert_eq!(
+                    transport.calls.lock().unwrap().as_slice(),
+                    ["native_read", "native_read"]
+                );
+            } else {
+                assert!(transport.calls.lock().unwrap().is_empty());
             }
         }
     }

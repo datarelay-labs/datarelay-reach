@@ -81,6 +81,7 @@ pub enum Admission {
 pub enum Settlement {
     Verified,
     NotDispatched,
+    NotQuiesced,
     AlreadyVerified,
     Conflict,
     NotFound,
@@ -134,6 +135,9 @@ struct Record {
     phase: Phase,
     proof: Option<String>,
     recovery: Option<String>,
+    owner_tag: Option<String>,
+    lease_tag: Option<String>,
+    quiesced: bool,
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> io::Result<&'a str> {
@@ -150,7 +154,7 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
         return Err(invalid("native intent ledger too large"));
     }
     let data: Value = serde_json::from_slice(bytes)?;
-    if data.as_object().is_none_or(|o| o.len() != 2) || data["version"] != 4 {
+    if data.as_object().is_none_or(|o| o.len() != 2) || data["version"] != 5 {
         return Err(invalid("invalid native intent ledger version"));
     }
     let rows = data["records"]
@@ -161,7 +165,7 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
     let mut pending_targets = std::collections::HashSet::new();
     let mut records = Vec::with_capacity(rows.len());
     for row in rows {
-        if row.as_object().is_none_or(|o| o.len() != 8)
+        if row.as_object().is_none_or(|o| o.len() != 11)
             || row.get("proof").is_none()
             || row.get("recovery").is_none()
         {
@@ -205,6 +209,24 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
             }
             Some(value.to_owned())
         };
+        let tag = |name: &str| -> io::Result<Option<String>> {
+            match row.get(name) {
+                Some(Value::Null) => Ok(None),
+                Some(Value::String(value)) if digest(value) => Ok(Some(value.clone())),
+                _ => Err(invalid("invalid native ownership tag")),
+            }
+        };
+        let owner_tag = tag("owner_tag")?;
+        let lease_tag = tag("lease_tag")?;
+        let quiesced = row["quiesced"]
+            .as_bool()
+            .ok_or_else(|| invalid("invalid native quiescence"))?;
+        if owner_tag.is_some() != lease_tag.is_some()
+            || (quiesced && !matches!(phase, Phase::Dispatched | Phase::Verified))
+            || (owner_tag.is_some() && phase == Phase::Verified && !quiesced)
+        {
+            return Err(invalid("invalid native transition evidence"));
+        }
         if !requests.insert(request)
             || (phase.pending() && !pending_targets.insert(intent.target.clone()))
         {
@@ -216,6 +238,9 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
             phase,
             proof,
             recovery,
+            owner_tag,
+            lease_tag,
+            quiesced,
         });
     }
     Ok(records)
@@ -239,10 +264,13 @@ fn save(
                 "phase": r.phase.label(),
                 "proof": r.proof,
                 "recovery": r.recovery,
+                "owner_tag": r.owner_tag,
+                "lease_tag": r.lease_tag,
+                "quiesced": r.quiesced,
             })
         })
         .collect();
-    let bytes = serde_json::to_vec(&json!({"version": 4, "records": rows}))?;
+    let bytes = serde_json::to_vec(&json!({"version": 5, "records": rows}))?;
     if bytes.len() > MAX_BYTES {
         return Err(invalid("native intent ledger too large"));
     }
@@ -276,6 +304,15 @@ pub struct RecoveredIntent {
     pub intent: KeyedNativeIntent,
     pub material: Value,
     pub dispatched: bool,
+    pub quiesced: bool,
+}
+
+/// Owner-scoped discovery reveals only request IDs and durable phase facts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingIntent {
+    pub request: Uuid,
+    pub dispatched: bool,
+    pub quiesced: bool,
 }
 
 const KEY_FILE: &str = "key-v1";
@@ -353,10 +390,11 @@ impl NativeIntentKey {
         mac.update(bytes);
         mac.verify_slice(tag)
             .map_err(|_| invalid("native intent history authentication failed"))?;
-        if load(txn)?
-            .iter()
-            .any(|r| r.phase.pending() && r.recovery.is_none())
-        {
+        if load(txn)?.iter().any(|r| {
+            r.owner_tag.is_none()
+                || r.lease_tag.is_none()
+                || (r.phase.pending() && r.recovery.is_none())
+        }) {
             return Err(invalid("native intent recovery missing"));
         }
         Ok(())
@@ -468,6 +506,51 @@ impl NativeIntentKey {
         Ok(bound)
     }
 
+    fn owner_tag(&self, owner: (&str, &str)) -> io::Result<String> {
+        if [owner.0, owner.1]
+            .iter()
+            .any(|s| s.is_empty() || s.len() > 1024)
+        {
+            return Err(invalid("invalid native intent owner"));
+        }
+        self.digest_parts(
+            b"reach/native-intent/discovery-owner/v1",
+            &json!([owner.0, owner.1]),
+        )
+    }
+
+    fn lease_tag(&self, owner: (&str, &str), lease: &str) -> io::Result<String> {
+        if lease.is_empty() || lease.len() > 128 {
+            return Err(invalid("invalid native intent lease"));
+        }
+        self.digest_parts(
+            b"reach/native-intent/dispatch-lease/v1",
+            &json!([owner.0, owner.1, lease]),
+        )
+    }
+
+    /// Bounded authenticated snapshot. No plan, foreign request ID or permit.
+    pub fn discover(
+        &self,
+        store: &StateStore,
+        owner: (&str, &str),
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<Vec<PendingIntent>> {
+        let txn = store.begin()?;
+        self.verify(&txn)?;
+        check(&txn)?;
+        let tag = self.owner_tag(owner)?;
+        Ok(load(&txn)?
+            .iter()
+            .filter(|r| r.phase.pending() && r.owner_tag.as_ref() == Some(&tag))
+            .map(|r| PendingIntent {
+                request: r.intent.request,
+                dispatched: r.phase == Phase::Dispatched,
+                quiesced: r.quiesced,
+            })
+            .collect())
+    }
+
     fn recovery_key(&self) -> zeroize::Zeroizing<[u8; 32]> {
         use hmac::Mac;
         let mut key = zeroize::Zeroizing::new([0; 32]);
@@ -530,6 +613,9 @@ impl NativeIntentKey {
         else {
             return Ok(None);
         };
+        if record.owner_tag.as_ref() != Some(&self.owner_tag(owner)?) {
+            return Err(invalid("native recovery owner mismatch"));
+        }
         let recovery = record
             .recovery
             .as_deref()
@@ -583,6 +669,7 @@ impl NativeIntentKey {
             intent,
             material,
             dispatched: record.phase == Phase::Dispatched,
+            quiesced: record.quiesced,
         }))
     }
 
@@ -601,7 +688,12 @@ impl NativeIntentKey {
             store,
             &bound,
             lease,
-            Some((self, recovery)),
+            Some(KeyedReservation {
+                key: self,
+                recovery,
+                owner_tag: self.owner_tag(owner)?,
+                lease_tag: self.lease_tag(owner, lease)?,
+            }),
             |txn| {
                 self.verify(txn)?;
                 check(txn)
@@ -628,6 +720,36 @@ impl NativeIntentKey {
             },
             || Ok(()),
         )
+    }
+
+    /// Trusted caller must validate the private IPC completion and allocation.
+    /// A replacement lease cannot manufacture local quiescence evidence.
+    pub fn mark_quiesced(
+        &self,
+        store: &StateStore,
+        intent: &KeyedNativeIntent,
+        owner: (&str, &str),
+        lease: &str,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        let bound = self.bind_owner(intent, owner)?;
+        let tag = self.lease_tag(owner, lease)?;
+        let txn = store.begin()?;
+        self.verify(&txn)?;
+        check(&txn)?;
+        let mut records = load(&txn)?;
+        let Some(record) = records.iter_mut().find(|r| r.intent == bound) else {
+            return Ok(false);
+        };
+        if record.phase != Phase::Dispatched || record.lease_tag.as_ref() != Some(&tag) {
+            return Ok(false);
+        }
+        if record.quiesced {
+            return Ok(true);
+        }
+        record.quiesced = true;
+        save(txn, &records, Some(self), || Ok(()))?;
+        Ok(true)
     }
 
     pub fn cancel_before_dispatch(
@@ -731,11 +853,18 @@ fn reserve_with(
     )
 }
 
+struct KeyedReservation<'a> {
+    key: &'a NativeIntentKey,
+    recovery: String,
+    owner_tag: String,
+    lease_tag: String,
+}
+
 fn reserve_inner(
     store: &StateStore,
     intent: &NativeIntent,
     lease: &str,
-    keyed_recovery: Option<(&NativeIntentKey, String)>,
+    keyed_recovery: Option<KeyedReservation<'_>>,
     check: impl FnOnce(&Txn) -> io::Result<()>,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Admission> {
@@ -766,9 +895,14 @@ fn reserve_inner(
         return Ok(Admission::Capacity);
     }
     let nonce = Uuid::new_v4();
-    let (key, recovery) = match keyed_recovery {
-        Some((key, recovery)) => (Some(key), Some(recovery)),
-        None => (None, None),
+    let (key, recovery, owner_tag, lease_tag) = match keyed_recovery {
+        Some(r) => (
+            Some(r.key),
+            Some(r.recovery),
+            Some(r.owner_tag),
+            Some(r.lease_tag),
+        ),
+        None => (None, None, None, None),
     };
     records.push(Record {
         intent: intent.clone(),
@@ -776,6 +910,9 @@ fn reserve_inner(
         phase: Phase::Reserved,
         proof: None,
         recovery,
+        owner_tag,
+        lease_tag,
+        quiesced: false,
     });
     save(txn, &records, key, before_rename)?;
     Ok(Admission::Reserved(DispatchPermit {
@@ -959,6 +1096,9 @@ fn confirm_inner(
     }
     if matches!(record.phase, Phase::Reserved | Phase::Cancelled) {
         return Ok(Settlement::NotDispatched);
+    }
+    if key.is_some() && !record.quiesced {
+        return Ok(Settlement::NotQuiesced);
     }
     if let Some(previous) = &record.proof {
         return Ok(if previous == evidence {
@@ -1174,6 +1314,19 @@ mod tests {
             .unwrap(),
             Admission::Pending
         );
+        assert_eq!(
+            key.confirm(&reopened, &recovered.intent, owner, &hash('d'), |_| Ok(()))
+                .unwrap(),
+            Settlement::NotQuiesced
+        );
+        assert!(!key
+            .mark_quiesced(&reopened, &recovered.intent, owner, "replacement", |_| Ok(
+                ()
+            ))
+            .unwrap());
+        assert!(key
+            .mark_quiesced(&reopened, &recovered.intent, owner, "lease-a", |_| Ok(()))
+            .unwrap());
         assert_eq!(
             key.confirm(&reopened, &recovered.intent, owner, &hash('d'), |_| Ok(()))
                 .unwrap(),

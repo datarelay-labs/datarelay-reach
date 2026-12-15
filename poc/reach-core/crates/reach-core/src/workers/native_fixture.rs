@@ -65,11 +65,22 @@ fn fixture_runtime(source: &Path, dest: &Path, build: &str) -> PathBuf {
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_schedule_runs_through_real_worker_and_durable_ledger() {
+    run_fixture(false).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_after_restart() {
+    run_fixture(true).await;
+}
+
+async fn run_fixture(fault: bool) {
     let project = Path::new(env!("CARGO_MANIFEST_DIR"));
     let poc = project.join("../../..").canonicalize().unwrap();
     let mut fixture = Fixture(
         Command::new("node")
             .arg(project.join("tests/support/native_dp.mjs"))
+            .args(fault.then_some("--post-commit-503"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -129,6 +140,11 @@ async fn private_native_schedule_runs_through_real_worker_and_durable_ledger() {
         "state":{"cookies":[{"name":"fixture_session","value":"valid","domain":"127.0.0.1","path":"/",
             "expires":-1,"httpOnly":true,"secure":true,"sameSite":"Strict"}],"origins":[]},"sessionExpiresAt":null
     })).unwrap());
+    let request = Uuid::new_v4();
+    let bounds = || crate::pages::Bounds {
+        deadline: Instant::now() + Duration::from_secs(50),
+        cancellation: tokio_util::sync::CancellationToken::new(),
+    };
     let result = async {
         assert!(
             workers
@@ -149,30 +165,39 @@ async fn private_native_schedule_runs_through_real_worker_and_durable_ledger() {
             _ => panic!("fixture worker activation refused"),
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
-        let request = Uuid::new_v4();
         let params = json!({"id":"watcher-1","name":"Fixture ATH","query_id":"query-1","interval_minutes":8,"minimum_hits":2,"expected_minutes":5});
-        let bounds = || crate::pages::Bounds {
-            deadline: Instant::now() + Duration::from_secs(50),
-            cancellation: tokio_util::sync::CancellationToken::new(),
-        };
         let answer = workers
             .execute_native_schedule(member, &id, &page, request, params.clone(), bounds())
             .await;
-        assert_eq!(answer["status"], "VERIFIED", "{answer}");
-        // The original request no longer has a pending recovery plan.
-        let (_, _, lease, _) = workers.native_route(member, &id).await.unwrap();
-        assert!(workers
-            .settings
-            .leases
-            .recover_native(&key, &lease, request)
-            .unwrap()
-            .is_none());
+        assert_eq!(
+            answer["status"],
+            if fault { "PENDING" } else { "VERIFIED" },
+            "{answer}"
+        );
+        let inventory = workers.discover_native_pending(member, &id).await.unwrap();
+        if fault {
+            assert_eq!(inventory.len(), 1);
+            assert_eq!(inventory[0].request, request);
+            assert!(inventory[0].dispatched && inventory[0].quiesced);
+            assert_eq!(
+                workers
+                    .reconcile_native_schedule(member, &id, &page, request, bounds())
+                    .await["status"],
+                "PENDING"
+            );
+        } else {
+            assert!(inventory.is_empty());
+        }
         // The same operation cannot change again; the upstream precondition
         // no longer holds. Test server counts all actual writes separately.
         let replay = workers
             .execute_native_schedule(member, &id, &page, request, params, bounds())
             .await;
-        assert_eq!(replay["status"], "CONFLICT", "{replay}");
+        assert_eq!(
+            replay["status"],
+            if fault { "PENDING" } else { "CONFLICT" },
+            "{replay}"
+        );
         fixture
             .0
             .stdin
@@ -199,5 +224,66 @@ async fn private_native_schedule_runs_through_real_worker_and_durable_ledger() {
     assert!(workers.close_all().await);
     if let Err(error) = result {
         std::panic::resume_unwind(error);
+    }
+    if fault {
+        // Reassemble Core from the persisted state, not an in-memory plan.
+        drop(app);
+        fixture
+            .0
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"healthy\n")
+            .unwrap();
+        line.clear();
+        output.read_line(&mut line).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap(),
+            json!({"healthy":true})
+        );
+        let app = crate::assemble(
+            crate::Config::load(&config).unwrap(),
+            "127.0.0.1:4000".parse().unwrap(),
+        )
+        .unwrap();
+        let workers = &app.workers;
+        let result = async {
+            assert!(matches!(
+                workers.open_for_connection(member, &id).await,
+                SiteActivation::Ready
+            ));
+            let page = workers.pages(member, &id).await.unwrap().remove(0);
+            let pending = workers.discover_native_pending(member, &id).await.unwrap();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].request, request);
+            assert!(pending[0].quiesced);
+            let result = workers
+                .reconcile_native_schedule(member, &id, &page, request, bounds())
+                .await;
+            assert_eq!(result["status"], "VERIFIED", "{result}");
+            assert!(workers
+                .discover_native_pending(member, &id)
+                .await
+                .unwrap()
+                .is_empty());
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"writes":1,"validWrites":1,"minutes":8})
+            );
+        };
+        let result = std::panic::AssertUnwindSafe(result).catch_unwind().await;
+        assert!(workers.close_all().await);
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
     }
 }

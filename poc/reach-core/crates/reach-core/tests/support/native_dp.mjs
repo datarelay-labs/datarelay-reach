@@ -16,6 +16,7 @@ function definition(minutes){
    actions:{},metadata:{name:"Fixture ATH",query_id:"query-1",interval:{type:"m",value:minutes},actions:{}}};
 }
 let minutes=5,writes=0,validWrites=0;
+let fault=process.argv.includes("--post-commit-503");
 const server=https.createServer({key,cert},async(req,res)=>{
  const json=(data,status=200)=>res.writeHead(status,{"content-type":"application/json"}).end(JSON.stringify(data));
  const authenticated=/(?:^|;\s*)fixture_session=valid(?:;|$)/u.test(req.headers.cookie??"");
@@ -27,9 +28,11 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
  if(req.url==="/api/queries/query-1"&&req.method==="GET")
    return json({data:{id:"query-1",name:"Fixture query",type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions}});
- if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="GET")
+ if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="GET"){
+   if(fault&&validWrites>0)return json({},503);
    return json({data:{id:"watcher-1",name:"Fixture ATH",cust_id:identity.cust_id,org_id:identity.org_id,
      tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes))}});
+ }
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="PUT"){
    writes++;
    const chunks=[];for await(const chunk of req)chunks.push(chunk);
@@ -39,11 +42,14 @@ const server=https.createServer({key,cert},async(req,res)=>{
       Buffer.concat(chunks).toString()===JSON.stringify(expected)&&minutes===5;
    if(!valid)return json({},400);
    validWrites++;minutes=8;
-   return json({data:{id:"watcher-1"}});
+   return fault?json({},503):json({data:{id:"watcher-1"}});
  }
  return json({},404);
 });
 server.listen(0,"127.0.0.1",()=>process.stdout.write(JSON.stringify({port:server.address().port,pin:"sha256//"+pin,build})+"\n"));
 const commands=createInterface({input:process.stdin});
-commands.on("line",line=>{if(line==="count")process.stdout.write(JSON.stringify({writes,validWrites,minutes})+"\n");});
+commands.on("line",line=>{
+ if(line==="count")process.stdout.write(JSON.stringify({writes,validWrites,minutes})+"\n");
+ if(line==="healthy"){fault=false;process.stdout.write(JSON.stringify({healthy:true})+"\n");}
+});
 commands.on("close",()=>process.exit(0));
