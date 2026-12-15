@@ -2,6 +2,7 @@
 //! All writers must use this store. The directory and its staging sibling must
 //! be on a filesystem supporting atomic directory exchange.
 pub mod legacy;
+pub mod native_intent;
 
 use sha2::{Digest, Sha256};
 use std::{
