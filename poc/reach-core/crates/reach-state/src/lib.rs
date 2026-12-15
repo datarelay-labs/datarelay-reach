@@ -696,8 +696,8 @@ mod tests {
         };
         let reserved = dir.0.join("reserved");
         store.snapshot_backup(&reserved).unwrap();
-        assert!(native_intent::begin_dispatch_checked(&store, permit, "lease", |_| Ok(()))
-            .unwrap());
+        let started = native_intent::begin_dispatch_checked(&store, permit, "lease", |_| Ok(()));
+        assert!(started.unwrap());
         let dispatched = dir.0.join("dispatched");
         store.snapshot_backup(&dispatched).unwrap();
 

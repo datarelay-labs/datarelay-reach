@@ -1022,6 +1022,9 @@ test("ATH schedule plan fences query revision and reconciles a lost response wit
    const plan=await browserRead({...args,nativePlan:true});
    assert.equal(plan.status,"NATIVE_PLAN");
    assert.match(plan.data.query_revision,/^[a-f0-9]{64}$/);
+   assert.equal(plan.data.build_revision,args.buildDigest);
+   assert.equal(plan.data.tenant_id,"tenant-a");
+   assert.equal(plan.data.organization_id,"default-organization");
    assert.equal(writes,0);
    const revision=plan.data.query_revision;
    const execute={...args,nativeAthQueryRevision:revision,nativeEffect:"fixture-permit"};
@@ -1037,7 +1040,7 @@ test("ATH schedule plan fences query revision and reconciles a lost response wit
    assert.deepEqual(await browserRead(execute),{status:"OUTCOME_UNKNOWN"});
    assert.equal(writes,1);
    assert.deepEqual(await browserRead(recovery),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false,
-     interval_minutes:8,query_revision:revision}});
+     interval_minutes:8,query_revision:revision,build_revision:args.buildDigest,tenant_id:"tenant-a",organization_id:"default-organization"}});
    assert.equal(writes,1);
    assert.deepEqual(await browserRead(execute),{status:"CONFLICT"});
    assert.equal(writes,1);
@@ -1115,7 +1118,8 @@ test("ATH schedule transport fault matrix: 5 classes x 200 distinct intents, no 
        run.fault=null;
        // Recovery uses a GET-only observation. No write permit is provided.
        const witness=await browserRead({...args,nativeAthQueryRevision:revision,nativeAthReconcile:true});
-       assert.deepEqual(witness,{status:"OK",data:{id,name,active:false,interval_minutes:8,query_revision:revision}},id);
+       assert.deepEqual(witness,{status:"OK",data:{id,name,active:false,interval_minutes:8,query_revision:revision,
+         build_revision:args.buildDigest,tenant_id:"tenant-a",organization_id:"default-organization"}},id);
        assert.equal(run.writes,1,id);
        // Even a stale old-state preflight must refuse a new attempt.
        const stale=await browserRead({...args,nativePlan:true});

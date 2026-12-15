@@ -4016,7 +4016,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               // does not prove that an earlier request had no effect.
               if(prior.status!==200||!matches(prior.body?.data,targetId,definition(minutes))||
                  !await currentQueryMatches())return {status:"NOT_OBSERVED"};
-              return {status:"OK",data:{id:targetId,name,active:false,interval_minutes:minutes,query_revision:revision}};
+              return {status:"OK",data:{id:targetId,name,active:false,interval_minutes:minutes,query_revision:revision,
+                build_revision:hash,tenant_id:tenant,organization_id:org}};
             }
             if(prior.status!==200||!matches(prior.body?.data,targetId,definition(expectedMinutes)))return {status:"CONFLICT"};
             if(minutes===expectedMinutes)return {status:"UNCHANGED",data:{id:targetId,name,active:false,interval_minutes:minutes}};
@@ -4031,7 +4032,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           const body={name,conf:JSON.stringify(conf),cust_id:tenant,tenants:[tenant],tenant_grps:[],per_tenant:false,active:false};
           const writeBody=targetId?body:{...body,created_user:expected};
           if(!await currentQueryMatches())return {status:"REVISION_CHANGED"};
-          if(nativePlan)return {status:"NATIVE_PLAN",data:{body:writeBody,query_revision:revision}};
+          if(nativePlan)return {status:"NATIVE_PLAN",data:{body:writeBody,query_revision:revision,
+            ...(targetId?{build_revision:hash,tenant_id:tenant,organization_id:org}:{})}};
           try{
             let response,id;
             if(targetId){

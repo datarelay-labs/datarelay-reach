@@ -9,6 +9,10 @@ const planOperation="internal.ath.schedule.plan",recoveryOperation="internal.ath
 const hex=value=>typeof value==="string"&&/^[a-f0-9]{64}$/u.test(value);
 const identifier=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{1,128}$/u.test(value);
 const plain=value=>value!==null&&typeof value==="object"&&Object.getPrototypeOf(value)===Object.prototype;
+// Private, upstream-verified scope; never accepted from an MCP caller.
+const nativeScope=value=>hex(value?.build_revision)&&identifier(value?.tenant_id)&&
+ typeof value?.organization_id==="string"&&value.organization_id.length>0&&value.organization_id.length<=256&&
+ !/[\x00-\x1f\x7f-\x9f]/u.test(value.organization_id);
 const failure=new Set(["AUTH_REQUIRED","FORBIDDEN","CONFLICT","NOT_OBSERVED","REVISION_CHANGED","INVALID_INPUT","UPSTREAM_ERROR"]);
 function scheduleInput(value,recovery){
  const keys=["id","name","query_id","interval_minutes","minimum_hits","expected_minutes",...(recovery?["query_revision"]:[])];
@@ -94,16 +98,17 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(recovery&&value?.status==="OK"){
      const data=value.data;
-     if(!plain(data)||Reflect.ownKeys(data).length!==5||data.id!==parameters.id||
+     if(!plain(data)||Reflect.ownKeys(data).length!==8||!nativeScope(data)||data.id!==parameters.id||
         data.name!==parameters.name||data.active!==false||data.interval_minutes!==parameters.interval_minutes||
         data.query_revision!==query_revision)return fail("UPSTREAM_ERROR");
      result={status:"OK",data:{...data,identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
     }else if(!recovery&&value?.status==="NATIVE_PLAN"){
      const data=value.data;
-     if(!plain(data)||Reflect.ownKeys(data).length!==2||!plain(data.body)||
-        !hex(data.query_revision)||!inactiveAthBody(data.body,parameters))return fail("UPSTREAM_ERROR");
-     result={status:"NATIVE_PLAN",data:{body:data.body,query_revision:data.query_revision,
-       identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
+     if(!plain(data)||Reflect.ownKeys(data).length!==5||!nativeScope(data)||!plain(data.body)||
+        data.tenant_id!==data.body.cust_id||!hex(data.query_revision)||
+        !inactiveAthBody(data.body,parameters))return fail("UPSTREAM_ERROR");
+     result={status:"NATIVE_PLAN",data:{...data,identity_binding:active.pin,
+       registry_revision:nativeOperationRegistry.revision}};
     }else if(!recovery&&value?.status==="UNCHANGED"){
      const data=value.data;
      result=parameters.interval_minutes===parameters.expected_minutes&&data?.id===parameters.id&&

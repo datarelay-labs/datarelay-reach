@@ -391,6 +391,9 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
    assert.equal(plan.status,"NATIVE_PLAN");
    assert.match(plan.data.query_revision,/^[a-f0-9]{64}$/);
    assert.match(plan.data.identity_binding,/^[a-f0-9]{64}$/);
+   assert.equal(plan.data.build_revision,digest);
+   assert.equal(plan.data.tenant_id,identity.cust_id);
+   assert.equal(plan.data.organization_id,identity.org_id);
    assert.equal(plan.data.body.conf,JSON.stringify(definition(8)));
    const recover={operation:"internal.ath.schedule.reconcile",parameters:{...parameters,query_revision:plan.data.query_revision}};
    assert.equal((await binding.executeRegisteredNativeRead(page.id,recover)).status,"NOT_OBSERVED");
@@ -402,6 +405,9 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
    assert.equal(witness.data.identity_binding,plan.data.identity_binding);
    assert.equal(witness.data.registry_revision,plan.data.registry_revision);
    assert.equal(witness.data.query_revision,plan.data.query_revision);
+   assert.equal(witness.data.build_revision,plan.data.build_revision);
+   assert.equal(witness.data.tenant_id,plan.data.tenant_id);
+   assert.equal(witness.data.organization_id,plan.data.organization_id);
    assert.equal(witness.data.interval_minutes,8);
    assert.equal((await binding.executeRegisteredNativeRead(page.id,{operation:"ath.definition.schedule",parameters})).status,"UNVERIFIED_OPERATION");
    assert.equal((await binding.executeRegisteredNativeRead(page.id,{...ath,operation:"ath.run.manual"})).status,"UNVERIFIED_OPERATION");
