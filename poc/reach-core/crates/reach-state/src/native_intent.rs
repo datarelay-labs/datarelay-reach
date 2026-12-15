@@ -247,6 +247,152 @@ fn save(
     txn.commit_with(before_rename)
 }
 
+/// Stable, domain-separated key derived from the Core's existing state key.
+/// No secret key, native identity or request body is written to the ledger.
+/// An existing namespace is never silently re-keyed or re-created.
+pub struct NativeIntentKey(zeroize::Zeroizing<[u8; 32]>);
+
+const KEY_FILE: &str = "key-v1";
+const KEY_LABEL: &[u8] = b"reach/native-intent/key/v1";
+const ANCHOR_LABEL: &[u8] = b"reach/native-intent/anchor/v1";
+
+/// Only trusted Core code may construct this from verified registered native
+/// context. This is digest material, not evidence of authorization. The
+/// current allocation and Worker generation are checked separately at dispatch.
+/// The partition is the actual upstream resource partition, never the local
+/// member, registered-site UUID, browser allocation, or catalog revision.
+pub struct IntentMaterial<'a> {
+    pub origin: &'a str,
+    pub actor: &'a str,
+    pub partition: &'a [&'a str],
+    pub resource_kind: &'a str,
+    pub resource_id: &'a str,
+    pub operation: &'a str,
+    pub revisions: &'a [&'a str],
+    pub canonical_input: &'a [u8],
+}
+
+impl NativeIntentKey {
+    pub fn from_state_key(state_key: &[u8; 32]) -> Self {
+        use hmac::{Hmac, Mac};
+        let mut mac = Hmac::<Sha256>::new_from_slice(state_key).expect("fixed HMAC key");
+        mac.update(KEY_LABEL);
+        let mut key = zeroize::Zeroizing::new([0; 32]);
+        key.copy_from_slice(&mac.finalize().into_bytes());
+        Self(key)
+    }
+
+    fn mac(&self, label: &[u8]) -> hmac::Hmac<Sha256> {
+        use hmac::Mac;
+        let mut mac = hmac::Hmac::<Sha256>::new_from_slice(&self.0[..]).expect("fixed HMAC key");
+        mac.update(label);
+        mac.update(&[0]);
+        mac
+    }
+
+    /// Explicit first-use provisioning only; never call as an automatic
+    /// recovery fallback. Complete state loss requires separate evidence
+    /// before the owner can authorize provisioning again.
+    pub fn provision_new(&self, store: &StateStore) -> io::Result<()> {
+        use hmac::Mac;
+        let mut txn = store.begin()?;
+        if !txn.keys(NS)?.is_empty() {
+            return Err(invalid("native intent namespace already exists"));
+        }
+        txn.put(
+            NS,
+            KEY_FILE,
+            self.mac(ANCHOR_LABEL).finalize().into_bytes().to_vec(),
+        )?;
+        save(txn, &[], || Ok(()))
+    }
+
+    /// Call inside the same transaction as the lease and ledger check. Missing
+    /// history, missing anchor, invalid history, or a changed key is denial.
+    pub fn verify(&self, txn: &Txn) -> io::Result<()> {
+        use hmac::Mac;
+        let anchor = txn
+            .get(NS, KEY_FILE)?
+            .ok_or_else(|| invalid("native intent key anchor missing"))?;
+        self.mac(ANCHOR_LABEL)
+            .verify_slice(anchor)
+            .map_err(|_| invalid("native intent key mismatch"))?;
+        if txn.get(NS, FILE)?.is_none() {
+            return Err(invalid("native intent history missing"));
+        }
+        load(txn)?;
+        Ok(())
+    }
+
+    fn digest_parts(&self, label: &[u8], parts: &Value) -> io::Result<String> {
+        use hmac::Mac;
+        let mut mac = self.mac(label);
+        mac.update(&serde_json::to_vec(parts)?);
+        Ok(format!("{:x}", mac.finalize().into_bytes()))
+    }
+
+    /// The caller supplies exact, canonical input bytes from the reviewed
+    /// operation, not a caller-provided digest or an arbitrary request.
+    /// Exclusion is stable across actors, site registrations and revisions.
+    pub fn derive(
+        &self,
+        txn: &Txn,
+        request: Uuid,
+        material: &IntentMaterial<'_>,
+    ) -> io::Result<NativeIntent> {
+        use hmac::Mac;
+        self.verify(txn)?;
+        let valid = |text: &str| {
+            !text.is_empty() && text.len() <= 1024 && !text.chars().any(char::is_control)
+        };
+        if ![
+            material.origin,
+            material.actor,
+            material.resource_kind,
+            material.resource_id,
+            material.operation,
+        ]
+        .into_iter()
+        .all(valid)
+            || material.partition.is_empty()
+            || material.partition.len() > 8
+            || !material.partition.iter().all(|part| valid(part))
+            || material.revisions.is_empty()
+            || material.revisions.len() > 8
+            || !material.revisions.iter().all(|revision| valid(revision))
+            || material.canonical_input.is_empty()
+            || material.canonical_input.len() > 65536
+        {
+            return Err(invalid("invalid native intent material"));
+        }
+        let scope = self.digest_parts(
+            b"reach/native-intent/scope/v1",
+            &json!([material.origin, material.actor, material.partition]),
+        )?;
+        let target = self.digest_parts(
+            b"reach/native-intent/target/v1",
+            &json!([
+                material.origin,
+                material.partition,
+                material.resource_kind,
+                material.resource_id
+            ]),
+        )?;
+        let mut mac = self.mac(b"reach/native-intent/operation/v1");
+        let metadata = serde_json::to_vec(&json!([
+            scope,
+            target,
+            material.operation,
+            material.revisions
+        ]))?;
+        mac.update(&(metadata.len() as u64).to_be_bytes());
+        mac.update(&metadata);
+        mac.update(material.canonical_input);
+        let intent = format!("{:x}", mac.finalize().into_bytes());
+        NativeIntent::new(request, &scope, &target, &intent)
+    }
+}
+
 /// One atomic reservation. Both identical request replay and another request
 /// for an unresolved target are refused. Pending includes any crash before or
 /// after dispatch: absence of a response is never evidence of no effect.
@@ -536,6 +682,109 @@ mod tests {
             Admission::Reserved(permit) => permit,
             other => panic!("expected reservation, got {other:?}"),
         }
+    }
+
+    fn keyed_material<'a>(
+        actor: &'a str,
+        revisions: &'a [&'a str],
+        input: &'a [u8],
+    ) -> IntentMaterial<'a> {
+        IntentMaterial {
+            origin: "https://dp.example",
+            actor,
+            partition: &["tenant-1", "organization-1"],
+            resource_kind: "ath-definition",
+            resource_id: "watcher-1",
+            operation: "ath.definition.schedule",
+            revisions,
+            canonical_input: input,
+        }
+    }
+
+    #[test]
+    fn keyed_identity_is_stable_and_excludes_across_actors_and_revisions() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        let request = Uuid::new_v4();
+        let material = keyed_material("actor-one", &["build-1", "registry-1"], b"input-1");
+        assert!(key
+            .derive(&store.begin().unwrap(), request, &material)
+            .is_err());
+        key.provision_new(&store).unwrap();
+        assert!(key.provision_new(&store).is_err());
+        let original = key
+            .derive(&store.begin().unwrap(), request, &material)
+            .unwrap();
+        let reopened = NativeIntentKey::from_state_key(&[42; 32]);
+        let same = reopened
+            .derive(&lab.store().begin().unwrap(), request, &material)
+            .unwrap();
+        assert!(original == same);
+        let foreign = reopened
+            .derive(
+                &store.begin().unwrap(),
+                Uuid::new_v4(),
+                &keyed_material("actor-two", &["build-2"], b"input-2"),
+            )
+            .unwrap();
+        assert_ne!(original.scope, foreign.scope);
+        assert_eq!(original.target, foreign.target);
+        assert_ne!(original.intent, foreign.intent);
+        let changed = reopened
+            .derive(
+                &store.begin().unwrap(),
+                request,
+                &keyed_material("actor-one", &["build-1", "registry-1"], b"input-2"),
+            )
+            .unwrap();
+        assert_eq!(original.target, changed.target);
+        assert_ne!(original.intent, changed.intent);
+        let _permit = match reserve_checked(&store, &original, "lease-a", |txn| key.verify(txn))
+            .unwrap()
+        {
+            Admission::Reserved(permit) => permit,
+            other => panic!("expected reservation, got {other:?}"),
+        };
+        assert_eq!(
+            reserve_checked(&store, &foreign, "lease-b", |txn| key.verify(txn)).unwrap(),
+            Admission::TargetBusy
+        );
+        assert_eq!(
+            reserve_checked(&store, &changed, "lease-a", |txn| key.verify(txn)).unwrap(),
+            Admission::Conflict
+        );
+        let txn = store.begin().unwrap();
+        let stored = txn.get(NS, FILE).unwrap().unwrap();
+        let stored = std::str::from_utf8(stored).unwrap();
+        for value in ["actor-one", "tenant-1", "watcher-1", "input-1"] {
+            assert!(!stored.contains(value));
+        }
+    }
+
+    #[test]
+    fn key_change_and_partial_history_loss_fail_closed() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let wrong = NativeIntentKey::from_state_key(&[43; 32]);
+        assert!(wrong.verify(&store.begin().unwrap()).is_err());
+        assert!(wrong.provision_new(&store).is_err());
+        let mut txn = store.begin().unwrap();
+        txn.delete(NS, FILE).unwrap();
+        txn.commit().unwrap();
+        assert!(key.verify(&store.begin().unwrap()).is_err());
+        assert!(key.provision_new(&store).is_err());
+
+        let other = Lab::new();
+        let store = other.store();
+        key.provision_new(&store).unwrap();
+        let mut txn = store.begin().unwrap();
+        txn.delete(NS, KEY_FILE).unwrap();
+        txn.commit().unwrap();
+        assert!(key.verify(&store.begin().unwrap()).is_err());
+        assert!(key.provision_new(&store).is_err());
     }
 
     #[test]
