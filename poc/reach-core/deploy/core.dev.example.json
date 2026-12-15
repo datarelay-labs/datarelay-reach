@@ -12,6 +12,10 @@
     "https://claude.com/api/mcp/auth_callback",
     "https://chatgpt.com/connector_platform_oauth_redirect"
   ],
+  "client_metadata": {
+    "curl": "/usr/bin/curl",
+    "deadline_ms": 8000
+  },
   "max_workers": 10,
   "idle_ms": 900000
 }

@@ -132,7 +132,8 @@ impl EnrollmentRuntime for CoreRuntime {
     }
 
     fn client_metadata<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<ClientMetadata>> {
-        // Clients register dynamically; the CIMD fetch needs the trusted outbound transport (MS-6C).
+        // A client named by an HTTPS address is resolved by the gateway's own metadata resolver (`client_metadata`
+        // in the configuration); this hook is only asked when none is configured, and then no client is named that way.
         Box::pin(async { None })
     }
 

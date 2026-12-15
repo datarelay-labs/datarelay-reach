@@ -45,6 +45,24 @@ pub struct Config {
     /// How long saved sign-ins stay usable and how often an open session is saved while it runs.
     #[serde(default)]
     pub(crate) session_state: SessionState,
+    /// OAuth client ID metadata documents (CIMD): a client named by an HTTPS address is accepted when the Core can fetch
+    /// its document. Without this block only registered clients are accepted.
+    #[serde(default)]
+    pub(crate) client_metadata: Option<ClientMetadataRuntime>,
+}
+
+/// The trusted `curl` that fetches a client's metadata document over one address-pinned HTTPS request, and the budget
+/// for the whole lookup (the Node gateway's `clientMetadata.deadlineMs`).
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ClientMetadataRuntime {
+    pub curl: PathBuf,
+    #[serde(default = "metadata_deadline_ms")]
+    pub deadline_ms: u64,
+}
+
+fn metadata_deadline_ms() -> u64 {
+    8_000
 }
 
 /// The Node gateway's `sessionState.maxAgeMs` / `periodicMs`.
@@ -231,7 +249,7 @@ impl Config {
                 .map_err(|_| invalid("invalid environment configuration"))?;
             let value = match key {
                 "NETWORK" | "OWNER" | "MAX_WORKERS" | "IDLE_MS" | "HEADED" | "RDP"
-                | "REDIRECTS" | "SESSION_STATE" => serde_json::from_str(&value)
+                | "REDIRECTS" | "SESSION_STATE" | "CLIENT_METADATA" => serde_json::from_str(&value)
                     .map_err(|_| invalid("invalid environment configuration"))?,
                 _ => serde_json::Value::String(value),
             };
@@ -276,6 +294,14 @@ impl Config {
             || !(1..=2_147_483_647).contains(&self.session_state.periodic_ms)
         {
             return Err(invalid("invalid session state settings"));
+        }
+        if let Some(metadata) = &self.client_metadata {
+            if !metadata.curl.is_absolute()
+                || !metadata.curl.is_file()
+                || !(1..=30_000).contains(&metadata.deadline_ms)
+            {
+                return Err(invalid("invalid client metadata settings"));
+            }
         }
         if let Some(rdp) = &self.rdp {
             let limit = 1..=2_147_483_647;
@@ -472,6 +498,44 @@ mod tests {
             .unwrap()
             .validate()
             .is_err());
+    }
+
+    #[test]
+    fn client_metadata_needs_an_absolute_existing_curl_and_a_bounded_deadline() {
+        let load = |metadata: serde_json::Value| {
+            let mut value = base();
+            value["client_metadata"] = metadata;
+            serde_json::from_value::<Config>(value).map(|config| config.validate())
+        };
+        let accepted = load(json!({"curl": "/bin/sh"})).unwrap().unwrap();
+        assert_eq!(
+            accepted.client_metadata.as_ref().map(|m| m.deadline_ms),
+            Some(8_000),
+            "the Node gateway's default budget"
+        );
+        assert!(load(json!({"curl": "/bin/sh", "deadline_ms": 30_000}))
+            .unwrap()
+            .is_ok());
+        assert!(
+            Path::new("Cargo.toml").is_file(),
+            "tests run in the crate directory, so this relative path names a real file"
+        );
+        for refused in [
+            json!({"curl": "Cargo.toml"}),
+            json!({"curl": "sh"}),
+            json!({"curl": "/nowhere/curl"}),
+            json!({"curl": "/bin/sh", "deadline_ms": 0}),
+            json!({"curl": "/bin/sh", "deadline_ms": 30_001}),
+        ] {
+            assert!(load(refused.clone()).unwrap().is_err(), "{refused}");
+        }
+        assert!(load(json!({"curl": "/bin/sh", "proxy": "x"})).is_err());
+        assert!(serde_json::from_value::<Config>(base())
+            .unwrap()
+            .validate()
+            .unwrap()
+            .client_metadata
+            .is_none());
     }
 
     #[test]

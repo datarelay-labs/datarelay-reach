@@ -76,6 +76,9 @@ pub fn check_config(config: &Config) -> io::Result<CheckReport> {
     let policy = config.policy(&roster)?;
     reach_netproxy::DpPolicy::new(&policy).map_err(|_| invalid("invalid network policy"))?;
     OpenSslProber::new(config.openssl.clone()).map_err(invalid)?;
+    if let Some(metadata) = &config.client_metadata {
+        reach_gateway::client_metadata::CurlFetch::new(metadata.curl.clone()).map_err(invalid)?;
+    }
     if secret_bytes(&config.state_key_file, 32)?.len() != 32 {
         return Err(invalid("state key must contain 32 bytes"));
     }

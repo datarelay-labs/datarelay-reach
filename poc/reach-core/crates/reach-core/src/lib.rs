@@ -25,6 +25,7 @@ use futures_util::future::BoxFuture;
 pub use migrate::{migrate_state, restore_state};
 use reach_compose::CoreDecisions;
 use reach_gateway::{
+    client_metadata::{CurlFetch, Fetch, MetadataResolver},
     desktop_login::{self, DesktopLogin},
     mcp::{self, Mcp},
     member::{self, console::Console, MemberAuth},
@@ -152,7 +153,49 @@ struct Application {
     _instance: File,
 }
 
+/// How the Core reaches a client's metadata document: the name lookup and the fetch. A deployment gets the system
+/// resolver and its trusted `curl`; a test substitutes both.
+type Outbound = (
+    Arc<dyn reach_netproxy::Resolver + Send + Sync>,
+    Arc<dyn Fetch>,
+);
+
 fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Application> {
+    assemble_with(config, addr, None)
+}
+
+/// The client metadata resolver the configuration asks for; nothing when it asks for none.
+fn client_metadata(
+    config: &Config,
+    outbound: Option<Outbound>,
+) -> io::Result<Option<MetadataResolver>> {
+    let Some(runtime) = &config.client_metadata else {
+        return Ok(None);
+    };
+    let (dns, fetch) = match outbound {
+        Some(outbound) => outbound,
+        None => (
+            Arc::new(resolver()) as Arc<dyn reach_netproxy::Resolver + Send + Sync>,
+            Arc::new(CurlFetch::new(runtime.curl.clone()).map_err(invalid)?) as Arc<dyn Fetch>,
+        ),
+    };
+    MetadataResolver::new(
+        CallbackPolicy::new(&config.redirects).map_err(invalid)?,
+        dns,
+        fetch,
+        Duration::from_millis(runtime.deadline_ms),
+        now,
+    )
+    .map(Some)
+    .map_err(invalid)
+}
+
+fn assemble_with(
+    config: Config,
+    addr: std::net::SocketAddr,
+    outbound: Option<Outbound>,
+) -> io::Result<Application> {
+    let metadata = client_metadata(&config, outbound)?;
     let members_file = config.members_file.clone();
     let roster = config.roster()?;
     let auth = MemberAuth::new(member::Config::new(config.origin.clone()), &roster.members)
@@ -326,9 +369,10 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
     // consent page of the member's console first.
     let grants = GrantStore::new(store.clone(), "oauth".to_owned());
     grants.ensure_key()?;
-    let enrollment = Enrollment::new(
+    let mut enrollment = Enrollment::new(
         EnrollmentConfig::new(
-            Discovery::new(&format!("{}/mcp", config.origin), false).map_err(invalid)?,
+            Discovery::new(&format!("{}/mcp", config.origin), metadata.is_some())
+                .map_err(invalid)?,
             CallbackPolicy::new(&config.redirects).map_err(invalid)?,
         ),
         runtime.clone(),
@@ -336,6 +380,9 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
     )?
     .with_browser_consent(console.clone())
     .map_err(invalid)?;
+    if let Some(resolver) = metadata {
+        enrollment = enrollment.with_client_metadata(resolver);
+    }
     runtime.serve(enrollment.clone());
     let mut authorization =
         Router::new().route("/health", get(|| async { Json(json!({"status":"ok"})) }));
@@ -682,6 +729,196 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    /// A client named by an HTTPS address is accepted only when the configuration lets the Core fetch its document, and
+    /// only for the callbacks the document names and the Core allows.
+    #[tokio::test]
+    async fn a_client_named_by_a_metadata_document_is_accepted_only_when_the_core_may_fetch_it() {
+        use axum::{
+            body::{to_bytes, Body},
+            http::{HeaderMap, StatusCode},
+        };
+        use reach_gateway::client_metadata::{FetchFailed, FetchRequest, FetchResponse};
+        use serde_json::Value;
+        use std::{
+            fs,
+            os::unix::fs::PermissionsExt,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+        use tower::ServiceExt;
+
+        const ORIGIN: &str = "https://reach.example";
+        const CALLBACK: &str = "https://claude.ai/api/mcp/auth_callback";
+        const INVITATION: &str = "fixture-invitation-1234567890123456";
+        const CLIENT: &str = "https://client.example/oauth/metadata.json";
+
+        struct Public;
+        impl reach_netproxy::Resolver for Public {
+            fn resolve(&self, _: &str) -> Result<Vec<String>, reach_netproxy::policy::Unavailable> {
+                Ok(vec!["104.18.1.1".into()])
+            }
+        }
+        struct Document {
+            body: Vec<u8>,
+            asked: AtomicUsize,
+        }
+        impl Fetch for Document {
+            fn fetch(&self, _: FetchRequest) -> BoxFuture<'_, Result<FetchResponse, FetchFailed>> {
+                self.asked.fetch_add(1, Ordering::SeqCst);
+                let mut headers = HeaderMap::new();
+                headers.insert("content-type", "application/json".parse().unwrap());
+                let body = self.body.clone();
+                Box::pin(async move {
+                    Ok(FetchResponse {
+                        status: 200,
+                        headers,
+                        body,
+                    })
+                })
+            }
+        }
+        let document = |callback: &str| {
+            Arc::new(Document {
+                body: json!({
+                    "client_id": CLIENT, "redirect_uris": [callback],
+                    "token_endpoint_auth_method": "none", "client_name": "Fixture"
+                })
+                .to_string()
+                .into_bytes(),
+                asked: AtomicUsize::new(0),
+            })
+        };
+        // Answers: (the discovery says CIMD is supported, the authorization's status).
+        let answers = |configured: bool, fetch: Arc<Document>| {
+            let root = tempfile::tempdir().unwrap();
+            let file = |name, bytes: &[u8]| {
+                let path = root.path().join(name);
+                fs::write(&path, bytes).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                path
+            };
+            let key = file("key", &[0; 32]);
+            let members = file(
+                "members",
+                json!([{"id":"alice","code_hash":member::hash_invitation(INVITATION).unwrap()}])
+                    .to_string()
+                    .as_bytes(),
+            );
+            let mut value = json!({
+                "listen":"127.0.0.1:0","origin":ORIGIN,"state_dir":root.path().join("state"),
+                "state_key_file":key,"members_file":members,"node":"/bin/sh","openssl":"/bin/sh",
+                "worker_script":"/bin/sh"
+            });
+            if configured {
+                value["client_metadata"] = json!({"curl": "/bin/sh"});
+            }
+            let config = root.path().join("core.json");
+            fs::write(&config, value.to_string()).unwrap();
+            let outbound: Outbound = (Arc::new(Public), fetch);
+            let application = assemble_with(
+                Config::load(&config).unwrap(),
+                "127.0.0.1:4000".parse().unwrap(),
+                Some(outbound),
+            )
+            .unwrap();
+            async move {
+                let _root = root;
+                let send = |method: &'static str, uri: String, cookie: String, body: String| {
+                    let app = application.router.clone();
+                    async move {
+                        let request = Request::builder()
+                            .method(method)
+                            .uri(uri)
+                            .header("host", "127.0.0.1:4000")
+                            .header("origin", ORIGIN)
+                            .header("cookie", cookie)
+                            .header("content-type", "application/x-www-form-urlencoded")
+                            .body(Body::from(body))
+                            .unwrap();
+                        let reply = app.oneshot(request).await.unwrap();
+                        let (parts, body) = reply.into_parts();
+                        (
+                            parts.status,
+                            parts.headers,
+                            String::from_utf8_lossy(&to_bytes(body, 1 << 20).await.unwrap())
+                                .into_owned(),
+                        )
+                    }
+                };
+                let form = |pairs: &[(&str, &str)]| {
+                    url::form_urlencoded::Serializer::new(String::new())
+                        .extend_pairs(pairs)
+                        .finish()
+                };
+                let (_, _, discovery) = send(
+                    "GET",
+                    "/.well-known/oauth-authorization-server".into(),
+                    String::new(),
+                    String::new(),
+                )
+                .await;
+                let discovery: Value = serde_json::from_str(&discovery).unwrap();
+                let (_, headers, _) = send(
+                    "POST",
+                    "/native-login/member/session".into(),
+                    String::new(),
+                    form(&[("member", "alice"), ("code", INVITATION)]),
+                )
+                .await;
+                let cookie = headers
+                    .get_all("set-cookie")
+                    .iter()
+                    .filter_map(|value| value.to_str().ok())
+                    .find(|value| value.starts_with("__Host-isoc_member="))
+                    .unwrap()
+                    .split(';')
+                    .next()
+                    .unwrap()
+                    .to_owned();
+                let challenge = "A".repeat(43);
+                let resource = format!("{ORIGIN}/mcp");
+                let query = form(&[
+                    ("client_id", CLIENT),
+                    ("redirect_uri", CALLBACK),
+                    ("response_type", "code"),
+                    ("code_challenge", challenge.as_str()),
+                    ("code_challenge_method", "S256"),
+                    ("resource", resource.as_str()),
+                    ("state", "s"),
+                ]);
+                let (status, _, page) =
+                    send("GET", format!("/authorize?{query}"), cookie, String::new()).await;
+                (
+                    discovery["client_id_metadata_document_supported"] == true,
+                    status,
+                    page,
+                )
+            }
+        };
+
+        // Configured, and the document names the allowed callback: the member is shown the consent page.
+        let fetch = document(CALLBACK);
+        let (supported, status, page) = answers(true, fetch.clone()).await;
+        assert!(
+            supported,
+            "the discovery announces client metadata documents"
+        );
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert!(page.contains("name=\"request\""), "{page}");
+        assert_eq!(fetch.asked.load(Ordering::SeqCst), 1);
+        // Configured, but the document names a callback the Core does not allow.
+        let fetch = document("https://elsewhere.example/callback");
+        let (supported, status, page) = answers(true, fetch.clone()).await;
+        assert!(supported);
+        assert!(status.is_client_error(), "{status} {page}");
+        assert_eq!(fetch.asked.load(Ordering::SeqCst), 1);
+        // Not configured: the Core does not announce them, does not fetch anything and does not know the client.
+        let fetch = document(CALLBACK);
+        let (supported, status, page) = answers(false, fetch.clone()).await;
+        assert!(!supported, "no announcement without a trusted curl");
+        assert!(status.is_client_error(), "{status} {page}");
+        assert_eq!(fetch.asked.load(Ordering::SeqCst), 0);
     }
 
     /// The whole chain of a connector: the member signs in, a client registers, the consent page puts the member's decision

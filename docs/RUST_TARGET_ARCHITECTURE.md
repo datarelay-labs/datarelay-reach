@@ -111,6 +111,10 @@ target_origin = "https://site.example"
 target_pin_file = "/etc/reach/owner-target.pin"
 account = "owner"
 
+[client_metadata]
+curl = "/usr/bin/curl"
+deadline_ms = 8000
+
 [network]
 allow_cidrs = []
 # allow_hosts = ["site.example"]
@@ -119,6 +123,8 @@ allow_cidrs = []
 # address = "site.example:443"
 # pin_file = "/etc/reach/site.pin"
 ```
+
+`client_metadata` is optional. With it, a client named by an HTTPS address (an OAuth client ID metadata document) is accepted when its document names only callbacks the Core allows; the Core fetches the document through the trusted `curl` over one address-pinned request, and the discovery document announces `client_id_metadata_document_supported`. Without it only registered clients are accepted and nothing is fetched. In the environment, give `REACH_CORE_CLIENT_METADATA` as JSON.
 
 Use absolute paths. The secret, pin, key and roster files must be regular files owned by the Core's effective user with mode 0600. The state key is 32 raw bytes. The roster is a JSON array of gateway member records with `id` and `code_hash` fields. The operator supplies the existing trusted TLS reverse proxy for the configured HTTPS origin. The Core holds an exclusive lock for its mode-0700 state directory. State metadata and per-binding artifact spool directories live under that directory.
 
