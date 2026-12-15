@@ -4424,7 +4424,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             queryId=search.reference;
             minimum_hits=condition.gte;
           }
-          const saved=await read("/api/queries/"+encodeURIComponent(queryId),262144);
+          const queryPath="/api/queries/"+encodeURIComponent(queryId);
+          const saved=await read(queryPath,262144);
           if(!await sameIdentity()||saved.status===401)return {status:"AUTH_REQUIRED"};
           if(saved.status===403)return {status:"FORBIDDEN"};
           if(saved.status===404)return {status:"NOT_OBSERVED"};
@@ -4435,10 +4436,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             return {status:"NOT_OBSERVED"};
           const group=query.conditions,branch=group?.conditions?.[0],leaf=branch?.conditions?.[0];
           const eventType=leaf?.value?.[0];
-          // Only compile the saved condition form supported by query.saved.create.
-          if(group?.modifier!=="or"||!Array.isArray(group.conditions)||group.conditions.length!==1||
-             branch?.modifier!=="and"||!Array.isArray(branch.conditions)||branch.conditions.length!==1||
-             leaf?.field!=="event_type"||leaf.type!=="string"||leaf.op!=="=="||
+          // Only compile the EXACT saved condition form supported by query.saved.create.
+          // Unknown properties may change the predicate; never silently drop them.
+          const only=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
+            Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+          if(!only(group,["modifier","conditions"])||group.modifier!=="or"||!Array.isArray(group.conditions)||group.conditions.length!==1||
+             !only(branch,["modifier","conditions"])||branch.modifier!=="and"||!Array.isArray(branch.conditions)||branch.conditions.length!==1||
+             !only(leaf,["field","type","op","value"])||leaf.field!=="event_type"||leaf.type!=="string"||leaf.op!=="=="||
              !Array.isArray(leaf.value)||leaf.value.length!==1||typeof eventType!=="string"||!eventType.trim()||
              new TextEncoder().encode(eventType).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(eventType))
             return {status:"NOT_OBSERVED"};
@@ -4457,6 +4461,21 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(sample?.tenantid!==tenant||sample.event_type!==eventType||!Number.isSafeInteger(sample.timestamp)||
                sample.timestamp<start||sample.timestamp>end)return {status:"UPSTREAM_ERROR"};
           }
+          // Re-read the referenced query after execution, not just the watcher.
+          // This is a readback witness, not a transactional snapshot: ABA is
+          // still possible, so completeness remains "unverified".
+          const latestQuery=await read(queryPath,262144),latestSaved=latestQuery.body?.data;
+          if(!await sameIdentity()||latestQuery.status===401)return {status:"AUTH_REQUIRED"};
+          if(latestQuery.status===403)return {status:"FORBIDDEN"};
+          if(latestQuery.status===404)return {status:"NOT_OBSERVED"};
+          if(latestQuery.status!==200||latestSaved?.id!==queryId||latestSaved.type!=="query")return {status:"UPSTREAM_ERROR"};
+          if(latestSaved.cust_id!==tenant||(latestSaved.org_id!==undefined&&latestSaved.org_id!==scopedOrganization))
+            return {status:"FORBIDDEN"};
+          const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?
+            Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+          // Compare the entire saved query object, conservatively rejecting
+          // any changed semantics, metadata, source, tenant or definition.
+          if(JSON.stringify(canonical(latestSaved))!==JSON.stringify(canonical(query)))return {status:"NOT_OBSERVED"};
           if(preview){
             const latest=await boundAthWatcher(id);
             if(latest.status!=="OK")return {status:latest.status};
