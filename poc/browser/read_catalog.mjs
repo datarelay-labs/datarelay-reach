@@ -1371,7 +1371,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         sensorAssignment={id:p.id,expected:{...p.expected},assignment:{...p.assignment}};
       }else if(["ath.definition.create","ath.definition.schedule"].includes(op.id)){
         const p=parameters,update=op.id==="ath.definition.schedule";
-        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(update?(nativeAthEdit?7:6):4)||
+        const clone=!update&&p&&Object.hasOwn(p,"clone_source")&&(nativeCreationInspection||nativeCreation!==null);
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(update?(nativeAthEdit?7:6):clone?5:4)||
            !["name","query_id","interval_minutes","minimum_hits"].every(k=>Object.hasOwn(p,k))||
            typeof p.name!=="string"||!p.name.trim()||new TextEncoder().encode(p.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(p.name)||
            typeof p.query_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.query_id)||
@@ -1386,8 +1387,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            new TextEncoder().encode(baseline.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(baseline.name)||
            !Number.isSafeInteger(baseline.minimum_hits)||baseline.minimum_hits<1||
            typeof baseline.revision!=="string"||!/^[a-f0-9]{64}$/.test(baseline.revision)))return {status:"INVALID_INPUT"};
+        const source=clone?p.clone_source:null;
+        if(clone&&(!source||Object.getPrototypeOf(source)!==Object.prototype||Reflect.ownKeys(source).length!==3||
+           !["id","name","revision"].every(k=>Object.hasOwn(source,k))||typeof source.id!=="string"||
+           !/^[A-Za-z0-9_-]{1,128}$/.test(source.id)||typeof source.revision!=="string"||!/^[a-f0-9]{64}$/.test(source.revision)||
+           typeof source.name!=="string"||!source.name.trim()||source.name!==source.name.trim()||source.name===p.name.trim()||
+           new TextEncoder().encode(source.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(source.name)))return {status:"INVALID_INPUT"};
         athCreate={name:p.name.trim(),queryId:p.query_id,minutes:p.interval_minutes,hits:p.minimum_hits,
-          id:update?p.id:null,expectedMinutes:update?p.expected_minutes:null,baseline};
+          id:update?p.id:null,expectedMinutes:update?p.expected_minutes:null,baseline,source};
       }else if(["alert.view_filter.clone","alert.view_filter.rename"].includes(op.id)){
         const p=parameters,rename=op.id==="alert.view_filter.rename";
         const name=x=>typeof x==="string"&&x.trim().length>0&&new TextEncoder().encode(x).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
@@ -4032,7 +4039,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           };
         };
         if(athCreate){
-          const {name,queryId,minutes,hits,id:targetId,expectedMinutes,baseline}=athCreate,tenant=scopedTenant,org=scopedOrganization;
+          const {name,queryId,minutes,hits,id:targetId,expectedMinutes,baseline,source}=athCreate,tenant=scopedTenant,org=scopedOrganization;
           if(!tenant)return {status:"FORBIDDEN"};
           const sameSession=async()=>{
             const r=await read("/auth/is_authenticated",65536);
@@ -4060,7 +4067,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                (saved.org_id!==undefined&&saved.org_id!==org)||typeof saved.conf!=="string"||
                !Array.isArray(saved.tenants)||saved.tenants.length!==1||saved.tenants[0]!==tenant||
                !Array.isArray(saved.tenant_grps)||saved.tenant_grps.length!==0||saved.per_tenant!==false)return false;
-            if(baseline&&(saved.default===true||saved.org_id!==org||
+            if((baseline||source)&&(saved.default===true||saved.org_id!==org||
                ["recipients","custom_sec_events"].some(k=>saved[k]!==undefined&&(!Array.isArray(saved[k])||saved[k].length))||
                (saved.query_ids!==undefined&&(!Array.isArray(saved.query_ids)||saved.query_ids.length!==1||saved.query_ids[0]!==queryId))))return false;
             try{return JSON.stringify(canonical(JSON.parse(saved.conf)))===JSON.stringify(canonical(conf));}
@@ -4072,6 +4079,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           };
           if(nativeCreation?.mode==="reconcile"){
             const id=nativeCreation.assigned_id;
+            if(source&&id===source.id)return {status:"NOT_OBSERVED"};
             const after=await read(path+"/"+encodeURIComponent(id),262144);
             if(!await sameSession()||after.status!==200||!matches(after.body?.data,id,definition(minutes))||
                (after.body.data.created_user!==undefined&&after.body.data.created_user!==expected)||
@@ -4125,6 +4133,15 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(!await sameSession()||latest.status!==200||await queryRevision(latest.body?.data)!==baseline.revision)
               return {status:"REVISION_CHANGED"};
           }
+          if(source){
+            const original=await read(path+"/"+encodeURIComponent(source.id),262144);
+            if(!await sameSession())return {status:"AUTH_REQUIRED"};
+            if(original.status===403)return {status:"FORBIDDEN"};
+            if(original.status===404)return {status:"NOT_OBSERVED"};
+            if(original.status!==200||!matches(original.body?.data,source.id,athDefinition(source.name,queryId,minutes,hits),source.name))
+              return {status:"CONFLICT"};
+            if(await queryRevision(original.body.data)!==source.revision)return {status:"REVISION_CHANGED"};
+          }
           if(nativePlan)return {status:"NATIVE_PLAN",data:{body:writeBody,query_revision:revision,
             ...(targetId||nativeCreationInspection?{build_revision:hash,tenant_id:tenant,organization_id:org}:{})}};
           try{
@@ -4145,6 +4162,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(!await sameSession())return {status:"OUTCOME_UNKNOWN"};
             if(response.status===403)return {status:"FORBIDDEN"};
             if(![200,201].includes(response.status)||typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id))return {status:"OUTCOME_UNKNOWN"};
+            if(source&&id===source.id)return {status:"OUTCOME_UNKNOWN"};
             if(nativeCreation?.mode==="effect")return {status:"NATIVE_CREATION_RECEIPT",data:{id}};
             const after=await read(path+"/"+encodeURIComponent(id),262144);
             if(!await sameSession()||after.status!==200||!matches(after.body?.data,id,conf)||

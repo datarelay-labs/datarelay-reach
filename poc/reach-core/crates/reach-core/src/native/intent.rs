@@ -465,7 +465,11 @@ impl WritePlan {
                 Ok(json!({"operation":RECONCILE,"parameters":parameters}))
             }
             Self::Creation(p) => {
-                let id = assigned_id.filter(|id| valid_id(id)).ok_or_else(denied)?;
+                let id = assigned_id
+                    .filter(|id| {
+                        valid_id(id) && p.parameters["clone_source"]["id"].as_str() != Some(*id)
+                    })
+                    .ok_or_else(denied)?;
                 let mut parameters = p.parameters.clone();
                 let scope = p.scope()?;
                 parameters.as_object_mut().ok_or_else(denied)?.extend(scope);
@@ -486,7 +490,11 @@ impl WritePlan {
                 Ok(serde_json::to_value(p.matching_witness(result)?)?)
             }
             Self::Creation(p) => {
-                let id = assigned_id.filter(|id| valid_id(id)).ok_or_else(denied)?;
+                let id = assigned_id
+                    .filter(|id| {
+                        valid_id(id) && p.parameters["clone_source"]["id"].as_str() != Some(*id)
+                    })
+                    .ok_or_else(denied)?;
                 let mut expected = p.scope()?;
                 expected.insert("id".into(), json!(id));
                 if *result != json!({"status":"OK","data":expected}) {
@@ -713,11 +721,13 @@ impl ScheduleExecution<'_> {
             {
                 None
             }
-            WritePlan::Creation(_)
+            WritePlan::Creation(p)
                 if data.as_object().is_some_and(|o| o.len() == 3)
                     && data["evaluator_status"] == "NATIVE_CREATION_RECEIPT" =>
             {
-                let Some(id) = data["assigned_id"].as_str().filter(|id| valid_id(id)) else {
+                let Some(id) = data["assigned_id"].as_str().filter(|id| {
+                    valid_id(id) && p.parameters["clone_source"]["id"].as_str() != Some(*id)
+                }) else {
                     return status("PENDING");
                 };
                 Some(id)
@@ -865,6 +875,14 @@ struct CreateAth {
     query_id: String,
     interval_minutes: u64,
     minimum_hits: u64,
+    clone_source: Option<CloneSource>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloneSource {
+    id: String,
+    name: String,
+    revision: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1016,6 +1034,15 @@ pub(super) fn valid_creation_input(operation: &str, value: &Value) -> bool {
                 && valid_id(&p.query_id)
                 && (1..=MAX_SAFE).contains(&p.interval_minutes)
                 && (1..=MAX_SAFE).contains(&p.minimum_hits)
+                && (!value
+                    .as_object()
+                    .is_some_and(|o| o.contains_key("clone_source"))
+                    || p.clone_source.as_ref().is_some_and(|s| {
+                        valid_id(&s.id)
+                            && valid_name(&s.name)
+                            && s.name != p.name
+                            && revision(&s.revision)
+                    }))
         }),
         CREATE_QUERY_PLAN if value.get("expression").is_some() => {
             compound_query(value, None).is_some()
@@ -1170,6 +1197,9 @@ impl CreationPlan {
         let mut revisions = vec![e.build_revision.as_str(), e.registry_revision.as_str()];
         if let Some(query) = &e.query_revision {
             revisions.push(query);
+        }
+        if let Some(source) = self.parameters["clone_source"]["revision"].as_str() {
+            revisions.push(source);
         }
         if let Some(profile) = self.parameters["profile_revision"].as_str() {
             revisions.push(profile);
@@ -1401,6 +1431,27 @@ mod tests {
         ath["data"]["body"]["created_user"] = json!("fixture");
         ath["data"]["body_json"] = json!(ath["data"]["body"].to_string());
         assert!(validate_creation_plan(&dp, CREATE_ATH_PLAN, &p, &ath));
+        let mut clone = p.clone();
+        clone["clone_source"] = json!({"id":"watcher-1","name":"Source","revision":"a".repeat(64)});
+        let parsed = CreationPlan::parse(&dp, CREATE_ATH_PLAN, &clone, &ath).unwrap();
+        parsed
+            .with_material(|m| {
+                assert_eq!(m.revisions[3], "a".repeat(64));
+                Ok(())
+            })
+            .unwrap();
+        assert!(WritePlan::Creation(parsed)
+            .readback(Some("watcher-1"))
+            .is_err());
+        for source in [
+            Value::Null,
+            json!({"id":"watcher-1","name":p["name"],"revision":"a".repeat(64)}),
+            json!({"id":"watcher-1","name":"Source","revision":"bad"}),
+        ] {
+            clone["clone_source"] = source;
+            assert!(!valid_creation_input(CREATE_ATH_PLAN, &clone));
+        }
+
         let mut wrong_status = ath.clone();
         wrong_status["status"] = json!("OK");
         assert!(CreationPlan::parse(&dp, CREATE_ATH_PLAN, &p, &wrong_status).is_err());

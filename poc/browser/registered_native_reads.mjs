@@ -25,15 +25,22 @@ function creationInput(id,value){
  const ath=id==="ath.definition.create";
  if(!ath&&plain(value)&&Object.hasOwn(value,"expression"))
   return compileCreationQuery(value,buildDigest)?Object.freeze(structuredClone(value)):null;
- const keys=ath?["name","query_id","interval_minutes","minimum_hits"]:["name","event_type"];
+ const clone=ath&&plain(value)&&Object.hasOwn(value,"clone_source");
+ const keys=ath?["name","query_id","interval_minutes","minimum_hits",...(clone?["clone_source"]:[])]:["name","event_type"];
  if(!plain(value)||Reflect.ownKeys(value).length!==keys.length||!keys.every(k=>Object.hasOwn(value,k))||
     typeof value.name!=="string"||!value.name.trim()||value.name!==value.name.trim()||
     Buffer.byteLength(value.name)>256||/[\x00-\x1f\x7f-\x9f]/u.test(value.name))return null;
  if(ath){
   if(!identifier(value.query_id)||![value.interval_minutes,value.minimum_hits].every(n=>Number.isSafeInteger(n)&&n>0))return null;
+  if(clone){
+   const s=value.clone_source;
+   if(!plain(s)||Reflect.ownKeys(s).length!==3||!["id","name","revision"].every(k=>Object.hasOwn(s,k))||
+      !identifier(s.id)||!hex(s.revision)||typeof s.name!=="string"||!s.name.trim()||s.name!==s.name.trim()||
+      Buffer.byteLength(s.name)>256||/[\x00-\x1f\x7f-\x9f]/u.test(s.name)||s.name===value.name)return null;
+  }
  }else if(!/^[A-Za-z0-9_. -]+$/u.test(value.name)||typeof value.event_type!=="string"||
     !value.event_type.trim()||Buffer.byteLength(value.event_type)>256||/[\x00-\x1f\x7f-\x9f]/u.test(value.event_type))return null;
- return Object.freeze({...value});
+ return Object.freeze(structuredClone(value));
 }
 const hex=value=>typeof value==="string"&&/^[a-f0-9]{64}$/u.test(value);
 const identifier=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{1,128}$/u.test(value);
@@ -195,7 +202,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    const ath=reconcile==="ath.definition.create";
    const scope={build_revision,tenant_id,organization_id,identity_binding,registry_revision,...(ath?{query_revision}:{})};
    if(!creationInput(reconcile,parameters)||!nativeScope(scope)||!hex(identity_binding)||!hex(registry_revision)||
-      !identifier(assigned_id)||(ath?!hex(query_revision):Object.hasOwn(input.parameters,"query_revision")))return fail("INVALID_INPUT");
+      !identifier(assigned_id)||assigned_id===parameters.clone_source?.id||(ath?!hex(query_revision):Object.hasOwn(input.parameters,"query_revision")))return fail("INVALID_INPUT");
    reconciliation={parameters,scope,assigned_id};
   }
   const creationParameters=creation?creationInput(creation,input.parameters):null;

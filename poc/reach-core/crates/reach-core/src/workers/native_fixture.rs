@@ -164,6 +164,12 @@ async fn private_native_creation_compound_query() {
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_creation_revision_pinned_clone() {
+    run_fixture(Fault::DefinitionClone).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_definition_edit() {
     run_fixture(Fault::DefinitionEdit).await;
 }
@@ -282,12 +288,14 @@ enum Fault {
     CreationCompeting(bool),
     CompoundCreation,
     DefinitionEdit,
+    DefinitionClone,
 }
 
 async fn run_fixture(mode: Fault) {
     let compound = mode == Fault::CompoundCreation;
     let edit = mode == Fault::DefinitionEdit;
-    let fault = mode != Fault::None && !compound && !edit;
+    let clone = mode == Fault::DefinitionClone;
+    let fault = mode != Fault::None && !compound && !edit && !clone;
     let creation = match mode {
         Fault::CreationResponseLost(ath)
         | Fault::CreationReadbackLost(ath)
@@ -784,6 +792,116 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(
                 serde_json::from_str::<Value>(&line).unwrap(),
                 json!({"writes":1,"validWrites":1,"minutes":5})
+            );
+            return;
+        }
+        if clone {
+            let before = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    crate::native::AthRead::WatcherDefinition("watcher-1"),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(before["status"], "OK", "{before}");
+            let (_, mut parameters, _) = fixture_creation(true);
+            parameters["clone_source"] = json!({"id":"watcher-1","name":"Fixture ATH","revision":before["data"]["definition_revision"]});
+            let mut stale = parameters.clone();
+            stale["clone_source"]["revision"] = json!("0".repeat(64));
+            let mut changed = parameters.clone();
+            changed["minimum_hits"] = json!(3);
+            for (bad, expected) in [(stale, "REVISION_CHANGED"), (changed, "CONFLICT")] {
+                let answer = workers
+                    .execute_native_creation(
+                        member,
+                        &id,
+                        &page,
+                        Uuid::new_v4(),
+                        ("ath.definition.create", bad),
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(answer["status"], expected, "{answer}");
+            }
+            let answer = workers
+                .execute_native_creation(
+                    member,
+                    &id,
+                    &page,
+                    request,
+                    ("ath.definition.create", parameters.clone()),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(
+                answer,
+                json!({"status":"VERIFIED","data":{"id":"watcher-created"}})
+            );
+            let source = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    crate::native::AthRead::WatcherDefinition("watcher-1"),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(source, before);
+            let target = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    crate::native::AthRead::WatcherDefinition("watcher-created"),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(target["status"], "OK", "{target}");
+            assert_eq!(target["data"]["name"], parameters["name"]);
+            for field in ["query_id", "interval_minutes", "minimum_hits", "active"] {
+                assert_eq!(target["data"][field], before["data"][field]);
+            }
+            for (retry, expected) in [(request, "REQUEST_ID_IN_USE"), (Uuid::new_v4(), "CONFLICT")]
+            {
+                let answer = workers
+                    .execute_native_creation(
+                        member,
+                        &id,
+                        &page,
+                        retry,
+                        ("ath.definition.create", parameters.clone()),
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(answer["status"], expected, "{answer}");
+            }
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"creation-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"creationWrites":1,"validCreations":1})
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"writes":0,"validWrites":0,"minutes":5})
             );
             return;
         }
