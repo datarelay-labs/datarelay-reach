@@ -158,7 +158,9 @@ async function operation(name,args,signal){
        registered=true;
        let restoreState;
        if(args.restore!==undefined)restoreState=await readResult(directory,args.restore,workerGeneration,false);
-       binding=await openBrowserBinding({workerOwned:true,generic:true,registeredSite:true,...(externalProxy?{externalProxy}:{}),
+       const nativeReads=args.registeredNativeAccount===undefined?undefined:
+         (await import("../browser/registered_native_reads.mjs")).createRegisteredNativeReads;
+       binding=await openBrowserBinding({workerOwned:true,generic:true,registeredSite:true,createRegisteredReads:nativeReads,...(externalProxy?{externalProxy}:{}),
          origin:args.origin,pin:args.pin,connectAddress:args.connectAddress??undefined,nativeCertificateException:args.nativeCertificateException,
          headless:args.headless,locale:args.locale,timezoneId:args.timezoneId,registeredNativeAccount:args.registeredNativeAccount,
          loginTtlMs:args.loginTtlMs,sessionTtlMs:args.sessionTtlMs,idleTtlMs:null,signal,allowRequest:()=>true,
