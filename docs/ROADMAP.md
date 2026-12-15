@@ -1,5 +1,18 @@
 # DataRelay Reach — Development roadmap — Rev20
 
+## O-18 delivery bundles (owner request 2026-12-15)
+Execute the remaining API lane in large, independently verifiable product outcomes rather than stopping at component commits. These bundles group, not replace, the N1–N6 and API-T01–08 acceptance contracts. WP1 is ACTIVE. WP2 is the first domain delivery; do not prioritize low-frequency configuration ahead of ATH.
+
+| Bundle | Scope | Exit evidence |
+|---|---|---|
+| WP1 Native execution platform | N1–N3, read-only vertical slice, authenticated registered Worker IPC and MCP routing, bounded query/collection, durable lease-bound writes, reconciliation and recovery | API-T01–04; exact-head CI, same-login real DP read witness; approved lab write/readback and crash/concurrency gates; no key or separate login |
+| WP2 ATH full automation | N4a: discovery and compound query, preview, full playbook lifecycle, schedule, Create Alert, run/history and verified readback | version-specific capability evidence and actual full ATH workflow; no invented action/endpoint |
+| WP3 SOC analysis automation | N4b: Alert/Case, Threat Hunting, Correlation and bounded evidence collection | actual multi-step analysis workflows, tenant scope and semantic result evidence |
+| WP4 Configuration automation | N4c–d: prioritized repeatable sensor/receiver/parser/connector/watchlist/detection/enrichment/traffic/system and selective management | complete supported workflows, existing effect gates, explicit unsupported cases; rare administration Browser-first |
+| WP5 Product integration and qualification | N5–N6: one MCP, Core-only and optional plugin, legacy retirement, actual clients, adaptive read discovery and Browser/API selection | all applicable API-T05–08 plus existing real-client/1/5/10 member/performance/Surface Reconciliation and Full User E2E gates; compatible Core candidate |
+
+WP1 next: fix C51 inventory; connect reviewed preview read through member-scoped runtime and current Worker/lease, prove fixture; then complete durable native write integration and recovery. All previous requirements remain normative. Report actual evidence, not percent estimates or endpoint counts.
+
 ## O-18 — ATH-first execution order (current)
 Use NATIVE_API_SCOPE.md as the normative domain scope. N1–N3 remain structural prerequisites and N5–N6 remain qualification/discovery. N4 is split into ordered complete workflow slices: N4a P0 ATH (discovery, compound query, preview, full playbook lifecycle, Create Alert, status/history/readback), N4b P0 Alert/Case investigation, N4c P1 repeatable configuration (watchlist/detection/enrichment/sensor/receiver/parser/connector/traffic/triage/system actions), N4d P2 selective management. Build shared data/query collection in N2 before ATH. No new low-frequency endpoint expansion ahead of P0; preserve existing 66+5 contracts. Browser-first for infrequent administration. No release based on endpoint counts; API-T01–08 and actual P0 workflow evidence required.
 

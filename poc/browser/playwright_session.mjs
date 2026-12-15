@@ -668,7 +668,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     try{return await registeredReads.execute(candidate,input);}
     finally{if(--activeActions===0)actionPage=null;}
   });
-  return Object.freeze({...(registeredNativeAccount!==undefined?{executeRegisteredNativeRead}:{}),surface:generic?"browser":"native_api",proof:guarded,ui,browserSettings,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation}:{}),readArtifact:markActivity(artifacts.read),exportArtifact:markActivity(artifacts.exportEntry),importArtifact:markActivity(artifacts.importEntry),dropArtifact:artifacts.dropEntry,humanReady,
+  return Object.freeze({surface:generic?"browser":"native_api",...(registeredNativeAccount!==undefined?{executeRegisteredNativeRead}:{}),proof:guarded,ui,browserSettings,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation}:{}),readArtifact:markActivity(artifacts.read),exportArtifact:markActivity(artifacts.exportEntry),importArtifact:markActivity(artifacts.importEntry),dropArtifact:artifacts.dropEntry,humanReady,
     clearClientState,beginReauthentication,
     cancelHuman:()=>{
       if(phase!=="HUMAN")return Promise.resolve();
