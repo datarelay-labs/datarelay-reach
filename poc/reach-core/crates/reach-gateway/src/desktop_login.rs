@@ -22,6 +22,10 @@ use subtle::ConstantTimeEq;
 
 pub const PREFIX: &str = "/native-login/desktop";
 const TTL: u64 = 600_000;
+/// How long an issued link waits for the person to open it. The person is somewhere else when the AI asks (a phone, a
+/// meeting), and a link that died in ten minutes sent the same request round again and again. Once the page is opened the
+/// form it gives is good for `TTL`, as before, and a link is still one use.
+const LINK_TTL: u64 = 1_800_000;
 type Hash = [u8; 32];
 
 #[derive(Clone)]
@@ -154,13 +158,13 @@ impl DesktopLogin {
                 member: member.into(),
                 member_fingerprint: fingerprint,
                 target,
-                expires: self.auth.clock_ms().saturating_add(TTL),
+                expires: self.auth.clock_ms().saturating_add(LINK_TTL),
                 proof: None,
             },
         );
         Issue::Login {
             url: format!("{}{PREFIX}/{token}", self.auth.origin()),
-            expires_in_s: TTL / 1000,
+            expires_in_s: LINK_TTL / 1000,
         }
     }
 

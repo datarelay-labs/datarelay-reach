@@ -32,6 +32,8 @@ test("error contracts use fixed guidance and distinguish denial, loading, sign-i
    // An element that cannot take the action is not a request for the person to return control (MCP-12).
    ["ELEMENT_NOT_ACTIONABLE",{reason:"not_editable"},"conflict","after_observe"],
    ["INVALID_INPUT",{},"invalid_argument","after_fix"],
+   // A page that does not answer is not a credential-isolation refusal (MCP-01).
+   ["BROWSER_UNAVAILABLE",{reason:"page_unresponsive"},"unavailable","after_wait"],
    ["OPERATION_TIMEOUT",{effect:"none"},"deadline","after_wait"],
    ["OPERATION_TIMEOUT",{effect:"unknown"},"deadline","after_observe"],
    ["DEADLINE_REACHED",{effect:"dispatched"},"deadline","after_observe"],
