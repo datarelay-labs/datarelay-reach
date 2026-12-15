@@ -89,3 +89,34 @@ test('native compound readback decodes and recompiles every branch with operand 
  assert.throws(()=>c.decode(original,'stale'));
  assert.equal(createQueryCompiler(profile()).decode(original,createQueryCompiler(profile()).revision),null);
 });
+
+test('production compound admission is closed; synthetic profile is separately revision-pinned',async()=>{
+ const {compileCreationQuery,verifyCreationQuery}=await import('./query_creation_profiles.mjs');
+ const {readFileSync}=await import('node:fs');
+ const [{revision,profile}]=JSON.parse(readFileSync(new URL('../reach-core/crates/reach-core/tests/support/query_creation_profiles.json',import.meta.url),'utf8'));
+ const c=createQueryCompiler(profile);
+ assert.equal(c.revision,revision);
+ const expression=all(any(p('event_type','eq','dns'),p('event_type','eq','http')),p('score','gte',70));
+ const params={name:'Compound fixture',expression,profile_revision:revision};
+ assert.equal(compileCreationQuery(params,profile.build),null);
+ assert.equal(verifyCreationQuery(params,profile.build,c.compile(expression,revision)),false);
+ const {mkdtempSync,copyFileSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {pathToFileURL}=await import('node:url');
+ const dir=mkdtempSync(join(tmpdir(),'reach-compound-profile-'));
+ try{
+  for(const file of ['query_model.mjs','query_creation_profiles.mjs'])copyFileSync(new URL('./'+file,import.meta.url),join(dir,file));
+  copyFileSync(new URL('../reach-core/crates/reach-core/tests/support/query_creation_profiles.json',import.meta.url),join(dir,'query_creation_profiles.json'));
+  const fixture=await import(pathToFileURL(join(dir,'query_creation_profiles.mjs')).href);
+  const compiled=fixture.compileCreationQuery(params,profile.build);
+  assert.deepEqual(compiled.conditions,c.compile(expression,revision));
+  assert.equal(fixture.compileCreationQuery(params,'0'.repeat(64)),null);
+  assert.equal(fixture.compileCreationQuery({...params,profile_revision:'0'.repeat(64)},profile.build),null);
+  const observed=structuredClone(compiled.conditions);
+  observed.conditions.reverse();for(const branch of observed.conditions)branch.conditions.reverse();
+  assert.equal(fixture.verifyCreationQuery(params,profile.build,observed),true);
+  observed.conditions[0].conditions.pop();
+  assert.equal(fixture.verifyCreationQuery(params,profile.build,observed),false);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});

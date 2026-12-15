@@ -174,11 +174,11 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
       return authorizeAthSchedule?authorizeAthSchedule(parameters,run):run();
     }}:{}),
     // Creation preflight is private and read-only, independent of legacy write opt-ins.
-    ...(allowCreationInspection===true?{planCreation:async(id,expected,binding,parameters)=>{
+    ...(allowCreationInspection===true?{planCreation:async(id,expected,binding,parameters,nativeCompiledQuery=null)=>{
       const path=id==="ath.definition.create"?"/api/alert_watchers":id==="query.saved.create"?"/api/queries":null;
       if(!path||new URL(page.url()).origin!==origin)throw Error("Invalid creation preflight");
       return page.evaluate(browserRead,{origin,op:{id,path,method:"POST"},field:"trusted_binding",expected,
-        denial:false,buildDigest,binding,parameters,nativePlan:true,nativeCreationInspection:true});
+        denial:false,buildDigest,binding,parameters,nativePlan:true,nativeCreationInspection:true,nativeCompiledQuery});
     }}:{}),
     // A distinct read-only capability; it does not enable updateAthSchedule.
     ...(allowAthInspection===true||allowAthSchedule===true?{
@@ -560,7 +560,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null}) {
+export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null}) {
       const validPrivateIpCidr=value=>{
         if(typeof value!=="string"||!/^\d{1,3}(?:\.\d{1,3}){3}\/(?:[0-9]|[12][0-9]|3[0-2])$/u.test(value))return false;
         return value.split("/")[0].split(".").every(octet=>String(Number(octet))===octet&&Number(octet)<=255);
@@ -599,6 +599,16 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
              (nativeEffect!==null||typeof c.assigned_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(c.assigned_id))))
           return {status:"INVALID_INPUT"};
       }
+      // Compiled conditions are supplied only by the private, build-bound
+      // Worker compiler; the public legacy operation still takes one event_type.
+      if(nativeCompiledQuery!==null&&(
+         op.id!=="query.saved.create"||!(nativeCreationInspection||nativeCreation)||
+         Object.getPrototypeOf(nativeCompiledQuery)!==Object.prototype||
+         Reflect.ownKeys(nativeCompiledQuery).length!==2||
+         !/^[a-f0-9]{64}$/.test(nativeCompiledQuery.revision)||
+         nativeCompiledQuery.revision!==parameters?.profile_revision||
+         !nativeCompiledQuery.conditions||JSON.stringify(nativeCompiledQuery.conditions).length>16384))
+        return {status:"INVALID_INPUT"};
       // Structured search inputs are checked again inside the native evaluator.
       // A plain scalar contract only; never accept caller-supplied query DSL.
       let search=null,detailId=null,leaseUpdate=null,organizationSetting=null,queryRename=null,queryCreate=null,dashboardCreate=null,dashboardMove=null,dashboardRename=null,chartCreate=null,counterRender=null,viewClone=null,athCreate=null,sensorAssignment=null,sensorProfileCreate=null,watchlist=null,watchlistUpdate=null,receiverCreate=null,receiverEndpoint=null,assetTags=null,tipFeed=null,logSource=null,logSourceParser=null,logSourceMetadata=null,notificationUpdate=null,enrichmentAdd=null,customGeo=null,expectedGeo=null,connectorAction=null,connectorFilters=null,adInterval=null,caseRename=null,caseStatus=null,caseComment=null,caseCreate=null,alertRef=null,rbacTenant=null,reportSchedule=null,reportReschedule=null,reportDay=null,sensorIdsNetworks=null,sensorLogForwarder=null,sensorNetworkTuning=null,sensorTrafficFilter=null,sensorForwarding=null,sensorBuffers=null,sensorLogFilters=null,logFilter=null,logFilterRename=null,clusterHealthRule=null,systemRuleDescription=null,triageRename=null,detectionProfile=null,alertSuppression=null,savedQueryTest=null,athRunHistory=null,athManual=null,syslogVerification=null,builtinParserActivation=null,parserDraft=null,approvedParserActivation=null,trafficApplication=null,trafficApplicationUpdate=null,trafficGroup=null,trafficInventory=null,emailRecipient=null,recipientTimezone=null;
@@ -1461,12 +1471,18 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         dashboardCreate={name:p.name.trim(),charts:snapshots,layout};
       }else if(op.id==="query.saved.create"){
         const p=parameters;
-        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==2||
-           !Object.hasOwn(p,"name")||!Object.hasOwn(p,"event_type")||
-           typeof p.name!=="string"||!/^[A-Za-z0-9_. -]{1,256}$/.test(p.name)||!p.name.trim()||
-           typeof p.event_type!=="string"||!p.event_type.trim()||new TextEncoder().encode(p.event_type).length>256||
-           /[\x00-\x1f\x7f-\x9f]/u.test(p.event_type))return {status:"INVALID_INPUT"};
-        queryCreate={name:p.name.trim(),eventType:p.event_type};
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||
+           typeof p.name!=="string"||!/^[A-Za-z0-9_. -]{1,256}$/.test(p.name)||!p.name.trim())return {status:"INVALID_INPUT"};
+        if(nativeCompiledQuery!==null){
+          if(Reflect.ownKeys(p).length!==3||!["name","expression","profile_revision"].every(k=>Object.hasOwn(p,k))||
+             p.name!==p.name.trim())return {status:"INVALID_INPUT"};
+          queryCreate={name:p.name,conditions:nativeCompiledQuery.conditions};
+        }else{
+          if(Reflect.ownKeys(p).length!==2||!Object.hasOwn(p,"event_type")||
+             typeof p.event_type!=="string"||!p.event_type.trim()||new TextEncoder().encode(p.event_type).length>256||
+             /[\x00-\x1f\x7f-\x9f]/u.test(p.event_type))return {status:"INVALID_INPUT"};
+          queryCreate={name:p.name.trim(),eventType:p.event_type};
+        }
       }else if(op.id==="query.saved.rename"){
         const p=parameters;
         const name=x=>typeof x==="string"&&/^[A-Za-z0-9_. -]+$/.test(x)&&x.trim().length>0&&new TextEncoder().encode(x).length<=256;
@@ -4586,7 +4602,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             const r=await read("/auth/is_authenticated",65536);
             return r.status===200&&r.body?.isAuthenticated===true&&await sameIdentity();
           };
-          const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
+          const conditions=queryCreate.conditions??{modifier:"or",conditions:[{modifier:"and",conditions:[
             {field:"event_type",type:"string",op:"==",value:[queryCreate.eventType]}
           ]}]};
           if(nativeCreation?.mode==="reconcile"){
@@ -4597,9 +4613,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(!await sameSession()||after.status!==200||saved?.id!==id||saved.type!=="query"||
                saved.cust_id!==tenant||saved.name!==queryCreate.name||
                (saved.org_id!==undefined&&saved.org_id!==scopedOrganization)||
-               JSON.stringify(canonical(saved.conditions))!==JSON.stringify(canonical(conditions)))
+               (nativeCompiledQuery===null&&JSON.stringify(canonical(saved.conditions))!==JSON.stringify(canonical(conditions))))
               return {status:"NOT_OBSERVED"};
-            return {status:"OK",data:{id,build_revision:hash,tenant_id:tenant,organization_id:scopedOrganization}};
+            // Compound semantic comparison belongs to the version-bound Worker
+            // compiler, not the page. Only the bounded private projection returns.
+            if(nativeCompiledQuery!==null&&(!saved.conditions||JSON.stringify(saved.conditions).length>16384))
+              return {status:"NOT_OBSERVED"};
+            return {status:"OK",data:{id,build_revision:hash,tenant_id:tenant,organization_id:scopedOrganization,
+              ...(nativeCompiledQuery!==null?{conditions:saved.conditions}:{})}};
           }
           const existing=await read(path+"?cust_id="+encodeURIComponent(tenant),262144);
           if(!await sameSession())return {status:"AUTH_REQUIRED"};

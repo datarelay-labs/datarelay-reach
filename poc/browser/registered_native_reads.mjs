@@ -8,6 +8,7 @@ import Ajv from "ajv";
 import {composeReadEngines} from "../native-api/read_engines.mjs";
 import {athReadRegistry} from "../native-api/ath_reads.mjs";
 import {inactiveAthBody,savedQueryCreateBody} from "./planned_body_permit.mjs";
+import {compileCreationQuery,verifyCreationQuery} from "../native-api/query_creation_profiles.mjs";
 
 const {createAthReadEngine,createQueryReadEngine}=composeReadEngines(Ajv);
 
@@ -22,6 +23,8 @@ function creationScope(id,scope,mode,assigned_id){
 }
 function creationInput(id,value){
  const ath=id==="ath.definition.create";
+ if(!ath&&plain(value)&&Object.hasOwn(value,"expression"))
+  return compileCreationQuery(value,buildDigest)?Object.freeze(structuredClone(value)):null;
  const keys=ath?["name","query_id","interval_minutes","minimum_hits"]:["name","event_type"];
  if(!plain(value)||Reflect.ownKeys(value).length!==keys.length||!keys.every(k=>Object.hasOwn(value,k))||
     typeof value.name!=="string"||!value.name.trim()||value.name!==value.name.trim()||
@@ -210,22 +213,30 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await page.evaluate(browserRead,{origin,op:{id:reconcile,path:creationPath(reconcile),method:"POST"},
       field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,
-      nativeAthQueryRevision:scope.query_revision??null,nativeCreation:creationScope(reconcile,scope,"reconcile",assigned_id)});
+      nativeAthQueryRevision:scope.query_revision??null,nativeCreation:creationScope(reconcile,scope,"reconcile",assigned_id),
+      nativeCompiledQuery:compileCreationQuery(parameters,buildDigest)});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(value?.status!=="OK")return readFailure(value);
     const {identity_binding,registry_revision,...expectedScope}=scope;
-    if(!isDeepStrictEqual(value.data,{id:assigned_id,...expectedScope}))return fail("UPSTREAM_ERROR");
+    if(Object.hasOwn(parameters,"expression")){
+     if(!plain(value.data))return fail("UPSTREAM_ERROR");
+     const {conditions,...actualScope}=value.data;
+     if(!isDeepStrictEqual(actualScope,{id:assigned_id,...expectedScope})||
+        !verifyCreationQuery(parameters,buildDigest,conditions))return fail("NOT_OBSERVED");
+    }else if(!isDeepStrictEqual(value.data,{id:assigned_id,...expectedScope}))return fail("UPSTREAM_ERROR");
     result={status:"OK",data:{id:assigned_id,...scope}};
    }
    else if(creation){
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
-    const value=await active.raw.planCreation(creation,account,active.pin,creationParameters);
+    const compiled=compileCreationQuery(creationParameters,buildDigest);
+    const value=await active.raw.planCreation(creation,account,active.pin,creationParameters,compiled);
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(value?.status!=="NATIVE_PLAN")return readFailure(value);
     const data=value.data,ath=creation==="ath.definition.create";
     if(!plain(data)||Reflect.ownKeys(data).length!==(ath?5:4)||!nativeScope(data)||!plain(data.body)||
        data.tenant_id!==data.body.cust_id||
        !(ath?hex(data.query_revision)&&inactiveAthBody(data.body,creationParameters,account):
+        compiled?isDeepStrictEqual(data.body,{name:creationParameters.name,cust_id:data.tenant_id,conditions:compiled.conditions}):
         savedQueryCreateBody(data.body,creationParameters)))return fail("UPSTREAM_ERROR");
     // Exact private evidence is cached only for a subsequent fenced effect.
     result={status:"NATIVE_PLAN",data:{...data,body_json:JSON.stringify(data.body),
@@ -296,7 +307,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     run:marker=>page.evaluate(browserRead,{origin,op:{id:planned.operation,path:creation,method:"POST"},
       field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,
       nativeEffect:marker,nativeAthQueryRevision:data.query_revision??null,
-      nativeCreation:creationScope(planned.operation,data,"effect")}),
+      nativeCreation:creationScope(planned.operation,data,"effect"),nativeCompiledQuery:compileCreationQuery(parameters,buildDigest)}),
    });
    return await runExactEffect(page,{
     url:origin+"/api/alert_watchers/"+encodeURIComponent(parameters.id),

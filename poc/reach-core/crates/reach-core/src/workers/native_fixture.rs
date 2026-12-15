@@ -156,6 +156,12 @@ async fn private_native_creation_competing_accounts() {
     }
 }
 
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_creation_compound_query() {
+    run_fixture(Fault::CompoundCreation).await;
+}
+
 // Only the parent fixture invokes this isolated test subprocess. It uses
 // its own private config, synthetic session and loopback target, never a
 // running Reach service. The parent kills its own child after a witnessed PUT or POST.
@@ -268,10 +274,12 @@ enum Fault {
     CreationDeadline(bool),
     CreationCoreLoss(bool),
     CreationCompeting(bool),
+    CompoundCreation,
 }
 
 async fn run_fixture(mode: Fault) {
-    let fault = mode != Fault::None;
+    let compound = mode == Fault::CompoundCreation;
+    let fault = mode != Fault::None && !compound;
     let creation = match mode {
         Fault::CreationResponseLost(ath)
         | Fault::CreationReadbackLost(ath)
@@ -344,6 +352,14 @@ async fn run_fixture(mode: Fault) {
         &root.path().join("runtime"),
         target["build"].as_str().unwrap(),
     );
+    if compound {
+        fs::copy(
+            project.join("tests/support/query_creation_profiles.json"),
+            root.path()
+                .join("runtime/native-api/query_creation_profiles.json"),
+        )
+        .unwrap();
+    }
     let key_file = root.path().join("key");
     let pin_file = root.path().join("pin");
     let roster = root.path().join("members");
@@ -674,6 +690,77 @@ async fn run_fixture(mode: Fault) {
             _ => panic!("fixture worker activation refused"),
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
+        if compound {
+            let expression = json!({"all":[{"any":[{"field":"event_type","operator":"eq","values":["dns"]},{"field":"event_type","operator":"eq","values":["http"]}]},{"field":"score","operator":"gte","values":[70]}]});
+            let profiles: Value = serde_json::from_str(include_str!(
+                "../../tests/support/query_creation_profiles.json"
+            ))
+            .unwrap();
+            let parameters = json!({"name":"New fixture compound query","expression":expression,"profile_revision":profiles[0]["revision"]});
+            for bad in [
+                json!({"name":"New fixture compound query","expression":expression,"profile_revision":"0".repeat(64)}),
+                json!({"name":"New fixture compound query","expression":{"field":"score","operator":"gte","values":["70"]},"profile_revision":profiles[0]["revision"]}),
+            ] {
+                assert_eq!(
+                    workers
+                        .execute_native_creation(
+                            member,
+                            &id,
+                            &page,
+                            Uuid::new_v4(),
+                            ("query.saved.create", bad),
+                            bounds()
+                        )
+                        .await["status"],
+                    "INVALID_INPUT"
+                );
+            }
+            let answer = workers
+                .execute_native_creation(
+                    member,
+                    &id,
+                    &page,
+                    request,
+                    ("query.saved.create", parameters.clone()),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(
+                answer,
+                json!({"status":"VERIFIED","data":{"id":"query-created"}})
+            );
+            assert_eq!(
+                workers
+                    .execute_native_creation(
+                        member,
+                        &id,
+                        &page,
+                        request,
+                        ("query.saved.create", parameters),
+                        bounds()
+                    )
+                    .await["status"],
+                "REQUEST_ID_IN_USE"
+            );
+            assert_eq!(
+                workers.native_schedule_receipt(member, &id, request).await,
+                Some(reach_state::native_intent::TerminalReceipt::Verified)
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"creation-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"creationWrites":1,"validCreations":1})
+            );
+            return;
+        }
         if let Some(peer) = &peer {
             let ath = creation.expect("race requires create");
             let (operation, parameters, _) = fixture_creation(ath);

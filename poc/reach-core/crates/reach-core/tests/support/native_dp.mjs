@@ -75,14 +75,25 @@ const server=https.createServer({key,cert},async(req,res)=>{
  // Explicitly test only the two known fixture create bodies, not arbitrary writes.
  if(req.method==="GET"&&req.url.startsWith("/api/")){
    const id=req.url.split("/").at(-1);
-   if(created.has(id))return creationReadbackLost?json({},503):json({data:created.get(id)});
+   if(created.has(id)){
+     if(creationReadbackLost)return json({},503);
+     const saved=structuredClone(created.get(id));
+     if(saved.name==="New fixture compound query"){
+       saved.conditions.conditions.reverse();
+       for(const branch of saved.conditions.conditions)branch.conditions.reverse();
+     }
+     return json({data:saved});
+   }
  }
  if(req.method==="POST"&&["/api/queries","/api/alert_watchers"].includes(req.url)){
    creationWrites++;
    const chunks=[];for await(const chunk of req)chunks.push(chunk);
    let body;try{body=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
    const queryCreate=req.url==="/api/queries",id=queryCreate?"query-created":"watcher-created";
-   const expected=queryCreate?{name:"New fixture query",cust_id:identity.cust_id,conditions:{modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]}]}]}}:
+   const expected=queryCreate?(body?.name==="New fixture compound query"?{name:"New fixture compound query",cust_id:identity.cust_id,conditions:{modifier:"or",conditions:[
+     {modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]},{field:"score",type:"number",op:">=",value:[70]}]},
+     {modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["http"]},{field:"score",type:"number",op:">=",value:[70]}]}
+   ]}}:{name:"New fixture query",cust_id:identity.cust_id,conditions:{modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]}]}]}}):
      {name:"New fixture ATH",conf:JSON.stringify(definition(5,"New fixture ATH","query-1")),cust_id:identity.cust_id,tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,created_user:identity.name};
    if(req.headers["x-isoc-native-effect"]!==undefined||req.headers["content-type"]!=="application/json"||!isDeepStrictEqual(body,expected)||created.has(id))return json({},400);
    validCreations++;

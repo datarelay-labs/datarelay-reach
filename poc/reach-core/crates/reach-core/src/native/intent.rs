@@ -842,6 +842,140 @@ struct CreateQuery {
     name: String,
     event_type: String,
 }
+// Independently reconstruct the bounded native tree from the original typed
+// input and the same reviewed profile used by the Worker. The fixture entry
+// is compiled into test binaries only, not production Core.
+fn compound_query(parameters: &Value, build: Option<&str>) -> Option<Value> {
+    let p = parameters.as_object()?;
+    if p.len() != 3 || serde_json::to_vec(parameters).ok()?.len() > 8192 {
+        return None;
+    }
+    let name = p.get("name")?.as_str()?;
+    let pin = p.get("profile_revision")?.as_str()?;
+    if !valid_name(name)
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_. -".contains(&b))
+        || !revision(pin)
+    {
+        return None;
+    }
+    let entries: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../../../native-api/query_creation_profiles.json"
+    ))
+    .ok()?;
+    #[cfg(test)]
+    let entries: Vec<Value> = entries
+        .into_iter()
+        .chain(
+            serde_json::from_str::<Vec<Value>>(include_str!(
+                "../../tests/support/query_creation_profiles.json"
+            ))
+            .ok()?,
+        )
+        .collect();
+    // Keep a single unambiguous, immutable capability per build and revision.
+    let mut matches = entries.iter().filter(|entry| {
+        entry["revision"] == pin && build.is_none_or(|b| entry["profile"]["build"] == b)
+    });
+    let profile = &matches.next()?["profile"];
+    if matches.next().is_some() {
+        return None;
+    }
+    let branches = usize::try_from(profile["limits"]["branches"].as_u64()?).ok()?;
+    let leaves = usize::try_from(profile["limits"]["leaves"].as_u64()?).ok()?;
+    if !(1..=128).contains(&branches) || !(1..=1024).contains(&leaves) {
+        return None;
+    }
+    fn expand(
+        node: &Value,
+        fields: &[Value],
+        limits: (usize, usize),
+        depth: usize,
+        nodes: &mut usize,
+    ) -> Option<Vec<Vec<Value>>> {
+        *nodes += 1;
+        if *nodes > 2048 || depth > 16 {
+            return None;
+        }
+        let obj = node.as_object()?;
+        let (branches, leaves) = limits;
+        if obj.len() == 3 {
+            let name = obj.get("field")?.as_str()?;
+            let operator = obj.get("operator")?.as_str()?;
+            let values = obj.get("values")?.as_array()?;
+            let field = fields.iter().find(|f| f["name"] == name)?;
+            let op = field["operators"]
+                .as_array()?
+                .iter()
+                .find(|o| o["id"] == operator)?;
+            let count = values.len() as u64;
+            if count < op["min"].as_u64()? || count > op["max"].as_u64()? {
+                return None;
+            }
+            let kind = field["kind"].as_str()?;
+            if !values.iter().all(|v| match kind {
+                "string" => v.as_str().is_some_and(|s| bounded(s, 256)),
+                "number" => v
+                    .as_f64()
+                    .is_some_and(|n| n.is_finite() && n.abs() <= MAX_SAFE as f64),
+                "boolean" => v.is_boolean(),
+                _ => false,
+            }) {
+                return None;
+            }
+            return Some(vec![vec![
+                json!({"field":name,"type":field["nativeType"],"op":op["native"],"value":values}),
+            ]]);
+        }
+        if obj.len() != 1 {
+            return None;
+        }
+        let (and, children) = if let Some(v) = obj.get("all") {
+            (true, v.as_array()?)
+        } else {
+            (false, obj.get("any")?.as_array()?)
+        };
+        if children.is_empty() || children.len() > 128 {
+            return None;
+        }
+        let mut groups = if and { vec![vec![]] } else { vec![] };
+        for child in children {
+            let part = expand(child, fields, limits, depth + 1, nodes)?;
+            if and {
+                if groups.len().checked_mul(part.len())? > branches {
+                    return None;
+                }
+                groups = groups
+                    .iter()
+                    .flat_map(|a| {
+                        part.iter().map(move |b| {
+                            let mut g = a.clone();
+                            g.extend(b.iter().cloned());
+                            g
+                        })
+                    })
+                    .collect();
+            } else {
+                groups.extend(part);
+            }
+            if groups.len() > branches || groups.iter().map(Vec::len).sum::<usize>() > leaves {
+                return None;
+            }
+        }
+        Some(groups)
+    }
+    let groups = expand(
+        p.get("expression")?,
+        profile["fields"].as_array()?,
+        (branches, leaves),
+        0,
+        &mut 0,
+    )?;
+    let conditions = json!({"modifier":"or","conditions":groups.into_iter().map(|g|json!({"modifier":"and","conditions":g})).collect::<Vec<_>>()});
+    (serde_json::to_vec(&conditions).ok()?.len() <= 16384).then_some(conditions)
+}
+
 fn valid_name(value: &str) -> bool {
     bounded(value, 256) && value.trim() == value
 }
@@ -853,6 +987,9 @@ pub(super) fn valid_creation_input(operation: &str, value: &Value) -> bool {
                 && (1..=MAX_SAFE).contains(&p.interval_minutes)
                 && (1..=MAX_SAFE).contains(&p.minimum_hits)
         }),
+        CREATE_QUERY_PLAN if value.get("expression").is_some() => {
+            compound_query(value, None).is_some()
+        }
         CREATE_QUERY_PLAN => serde_json::from_value::<CreateQuery>(value.clone()).is_ok_and(|p| {
             valid_name(&p.name)
                 && p.name
@@ -933,6 +1070,11 @@ fn validate_creation_plan(
             expected["created_user"] = json!(owner);
             e.body == expected
         }
+        CREATE_QUERY_PLAN if parameters.get("expression").is_some() => {
+            !result["data"].as_object().is_some_and(|o| o.contains_key("query_revision"))
+                && compound_query(parameters,Some(&e.build_revision)).is_some_and(|conditions|
+                    e.body == json!({"name":parameters["name"],"cust_id":e.tenant_id,"conditions":conditions}))
+        }
         CREATE_QUERY_PLAN => {
             let Ok(p) = serde_json::from_value::<CreateQuery>(parameters.clone()) else {
                 return false;
@@ -998,6 +1140,9 @@ impl CreationPlan {
         let mut revisions = vec![e.build_revision.as_str(), e.registry_revision.as_str()];
         if let Some(query) = &e.query_revision {
             revisions.push(query);
+        }
+        if let Some(profile) = self.parameters["profile_revision"].as_str() {
+            revisions.push(profile);
         }
         let canonical = serde_json::to_vec(&json!({
             "parameters":self.parameters,
@@ -1156,6 +1301,64 @@ mod tests {
             "query_revision":"a".repeat(64),"build_revision":"b".repeat(64),
             "registry_revision":"c".repeat(64),"identity_binding":"d".repeat(64),
             "tenant_id":"tenant-1","organization_id":"org-1"}})
+    }
+
+    #[test]
+    fn compound_creation_binds_reviewed_profile_build_and_exact_tree() {
+        let profiles: Value = serde_json::from_str(include_str!(
+            "../../tests/support/query_creation_profiles.json"
+        ))
+        .unwrap();
+        let pin = &profiles[0]["revision"];
+        let build = profiles[0]["profile"]["build"].as_str().unwrap();
+        let leaf = |field: &str, operator: &str, value: Value| json!({"field":field,"operator":operator,"values":[value]});
+        let expression = json!({"all":[{"any":[leaf("event_type","eq",json!("dns")),leaf("event_type","eq",json!("http"))]},leaf("score","gte",json!(70))]});
+        let parameters =
+            json!({"name":"Compound fixture","expression":expression,"profile_revision":pin});
+        let conditions = compound_query(&parameters, Some(build)).unwrap();
+        assert_eq!(
+            conditions,
+            json!({"modifier":"or","conditions":[
+                {"modifier":"and","conditions":[{"field":"event_type","type":"string","op":"==","value":["dns"]},{"field":"score","type":"number","op":">=","value":[70]}]},
+                {"modifier":"and","conditions":[{"field":"event_type","type":"string","op":"==","value":["http"]},{"field":"score","type":"number","op":">=","value":[70]}]}
+            ]})
+        );
+        assert!(compound_query(&parameters, Some(&"a".repeat(64))).is_none());
+        let mut wrong = parameters.clone();
+        wrong["profile_revision"] = json!("b".repeat(64));
+        assert!(compound_query(&wrong, Some(build)).is_none());
+        for expr in [
+            leaf("unknown", "eq", json!("x")),
+            leaf("score", "gte", json!("70")),
+            json!({"all":[]}),
+            json!({"any":vec![leaf("event_type","eq",json!("dns"));9]}),
+            json!({"all":[{"any":vec![leaf("event_type","eq",json!("dns"));4]},{"any":vec![leaf("event_type","eq",json!("http"));4]}]}),
+        ] {
+            let mut wrong = parameters.clone();
+            wrong["expression"] = expr;
+            assert!(compound_query(&wrong, Some(build)).is_none());
+        }
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let body = json!({"name":parameters["name"],"cust_id":"tenant-1","conditions":conditions});
+        let mut evidence = plan();
+        evidence["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("query_revision");
+        evidence["data"]["build_revision"] = json!(build);
+        evidence["data"]["body"] = body.clone();
+        evidence["data"]["body_json"] = json!(body.to_string());
+        let parsed = CreationPlan::parse(&dp, CREATE_QUERY_PLAN, &parameters, &evidence).unwrap();
+        parsed
+            .with_material(|material| {
+                assert_eq!(material.revisions[2], pin.as_str().unwrap());
+                Ok(())
+            })
+            .unwrap();
+        evidence["data"]["body"]["conditions"]["conditions"][1]["conditions"][1]["value"] =
+            json!([71]);
+        evidence["data"]["body_json"] = json!(evidence["data"]["body"].to_string());
+        assert!(CreationPlan::parse(&dp, CREATE_QUERY_PLAN, &parameters, &evidence).is_err());
     }
 
     #[test]
