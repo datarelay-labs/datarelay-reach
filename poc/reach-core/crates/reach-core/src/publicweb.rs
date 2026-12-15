@@ -108,19 +108,20 @@ pub(crate) async fn plan(
         Err(code) => return Plan::Refused(status(code)),
     };
     let context = plane.public_context(member).await;
-    let live = plane.live(member).await;
+    let lives = plane.lives(member).await;
     let by_context = site_id.is_some() && site_id == context.as_deref();
     // A page alone names its browser: the open registered site's, or the public context's.
     let mut registered_owner = None;
     let mut public_owner = false;
     if let (None, Some(page)) = (site_id, page_id) {
-        if let Some(live) = &live {
+        for live in &lives {
             if plane
                 .pages(member, &live.site)
                 .await
                 .is_some_and(|pages| pages.iter().any(|known| known == page))
             {
                 registered_owner = Some(live.site.clone());
+                break;
             }
         }
         if registered_owner.is_none() {
@@ -210,7 +211,7 @@ pub(crate) async fn plan(
         return Plan::Registered { site: Some(owner) };
     }
     // Nothing named and no registered site open: the public context is the one browser there is.
-    if site_id.is_none() && page_id.is_none() && live.is_none() {
+    if site_id.is_none() && page_id.is_none() && lives.is_empty() {
         if let Some(context) = context {
             return Plan::Public {
                 context,

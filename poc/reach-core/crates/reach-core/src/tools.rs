@@ -41,7 +41,29 @@ pub(crate) fn is_site_tool(name: &str) -> bool {
 /// What the site tools need from the Core, for one member at a time.
 pub(crate) trait Plane: Send + Sync {
     fn sites(&self, member: &str) -> Result<Vec<Site>, Status>;
-    fn live<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Option<LiveState>>;
+    /// Every browser the member has open, the one used most recently first.
+    fn lives<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Vec<LiveState>>;
+    /// The member's current browser: the one used most recently.
+    fn live<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Option<LiveState>> {
+        Box::pin(async move { self.lives(member).await.into_iter().next() })
+    }
+    /// The member's open browser for one site.
+    fn live_site<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, Option<LiveState>> {
+        Box::pin(async move {
+            self.lives(member)
+                .await
+                .into_iter()
+                .find(|state| state.site == id)
+        })
+    }
+    /// Whether the site was closed to make room for another, and kept its sign-in; `None` when it was not.
+    fn closed_for_room(&self, _member: &str, _id: &str) -> Option<bool> {
+        None
+    }
+    /// What the member's latest opening closed to make room, reported once: the site and whether its sign-in was saved.
+    fn take_made_room(&self, _member: &str) -> Vec<(String, bool)> {
+        Vec::new()
+    }
     /// Asks the person to take over the member's signed-in browser for the site: the same browser, page and sign-in.
     fn take_control<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, Takeover>;
     fn register<'a>(
@@ -190,7 +212,7 @@ pub(crate) fn alias_length(value: &str) -> usize {
 }
 
 /// The status record of one registered site: its sign-in, session and control state.
-fn site_status(plane: &dyn Plane, site: &Site, live: Option<&LiveState>) -> Value {
+fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveState>) -> Value {
     let live = live.filter(|state| state.site == site.site_id.to_string());
     let (auth_state, session_state, control) = match live {
         Some(state) if state.ready => ("ready", "open", "ai"),
@@ -216,7 +238,13 @@ fn site_status(plane: &dyn Plane, site: &Site, live: Option<&LiveState>) -> Valu
         }
         Some(state) if state.ready => record["auth_evidence"] = json!("signed_in_by_user"),
         Some(_) => record["login_url"] = json!(plane.link(&site.site_id.to_string())),
-        None => {}
+        None => {
+            // Closed to make room for another site: the sign-in is saved, and using the site again restores it.
+            if let Some(saved) = plane.closed_for_room(member, &site.site_id.to_string()) {
+                record["closed_reason"] = json!("capacity");
+                record["saved_sign_in"] = json!(saved);
+            }
+        }
     }
     record
 }
@@ -237,8 +265,8 @@ pub(crate) fn sign_in_state(plane: &dyn Plane, mut record: Value) -> Value {
 }
 
 pub(crate) async fn current_status(plane: &dyn Plane, member: &str, site: &Site) -> Value {
-    let live = plane.live(member).await;
-    site_status(plane, site, live.as_ref())
+    let live = plane.live_site(member, &site.site_id.to_string()).await;
+    site_status(plane, member, site, live.as_ref())
 }
 
 /// Picks a registered site: by identifier, by alias (case-insensitive, when unique), or the only one there is.
@@ -296,6 +324,13 @@ pub(crate) async fn opened(
     if code == "OK" {
         let mut record = current_status(plane, member, site).await;
         record["status"] = json!("OK");
+        let made_room = plane.take_made_room(member);
+        if !made_room.is_empty() {
+            record["closed_to_make_room"] = json!(made_room
+                .into_iter()
+                .map(|(site, saved)| json!({"site_id": site, "saved_sign_in": saved}))
+                .collect::<Vec<_>>());
+        }
         return record;
     }
     let mut refusal = status(code);
@@ -462,10 +497,12 @@ async fn list(plane: &dyn Plane, member: &str, args: &Map<String, Value>) -> Val
         Ok(sites) => sites,
         Err(code) => return status(code),
     };
-    let live = plane.live(member).await;
+    let lives = plane.lives(member).await;
     let mut records: Vec<Value> = Vec::new();
     for site in &sites {
-        let mut record = site_status(plane, site, live.as_ref());
+        let id = site.site_id.to_string();
+        let live = lives.iter().find(|state| state.site == id);
+        let mut record = site_status(plane, member, site, live);
         if record["active"] == true {
             let pages = plane.pages(member, &site.site_id.to_string()).await;
             record["page_ids"] = json!(pages.unwrap_or_default());
@@ -658,16 +695,16 @@ async fn managed(
             if !named || !input.is_empty() {
                 return invalid();
             }
-            let live = plane.live(member).await;
+            let live = plane.live_site(member, &id).await;
             match live {
-                Some(live) if live.site == id && !live.ready => {
+                Some(live) if !live.ready => {
                     // The person already has the browser: the answer is the sign-in state they are to continue from.
                     let mut record = current_status(plane, member, &site).await;
                     record["status"] = json!("OK");
                     sign_in_state(plane, record)
                 }
                 // The AI has a signed-in browser: the worker hands the same session to the person.
-                Some(live) if live.site == id => match plane.take_control(member, &id).await {
+                Some(_) => match plane.take_control(member, &id).await {
                     Takeover::Taken => {
                         let mut record = current_status(plane, member, &site).await;
                         record["status"] = json!("OK");
@@ -783,8 +820,16 @@ impl Plane for CorePlane {
         self.registry.list(member)
     }
 
-    fn live<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Option<LiveState>> {
-        Box::pin(self.workers.live_state(member))
+    fn lives<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Vec<LiveState>> {
+        Box::pin(self.workers.live_states(member))
+    }
+
+    fn closed_for_room(&self, member: &str, id: &str) -> Option<bool> {
+        self.workers.evicted(member, id)
+    }
+
+    fn take_made_room(&self, member: &str) -> Vec<(String, bool)> {
+        self.workers.take_made_room(member)
     }
 
     fn take_control<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, Takeover> {
@@ -974,6 +1019,12 @@ pub(crate) mod tests {
     pub(crate) struct World {
         pub(crate) sites: Vec<Site>,
         pub(crate) live: Option<LiveState>,
+        /// Further open browsers, older than `live`.
+        pub(crate) also_live: Vec<LiveState>,
+        /// Sites closed to make room, with whether their sign-in was saved.
+        pub(crate) room_closed: HashMap<String, bool>,
+        /// What the latest opening closed to make room, until it is reported.
+        pub(crate) made_room: Vec<(String, bool)>,
         pub(crate) opened: Vec<(String, bool)>,
         pub(crate) closed: Vec<String>,
         /// How many times the person was asked to take the AI's browser.
@@ -1175,6 +1226,15 @@ pub(crate) mod tests {
             });
             self
         }
+        /// The member has this site open too, used before the one `with_live` names.
+        pub(crate) fn also_live(self, ready: bool, site: &Site) -> Self {
+            self.world.lock().unwrap().also_live.push(LiveState {
+                site: site.site_id.to_string(),
+                ready,
+                restored: false,
+            });
+            self
+        }
         pub(crate) fn answering(self, activation: SiteActivation) -> Self {
             *self.activation.lock().unwrap() = Some(activation);
             self
@@ -1211,19 +1271,26 @@ pub(crate) mod tests {
         fn sites(&self, _: &str) -> Result<Vec<Site>, Status> {
             Ok(self.world.lock().unwrap().sites.clone())
         }
-        fn live<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<LiveState>> {
+        fn lives<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Vec<LiveState>> {
             Box::pin(async {
-                self.world
-                    .lock()
-                    .unwrap()
+                let world = self.world.lock().unwrap();
+                world
                     .live
-                    .as_ref()
+                    .iter()
+                    .chain(world.also_live.iter())
                     .map(|state| LiveState {
                         site: state.site.clone(),
                         ready: state.ready,
                         restored: state.restored,
                     })
+                    .collect()
             })
+        }
+        fn closed_for_room(&self, _: &str, id: &str) -> Option<bool> {
+            self.world.lock().unwrap().room_closed.get(id).copied()
+        }
+        fn take_made_room(&self, _: &str) -> Vec<(String, bool)> {
+            std::mem::take(&mut self.world.lock().unwrap().made_room)
         }
         fn take_control<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Takeover> {
             Box::pin(async {
@@ -1817,6 +1884,73 @@ pub(crate) mod tests {
         .await;
         assert_eq!(waiting["login_url"], link(&docs));
         assert!(plane.world.lock().unwrap().opened[0].1);
+    }
+
+    #[tokio::test]
+    async fn the_list_shows_every_open_site_and_the_site_closed_to_make_room() {
+        let docs = site("Docs", "https://docs.example", Kind::Generic, None);
+        let crm = site("Crm", "https://crm.example", Kind::Generic, None);
+        let mail = site("Mail", "https://mail.example", Kind::Generic, None);
+        let plane = Fake::new(vec![docs.clone(), crm.clone(), mail.clone()])
+            .with_live(true, false, &docs)
+            .also_live(false, &crm);
+        plane
+            .world
+            .lock()
+            .unwrap()
+            .room_closed
+            .insert(mail.site_id.to_string(), true);
+        let listed = call(&plane, "site_list", json!({})).await;
+        let by = |alias: &str| {
+            listed["sites"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|record| record["alias"] == alias)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            (
+                by("Docs")["auth_state"].clone(),
+                by("Docs")["active"].clone()
+            ),
+            (json!("ready"), json!(true))
+        );
+        assert_eq!(
+            (by("Crm")["auth_state"].clone(), by("Crm")["active"].clone()),
+            (json!("login_required"), json!(true)),
+            "each open site has its own state"
+        );
+        let closed = by("Mail");
+        assert_eq!(closed["active"], false);
+        assert_eq!(closed["closed_reason"], "capacity");
+        assert_eq!(closed["saved_sign_in"], true);
+        assert!(by("Docs").get("closed_reason").is_none());
+        assert!(by("Crm").get("saved_sign_in").is_none());
+    }
+
+    #[tokio::test]
+    async fn opening_a_site_names_what_was_closed_to_make_room_once() {
+        let docs = site("Docs", "https://docs.example", Kind::Generic, None);
+        let crm = site("Crm", "https://crm.example", Kind::Generic, None);
+        let plane = Fake::new(vec![docs.clone(), crm.clone()])
+            .with_live(true, false, &docs)
+            .answering(SiteActivation::Ready);
+        plane
+            .world
+            .lock()
+            .unwrap()
+            .made_room
+            .push((crm.site_id.to_string(), true));
+        let opened = call(&plane, "site_login", json!({"site_id": "Docs"})).await;
+        assert_eq!(opened["status"], "OK");
+        assert_eq!(
+            opened["closed_to_make_room"],
+            json!([{"site_id": crm.site_id.to_string(), "saved_sign_in": true}])
+        );
+        let again = call(&plane, "site_login", json!({"site_id": "Docs"})).await;
+        assert!(again.get("closed_to_make_room").is_none(), "reported once");
     }
 
     #[tokio::test]

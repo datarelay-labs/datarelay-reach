@@ -83,12 +83,31 @@ pub(crate) struct Settings {
     pub session_max_age_ms: u64,
     /// An open, signed-in session is saved this often while it runs (the Node `sessionState.periodicMs`).
     pub session_periodic_ms: u64,
+    /// How many registered sites one member may have open at once (the Node `capacity`, three). Opening one more
+    /// closes the least recently used, with its sign-in saved.
+    pub site_capacity: usize,
+}
+
+/// The browser to close for room, from (key, ended, the AI has it, last used): one that has already ended first, else the
+/// one idle longest. A browser the person holds (a sign-in or a hand-over) is never chosen.
+fn eviction_victim<K>(candidates: impl IntoIterator<Item = (K, bool, bool, Instant)>) -> Option<K> {
+    candidates
+        .into_iter()
+        .filter(|(_, ended, ai_has_it, _)| *ended || *ai_has_it)
+        .min_by_key(|(_, ended, _, used)| (!*ended, *used))
+        .map(|(key, ..)| key)
 }
 
 pub(crate) struct Workers {
     pub settings: Settings,
     pub stopping: Arc<AtomicBool>,
-    live: tokio::sync::Mutex<HashMap<String, Live>>,
+    /// The open registered sites, one browser each, by (member, site).
+    live: tokio::sync::Mutex<HashMap<(String, String), Live>>,
+    /// Sites closed to make room for another, with whether their sign-in was saved first; kept until the site is
+    /// opened or closed again.
+    evicted: std::sync::Mutex<HashMap<(String, String), bool>>,
+    /// What the member's latest opening closed to make room, until a reply has reported it once.
+    made_room: std::sync::Mutex<HashMap<String, Vec<(String, bool)>>>,
     /// The members' public Web contexts (see [`public`]).
     public: tokio::sync::Mutex<HashMap<String, public::PublicLive>>,
     artifact_usage: Arc<SharedUsage>,
@@ -347,6 +366,8 @@ impl Workers {
             settings,
             stopping,
             live: Default::default(),
+            evicted: Default::default(),
+            made_room: Default::default(),
             public: Default::default(),
             artifact_usage: Default::default(),
         })
@@ -387,9 +408,9 @@ impl Workers {
         if !current() {
             return SiteActivation::SiteUnavailable;
         }
-        if let Some(entry) = live.get(member) {
-            if entry.site.site_id.to_string() != id || entry.control.closed.load(Ordering::Acquire)
-            {
+        let key = (member.to_owned(), id.to_owned());
+        if let Some(entry) = live.get(&key) {
+            if entry.control.closed.load(Ordering::Acquire) {
                 return SiteActivation::SiteBusy;
             }
             entry.control.touch();
@@ -419,6 +440,9 @@ impl Workers {
         if target.origin != site.origin || !current() {
             return SiteActivation::SiteUnavailable;
         }
+        if let Some(refusal) = self.make_room(&mut live, member, id).await {
+            return refusal;
+        }
         let settings = &self.settings;
         let Ok(session) = settings
             .leases
@@ -441,7 +465,7 @@ impl Workers {
                 } else {
                     SiteActivation::Login(entry.viewer_url.clone())
                 };
-                live.insert(member.to_owned(), entry);
+                live.insert(key, entry);
                 outcome
             }
             Err(failure) => {
@@ -449,6 +473,74 @@ impl Workers {
                 failure
             }
         }
+    }
+
+    /// Closes the member's least recently used browser, with its sign-in saved, while opening one more would pass the
+    /// member's site capacity. A browser the person holds (a sign-in or a hand-over) is never taken from them; when
+    /// every browser is held that way, nothing is closed and the opening is refused.
+    async fn make_room(
+        &self,
+        live: &mut HashMap<(String, String), Live>,
+        member: &str,
+        id: &str,
+    ) -> Option<SiteActivation> {
+        self.made_room.lock().unwrap().remove(member);
+        self.evicted
+            .lock()
+            .unwrap()
+            .remove(&(member.to_owned(), id.to_owned()));
+        loop {
+            let mine = live.keys().filter(|(owner, _)| owner == member).count();
+            if mine < self.settings.site_capacity {
+                return None;
+            }
+            let victim =
+                eviction_victim(live.iter().filter(|((owner, _), _)| owner == member).map(
+                    |(key, entry)| {
+                        (
+                            key.clone(),
+                            entry.control.closed.load(Ordering::Acquire),
+                            entry.control.ready.load(Ordering::Acquire),
+                            *entry.control.last_activity.lock().unwrap(),
+                        )
+                    },
+                ));
+            let Some(victim) = victim else {
+                return Some(SiteActivation::LimitExceeded);
+            };
+            let Some(entry) = live.remove(&victim) else {
+                return Some(SiteActivation::OutcomeUnknown);
+            };
+            let signed_in = entry.control.ready.load(Ordering::Acquire)
+                && !entry.control.closed.load(Ordering::Acquire);
+            let clean = self.close(entry, true).await;
+            let saved = signed_in && clean;
+            self.evicted.lock().unwrap().insert(victim.clone(), saved);
+            self.made_room
+                .lock()
+                .unwrap()
+                .entry(member.to_owned())
+                .or_default()
+                .push((victim.1, saved));
+        }
+    }
+
+    /// Whether a site the member had open was closed to make room for another, and kept its sign-in.
+    pub(crate) fn evicted(&self, member: &str, site: &str) -> Option<bool> {
+        self.evicted
+            .lock()
+            .unwrap()
+            .get(&(member.to_owned(), site.to_owned()))
+            .copied()
+    }
+
+    /// What the member's latest opening closed to make room; reported once.
+    pub(crate) fn take_made_room(&self, member: &str) -> Vec<(String, bool)> {
+        self.made_room
+            .lock()
+            .unwrap()
+            .remove(member)
+            .unwrap_or_default()
     }
 
     async fn launch(
@@ -652,10 +744,10 @@ impl Workers {
     async fn route(&self, member: &str, site: &str) -> Option<(Arc<WorkerHandle>, Arc<Control>)> {
         {
             let live = self.live.lock().await;
-            if let Some(entry) = live.get(member).filter(|entry| {
-                entry.site.site_id.to_string() == site
-                    && !entry.control.closed.load(Ordering::Acquire)
-            }) {
+            if let Some(entry) = live
+                .get(&(member.to_owned(), site.to_owned()))
+                .filter(|entry| !entry.control.closed.load(Ordering::Acquire))
+            {
                 return Some((entry.worker.clone(), entry.control.clone()));
             }
         }
@@ -742,17 +834,27 @@ impl Workers {
             && self.settings.auth.member_fingerprint(member).is_some()
     }
 
-    /// The member's open registered site, if one is open and has not ended.
-    pub(crate) async fn live_state(&self, member: &str) -> Option<LiveState> {
+    /// The member's open registered sites that have not ended, the one used most recently first.
+    pub(crate) async fn live_states(&self, member: &str) -> Vec<LiveState> {
         let live = self.live.lock().await;
-        let entry = live
-            .get(member)
-            .filter(|entry| !entry.control.closed.load(Ordering::Acquire))?;
-        Some(LiveState {
-            site: entry.site.site_id.to_string(),
-            ready: entry.control.ready.load(Ordering::Acquire),
-            restored: entry.control.restored.load(Ordering::Acquire),
-        })
+        let mut open: Vec<(Instant, LiveState)> = live
+            .iter()
+            .filter(|((owner, _), entry)| {
+                owner == member && !entry.control.closed.load(Ordering::Acquire)
+            })
+            .map(|(_, entry)| {
+                (
+                    *entry.control.last_activity.lock().unwrap(),
+                    LiveState {
+                        site: entry.site.site_id.to_string(),
+                        ready: entry.control.ready.load(Ordering::Acquire),
+                        restored: entry.control.restored.load(Ordering::Acquire),
+                    },
+                )
+            })
+            .collect();
+        open.sort_by(|a, b| b.0.cmp(&a.0));
+        open.into_iter().map(|(_, state)| state).collect()
     }
 
     /// Hands the member's signed-in browser for the site to the person: the same browser, page and sign-in. The worker
@@ -761,10 +863,10 @@ impl Workers {
     pub(crate) async fn take_control(&self, member: &str, site: &str) -> Takeover {
         let (worker, control, origin) = {
             let live = self.live.lock().await;
-            let Some(entry) = live.get(member).filter(|entry| {
-                entry.site.site_id.to_string() == site
-                    && !entry.control.closed.load(Ordering::Acquire)
-            }) else {
+            let Some(entry) = live
+                .get(&(member.to_owned(), site.to_owned()))
+                .filter(|entry| !entry.control.closed.load(Ordering::Acquire))
+            else {
                 return Takeover::Required;
             };
             // One hand-over at a time; a browser the person already has needs none.
@@ -835,7 +937,7 @@ impl Workers {
         };
         let mut live = self.live.lock().await;
         match live
-            .get_mut(member)
+            .get_mut(&(member.to_owned(), site.to_owned()))
             .filter(|entry| Arc::ptr_eq(&entry.worker, &worker))
         {
             Some(entry) => {
@@ -986,9 +1088,9 @@ impl Workers {
         operation: ArtifactOp,
     ) -> Option<ArtifactAnswer> {
         let mut live = self.live.lock().await;
-        let entry = live.get_mut(member).filter(|entry| {
-            entry.site.site_id.to_string() == site && !entry.control.closed.load(Ordering::Acquire)
-        })?;
+        let entry = live
+            .get_mut(&(member.to_owned(), site.to_owned()))
+            .filter(|entry| !entry.control.closed.load(Ordering::Acquire))?;
         entry.control.touch();
         Some(match operation {
             ArtifactOp::List => ArtifactAnswer::Reply(entry.artifacts.list()),
@@ -1043,11 +1145,22 @@ impl Workspace for Workers {
         Box::pin(async move {
             let public = self.close_public(member).await;
             let mut live = self.live.lock().await;
-            let clean = public
-                && match live.remove(member) {
-                    Some(entry) => self.close(entry, false).await,
-                    None => true,
-                };
+            let mine: Vec<_> = live
+                .keys()
+                .filter(|(owner, _)| owner == member)
+                .cloned()
+                .collect();
+            let mut clean = public;
+            for key in mine {
+                if let Some(entry) = live.remove(&key) {
+                    clean = self.close(entry, false).await && clean;
+                }
+            }
+            self.evicted
+                .lock()
+                .unwrap()
+                .retain(|(owner, _), _| owner != member);
+            self.made_room.lock().unwrap().remove(member);
             let deleted = (|| {
                 let sites = self
                     .settings
@@ -1070,12 +1183,11 @@ impl Workspace for Workers {
 
     fn close_site<'a>(&'a self, member: &'a str, site: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move {
+            let key = (member.to_owned(), site.to_owned());
             let mut live = self.live.lock().await;
-            if live
-                .get(member)
-                .is_some_and(|entry| entry.site.site_id.to_string() == site)
-            {
-                return self.close(live.remove(member).unwrap(), true).await;
+            self.evicted.lock().unwrap().remove(&key);
+            if let Some(entry) = live.remove(&key) {
+                return self.close(entry, true).await;
             }
             true
         })
@@ -1083,9 +1195,7 @@ impl Workspace for Workers {
 
     fn site_status(&self, member: &str, site: &str) -> Option<&'static str> {
         let live = self.live.try_lock().ok()?;
-        let entry = live
-            .get(member)
-            .filter(|entry| entry.site.site_id.to_string() == site)?;
+        let entry = live.get(&(member.to_owned(), site.to_owned()))?;
         Some(if entry.control.ready.load(Ordering::Acquire) {
             "OK"
         } else {
@@ -1509,6 +1619,40 @@ mod tests {
 
     fn live_cookie() -> Value {
         json!({"name":"s","value":"v"})
+    }
+
+    #[test]
+    fn the_browser_closed_for_room_is_one_that_ended_else_the_one_idle_longest_and_never_one_the_person_holds(
+    ) {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        // (name, ended, the AI has it, last used)
+        let pick = |browsers: Vec<(&'static str, bool, bool, Instant)>| eviction_victim(browsers);
+        assert_eq!(
+            pick(vec![
+                ("a", false, true, at(30)),
+                ("b", false, true, at(10)),
+                ("c", false, true, at(20))
+            ]),
+            Some("b"),
+            "the one idle longest"
+        );
+        assert_eq!(
+            pick(vec![("a", false, true, at(1)), ("b", true, false, at(50))]),
+            Some("b"),
+            "one that has ended frees its place at no cost, however recently it was used"
+        );
+        assert_eq!(
+            pick(vec![("a", false, false, at(1)), ("b", false, true, at(50))]),
+            Some("b"),
+            "a sign-in or a hand-over in progress is not taken from the person"
+        );
+        assert_eq!(
+            pick(vec![("a", false, false, at(1)), ("b", false, false, at(2))]),
+            None,
+            "when the person holds every browser nothing is closed"
+        );
+        assert_eq!(pick(Vec::new()), None);
     }
 
     #[test]

@@ -239,7 +239,7 @@ pub(crate) async fn ready_site(
 ) -> Result<(), BindingReply> {
     let id = site.site_id.to_string();
     let id = id.as_str();
-    let live = plane.live(member).await.filter(|live| live.site == id);
+    let live = plane.live_site(member, id).await;
     if live.as_ref().is_some_and(|live| !live.ready) {
         return Err(reply(json!({
             "status": "HUMAN_CONTROL", "site_id": id, "control_url": plane.link(id),
@@ -310,12 +310,16 @@ pub(crate) async fn page_tool(
     let site = match (&site_id, &page_id) {
         (None, Some(page)) => {
             let owner = async {
-                let live = plane.live(member).await?;
-                plane
-                    .pages(member, &live.site)
-                    .await?
-                    .contains(page)
-                    .then_some(live.site)
+                for live in plane.lives(member).await {
+                    if plane
+                        .pages(member, &live.site)
+                        .await
+                        .is_some_and(|pages| pages.contains(page))
+                    {
+                        return Some(live.site);
+                    }
+                }
+                None
             }
             .await;
             match owner.and_then(|id| sites.iter().find(|site| site.site_id.to_string() == id)) {
@@ -458,9 +462,9 @@ pub(crate) async fn page_tool(
             }
             // An answer from a browser that has meanwhile ended or been taken over is not an answer.
             let still = plane
-                .live(member)
+                .live_site(member, &id)
                 .await
-                .is_some_and(|live| live.site == id && live.ready);
+                .is_some_and(|live| live.ready);
             if !still {
                 return Some(unavailable());
             }

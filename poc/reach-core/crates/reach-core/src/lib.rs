@@ -326,6 +326,11 @@ fn assemble_with(
             headless: !config.headed,
             session_max_age_ms: config.session_state.max_age_ms,
             session_periodic_ms: config.session_state.periodic_ms,
+            // A site needs a browser of its own, so no more sites than the member may hold browsers.
+            site_capacity: config
+                .member_sites
+                .unwrap_or(3)
+                .min(config.member_workers.unwrap_or(4)),
         },
         stopping.clone(),
     );

@@ -633,15 +633,15 @@ async fn open_site(
     member: &str,
     site_id: Option<&str>,
 ) -> Result<Option<String>, Value> {
-    let live = plane.live(member).await.map(|live| live.site);
+    let lives = plane.lives(member).await;
     let wanted = match site_id {
-        None => live.clone(),
+        None => lives.first().map(|live| live.site.clone()),
         Some(site_id) => {
             let sites = plane.sites(member).map_err(status)?;
             Some(select(&sites, Some(site_id))?.site_id.to_string())
         }
     };
-    Ok(wanted.filter(|wanted| live.as_ref() == Some(wanted)))
+    Ok(wanted.filter(|wanted| lives.iter().any(|live| &live.site == wanted)))
 }
 
 /// Stages one chunk of a file the client is uploading, in the member's open browser. Nothing is staged while the person has

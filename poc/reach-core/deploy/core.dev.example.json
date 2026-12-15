@@ -18,5 +18,6 @@
   },
   "max_workers": 10,
   "member_workers": 4,
+  "member_sites": 3,
   "idle_ms": 900000
 }
