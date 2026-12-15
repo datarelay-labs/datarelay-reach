@@ -425,9 +425,10 @@ impl LeaseManager {
         lease: &Lease,
         intent: &NativeIntent,
     ) -> Result<native_intent::Admission, Error> {
+        let bound = intent.for_member_site(&lease.member, &lease.site)?;
         Ok(native_intent::reserve_checked(
             &self.store,
-            intent,
+            &bound,
             &lease.id,
             |txn| self.check_native_lease(txn, lease),
         )?)
@@ -445,6 +446,41 @@ impl LeaseManager {
             &self.store,
             permit,
             &lease.id,
+            |txn| self.check_native_lease(txn, lease),
+        )?)
+    }
+
+    /// Recovery of a known pre-dispatch abandonment. A new lease is allowed
+    /// only for the original member/site and the exact native intent.
+    pub fn cancel_native_before_dispatch(
+        &self,
+        lease: &Lease,
+        intent: &NativeIntent,
+    ) -> Result<native_intent::Cancellation, Error> {
+        let bound = intent.for_member_site(&lease.member, &lease.site)?;
+        Ok(native_intent::cancel_before_dispatch_checked(
+            &self.store,
+            &bound,
+            |txn| self.check_native_lease(txn, lease),
+        )?)
+    }
+
+    /// Only trusted Core code may call after the effect has quiesced and an
+    /// exact, positive native witness has been validated. The ledger does not
+    /// treat a caller-supplied digest as a readback or authorization.
+    /// A revoked lease cannot publish success; a new same-owner lease may
+    /// reconcile the identical intent without ever obtaining a new permit.
+    pub fn confirm_native(
+        &self,
+        lease: &Lease,
+        intent: &NativeIntent,
+        evidence: &str,
+    ) -> Result<native_intent::Settlement, Error> {
+        let bound = intent.for_member_site(&lease.member, &lease.site)?;
+        Ok(native_intent::confirm_checked(
+            &self.store,
+            &bound,
+            evidence,
             |txn| self.check_native_lease(txn, lease),
         )?)
     }
@@ -606,6 +642,79 @@ mod native_intent_tests {
         assert_eq!(
             manager.reserve_native(&first, &request).unwrap(),
             native_intent::Admission::Pending
+        );
+    }
+
+    #[test]
+    fn revoked_lease_cannot_settle_and_new_same_owner_can_reconcile() {
+        let lab = Lab::new();
+        let manager = lab.manager();
+        let session = manager.open_session("member", "connection").unwrap();
+        let lease = manager.acquire_site(&session, "site").unwrap();
+        let request = intent();
+        let p = permit(&manager, &lease, &request);
+        assert!(manager.begin_native_dispatch(&lease, p).unwrap());
+        manager.revoke("member").unwrap();
+        let evidence = "d".repeat(64);
+        assert!(manager.confirm_native(&lease, &request, &evidence).is_err());
+        assert!(manager.cancel_native_before_dispatch(&lease, &request).is_err());
+
+        let stranger = manager.open_session("other", "foreign").unwrap();
+        let wrong_member = manager.acquire_site(&stranger, "site").unwrap();
+        assert_eq!(
+            manager.reserve_native(&wrong_member, &request).unwrap(),
+            native_intent::Admission::Conflict
+        );
+        assert_eq!(
+            manager.confirm_native(&wrong_member, &request, &evidence).unwrap(),
+            native_intent::Settlement::Conflict
+        );
+        manager.close_session(&stranger).unwrap();
+
+        let session = manager.open_session("member", "replacement").unwrap();
+        let wrong_site = manager.acquire_site(&session, "other-site").unwrap();
+        assert_eq!(
+            manager.confirm_native(&wrong_site, &request, &evidence).unwrap(),
+            native_intent::Settlement::Conflict
+        );
+        let replacement = manager.acquire_site(&session, "site").unwrap();
+        assert_eq!(
+            manager.reserve_native(&replacement, &request).unwrap(),
+            native_intent::Admission::Pending
+        );
+        assert_eq!(
+            manager.cancel_native_before_dispatch(&replacement, &request).unwrap(),
+            native_intent::Cancellation::DispatchStarted
+        );
+        assert_eq!(
+            manager.confirm_native(&replacement, &request, &evidence).unwrap(),
+            native_intent::Settlement::Verified
+        );
+        assert_eq!(
+            manager.reserve_native(&replacement, &request).unwrap(),
+            native_intent::Admission::Verified
+        );
+    }
+
+    #[test]
+    fn fresh_owner_lease_can_cancel_only_an_undispatched_intent() {
+        let lab = Lab::new();
+        let manager = lab.manager();
+        let session = manager.open_session("member", "connection").unwrap();
+        let lease = manager.acquire_site(&session, "site").unwrap();
+        let request = intent();
+        let p = permit(&manager, &lease, &request);
+        manager.revoke("member").unwrap();
+        let session = manager.open_session("member", "replacement").unwrap();
+        let replacement = manager.acquire_site(&session, "site").unwrap();
+        assert_eq!(
+            manager.cancel_native_before_dispatch(&replacement, &request).unwrap(),
+            native_intent::Cancellation::Cancelled
+        );
+        assert!(!manager.begin_native_dispatch(&replacement, p).unwrap());
+        assert_eq!(
+            manager.reserve_native(&replacement, &request).unwrap(),
+            native_intent::Admission::Cancelled
         );
     }
 

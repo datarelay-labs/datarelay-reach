@@ -4,6 +4,7 @@
 //! readback before settling. Never dispatch on an error or Existing outcome.
 use crate::{invalid, StateStore, Txn};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{io, path::PathBuf};
 use uuid::Uuid;
 
@@ -43,6 +44,26 @@ impl NativeIntent {
             target: target.to_owned(),
             intent: intent.to_owned(),
         })
+    }
+
+    /// Bind the caller's verified native scope to the Core's stable member
+    /// and registered site. This preserves cross-actor target exclusion and
+    /// permits a new lease for the same member/site to reconcile, not replay.
+    /// The original native scope/intent digests must still be derived by the
+    /// trusted caller from exact DP identity and validated operation evidence.
+    pub fn for_member_site(&self, member: &str, site: &str) -> io::Result<Self> {
+        if member.is_empty() || member.len() > 1024 || site.is_empty() || site.len() > 1024 {
+            return Err(invalid("invalid native intent owner"));
+        }
+        let encoded = serde_json::to_vec(&json!([
+            "reach/native-intent/owner/v1",
+            member,
+            site,
+            self.scope,
+        ]))?;
+        let mut bound = self.clone();
+        bound.scope = format!("{:x}", Sha256::digest(encoded));
+        Ok(bound)
     }
 }
 
@@ -362,19 +383,36 @@ fn dispatch_inner(
 /// A surviving permit is invalidated by the cancelled tombstone. A request
 /// that crossed the dispatch boundary cannot be cancelled by this function.
 /// Never use a timeout, a missing object or a failed read as no-effect proof.
-pub fn cancel_before_dispatch(
+pub fn cancel_before_dispatch_checked(
     store: &StateStore,
     intent: &NativeIntent,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
 ) -> io::Result<Cancellation> {
-    cancel_with(store, intent, || Ok(()))
+    cancel_inner(store, intent, check, || Ok(()))
 }
 
+#[cfg(test)]
+fn cancel_before_dispatch(store: &StateStore, intent: &NativeIntent) -> io::Result<Cancellation> {
+    cancel_before_dispatch_checked(store, intent, |_| Ok(()))
+}
+
+#[cfg(test)]
 fn cancel_with(
     store: &StateStore,
     intent: &NativeIntent,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Cancellation> {
+    cancel_inner(store, intent, |_| Ok(()), before_rename)
+}
+
+fn cancel_inner(
+    store: &StateStore,
+    intent: &NativeIntent,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Cancellation> {
     let txn = store.begin()?;
+    check(&txn)?;
     let mut records = load(&txn)?;
     let Some(record) = records
         .iter_mut()
@@ -398,24 +436,42 @@ fn cancel_with(
 /// confirms the effect. The proof is a digest of the validated witness, NOT
 /// caller-supplied approval. No negative/timeout/cancel receipt clears a target.
 /// Future integration must enforce quiescence, authority and witness binding.
-pub fn confirm(
+pub fn confirm_checked(
     store: &StateStore,
     intent: &NativeIntent,
     evidence: &str,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
 ) -> io::Result<Settlement> {
-    confirm_with(store, intent, evidence, || Ok(()))
+    confirm_inner(store, intent, evidence, check, || Ok(()))
 }
 
+#[cfg(test)]
+fn confirm(store: &StateStore, intent: &NativeIntent, evidence: &str) -> io::Result<Settlement> {
+    confirm_checked(store, intent, evidence, |_| Ok(()))
+}
+
+#[cfg(test)]
 fn confirm_with(
     store: &StateStore,
     intent: &NativeIntent,
     evidence: &str,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Settlement> {
+    confirm_inner(store, intent, evidence, |_| Ok(()), before_rename)
+}
+
+fn confirm_inner(
+    store: &StateStore,
+    intent: &NativeIntent,
+    evidence: &str,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Settlement> {
     if !digest(evidence) {
         return Err(invalid("invalid native intent evidence"));
     }
     let txn = store.begin()?;
+    check(&txn)?;
     let mut records = load(&txn)?;
     let Some(record) = records
         .iter_mut()
