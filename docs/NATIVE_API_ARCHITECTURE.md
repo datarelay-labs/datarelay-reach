@@ -30,3 +30,6 @@ Use the existing reach-state StateStore transactional storage, not a second data
 
 ## Actual UI capability witness
 See [NATIVE_API_AIO_WITNESS.md](NATIVE_API_AIO_WITNESS.md) for 2026-12-15 real AIO navigation and Traffic Interflow Dictionary field/type observations. This is L3 Browser evidence of visible features, not L3 Native API qualification. No guessed operator mapping or expanded wire contract. The selected metadata supports the intended P0 data discovery design.
+
+## N3 one-shot dispatch boundary
+Reservation and dispatch are separate durable transitions. Only a newly committed reservation issues an opaque, non-cloneable in-process permit bound to its StateStore and random nonce; duplicate requests never return it. The permit is consumed when the durable dispatch marker commits. No native effect is allowed until that commit and current lease/effect checks succeed. Positive settlement requires the dispatch marker. Abandoned reservations remain pending (no automatic retry or unlock); reconciliation and explicit no-effect proof policy are still required. The experimental, undeployed ledger format advances to v2; old/unknown formats fail closed, not silently discarded. The storage component does not yet implement the actual worker lease, quiescence or crash-injection gate.

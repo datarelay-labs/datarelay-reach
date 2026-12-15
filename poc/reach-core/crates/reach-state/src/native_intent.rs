@@ -4,7 +4,7 @@
 //! readback before settling. Never dispatch on an error or Existing outcome.
 use crate::{invalid, StateStore, Txn};
 use serde_json::{json, Value};
-use std::io;
+use std::{io, path::PathBuf};
 use uuid::Uuid;
 
 const NS: &str = "native-intents";
@@ -46,11 +46,26 @@ impl NativeIntent {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A non-cloneable in-process permit, issued only by a committed reservation.
+/// It is not a credential and must never be exposed to the MCP caller.
+#[derive(PartialEq, Eq)]
+pub struct DispatchPermit {
+    root: PathBuf,
+    request: Uuid,
+    nonce: Uuid,
+}
+
+impl std::fmt::Debug for DispatchPermit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DispatchPermit(..)")
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum Admission {
-    /// The reservation committed before returning; only this result allows
-    /// the current caller to proceed to a separate lease/effect check.
-    Reserved,
+    /// The reservation committed before returning. A separate durable dispatch
+    /// transition and current lease/effect check are still required.
+    Reserved(DispatchPermit),
     Pending,
     Verified,
     Conflict,
@@ -61,6 +76,7 @@ pub enum Admission {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Settlement {
     Verified,
+    NotDispatched,
     AlreadyVerified,
     Conflict,
     NotFound,
@@ -68,6 +84,8 @@ pub enum Settlement {
 
 struct Record {
     intent: NativeIntent,
+    nonce: Uuid,
+    dispatched: bool,
     proof: Option<String>,
 }
 
@@ -85,7 +103,7 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
         return Err(invalid("native intent ledger too large"));
     }
     let data: Value = serde_json::from_slice(bytes)?;
-    if data.as_object().is_none_or(|o| o.len() != 2) || data["version"] != 1 {
+    if data.as_object().is_none_or(|o| o.len() != 2) || data["version"] != 2 {
         return Err(invalid("invalid native intent ledger version"));
     }
     let rows = data["records"]
@@ -96,7 +114,7 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
     let mut pending_targets = std::collections::HashSet::new();
     let mut records = Vec::with_capacity(rows.len());
     for row in rows {
-        if row.as_object().is_none_or(|o| o.len() != 5) || row.get("proof").is_none() {
+        if row.as_object().is_none_or(|o| o.len() != 7) || row.get("proof").is_none() {
             return Err(invalid("invalid native intent record"));
         }
         let request = Uuid::parse_str(field(row, "request")?)
@@ -107,6 +125,14 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
             field(row, "target")?,
             field(row, "intent")?,
         )?;
+        let nonce = Uuid::parse_str(field(row, "nonce")?)
+            .map_err(|_| invalid("invalid native intent nonce"))?;
+        let dispatched = row["dispatched"]
+            .as_bool()
+            .ok_or_else(|| invalid("invalid native intent dispatch state"))?;
+        if nonce.is_nil() || (!dispatched && !row["proof"].is_null()) {
+            return Err(invalid("invalid native intent transition"));
+        }
         let proof = if row["proof"].is_null() {
             None
         } else {
@@ -121,7 +147,12 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
         {
             return Err(invalid("duplicate native intent ledger reservation"));
         }
-        records.push(Record { intent, proof });
+        records.push(Record {
+            intent,
+            nonce,
+            dispatched,
+            proof,
+        });
     }
     Ok(records)
 }
@@ -135,11 +166,13 @@ fn save(mut txn: Txn, records: &[Record]) -> io::Result<()> {
                 "scope": r.intent.scope,
                 "target": r.intent.target,
                 "intent": r.intent.intent,
+                "nonce": r.nonce.to_string(),
+                "dispatched": r.dispatched,
                 "proof": r.proof,
             })
         })
         .collect();
-    let bytes = serde_json::to_vec(&json!({"version": 1, "records": rows}))?;
+    let bytes = serde_json::to_vec(&json!({"version": 2, "records": rows}))?;
     if bytes.len() > MAX_BYTES {
         return Err(invalid("native intent ledger too large"));
     }
@@ -171,12 +204,42 @@ pub fn reserve(store: &StateStore, intent: &NativeIntent) -> io::Result<Admissio
     if records.len() >= MAX_RECORDS {
         return Ok(Admission::Capacity);
     }
+    let nonce = Uuid::new_v4();
     records.push(Record {
         intent: intent.clone(),
+        nonce,
+        dispatched: false,
         proof: None,
     });
     save(txn, &records)?;
-    Ok(Admission::Reserved)
+    Ok(Admission::Reserved(DispatchPermit {
+        root: store.root.clone(),
+        request: intent.request,
+        nonce,
+    }))
+}
+
+/// Consume the original permit and durably mark the dispatch boundary.
+/// The trusted caller must check the current lease before and after this
+/// operation. A crash or commit failure must never cause automatic dispatch.
+pub fn begin_dispatch(store: &StateStore, permit: DispatchPermit) -> io::Result<bool> {
+    if store.root != permit.root {
+        return Ok(false);
+    }
+    let txn = store.begin()?;
+    let mut records = load(&txn)?;
+    let Some(record) = records
+        .iter_mut()
+        .find(|r| r.intent.request == permit.request)
+    else {
+        return Ok(false);
+    };
+    if record.nonce != permit.nonce || record.dispatched || record.proof.is_some() {
+        return Ok(false);
+    }
+    record.dispatched = true;
+    save(txn, &records)?;
+    Ok(true)
 }
 
 /// Trusted Core only, after dispatch has quiesced and exact semantic readback
@@ -195,6 +258,9 @@ pub fn confirm(store: &StateStore, intent: &NativeIntent, evidence: &str) -> io:
     if record.intent != *intent {
         return Ok(Settlement::Conflict);
     }
+    if !record.dispatched {
+        return Ok(Settlement::NotDispatched);
+    }
     if let Some(previous) = &record.proof {
         return Ok(if previous == evidence {
             Settlement::AlreadyVerified
@@ -210,7 +276,7 @@ pub fn confirm(store: &StateStore, intent: &NativeIntent, evidence: &str) -> io:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::PathBuf, sync::Barrier, thread};
+    use std::{fs, sync::Barrier, thread};
 
     struct Lab(PathBuf);
 
@@ -240,11 +306,23 @@ mod tests {
         NativeIntent::new(Uuid::new_v4(), &hash('a'), &hash('b'), &hash('c')).unwrap()
     }
 
+    fn reserved(store: &StateStore, intent: &NativeIntent) -> DispatchPermit {
+        match reserve(store, intent).unwrap() {
+            Admission::Reserved(permit) => permit,
+            other => panic!("expected reservation, got {other:?}"),
+        }
+    }
+
     #[test]
     fn crash_or_lost_reply_never_reopens_dispatch() {
         let lab = Lab::new();
         let i = intent();
-        assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Reserved);
+        let permit = reserved(&lab.store(), &i);
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::NotDispatched
+        );
+        assert!(begin_dispatch(&lab.store(), permit).unwrap());
         // Reopen exactly the same state; no runtime memory or replay token.
         for _ in 0..1000 {
             assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Pending);
@@ -254,7 +332,7 @@ mod tests {
         assert_eq!(confirm(&lab.store(), &i, &hash('d')).unwrap(), Settlement::Verified);
         assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Verified);
         assert_eq!(confirm(&lab.store(), &i, &hash('d')).unwrap(), Settlement::AlreadyVerified);
-        assert_eq!(reserve(&lab.store(), &another).unwrap(), Admission::Reserved);
+        let _permit = reserved(&lab.store(), &another);
     }
 
     #[test]
@@ -263,7 +341,8 @@ mod tests {
         let i = intent();
         let mut foreign = i.clone();
         foreign.scope = hash('e');
-        assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Reserved);
+        let permit = reserved(&lab.store(), &i);
+        assert!(begin_dispatch(&lab.store(), permit).unwrap());
         assert_eq!(reserve(&lab.store(), &foreign).unwrap(), Admission::Conflict);
         assert_eq!(confirm(&lab.store(), &foreign, &hash('d')).unwrap(), Settlement::Conflict);
         assert!(confirm(&lab.store(), &i, "not evidence").is_err());
@@ -290,8 +369,48 @@ mod tests {
                 .collect();
             handles.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
         });
-        assert_eq!(answers.iter().filter(|&&a| a == Admission::Reserved).count(), 1);
-        assert_eq!(answers.iter().filter(|&&a| a == Admission::TargetBusy).count(), 47);
+        assert_eq!(
+            answers
+                .iter()
+                .filter(|a| matches!(a, Admission::Reserved(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            answers
+                .iter()
+                .filter(|a| matches!(a, Admission::TargetBusy))
+                .count(),
+            47
+        );
+    }
+
+    #[test]
+    fn abandoned_reservation_never_issues_another_permit() {
+        let lab = Lab::new();
+        let i = intent();
+        drop(reserved(&lab.store(), &i));
+        assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Pending);
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::NotDispatched
+        );
+        assert_eq!(reserve(&lab.store(), &intent()).unwrap(), Admission::TargetBusy);
+    }
+
+    #[test]
+    fn dispatch_permit_is_bound_to_original_store() {
+        let lab = Lab::new();
+        let other = Lab::new();
+        let i = intent();
+        let permit = reserved(&lab.store(), &i);
+        let other_permit = reserved(&other.store(), &i);
+        assert!(!begin_dispatch(&other.store(), permit).unwrap());
+        assert_eq!(
+            confirm(&other.store(), &i, &hash('d')).unwrap(),
+            Settlement::NotDispatched
+        );
+        assert!(begin_dispatch(&other.store(), other_permit).unwrap());
     }
 
     #[test]
@@ -299,7 +418,7 @@ mod tests {
         let lab = Lab::new();
         let store = lab.store();
         let mut txn = store.begin().unwrap();
-        txn.put(NS, FILE, br#"{"version":1,"records":[{}]}"#.to_vec()).unwrap();
+        txn.put(NS, FILE, br#"{"version":2,"records":[{}]}"#.to_vec()).unwrap();
         txn.commit().unwrap();
         assert!(reserve(&store, &intent()).is_err());
     }
