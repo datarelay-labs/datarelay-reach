@@ -805,10 +805,12 @@ fn reactivation_read_stage(finalizing: bool, error: &io::Error, first: Option<u8
 }
 
 fn active_read_failure(error: io::Error) -> ErrorCode {
-    if error
-        .get_ref()
-        .is_some_and(|source| source.is::<pdu::PduError>())
-    {
+    // A frame the server sent that cannot be read (its header does not decode, a PDU is malformed) is a protocol
+    // violation, whichever of IronRDP's two error types says so; the length of a frame is found with a decoder that
+    // reports `DecodeError`, the PDUs themselves with `PduError`.
+    if error.get_ref().is_some_and(|source| {
+        source.is::<pdu::PduError>() || source.is::<ironrdp::core::DecodeError>()
+    }) {
         return classify(Failure::Protocol);
     }
     classify(match error.kind() {
@@ -935,6 +937,35 @@ mod tests {
         )
         .unwrap();
         assert_eq!(peer.sent, b"CredSSP");
+    }
+
+    #[test]
+    fn a_frame_that_cannot_be_read_is_a_protocol_violation_and_a_closed_connection_is_the_servers_end()
+     {
+        let decode = io::Error::other(ironrdp::core::DecodeError::new(
+            "x",
+            ironrdp::core::DecodeErrorKind::Other { description: "d" },
+        ));
+        let pdu = io::Error::other(pdu::PduError::new(
+            "x",
+            pdu::PduErrorKind::Other { description: "d" },
+        ));
+        assert_eq!(active_read_failure(decode), ErrorCode::ProtocolRejected);
+        assert_eq!(active_read_failure(pdu), ErrorCode::ProtocolRejected);
+        assert_eq!(
+            active_read_failure(io::ErrorKind::InvalidData.into()),
+            ErrorCode::ProtocolRejected
+        );
+        for kind in [
+            io::ErrorKind::UnexpectedEof,
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::BrokenPipe,
+        ] {
+            assert_eq!(
+                active_read_failure(kind.into()),
+                ErrorCode::DisconnectedByServer
+            );
+        }
     }
 
     #[test]
