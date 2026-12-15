@@ -83,7 +83,12 @@ test("scan_deadline names the state of the main document: loading, complete or u
   const page=withState(evaluate);
   const events=collect(page);
   const view=await protectedBrowserView(page,{overview:true,budgetMs:100});
-  assert.deepEqual(view.denial,refusal);
+  const expectedDenial=expected==="unresponsive"?
+    {status:"BROWSER_UNAVAILABLE",data:{reason:"page_unresponsive"}}:refusal;
+  assert.deepEqual(view.denial,expectedDenial,String(expected));
+  assert.equal(view.entries,undefined);
+  assert.equal(view.loginPage,undefined);
+  assert.equal(events.length,1);
   assert.equal(events[0].cause,"scan_deadline");
   assert.equal(events[0].main,expected,String(expected));
  }

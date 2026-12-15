@@ -37,6 +37,7 @@ test("error contracts use fixed guidance and distinguish denial, loading, sign-i
    ["OPERATION_TIMEOUT",{effect:"none"},"deadline","after_wait"],
    ["OPERATION_TIMEOUT",{effect:"unknown"},"deadline","after_observe"],
    ["DEADLINE_REACHED",{effect:"dispatched"},"deadline","after_observe"],
+   ["NATIVE_EFFECT_QUIESCED",{},"effect_unverified","never"],
    ["UPSTREAM_ERROR",{},"upstream","after_wait"]
  ]){
    const expected=errorContract(status,data);

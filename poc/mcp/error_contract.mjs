@@ -82,6 +82,8 @@ export const STATUS_CONTRACTS = Object.freeze({
   LIMIT_EXCEEDED: limit,
   LIST_UNAVAILABLE: unavailable,
   MISSING: missing,
+  // Private transport quiescence is not a verified upstream effect.
+  NATIVE_EFFECT_QUIESCED: contract("effect_unverified", "never", "Do not repeat the native write. Its private executor must reconcile the original intent using readback."),
   NOT_AUTHENTICATING: signIn,
   NOT_FOUND: missing,
   NOT_IMPLEMENTED: unavailable,
