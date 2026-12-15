@@ -9,14 +9,16 @@ const primaryIdentity={name:"fixture",user_id:"fixture-user",user_role:"tenant",
 const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
 ]}]};
-function definition(minutes,name="Fixture ATH",queryId="query-1"){
+function definition(minutes,name="Fixture ATH",queryId="query-1",hits=2){
  const interval=minutes+"m",scheduled="{{ctx.trigger.scheduled_time}}";
  return {input:{search:{indices:["aella-ser-*"],reference:queryId,aggs:{},
    time_range:{range:{write_time:{gte:scheduled+"||-"+interval,lte:scheduled}}}}},
-   trigger:{schedule:{interval}},condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},
+   trigger:{schedule:{interval}},condition:{compare:{"ctx.payload.hits.total.value":{gte:hits}}},
    actions:{},metadata:{name,query_id:queryId,interval:{type:"m",value:minutes},actions:{}}};
 }
 let minutes=5,writes=0,validWrites=0,creationWrites=0,validCreations=0;
+const edit=process.argv.includes("--definition-edit");
+let watcherName="Fixture ATH",minimumHits=2;
 const created=new Map();
 const competing=process.argv.includes("--creation-competing");
 let racePath=null;
@@ -49,8 +51,8 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(!authenticated)return json({},401);
  if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
  const query={id:"query-1",name:"Fixture query",type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions};
- const watcher={id:"watcher-1",name:"Fixture ATH",cust_id:identity.cust_id,org_id:identity.org_id,
-     tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes))};
+ const watcher={id:"watcher-1",name:watcherName,cust_id:identity.cust_id,org_id:identity.org_id,
+     tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes,watcherName,"query-1",minimumHits))};
  if(req.url==="/api/queries?cust_id="+identity.cust_id&&req.method==="GET")return json({data:await raceInventory("/api/queries",identity,[query,...[...created.values()].filter(x=>x.type==="query")])});
  if(req.url==="/api/queries/query-1"&&req.method==="GET")return json({data:query});
  if(req.url==="/api/queries/query-compound"&&req.method==="GET")return json({data:{...query,id:"query-compound",name:"Compound fixture",conditions:{
@@ -69,8 +71,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
  }
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="GET"){
    if(fault&&validWrites>0)return json({},503);
-   return json({data:{id:"watcher-1",name:"Fixture ATH",cust_id:identity.cust_id,org_id:identity.org_id,
-     tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes))}});
+   return json({data:watcher});
  }
  // Explicitly test only the two known fixture create bodies, not arbitrary writes.
  if(req.method==="GET"&&req.url.startsWith("/api/")){
@@ -104,12 +105,12 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="PUT"){
    writes++;
    const chunks=[];for await(const chunk of req)chunks.push(chunk);
-   const expected={name:"Fixture ATH",conf:JSON.stringify(definition(8)),cust_id:identity.cust_id,
+   const expected={name:edit?"Edited fixture ATH":"Fixture ATH",conf:JSON.stringify(edit?definition(5,"Edited fixture ATH","query-1",7):definition(8)),cust_id:identity.cust_id,
      tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false};
    const valid=req.headers["x-isoc-native-effect"]===undefined&&req.headers["content-type"]==="application/json"&&
-      Buffer.concat(chunks).toString()===JSON.stringify(expected)&&minutes===5;
+      Buffer.concat(chunks).toString()===JSON.stringify(expected)&&minutes===5&&watcherName==="Fixture ATH";
    if(!valid)return json({},400);
-   validWrites++;minutes=8;
+   validWrites++;if(edit){watcherName="Edited fixture ATH";minimumHits=7;}else minutes=8;
    if(hold&&fault)return; // committed but no response; test owns the connection
    return fault?json({},503):json({data:{id:"watcher-1"}});
  }

@@ -162,6 +162,12 @@ async fn private_native_creation_compound_query() {
     run_fixture(Fault::CompoundCreation).await;
 }
 
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_definition_edit() {
+    run_fixture(Fault::DefinitionEdit).await;
+}
+
 // Only the parent fixture invokes this isolated test subprocess. It uses
 // its own private config, synthetic session and loopback target, never a
 // running Reach service. The parent kills its own child after a witnessed PUT or POST.
@@ -275,11 +281,13 @@ enum Fault {
     CreationCoreLoss(bool),
     CreationCompeting(bool),
     CompoundCreation,
+    DefinitionEdit,
 }
 
 async fn run_fixture(mode: Fault) {
     let compound = mode == Fault::CompoundCreation;
-    let fault = mode != Fault::None && !compound;
+    let edit = mode == Fault::DefinitionEdit;
+    let fault = mode != Fault::None && !compound && !edit;
     let creation = match mode {
         Fault::CreationResponseLost(ath)
         | Fault::CreationReadbackLost(ath)
@@ -320,7 +328,9 @@ async fn run_fixture(mode: Fault) {
     let mut fixture = Fixture(
         Command::new("node")
             .arg(project.join("tests/support/native_dp.mjs"))
-            .args(if creation.is_some() {
+            .args(if edit {
+                Some("--definition-edit")
+            } else if creation.is_some() {
                 Some(if competing {
                     "--creation-competing"
                 } else if held {
@@ -690,6 +700,93 @@ async fn run_fixture(mode: Fault) {
             _ => panic!("fixture worker activation refused"),
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
+        if edit {
+            let before = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    crate::native::AthRead::WatcherDefinition("watcher-1"),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(before["status"], "OK", "{before}");
+            let mut parameters = fixture_params();
+            parameters["name"] = json!("Edited fixture ATH");
+            parameters["minimum_hits"] = json!(7);
+            parameters["interval_minutes"] = json!(5);
+            parameters["expected_definition"] = json!({"name":"Fixture ATH","minimum_hits":2,"revision":before["data"]["definition_revision"]});
+            let mut stale = parameters.clone();
+            stale["expected_definition"]["revision"] = json!("0".repeat(64));
+            assert_eq!(
+                workers
+                    .execute_native_schedule(member, &id, &page, Uuid::new_v4(), stale, bounds())
+                    .await["status"],
+                "REVISION_CHANGED"
+            );
+            let answer = workers
+                .execute_native_schedule(member, &id, &page, request, parameters.clone(), bounds())
+                .await;
+            assert_eq!(answer["status"], "VERIFIED", "{answer}");
+            let after = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    crate::native::AthRead::WatcherDefinition("watcher-1"),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(after["status"], "OK", "{after}");
+            assert_eq!(after["data"]["name"], parameters["name"]);
+            assert_eq!(after["data"]["minimum_hits"], 7);
+            assert_eq!(after["data"]["interval_minutes"], 5);
+            assert_eq!(after["data"]["active"], false);
+            assert_ne!(
+                before["data"]["definition_revision"],
+                after["data"]["definition_revision"]
+            );
+            assert_eq!(
+                workers
+                    .execute_native_schedule(
+                        member,
+                        &id,
+                        &page,
+                        request,
+                        parameters.clone(),
+                        bounds()
+                    )
+                    .await["status"],
+                "REQUEST_ID_IN_USE"
+            );
+            assert_eq!(
+                workers
+                    .execute_native_schedule(
+                        member,
+                        &id,
+                        &page,
+                        Uuid::new_v4(),
+                        parameters,
+                        bounds()
+                    )
+                    .await["status"],
+                "CONFLICT"
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"writes":1,"validWrites":1,"minutes":5})
+            );
+            return;
+        }
         if compound {
             let expression = json!({"all":[{"any":[{"field":"event_type","operator":"eq","values":["dns"]},{"field":"event_type","operator":"eq","values":["http"]}]},{"field":"score","operator":"gte","values":[70]}]});
             let profiles: Value = serde_json::from_str(include_str!(

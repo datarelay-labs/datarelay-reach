@@ -46,6 +46,16 @@ struct Schedule {
     interval_minutes: u64,
     minimum_hits: u64,
     expected_minutes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_definition: Option<ExpectedDefinition>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ExpectedDefinition {
+    name: String,
+    minimum_hits: u64,
+    revision: String,
 }
 
 impl Schedule {
@@ -61,6 +71,19 @@ impl Schedule {
             ]
             .into_iter()
             .all(|n| (1..=MAX_SAFE).contains(&n))
+            && self.expected_definition.as_ref().is_none_or(|p| {
+                valid_name(&p.name)
+                    && (1..=MAX_SAFE).contains(&p.minimum_hits)
+                    && revision(&p.revision)
+            })
+    }
+
+    fn changed(&self) -> bool {
+        self.expected_minutes != self.interval_minutes
+            || self
+                .expected_definition
+                .as_ref()
+                .is_some_and(|p| p.name != self.name || p.minimum_hits != self.minimum_hits)
     }
 
     fn expected_body(&self, tenant: &str, conf: &str) -> Option<Value> {
@@ -148,6 +171,8 @@ struct WitnessData {
     name: String,
     active: bool,
     interval_minutes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    minimum_hits: Option<u64>,
     query_revision: String,
     build_revision: String,
     registry_revision: String,
@@ -167,6 +192,11 @@ impl WitnessData {
             || data.name != parameters.name
             || data.active
             || data.interval_minutes != parameters.interval_minutes
+            || data.minimum_hits
+                != parameters
+                    .expected_definition
+                    .as_ref()
+                    .map(|_| parameters.minimum_hits)
             || data.query_revision != query_revision
             || ![
                 &data.query_revision,
@@ -209,7 +239,7 @@ impl AthPlan {
             serde_json::from_value(result["data"].clone()).map_err(|_| denied())?;
         let wire: PlanBody = serde_json::from_str(&evidence.body_json).map_err(|_| denied())?;
         if !parameters.valid()
-            || parameters.expected_minutes == parameters.interval_minutes
+            || !parameters.changed()
             || !evidence.scope_valid()
             || evidence.body_json.len() > 32768
             || serde_json::to_value(wire)? != evidence.body
@@ -371,7 +401,7 @@ impl WriteKind {
     fn valid(self, parameters: &Value) -> bool {
         match self {
             Self::Schedule => serde_json::from_value::<Schedule>(parameters.clone())
-                .is_ok_and(|p| p.valid() && p.expected_minutes != p.interval_minutes),
+                .is_ok_and(|p| p.valid() && p.changed()),
             _ => valid_creation_input(self.plan(), parameters),
         }
     }
@@ -818,7 +848,7 @@ fn recovery_parameters(input: &Value) -> io::Result<(Schedule, String)> {
         .filter(|v| revision(v))
         .ok_or_else(denied)?;
     let parameters: Schedule = serde_json::from_value(input).map_err(|_| denied())?;
-    if !parameters.valid() || parameters.interval_minutes == parameters.expected_minutes {
+    if !parameters.valid() || !parameters.changed() {
         return Err(denied());
     }
     Ok((parameters, revision))
@@ -1252,7 +1282,7 @@ pub(crate) fn validate_inspection(
                 && eligible(site)
                 && serde_json::from_value::<Schedule>(input["parameters"].clone()).is_ok_and(|p| {
                     p.valid()
-                        && p.interval_minutes == p.expected_minutes
+                        && !p.changed()
                         && *body
                             == json!({"status":"UNCHANGED","data":{"id":p.id,"name":p.name,
                         "active":false,"interval_minutes":p.interval_minutes}})

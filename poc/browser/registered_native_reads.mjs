@@ -44,14 +44,21 @@ const nativeScope=value=>hex(value?.build_revision)&&identifier(value?.tenant_id
  !/[\x00-\x1f\x7f-\x9f]/u.test(value.organization_id);
 const failure=new Set(["AUTH_REQUIRED","FORBIDDEN","CONFLICT","NOT_OBSERVED","REVISION_CHANGED","INVALID_INPUT","UPSTREAM_ERROR"]);
 function scheduleInput(value,recovery){
- const keys=["id","name","query_id","interval_minutes","minimum_hits","expected_minutes",...(recovery?["query_revision"]:[])];
+ const edit=plain(value)&&Object.hasOwn(value,"expected_definition");
+ const keys=["id","name","query_id","interval_minutes","minimum_hits","expected_minutes",...(edit?["expected_definition"]:[]),...(recovery?["query_revision"]:[])];
  if(!plain(value)||Reflect.ownKeys(value).length!==keys.length||!keys.every(key=>Object.hasOwn(value,key))||
     !identifier(value.id)||!identifier(value.query_id)||typeof value.name!=="string"||!value.name.trim()||
     value.name!==value.name.trim()||Buffer.byteLength(value.name)>256||/[\x00-\x1f\x7f-\x9f]/u.test(value.name)||
     ![value.interval_minutes,value.minimum_hits,value.expected_minutes].every(n=>Number.isSafeInteger(n)&&n>0)||
     recovery&&!hex(value.query_revision))return null;
+ if(edit){
+  const e=value.expected_definition;
+  if(!plain(e)||Reflect.ownKeys(e).length!==3||!["name","minimum_hits","revision"].every(k=>Object.hasOwn(e,k))||
+     typeof e.name!=="string"||!e.name.trim()||e.name!==e.name.trim()||Buffer.byteLength(e.name)>256||
+     /[\x00-\x1f\x7f-\x9f]/u.test(e.name)||!Number.isSafeInteger(e.minimum_hits)||e.minimum_hits<1||!hex(e.revision))return null;
+ }
  const {query_revision,...parameters}=value;
- return {parameters:Object.freeze(parameters),query_revision};
+ return {parameters:Object.freeze(structuredClone(parameters)),query_revision};
 }
 function readFailure(value){return fail(failure.has(value?.status)?value.status:"UPSTREAM_ERROR");}
 const fail=status=>({status});
@@ -253,9 +260,10 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(recovery&&value?.status==="OK"){
      const data=value.data;
-     if(!plain(data)||Reflect.ownKeys(data).length!==8||!nativeScope(data)||data.id!==parameters.id||
+     if(!plain(data)||Reflect.ownKeys(data).length!==(parameters.expected_definition?9:8)||!nativeScope(data)||data.id!==parameters.id||
         data.name!==parameters.name||data.active!==false||data.interval_minutes!==parameters.interval_minutes||
-        data.query_revision!==query_revision)return fail("UPSTREAM_ERROR");
+        data.query_revision!==query_revision||
+        (parameters.expected_definition?data.minimum_hits!==parameters.minimum_hits:Object.hasOwn(data,"minimum_hits")))return fail("UPSTREAM_ERROR");
      result={status:"OK",data:{...data,identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
     }else if(!recovery&&value?.status==="NATIVE_PLAN"){
      const data=value.data;
@@ -314,7 +322,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     bodyJson:data.body_json,live,signal,
     run:marker=>page.evaluate(browserRead,{origin,op:{id:scheduleOperation,path:"/api/alert_watchers",method:"PUT"},
       field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,
-      nativeEffect:marker,nativeAthQueryRevision:data.query_revision}),
+      nativeEffect:marker,nativeAthQueryRevision:data.query_revision,nativeAthEdit:Boolean(parameters.expected_definition)}),
    });
   }catch{return fail("OUTCOME_UNKNOWN");}
   finally{busy=false;}
