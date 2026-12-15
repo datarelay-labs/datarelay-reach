@@ -107,7 +107,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
      if(!plain(data)||Reflect.ownKeys(data).length!==5||!nativeScope(data)||!plain(data.body)||
         data.tenant_id!==data.body.cust_id||!hex(data.query_revision)||
         !inactiveAthBody(data.body,parameters))return fail("UPSTREAM_ERROR");
-     result={status:"NATIVE_PLAN",data:{...data,identity_binding:active.pin,
+     result={status:"NATIVE_PLAN",data:{...data,body_json:JSON.stringify(data.body),identity_binding:active.pin,
        registry_revision:nativeOperationRegistry.revision}};
     }else if(!recovery&&value?.status==="UNCHANGED"){
      const data=value.data;

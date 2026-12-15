@@ -395,6 +395,7 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
    assert.equal(plan.data.tenant_id,identity.cust_id);
    assert.equal(plan.data.organization_id,identity.org_id);
    assert.equal(plan.data.body.conf,JSON.stringify(definition(8)));
+   assert.equal(plan.data.body_json,JSON.stringify(plan.data.body));
    const recover={operation:"internal.ath.schedule.reconcile",parameters:{...parameters,query_revision:plan.data.query_revision}};
    assert.equal((await binding.executeRegisteredNativeRead(page.id,recover)).status,"NOT_OBSERVED");
    // Simulate an already committed effect at the fixture server; no request

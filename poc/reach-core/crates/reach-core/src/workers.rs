@@ -960,7 +960,7 @@ impl Workers {
         &self,
         member: &str,
         site: &str,
-    ) -> Option<(Arc<WorkerHandle>, Arc<Control>, Lease)> {
+    ) -> Option<(Arc<WorkerHandle>, Arc<Control>, Lease, Site)> {
         if !self.settings.native_reads || !self.connection_current(member) {
             return None;
         }
@@ -986,14 +986,15 @@ impl Workers {
         {
             return None;
         }
-        Some((worker, control, lease))
+        Some((worker, control, lease, record))
     }
 
     /// Runs one page operation in the member's open browser for the site. The operation keeps the browser awake;
     /// it ends with the caller's cancellation, and the worker's own deadline bounds it.
     pub(crate) async fn page_call(&self, member: &str, site: &str, call: PageCall) -> PageOutcome {
         if call.operation == "native_read" {
-            let Some((worker, control, lease)) = self.native_route(member, site).await else {
+            let Some((worker, control, lease, record)) = self.native_route(member, site).await
+            else {
                 return PageOutcome::Gone;
             };
             let generation = worker.generation();
@@ -1001,20 +1002,23 @@ impl Workers {
             if cancellation.is_cancelled() {
                 return PageOutcome::Cancelled;
             }
+            let input = call.input.clone();
+            let page = call.page.clone();
             let outcome = Self::call_on_worker(worker.clone(), control.clone(), call).await;
             if cancellation.is_cancelled() {
                 return PageOutcome::Cancelled;
             }
             let still_current = self.native_route(member, site).await.is_some_and(
-                |(current, current_control, current_lease)| {
+                |(current, current_control, current_lease, current_record)| {
                     Arc::ptr_eq(&current, &worker)
                         && Arc::ptr_eq(&current_control, &control)
                         && current.generation() == generation
                         && current_lease == lease
+                        && current_record == record
                 },
             );
             return if still_current {
-                outcome
+                crate::native::validate_inspection(&record, &page, &input, outcome)
             } else {
                 PageOutcome::Gone
             };
