@@ -32,7 +32,7 @@ export function createPlannedBodyPermit(gate,generation,{method,path,accept,tena
   if(generation()!==epoch)return {status:"AUTH_REQUIRED"};
   const nativeEffect=randomUUID();
   const revoke=gate.grant({method,path,...(tenantQuery?{search:"?cust_id="+tenant}:{}),body:wire,nativeEffect});
-  try{return await run(nativeEffect,false);}
+  try{return await run(nativeEffect,false,plan.data);}
   finally{revoke();}
  };
 }

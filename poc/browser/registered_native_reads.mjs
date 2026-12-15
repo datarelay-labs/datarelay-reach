@@ -1,0 +1,126 @@
+// Optional read-only native carrier in the existing registered browser.
+import {browserRead,createReadProof} from "./read_catalog.mjs";
+import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
+import {createPublicNativeDispatcher,nativeOperationRegistry} from "../mcp/public_native_operations.mjs";
+import {inactiveAthBody} from "./planned_body_permit.mjs";
+
+const allowed=new Set(["query.saved.test","ath.query.preview"]);
+const planOperation="internal.ath.schedule.plan",recoveryOperation="internal.ath.schedule.reconcile";
+const hex=value=>typeof value==="string"&&/^[a-f0-9]{64}$/u.test(value);
+const identifier=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{1,128}$/u.test(value);
+const plain=value=>value!==null&&typeof value==="object"&&Object.getPrototypeOf(value)===Object.prototype;
+// Private, upstream-verified scope; never accepted from an MCP caller.
+const nativeScope=value=>hex(value?.build_revision)&&identifier(value?.tenant_id)&&
+ typeof value?.organization_id==="string"&&value.organization_id.length>0&&value.organization_id.length<=256&&
+ !/[\x00-\x1f\x7f-\x9f]/u.test(value.organization_id);
+const failure=new Set(["AUTH_REQUIRED","FORBIDDEN","CONFLICT","NOT_OBSERVED","REVISION_CHANGED","INVALID_INPUT","UPSTREAM_ERROR"]);
+function scheduleInput(value,recovery){
+ const keys=["id","name","query_id","interval_minutes","minimum_hits","expected_minutes",...(recovery?["query_revision"]:[])];
+ if(!plain(value)||Reflect.ownKeys(value).length!==keys.length||!keys.every(key=>Object.hasOwn(value,key))||
+    !identifier(value.id)||!identifier(value.query_id)||typeof value.name!=="string"||!value.name.trim()||
+    value.name!==value.name.trim()||Buffer.byteLength(value.name)>256||/[\x00-\x1f\x7f-\x9f]/u.test(value.name)||
+    ![value.interval_minutes,value.minimum_hits,value.expected_minutes].every(n=>Number.isSafeInteger(n)&&n>0)||
+    recovery&&!hex(value.query_revision))return null;
+ const {query_revision,...parameters}=value;
+ return {parameters:Object.freeze(parameters),query_revision};
+}
+function readFailure(value){return fail(failure.has(value?.status)?value.status:"UPSTREAM_ERROR");}
+const fail=status=>({status});
+const fingerprint=v=>v?.authenticated===true&&v.identity_match===true&&v.current_user_read===true&&
+ typeof v.binding==="string"&&/^[a-f0-9]{64}$/.test(v.binding)?v.binding:null;
+
+// Account is from the Core's registered DP record, never a tool parameter.
+// Pin the exact human hand-back page, upstream identity and client epoch.
+// A failed optional proof leaves the Universal Browser usable, not native-ready.
+export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
+ makeProof=createReadProof,bindIdentity=bindNativeIdentity,makeDispatcher=createPublicNativeDispatcher}){
+ let current=null,busy=false,serial=0;
+ function clear(){serial++;current=null;}
+ function exactPage(page){
+  try{return isPage(page)&&!page.isClosed?.()&&new URL(page.url()).origin===origin;}catch{return false;}
+ }
+ async function attach(page){
+  clear();
+  const ticket=serial,generation=epoch();
+  const live=()=>serial===ticket&&epoch()===generation&&exactPage(page);
+  if(phase()!=="VERIFYING"||!live())return false;
+  const fixedPage={
+   url:()=>page.url(),
+   evaluate:async(fn,args)=>{
+    if(fn!==browserRead||!live()||!["VERIFYING","AI"].includes(phase()))throw Error("Native page unavailable");
+    // The only write-shaped evaluator reachable through this carrier is
+    // explicitly read-only plan OR reconciliation. Never send an effect.
+    if(args?.op?.id==="ath.definition.schedule"&&
+       (args.nativeEffect||Boolean(args.nativePlan)===Boolean(args.nativeAthReconcile)||phase()!=="AI"))
+     throw Error("Native write unavailable");
+    const result=await page.evaluate(fn,args);
+    if(!live()||!["VERIFYING","AI"].includes(phase()))throw Error("Native page unavailable");
+    return result;
+   }
+  };
+  try{
+   // Read-only inspection does not enable a native write method.
+   const raw=makeProof(fixedPage,origin,{allowAthInspection:true});
+   const pin=fingerprint(await raw.identityBinding(account,null));
+   if(!pin||!live()||phase()!=="VERIFYING")return false;
+   const bound=bindIdentity({...raw,identityBinding:async(expected,prior)=>{
+    if(expected!==account||(prior!==null&&prior!==pin)||!live()||phase()!=="AI")
+     return {authenticated:false};
+    const v=await raw.identityBinding(account,pin);
+    return prior===null&&v?.authenticated===true&&v.identity_match===true&&v.current_user_read===true?
+     {...v,binding:pin}:v;
+   }},account);
+   current={page,live,dispatch:makeDispatcher(bound),raw,bound,pin};
+   return true;
+  }catch{return false;}
+ }
+ async function execute(page,input){
+  if(!input||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).length!==2||
+     !Object.hasOwn(input,"operation")||!Object.hasOwn(input,"parameters"))return fail("INVALID_INPUT");
+  const internal=input.operation===planOperation||input.operation===recoveryOperation;
+  if(!internal&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
+  if(internal&&!inspection)return fail("INVALID_INPUT");
+  const active=current;
+  if(!active||active.page!==page||!active.live()||phase()!=="AI")return fail("AUTH_REQUIRED");
+  if(busy)return fail("BROWSER_BUSY");
+  busy=true;
+  try{
+   let result;
+   if(!internal)result=await active.dispatch(input.operation,input.parameters);
+   else{
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const {parameters,query_revision}=inspection;
+    const recovery=input.operation===recoveryOperation;
+    const value=recovery?
+      await active.raw.inspectAthScheduleOutcome(account,active.pin,parameters,query_revision):
+      await active.raw.planAthSchedule(account,active.pin,parameters);
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    if(recovery&&value?.status==="OK"){
+     const data=value.data;
+     if(!plain(data)||Reflect.ownKeys(data).length!==8||!nativeScope(data)||data.id!==parameters.id||
+        data.name!==parameters.name||data.active!==false||data.interval_minutes!==parameters.interval_minutes||
+        data.query_revision!==query_revision)return fail("UPSTREAM_ERROR");
+     result={status:"OK",data:{...data,identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
+    }else if(!recovery&&value?.status==="NATIVE_PLAN"){
+     const data=value.data;
+     if(!plain(data)||Reflect.ownKeys(data).length!==5||!nativeScope(data)||!plain(data.body)||
+        data.tenant_id!==data.body.cust_id||!hex(data.query_revision)||
+        !inactiveAthBody(data.body,parameters))return fail("UPSTREAM_ERROR");
+     result={status:"NATIVE_PLAN",data:{...data,identity_binding:active.pin,
+       registry_revision:nativeOperationRegistry.revision}};
+    }else if(!recovery&&value?.status==="UNCHANGED"){
+     const data=value.data;
+     result=parameters.interval_minutes===parameters.expected_minutes&&data?.id===parameters.id&&
+       data.name===parameters.name&&data.active===false&&data.interval_minutes===parameters.interval_minutes?
+       {status:"UNCHANGED",data:{id:data.id,name:data.name,active:false,interval_minutes:data.interval_minutes}}:
+       fail("UPSTREAM_ERROR");
+    }else result=readFailure(value);
+   }
+   if(current!==active||!active.live()||phase()!=="AI")return fail("AUTH_REQUIRED");
+   return result;
+  }catch{return fail("UPSTREAM_ERROR");}
+  finally{busy=false;}
+ }
+ return Object.freeze({attach,execute,clear});
+}

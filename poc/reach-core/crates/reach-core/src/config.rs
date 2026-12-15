@@ -25,6 +25,9 @@ pub struct Config {
     pub(crate) members_file: PathBuf,
     pub(crate) node: PathBuf,
     pub(crate) worker_script: PathBuf,
+    /// Optional reviewed Native DP read plugin; Core-only is the default.
+    #[serde(default)]
+    pub(crate) native_reads: bool,
     pub(crate) openssl: PathBuf,
     /// The single-owner channel. Central deployments, which serve members only, leave it out.
     #[serde(default)]
@@ -290,7 +293,7 @@ impl Config {
             let value = match key {
                 "NETWORK" | "OWNER" | "MAX_WORKERS" | "MEMBER_WORKERS" | "MEMBER_SITES"
                 | "IDLE_MS" | "HEADED" | "RDP" | "REDIRECTS" | "SESSION_STATE"
-                | "CLIENT_METADATA" => serde_json::from_str(&value)
+                | "CLIENT_METADATA" | "NATIVE_READS" => serde_json::from_str(&value)
                     .map_err(|_| invalid("invalid environment configuration"))?,
                 _ => serde_json::Value::String(value),
             };
@@ -583,6 +586,24 @@ mod tests {
             .unwrap()
             .client_metadata
             .is_none());
+    }
+
+    #[test]
+    fn native_read_plugin_is_opt_in_and_accepts_only_boolean() {
+        assert!(
+            !serde_json::from_value::<Config>(base())
+                .unwrap()
+                .native_reads
+        );
+        let mut config = base();
+        config["native_reads"] = json!(true);
+        assert!(
+            serde_json::from_value::<Config>(config.clone())
+                .unwrap()
+                .native_reads
+        );
+        config["native_reads"] = json!("true");
+        assert!(serde_json::from_value::<Config>(config).is_err());
     }
 
     #[test]

@@ -1,5 +1,35 @@
 # DataRelay Reach — Development roadmap — Rev20
 
+## O-18 delivery bundles (owner request 2026-12-15)
+Execute the remaining API lane in large, independently verifiable product outcomes rather than stopping at component commits. These bundles group, not replace, the N1–N6 and API-T01–08 acceptance contracts. WP1 is ACTIVE. WP2 is the first domain delivery; do not prioritize low-frequency configuration ahead of ATH.
+
+| Bundle | Scope | Exit evidence |
+|---|---|---|
+| WP1 Native execution platform | N1–N3, read-only vertical slice, authenticated registered Worker IPC and MCP routing, bounded query/collection, durable lease-bound writes, reconciliation and recovery | API-T01–04; exact-head CI, same-login real DP read witness; approved lab write/readback and crash/concurrency gates; no key or separate login |
+| WP2 ATH full automation | N4a: discovery and compound query, preview, full playbook lifecycle, schedule, Create Alert, run/history and verified readback | version-specific capability evidence and actual full ATH workflow; no invented action/endpoint |
+| WP3 SOC analysis automation | N4b: Alert/Case, Threat Hunting, Correlation and bounded evidence collection | actual multi-step analysis workflows, tenant scope and semantic result evidence |
+| WP4 Configuration automation | N4c–d: prioritized repeatable sensor/receiver/parser/connector/watchlist/detection/enrichment/traffic/system and selective management | complete supported workflows, existing effect gates, explicit unsupported cases; rare administration Browser-first |
+| WP5 Product integration and qualification | N5–N6: one MCP, Core-only and optional plugin, legacy retirement, actual clients, adaptive read discovery and Browser/API selection | all applicable API-T05–08 plus existing real-client/1/5/10 member/performance/Surface Reconciliation and Full User E2E gates; compatible Core candidate |
+
+WP1 next: fix C51 inventory; connect reviewed preview read through member-scoped runtime and current Worker/lease, prove fixture; then complete durable native write integration and recovery. All previous requirements remain normative. Report actual evidence, not percent estimates or endpoint counts.
+
+## O-18 — ATH-first execution order (current)
+Use NATIVE_API_SCOPE.md as the normative domain scope. N1–N3 remain structural prerequisites and N5–N6 remain qualification/discovery. N4 is split into ordered complete workflow slices: N4a P0 ATH (discovery, compound query, preview, full playbook lifecycle, Create Alert, status/history/readback), N4b P0 Alert/Case investigation, N4c P1 repeatable configuration (watchlist/detection/enrichment/sensor/receiver/parser/connector/traffic/triage/system actions), N4d P2 selective management. Build shared data/query collection in N2 before ATH. No new low-frequency endpoint expansion ahead of P0; preserve existing 66+5 contracts. Browser-first for infrequent administration. No release based on endpoint counts; API-T01–08 and actual P0 workflow evidence required.
+
+## O-17 — Native API execution lane (current, owner directive 2026-12-15)
+Parallel development is explicitly authorized. Claude continues existing MS-0–6, ChatGPT owns the independent API branch; one product, one shared contract, one Issue #2 coordination record. No change to standalone Browser/RDP acceptance. The old O-13 API-D01–06 sequence below is historical and mapped to these root-cause milestones; API-T01–08 remain mandatory. Do not add endpoint patches to the legacy monolith or duplicate shared runtime. Integration/qualification requires compatible exact Core candidate, not a reason to defer independent feature work.
+
+| Milestone | Structural outcome / completion |
+|---|---|
+| N1 | Immutable descriptor registry, one operation truth, generic validation and execution contract, legacy catalog parity (66 + five helpers), classify 32 private candidates; API-T01/T04. |
+| N2 | Authenticated worker execution and identity/lease binding, unified errors, bounded declarative collection and semantic validation; API-T01/T02/T04. No key, no second login. |
+| N3 | Durable Core-owned write intent/reconciliation, read-back, crash and concurrency correctness; API-T03/T04. No blind retry. |
+| N4 | Migrate complete domain workflows (Sensor, ATH, Receiver, Parser, Threat Hunting, Case/Alert, Connector, System); reuse proven descriptors, verify real builds, retire replaced legacy code per slice; API-T05/T06. |
+| N5 | Integrate one MCP, prove Core-only and Core+plugin, real AIO/POC APAC authorized read/write/readback and cleanup, actual clients, 1/5/10 members, performance and exact HEAD CI; API-T06. |
+| N6 | Authorized verified read discovery and adaptive selection, same contract, drift/invalidation, measured Browser/API comparison; API-T07/T08. |
+
+Start N1 now. No arbitrary inferred writes; no permanent two-engine migration, route-specific retries, API-key fallback, or fixed-version bypass. Unsupported target behavior is explicitly reported and addressed at the owning layer.
+
 Authority: the only execution order and exit conditions. Scope is PROJECT_CHARTER R20-D01–D10. One ACTIVE Issue #2 and PR #92. Technical basis is DESIGN; per-stage implementation units are in CODEX_IMPLEMENTATION; defects are in AUDIT_REMEDIATION; cases, metrics and thresholds are in TEST_PLAN. Stages are executed as bundles inside Issue #2; no per-finding Issue or Work Packet.
 
 - Owner decision 2026-12-12: concurrent connections per member, grant 24h idle / 48h max, member sign-in 24h idle, site browser stays open until the site's own session ends (no fixed idle close), LRU caps per connection and per service for registered sites

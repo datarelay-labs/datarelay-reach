@@ -1,0 +1,51 @@
+# Native API capability witnesses — AIO — 2026-12-15
+
+## Evidence boundary
+Actual owner-registered AIO at https://aio.isoc.ooo, using the existing restored Native Login browser session; browser UI navigation and content observation only. No settings changed, no playbook created/run, no internal endpoint requests or credential extraction. The site roster reported restored_unverified; actual authorized application screens rendered and the Traffic table returned records. Browser UI witness is not proof of private API requests, version-specific operator mappings, complete catalog, or native worker integration. The exact DP build and tenant-specific capability remain to be independently established.
+
+| Surface observed | Result |
+|---|---|
+| Automation / Automated Threat Hunting Playbooks | Actual list rendered; one visible inactive playbook; columns Name, Tenants, Tenant Groups, Status, Last Triggered, Last Modified Time, Query, Actions; Add and CSV controls. |
+| Threat Hunting | Actual Interflow Search, Correlation Search and Threat Hunting Library links; Traffic index selection and Open Interflow Dictionary. |
+| Traffic | Actual result page showed 1–50 of 32,699 results at observation time. Not a stable snapshot or exact total across pages. |
+| Interflow Dictionary | Actual field/type pairs in selected Traffic index, including examples below. |
+| Action History | Visible navigation entry only; no execution history inspected. |
+
+## Selected observed field/type pairs
+These are UI dictionary types, not confirmed Native Query wire types. Do not substitute e.g. long -> number in a native profile without request/response witness.
+
+| Field | Observed type |
+|---|---|
+| event_type | string |
+| event_name | string |
+| event_source | string |
+| timestamp | date |
+| srcip | ip |
+| dstip | ip |
+| srcport | long |
+| dstport | long |
+| score | long |
+| threat_score | long |
+| app | string |
+| appcat | string |
+| duration | long |
+| totalbytes | long |
+| totalpackets | long |
+| dns_domain | text |
+| metadata.request.query | text |
+| metadata.request.query_type | text |
+| metadata.request.method | text |
+| metadata.request.uri | text |
+| metadata.request.host | text |
+| metadata.request.fingerprint_ja3 | text |
+| metadata.request.fingerprint_ja4 | text |
+| metadata.response.response_code | float |
+| metadata.response.response_time | long |
+| metadata.response.resolved_ips | text |
+| metadata.request.domain_creation | date |
+| metadata.request.dga_score | long |
+
+Do not publish actual event payloads, account identifiers or credentials in this evidence document. UI dictionary can include sensitive field names; a field name is not evidence of a value or authorization to retrieve it. No capability promotion is performed here.
+
+## Next witness
+Read exact build, authorized tenant and supported index/field/operator combinations through normal product interfaces; capture version-bound typed condition requests and readback through the legitimate authenticated transport once integrated. Confirm actual query/test result semantics and limits. Only promote reviewed observed operations; do not infer endpoint routes, write methods or authorization from UI labels. P0 full ATH still requires durable write intent, action-free preview, complete configuration round-trip and controlled alert evidence.

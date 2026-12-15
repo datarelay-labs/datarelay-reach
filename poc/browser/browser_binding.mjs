@@ -20,7 +20,7 @@ import {createDownloadResponses} from "./file_transfer.mjs";
 import {allowUniversalRequest} from "./universal_policy.mjs";
 import {prepareRestore,restoreLocalStorage} from "./session_restore.mjs";
 
-export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,resolveDial,checkRegisteredOrigin,externalProxy=null,workerOwned=false,onWorkerPages,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
+export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,resolveDial,checkRegisteredOrigin,externalProxy=null,workerOwned=false,onWorkerPages,account,registeredNativeAccount,createRegisteredReads,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,native=null,
   restoreState,onRestoreResult,beforeIdleClose,preserveOnDispose,timezoneId="Asia/Seoul",locale,loginRetryDelays=[1000,2500,5000]}){
  // A worker owns a public context, or one registered site that signs in through the generic Universal Browser.
@@ -30,6 +30,10 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
     typeof onClosed!=="function"||
     (generic&&(native!==null||account!==undefined))||(!generic&&!publicContext&&native===null)||(native!==null&&!publicContext&&typeof native.createSessionAuth!=="function")||(signal!==null&&!(signal instanceof AbortSignal)))
    throw Error("Trusted Playwright allocator configuration required");
+ if((registeredNativeAccount!==undefined)!==(typeof createRegisteredReads==="function"))throw Error("Incomplete registered native configuration");
+ if(registeredNativeAccount!==undefined&&(!workerOwned||!registeredSite||!generic||publicContext||
+    typeof registeredNativeAccount!=="string"||!registeredNativeAccount||registeredNativeAccount.length>256||
+    /[\s/\x00-\x1f\x7f]/u.test(registeredNativeAccount)))throw Error("Invalid registered native account");
  // The Universal Browser is a destination-bound pass-through. A Native API carrier (`native`) is only the account-bound
  // transport of the product API operations; it has no Browser UI and no product web routes.
  const universal=native===null;
@@ -253,7 +257,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    }
    binding=bindPlaywrightSession({page,browserSettings,publicContext,registeredOrigin,checkRegisteredOrigin,workerOwned,
      publicNavigation:candidate=>{const result=publicNavigation.get(candidate);publicNavigation.delete(candidate);return result;},
-     settleDenials:()=>proxy.settleDenials?.(),origin:target.origin,account,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,preserveOnDispose,restoredExpiresAt:restoreState?.nativeExpiresAt,restoredUpstreamExpiresAt:restoreState?.upstreamExpiresAt,
+     settleDenials:()=>proxy.settleDenials?.(),origin:target.origin,account,registeredNativeAccount,createRegisteredReads,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,preserveOnDispose,restoredExpiresAt:restoreState?.nativeExpiresAt,restoredUpstreamExpiresAt:restoreState?.upstreamExpiresAt,
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,onClosed,beforeLogout:()=>{mode="CLEANUP";},
      spool,downloadResponses,context,tabs,onDiagnostic,effectGate:gate,requestFailures:()=>recentFailures.splice(0),

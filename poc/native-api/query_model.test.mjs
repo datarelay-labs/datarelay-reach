@@ -1,0 +1,79 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createQueryCompiler} from './query_model.mjs';
+const field=(name,kind,nativeType,operators)=>({name,kind,nativeType,operators});
+const op=(id,native,min=1,max=1)=>({id,native,min,max});
+const p=(field,operator,...values)=>({field,operator,values});
+const all=(...children)=>({all:children});
+const any=(...children)=>({any:children});
+const event=field('event_type','string','string',[op('eq','==')]);
+const score=field('score','number','number',[op('gte','>=')]);
+const profile=(fields=[event],limits={branches:1,leaves:1})=>({build:'fixture-7.0.0',evidenceRevision:'fixture-only',fields,limits});
+const compile=(compiler,expr)=>compiler.compile(expr,compiler.revision);
+test('legacy one-leaf query compiles to exact existing source-backed condition form',()=>{
+ const c=createQueryCompiler(profile());
+ assert.deepEqual(compile(c,p('event_type','eq','dns')),{modifier:'or',conditions:[{modifier:'and',conditions:[{field:'event_type',type:'string',op:'==',value:['dns']}]}]});
+});
+test('compound OR/AND preserves all branches and predicates within capability limits',()=>{
+ const c=createQueryCompiler(profile([event,score],{branches:4,leaves:4}));
+ const expr=all(any(p('event_type','eq','dns'),p('event_type','eq','http')),p('score','gte',70));
+ const result=compile(c,expr);
+ assert.deepEqual(result.conditions.map(b=>b.conditions.map(l=>[l.field,l.op,l.value[0]])),[[['event_type','==','dns'],['score','>=',70]],[['event_type','==','http'],['score','>=',70]]]);
+ assert.ok(Object.isFrozen(result.conditions[0].conditions[0].value));
+});
+test('unobserved field/operator/type, raw DSL and malformed trees are rejected',()=>{
+ const c=createQueryCompiler(profile([event,score],{branches:4,leaves:4}));
+ for(const expr of [p('unknown','eq','x'),p('event_type','regex','x'),p('score','gte','70'),p('event_type','eq',3),p('event_type','eq'),p('event_type','eq','x','y'),p('score','gte',Infinity),p('event_type','eq','bad\x00'),{script:'x'},all(),any(),{all:[p('event_type','eq','dns')],any:[]},{...p('event_type','eq','dns'),tenant:'other'}])assert.throws(()=>compile(c,expr));
+});
+test('unverified compound expansion and bounded DNF overflow are refused, never silently truncated',()=>{
+ const c=createQueryCompiler(profile());assert.throws(()=>compile(c,any(p('event_type','eq','dns'),p('event_type','eq','http'))));
+ const bounded=createQueryCompiler(profile([event],{branches:3,leaves:3}));
+ assert.throws(()=>compile(bounded,all(any(p('event_type','eq','a'),p('event_type','eq','b')),any(p('event_type','eq','c'),p('event_type','eq','d')))));
+ assert.throws(()=>compile(bounded,all(...Array.from({length:4},(_,i)=>p('event_type','eq',String(i))))));
+ let deep=p('event_type','eq','dns');for(let i=0;i<20;i++)deep=all(deep);assert.throws(()=>compile(bounded,deep));
+});
+test('immutable capability snapshot and revision pinning; no implicit capability growth',()=>{
+ const input=profile([structuredClone(event)]),c=createQueryCompiler(input);
+ input.fields[0].operators[0].native='changed';input.fields.push(score);
+ assert.equal(compile(c,p('event_type','eq','dns')).conditions[0].conditions[0].op,'==');
+ assert.throws(()=>compile(c,p('score','gte',70)));assert.throws(()=>c.compile(p('event_type','eq','dns'),'stale'));
+ assert.notEqual(createQueryCompiler({...profile(),evidenceRevision:'another'}).revision,c.revision);
+});
+test('duplicate capabilities and invalid operator declarations fail closed',()=>{
+ for(const input of [profile([event,event]),profile([field('x','unknown','string',[op('eq','==')])]),profile([field('x','string','string',[op('eq','=='),op('eq','!=')])]),profile([field('x','string','string',[op('eq','==',2,1)])]),profile([event],{branches:0,leaves:1})])assert.throws(()=>createQueryCompiler(input));
+});
+
+test('readback compares complete native conditions independent of AND/OR ordering',()=>{
+ const c=createQueryCompiler(profile([event,score],{branches:4,leaves:4}));
+ const expr=all(any(p('event_type','eq','dns'),p('event_type','eq','http')),p('score','gte',70));
+ const observed=structuredClone(compile(c,expr));
+ observed.conditions.reverse();for(const branch of observed.conditions)branch.conditions.reverse();
+ assert.deepEqual(c.verifyReadback(expr,observed,c.revision),{status:'match',revision:c.revision});
+ observed.conditions[0].conditions.find(leaf=>leaf.field==='score').value=[71];
+ assert.equal(c.verifyReadback(expr,observed,c.revision).status,'mismatch');
+});
+test('readback detects missing branches, missing predicates and changed operand values',()=>{
+ const c=createQueryCompiler(profile([event,score],{branches:4,leaves:4}));
+ const expr=all(any(p('event_type','eq','dns'),p('event_type','eq','http')),p('score','gte',70));
+ for(const change of [x=>x.conditions.pop(),x=>x.conditions[0].conditions.pop(),x=>{x.conditions[0].conditions[0].value=['smtp'];}]){
+  const observed=structuredClone(compile(c,expr));change(observed);
+  assert.equal(c.verifyReadback(expr,observed,c.revision).status,'mismatch');
+ }
+});
+test('readback unknown field/operator/type/shape is explicitly unverified',()=>{
+ const c=createQueryCompiler(profile());const expr=p('event_type','eq','dns');
+ for(const change of [x=>{x.conditions[0].conditions[0].field='unknown';},x=>{x.conditions[0].conditions[0].op='!=';},x=>{x.conditions[0].conditions[0].type='number';},x=>{x.conditions[0].conditions[0].value=[3];},x=>{x.conditions[0].extra=true;},x=>{x.conditions.push(structuredClone(x.conditions[0]));},x=>{x.modifier='and';}]){
+  const observed=structuredClone(compile(c,expr));change(observed);
+  assert.equal(c.verifyReadback(expr,observed,c.revision).status,'unverified');
+ }
+ assert.equal(c.verifyReadback(expr,null,c.revision).status,'unverified');
+ assert.throws(()=>c.verifyReadback(expr,compile(c,expr),'stale'));
+});
+test('readback does not equate order-sensitive operand sequences or erase duplicates',()=>{
+ const f=field('x','string','string',[op('range','between',2,2)]);
+ const c=createQueryCompiler(profile([f],{branches:3,leaves:4}));const expr=p('x','range','a','z');
+ const swapped=structuredClone(compile(c,expr));swapped.conditions[0].conditions[0].value.reverse();
+ assert.equal(c.verifyReadback(expr,swapped,c.revision).status,'mismatch');
+ const repeated=structuredClone(compile(c,expr));repeated.conditions[0].conditions.push(structuredClone(repeated.conditions[0].conditions[0]));
+ assert.equal(c.verifyReadback(expr,repeated,c.revision).status,'mismatch');
+});

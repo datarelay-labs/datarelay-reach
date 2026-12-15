@@ -1,3 +1,5 @@
+import {createNativeRegistry} from "../native-api/registry.mjs";
+import {nativeHelperTools} from "./native_helper_tools.mjs";
 // Explicit product promotions. The lab candidate list is never consulted by
 // public discovery or dispatch.
 const identifier={type:"string",pattern:"^[A-Za-z0-9_-]{1,128}$",maxLength:128};
@@ -55,20 +57,13 @@ const athDefinition={name:viewName,query_id:identifier,interval_minutes:positive
 const queryWindow={id:identifier,start:timestamp,end:timestamp};
 const queryTestResult={id:identifier,window_start:timestamp,window_end:timestamp,reported_total:timestamp,
  match_observed:{type:"boolean"},completeness:{const:"unverified"}};
-const freeze=value=>{
- if(value&&typeof value==="object"&&!Object.isFrozen(value)){
-  for(const child of Object.values(value))freeze(child);
-  Object.freeze(value);
- }
- return value;
-};
 const spec=(operation_id,summary,area,parameters,result,effect="read")=>({
  operation:{operation_id,summary,area,effect,risk_class:effect==="read"?"ordinary_read":"ordinary_write",
   native_auth_required:true,verification:"synthetic-test-pass",product_version:"7.0.0"},
  parameters,result_schema:object({status:{const:"OK"},data:result})
 });
 
-export const publicNativeOperations=freeze([
+const nativeOperationDefinitions=[
  spec("system.version","Read the native software version","system",object({}),
   object({software_version:string})),
  spec("system.cluster_health","Summarize native connected and disconnected cluster resources","system",object({}),
@@ -251,11 +246,17 @@ export const publicNativeOperations=freeze([
  spec("dashboard.custom.create","Create a tenant dashboard with a classic or v2 layout and saved charts","dashboard",
   object({name:string,layout:{enum:["classic","v2"]},chart:layoutEntry,charts:{type:"array",items:layoutEntry}},["name"]),
   object({id:identifier,name:string}),"write")
-]);
+];
+export const nativeOperationRegistry=createNativeRegistry(nativeOperationDefinitions,nativeHelperTools);
+export const publicNativeOperations=nativeOperationRegistry.operations;
 
 export function createPublicNativeDispatcher(proof){
+ // The optional query engine loads only when this reviewed API slice is used.
+ // Keep Browser-only consumers independent of the MCP schema compiler.
+ let queryEngine;
  return async(id,parameters)=>{
   if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype)return {status:"INVALID_INPUT"};
+  if(!nativeOperationRegistry.operation(id,nativeOperationRegistry.revision))return {status:"UNVERIFIED_OPERATION"};
   switch(id){
    case "system.version":
     if(Reflect.ownKeys(parameters).length)return {status:"INVALID_INPUT"};
@@ -314,7 +315,14 @@ export function createPublicNativeDispatcher(proof){
     return result?.authenticated===false?{status:"AUTH_REQUIRED"}:result;
    }
    case "query.saved.test":
-   case "ath.query.preview":
+   case "ath.query.preview":{
+    try{
+     queryEngine??=import("./native_read_engine.mjs").then(({createQueryReadEngine})=>
+      createQueryReadEngine((op,args)=>proof.inspectInventoryCandidate(op,args)));
+     const engine=await queryEngine;
+     return engine.execute(id,parameters,engine.revision);
+    }catch{return {status:"UPSTREAM_ERROR"};}
+   }
    case "ingestion.syslog.verify":
     return proof.inspectInventoryCandidate(id,parameters);
    case "parser.builtin.activate":{

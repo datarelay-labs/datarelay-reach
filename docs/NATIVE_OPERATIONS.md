@@ -1,5 +1,11 @@
 # DataRelay Reach — Optional Native API operations — Rev20
 
+## O-18 — Scope and qualification
+Prioritize full ATH, compound query/data discovery and Alert/Case workflows. The current three ATH operations are limited (inactive action-free create/schedule and preview); four saved-query operations are not a full query engine. No public manual-run qualification. See NATIVE_API_SCOPE.md. Preserve the existing catalog while migrating; selectively expand repeatable settings rather than every route.
+
+## O-17 — Current Native API implementation direction
+Start the independent ChatGPT lane now. The existing 66 public operation contracts (23 read, 43 write) and five helpers are compatibility inputs, not real-DP qualification. Move execution ownership to one immutable descriptor registry and common authenticated runtime with domain modules; no new operations appended to the monolith. Coverage expansion through complete domain slices follows the new engine. The 32 private candidates remain non-public until individually proven; no arbitrary endpoint tool. See NATIVE_API_ARCHITECTURE.md and ROADMAP O-17.
+
 Native API is optional acceleration, not a browser prerequisite (O-05 confirmed). Retain existing supported public adapters, separate regression and actual exposed-surface qualification. No new product-specific API development or completeness target is required for initial browser qualification. Dynamic API Discovery is follow-up. Actual runtime discovery/describe is authoritative for operation names, parameter schema, role, build and availability. Source: poc/mcp/public_native_operations.mjs, catalog_registry.mjs and existing adapters. Never invoke a private/discovery-only operation as public. Use supported existing operations with native scope and readback; consequential actions retain existing applicable confirmation. No API substitution for failed browser navigation.
 
 ## O-13 contract direction (after standalone platform gate)

@@ -1,5 +1,11 @@
 # DataRelay Reach — Verification and acceptance plan — Rev20
 
+## O-18 — Workflow coverage gate
+In addition to API-T01–08: P0 requires authorized index/field/sample discovery, compound saved-query round-trip, bounded historical test, native correlation/calculation/condition, complete ATH definition readback, schedule/lifecycle, non-effecting preview, controlled custom Alert action with source event and execution history witness, tenant isolation and negative cases for unsupported inputs. Run Now can execute actions; never treat it as dry run. Exercise supported versions on real lab DP and actual MCP clients; no destructive/external response action without required approval. P1/P2 inventory records each supported, Browser-first, unavailable or unverified capability with evidence; preserve frozen 66+5 regression.
+
+## O-17 — Native API verification (current)
+Existing API-T01–08 and platform acceptance remain unchanged; no threshold reduction. N1 first proves immutable descriptor revision, duplicate/invalid descriptor rejection, frozen 66-operation and five-helper parity, caller mutation isolation and exact revision lookup. N2 proves current site/account/tenant/session/control, transport/semantic/coverage separation, pagination and cancellation. N3 proves durable UNKNOWN and no duplicate dispatch under faults/restarts. N4 requires per-domain migration parity, negative tests and removal of replaced dispatch; N5 uses authorized real DP builds and actual MCP clients, independent Core-only/Core+plugin, 1/5/10 load. N6 proves read discovery provenance/drift and measured adaptive selection. Fixture evidence never counts as real DP qualification.
+
 Authority: the normative definition of cases, metrics and evidence. P5_ACCEPTANCE is only the run sheet for Stage A and does not redefine anything. Use .engineering/tests.yaml for affected deterministic regressions and the canonical Engineering System gates. Fixtures prove only the tested implementation behavior; real browser and real client acceptance is separate. Scope and order are in ROADMAP; the design under test is in DESIGN.
 
 ## Native RDP acceptance — O-12 (mandatory standalone platform gate)

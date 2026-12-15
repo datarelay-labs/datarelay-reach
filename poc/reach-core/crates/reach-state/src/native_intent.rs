@@ -1,0 +1,815 @@
+//! Durable native write admission, built on the Core's existing StateStore.
+//! This is not an authorization or dispatch API. The trusted Core must derive
+//! scope/target/intent digests, hold the current native lease, and verify target
+//! readback before settling. Never dispatch on an error or Existing outcome.
+use crate::{invalid, StateStore, Txn};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{io, path::PathBuf};
+use uuid::Uuid;
+
+const NS: &str = "native-intents";
+const FILE: &str = "ledger.json";
+const MAX_RECORDS: usize = 4096;
+const MAX_BYTES: usize = 2 * 1024 * 1024;
+
+fn digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Scope is the stable authorized actor/site/account/tenant identity, not a
+/// transient connection. Target identifies the same native resource across
+/// actors. Intent covers the operation, schema/build revision and exact input.
+/// The trusted caller must derive these using domain-separated digests; no
+/// request payload, credentials, cookies or native response is persisted.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NativeIntent {
+    request: Uuid,
+    scope: String,
+    target: String,
+    intent: String,
+}
+
+impl NativeIntent {
+    pub fn new(request: Uuid, scope: &str, target: &str, intent: &str) -> io::Result<Self> {
+        if request.is_nil() || ![scope, target, intent].into_iter().all(digest) {
+            return Err(invalid("invalid native write identity"));
+        }
+        Ok(Self {
+            request,
+            scope: scope.to_owned(),
+            target: target.to_owned(),
+            intent: intent.to_owned(),
+        })
+    }
+
+    /// Bind the caller's verified native scope to the Core's stable member
+    /// and registered site. This preserves cross-actor target exclusion and
+    /// permits a new lease for the same member/site to reconcile, not replay.
+    /// The original native scope/intent digests must still be derived by the
+    /// trusted caller from exact DP identity and validated operation evidence.
+    pub fn for_member_site(&self, member: &str, site: &str) -> io::Result<Self> {
+        if member.is_empty() || member.len() > 1024 || site.is_empty() || site.len() > 1024 {
+            return Err(invalid("invalid native intent owner"));
+        }
+        let encoded = serde_json::to_vec(&json!([
+            "reach/native-intent/owner/v1",
+            member,
+            site,
+            self.scope,
+        ]))?;
+        let mut bound = self.clone();
+        bound.scope = format!("{:x}", Sha256::digest(encoded));
+        Ok(bound)
+    }
+}
+
+/// A non-cloneable in-process permit, issued only by a committed reservation.
+/// It is not a credential and must never be exposed to the MCP caller.
+#[derive(PartialEq, Eq)]
+pub struct DispatchPermit {
+    root: PathBuf,
+    request: Uuid,
+    nonce: Uuid,
+    lease: String,
+}
+
+impl std::fmt::Debug for DispatchPermit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DispatchPermit(..)")
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Admission {
+    /// The reservation committed before returning. A separate durable dispatch
+    /// transition and current lease/effect check are still required.
+    Reserved(DispatchPermit),
+    Pending,
+    Verified,
+    Cancelled,
+    Conflict,
+    TargetBusy,
+    Capacity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Settlement {
+    Verified,
+    NotDispatched,
+    AlreadyVerified,
+    Conflict,
+    NotFound,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Reserved,
+    Dispatched,
+    Verified,
+    Cancelled,
+}
+
+impl Phase {
+    fn parse(value: &str) -> io::Result<Self> {
+        match value {
+            "reserved" => Ok(Self::Reserved),
+            "dispatched" => Ok(Self::Dispatched),
+            "verified" => Ok(Self::Verified),
+            "cancelled" => Ok(Self::Cancelled),
+            _ => Err(invalid("invalid native intent phase")),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Reserved => "reserved",
+            Self::Dispatched => "dispatched",
+            Self::Verified => "verified",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    fn pending(self) -> bool {
+        matches!(self, Self::Reserved | Self::Dispatched)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cancellation {
+    Cancelled,
+    AlreadyCancelled,
+    DispatchStarted,
+    Conflict,
+    NotFound,
+}
+
+struct Record {
+    intent: NativeIntent,
+    nonce: Uuid,
+    phase: Phase,
+    proof: Option<String>,
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> io::Result<&'a str> {
+    value[key]
+        .as_str()
+        .ok_or_else(|| invalid("invalid native intent ledger"))
+}
+
+fn load(txn: &Txn) -> io::Result<Vec<Record>> {
+    let Some(bytes) = txn.get(NS, FILE)? else {
+        return Ok(Vec::new());
+    };
+    if bytes.len() > MAX_BYTES {
+        return Err(invalid("native intent ledger too large"));
+    }
+    let data: Value = serde_json::from_slice(bytes)?;
+    if data.as_object().is_none_or(|o| o.len() != 2) || data["version"] != 3 {
+        return Err(invalid("invalid native intent ledger version"));
+    }
+    let rows = data["records"]
+        .as_array()
+        .filter(|rows| rows.len() <= MAX_RECORDS)
+        .ok_or_else(|| invalid("invalid native intent ledger rows"))?;
+    let mut requests = std::collections::HashSet::new();
+    let mut pending_targets = std::collections::HashSet::new();
+    let mut records = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.as_object().is_none_or(|o| o.len() != 7) || row.get("proof").is_none() {
+            return Err(invalid("invalid native intent record"));
+        }
+        let request = Uuid::parse_str(field(row, "request")?)
+            .map_err(|_| invalid("invalid native intent request"))?;
+        let intent = NativeIntent::new(
+            request,
+            field(row, "scope")?,
+            field(row, "target")?,
+            field(row, "intent")?,
+        )?;
+        let nonce = Uuid::parse_str(field(row, "nonce")?)
+            .map_err(|_| invalid("invalid native intent nonce"))?;
+        let phase = Phase::parse(field(row, "phase")?)?;
+        if nonce.is_nil() || (phase == Phase::Verified) == row["proof"].is_null() {
+            return Err(invalid("invalid native intent transition"));
+        }
+        let proof = if row["proof"].is_null() {
+            None
+        } else {
+            let proof = field(row, "proof")?;
+            if !digest(proof) {
+                return Err(invalid("invalid native intent proof"));
+            }
+            Some(proof.to_owned())
+        };
+        if !requests.insert(request)
+            || (phase.pending() && !pending_targets.insert(intent.target.clone()))
+        {
+            return Err(invalid("duplicate native intent ledger reservation"));
+        }
+        records.push(Record {
+            intent,
+            nonce,
+            phase,
+            proof,
+        });
+    }
+    Ok(records)
+}
+
+fn save(
+    mut txn: Txn,
+    records: &[Record],
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let rows: Vec<_> = records
+        .iter()
+        .map(|r| {
+            json!({
+                "request": r.intent.request.to_string(),
+                "scope": r.intent.scope,
+                "target": r.intent.target,
+                "intent": r.intent.intent,
+                "nonce": r.nonce.to_string(),
+                "phase": r.phase.label(),
+                "proof": r.proof,
+            })
+        })
+        .collect();
+    let bytes = serde_json::to_vec(&json!({"version": 3, "records": rows}))?;
+    if bytes.len() > MAX_BYTES {
+        return Err(invalid("native intent ledger too large"));
+    }
+    txn.put(NS, FILE, bytes)?;
+    txn.commit_with(before_rename)
+}
+
+/// One atomic reservation. Both identical request replay and another request
+/// for an unresolved target are refused. Pending includes any crash before or
+/// after dispatch: absence of a response is never evidence of no effect.
+/// The trusted lease owner supplies a check against this exact transaction.
+/// It must not acquire another StateStore lock. The lease identifier binds
+/// the in-process permit to its original allocation, not to a new session.
+pub fn reserve_checked(
+    store: &StateStore,
+    intent: &NativeIntent,
+    lease: &str,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
+) -> io::Result<Admission> {
+    reserve_inner(store, intent, lease, check, || Ok(()))
+}
+
+#[cfg(test)]
+fn reserve(store: &StateStore, intent: &NativeIntent) -> io::Result<Admission> {
+    reserve_checked(store, intent, "fixture-lease", |_| Ok(()))
+}
+
+#[cfg(test)]
+fn reserve_with(
+    store: &StateStore,
+    intent: &NativeIntent,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Admission> {
+    reserve_inner(store, intent, "fixture-lease", |_| Ok(()), before_rename)
+}
+
+fn reserve_inner(
+    store: &StateStore,
+    intent: &NativeIntent,
+    lease: &str,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Admission> {
+    if lease.is_empty() || lease.len() > 128 {
+        return Err(invalid("invalid native intent lease"));
+    }
+    let txn = store.begin()?;
+    check(&txn)?;
+    let mut records = load(&txn)?;
+    if let Some(existing) = records.iter().find(|r| r.intent.request == intent.request) {
+        return Ok(if existing.intent != *intent {
+            Admission::Conflict
+        } else {
+            match existing.phase {
+                Phase::Verified => Admission::Verified,
+                Phase::Cancelled => Admission::Cancelled,
+                Phase::Reserved | Phase::Dispatched => Admission::Pending,
+            }
+        });
+    }
+    if records
+        .iter()
+        .any(|r| r.phase.pending() && r.intent.target == intent.target)
+    {
+        return Ok(Admission::TargetBusy);
+    }
+    if records.len() >= MAX_RECORDS {
+        return Ok(Admission::Capacity);
+    }
+    let nonce = Uuid::new_v4();
+    records.push(Record {
+        intent: intent.clone(),
+        nonce,
+        phase: Phase::Reserved,
+        proof: None,
+    });
+    save(txn, &records, before_rename)?;
+    Ok(Admission::Reserved(DispatchPermit {
+        root: store.root.clone(),
+        request: intent.request,
+        nonce,
+        lease: lease.to_owned(),
+    }))
+}
+
+/// Consume the original permit and durably mark the dispatch boundary.
+/// The trusted caller must check the current lease before and after this
+/// operation. A crash or commit failure must never cause automatic dispatch.
+pub fn begin_dispatch_checked(
+    store: &StateStore,
+    permit: DispatchPermit,
+    lease: &str,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
+) -> io::Result<bool> {
+    dispatch_inner(store, permit, lease, check, || Ok(()))
+}
+
+#[cfg(test)]
+fn begin_dispatch(store: &StateStore, permit: DispatchPermit) -> io::Result<bool> {
+    begin_dispatch_checked(store, permit, "fixture-lease", |_| Ok(()))
+}
+
+#[cfg(test)]
+fn begin_dispatch_with(
+    store: &StateStore,
+    permit: DispatchPermit,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<bool> {
+    dispatch_inner(store, permit, "fixture-lease", |_| Ok(()), before_rename)
+}
+
+fn dispatch_inner(
+    store: &StateStore,
+    permit: DispatchPermit,
+    lease: &str,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<bool> {
+    if store.root != permit.root || permit.lease != lease {
+        return Ok(false);
+    }
+    let txn = store.begin()?;
+    check(&txn)?;
+    let mut records = load(&txn)?;
+    let Some(record) = records
+        .iter_mut()
+        .find(|r| r.intent.request == permit.request)
+    else {
+        return Ok(false);
+    };
+    if record.nonce != permit.nonce || record.phase != Phase::Reserved {
+        return Ok(false);
+    }
+    record.phase = Phase::Dispatched;
+    save(txn, &records, before_rename)?;
+    Ok(true)
+}
+
+/// Trusted Core only: cancel an exact, authorized intent BEFORE dispatch.
+/// This is a compare-and-transition under the same atomic lock as dispatch.
+/// A surviving permit is invalidated by the cancelled tombstone. A request
+/// that crossed the dispatch boundary cannot be cancelled by this function.
+/// Never use a timeout, a missing object or a failed read as no-effect proof.
+pub fn cancel_before_dispatch_checked(
+    store: &StateStore,
+    intent: &NativeIntent,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
+) -> io::Result<Cancellation> {
+    cancel_inner(store, intent, check, || Ok(()))
+}
+
+#[cfg(test)]
+fn cancel_before_dispatch(store: &StateStore, intent: &NativeIntent) -> io::Result<Cancellation> {
+    cancel_before_dispatch_checked(store, intent, |_| Ok(()))
+}
+
+#[cfg(test)]
+fn cancel_with(
+    store: &StateStore,
+    intent: &NativeIntent,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Cancellation> {
+    cancel_inner(store, intent, |_| Ok(()), before_rename)
+}
+
+fn cancel_inner(
+    store: &StateStore,
+    intent: &NativeIntent,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Cancellation> {
+    let txn = store.begin()?;
+    check(&txn)?;
+    let mut records = load(&txn)?;
+    let Some(record) = records
+        .iter_mut()
+        .find(|r| r.intent.request == intent.request)
+    else {
+        return Ok(Cancellation::NotFound);
+    };
+    if record.intent != *intent {
+        return Ok(Cancellation::Conflict);
+    }
+    match record.phase {
+        Phase::Cancelled => return Ok(Cancellation::AlreadyCancelled),
+        Phase::Dispatched | Phase::Verified => return Ok(Cancellation::DispatchStarted),
+        Phase::Reserved => record.phase = Phase::Cancelled,
+    }
+    save(txn, &records, before_rename)?;
+    Ok(Cancellation::Cancelled)
+}
+
+/// Trusted Core only, after dispatch has quiesced and exact semantic readback
+/// confirms the effect. The proof is a digest of the validated witness, NOT
+/// caller-supplied approval. No negative/timeout/cancel receipt clears a target.
+/// Future integration must enforce quiescence, authority and witness binding.
+pub fn confirm_checked(
+    store: &StateStore,
+    intent: &NativeIntent,
+    evidence: &str,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
+) -> io::Result<Settlement> {
+    confirm_inner(store, intent, evidence, check, || Ok(()))
+}
+
+#[cfg(test)]
+fn confirm(store: &StateStore, intent: &NativeIntent, evidence: &str) -> io::Result<Settlement> {
+    confirm_checked(store, intent, evidence, |_| Ok(()))
+}
+
+#[cfg(test)]
+fn confirm_with(
+    store: &StateStore,
+    intent: &NativeIntent,
+    evidence: &str,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Settlement> {
+    confirm_inner(store, intent, evidence, |_| Ok(()), before_rename)
+}
+
+fn confirm_inner(
+    store: &StateStore,
+    intent: &NativeIntent,
+    evidence: &str,
+    check: impl FnOnce(&Txn) -> io::Result<()>,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Settlement> {
+    if !digest(evidence) {
+        return Err(invalid("invalid native intent evidence"));
+    }
+    let txn = store.begin()?;
+    check(&txn)?;
+    let mut records = load(&txn)?;
+    let Some(record) = records
+        .iter_mut()
+        .find(|r| r.intent.request == intent.request)
+    else {
+        return Ok(Settlement::NotFound);
+    };
+    if record.intent != *intent {
+        return Ok(Settlement::Conflict);
+    }
+    if matches!(record.phase, Phase::Reserved | Phase::Cancelled) {
+        return Ok(Settlement::NotDispatched);
+    }
+    if let Some(previous) = &record.proof {
+        return Ok(if previous == evidence {
+            Settlement::AlreadyVerified
+        } else {
+            Settlement::Conflict
+        });
+    }
+    record.phase = Phase::Verified;
+    record.proof = Some(evidence.to_owned());
+    save(txn, &records, before_rename)?;
+    Ok(Settlement::Verified)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, sync::Barrier, thread};
+
+    struct Lab(PathBuf);
+
+    impl Lab {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("reach-intent-test-{}", Uuid::new_v4()));
+            crate::private_dir(&root).unwrap();
+            Self(root)
+        }
+
+        fn store(&self) -> StateStore {
+            StateStore::open(self.0.join("state")).unwrap()
+        }
+    }
+
+    impl Drop for Lab {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn hash(c: char) -> String {
+        c.to_string().repeat(64)
+    }
+
+    fn intent() -> NativeIntent {
+        NativeIntent::new(Uuid::new_v4(), &hash('a'), &hash('b'), &hash('c')).unwrap()
+    }
+
+    fn reserved(store: &StateStore, intent: &NativeIntent) -> DispatchPermit {
+        match reserve(store, intent).unwrap() {
+            Admission::Reserved(permit) => permit,
+            other => panic!("expected reservation, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn crash_or_lost_reply_never_reopens_dispatch() {
+        let lab = Lab::new();
+        let i = intent();
+        let permit = reserved(&lab.store(), &i);
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::NotDispatched
+        );
+        assert!(begin_dispatch(&lab.store(), permit).unwrap());
+        // Reopen exactly the same state; no runtime memory or replay token.
+        for _ in 0..1000 {
+            assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Pending);
+        }
+        let another = intent();
+        assert_eq!(
+            reserve(&lab.store(), &another).unwrap(),
+            Admission::TargetBusy
+        );
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::Verified
+        );
+        assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Verified);
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::AlreadyVerified
+        );
+        let _permit = reserved(&lab.store(), &another);
+    }
+
+    #[test]
+    fn request_conflicts_and_cross_actor_settlement_do_not_release_target() {
+        let lab = Lab::new();
+        let i = intent();
+        let mut foreign = i.clone();
+        foreign.scope = hash('e');
+        let permit = reserved(&lab.store(), &i);
+        assert!(begin_dispatch(&lab.store(), permit).unwrap());
+        assert_eq!(
+            reserve(&lab.store(), &foreign).unwrap(),
+            Admission::Conflict
+        );
+        assert_eq!(
+            confirm(&lab.store(), &foreign, &hash('d')).unwrap(),
+            Settlement::Conflict
+        );
+        assert!(confirm(&lab.store(), &i, "not evidence").is_err());
+        assert_eq!(
+            reserve(&lab.store(), &intent()).unwrap(),
+            Admission::TargetBusy
+        );
+        assert_eq!(
+            confirm(&lab.store(), &intent(), &hash('d')).unwrap(),
+            Settlement::NotFound
+        );
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::Verified
+        );
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('e')).unwrap(),
+            Settlement::Conflict
+        );
+    }
+
+    #[test]
+    fn forty_eight_concurrent_requests_have_one_target_reservation() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let barrier = Barrier::new(48);
+        let answers = thread::scope(|scope| {
+            let handles: Vec<_> = (0..48)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let i = intent();
+                        barrier.wait();
+                        reserve(&store, &i).unwrap()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            answers
+                .iter()
+                .filter(|a| matches!(a, Admission::Reserved(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            answers
+                .iter()
+                .filter(|a| matches!(a, Admission::TargetBusy))
+                .count(),
+            47
+        );
+    }
+
+    #[test]
+    fn abandoned_reservation_never_issues_another_permit() {
+        let lab = Lab::new();
+        let i = intent();
+        drop(reserved(&lab.store(), &i));
+        assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Pending);
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::NotDispatched
+        );
+        assert_eq!(
+            reserve(&lab.store(), &intent()).unwrap(),
+            Admission::TargetBusy
+        );
+    }
+
+    #[test]
+    fn dispatch_permit_is_bound_to_original_store() {
+        let lab = Lab::new();
+        let other = Lab::new();
+        let i = intent();
+        let permit = reserved(&lab.store(), &i);
+        let other_permit = reserved(&other.store(), &i);
+        assert!(!begin_dispatch(&other.store(), permit).unwrap());
+        assert_eq!(
+            confirm(&other.store(), &i, &hash('d')).unwrap(),
+            Settlement::NotDispatched
+        );
+        assert!(begin_dispatch(&other.store(), other_permit).unwrap());
+    }
+
+    #[test]
+    fn cancellation_keeps_tombstone_and_revokes_surviving_permit() {
+        let lab = Lab::new();
+        let i = intent();
+        let permit = reserved(&lab.store(), &i);
+        let mut foreign = i.clone();
+        foreign.scope = hash('e');
+        assert_eq!(
+            cancel_before_dispatch(&lab.store(), &foreign).unwrap(),
+            Cancellation::Conflict
+        );
+        assert_eq!(
+            cancel_before_dispatch(&lab.store(), &i).unwrap(),
+            Cancellation::Cancelled
+        );
+        assert!(!begin_dispatch(&lab.store(), permit).unwrap());
+        assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Cancelled);
+        assert_eq!(
+            cancel_before_dispatch(&lab.store(), &i).unwrap(),
+            Cancellation::AlreadyCancelled
+        );
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::NotDispatched
+        );
+        let _permit = reserved(&lab.store(), &intent());
+    }
+
+    #[test]
+    fn dispatch_and_cancellation_are_mutually_exclusive() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let i = intent();
+        let permit = reserved(&store, &i);
+        let barrier = Barrier::new(2);
+        let (started, cancelled) = thread::scope(|scope| {
+            let dispatch = scope.spawn(|| {
+                barrier.wait();
+                begin_dispatch(&store, permit).unwrap()
+            });
+            let cancel = scope.spawn(|| {
+                barrier.wait();
+                cancel_before_dispatch(&store, &i).unwrap()
+            });
+            (dispatch.join().unwrap(), cancel.join().unwrap())
+        });
+        if started {
+            assert_eq!(cancelled, Cancellation::DispatchStarted);
+            assert_eq!(reserve(&store, &i).unwrap(), Admission::Pending);
+        } else {
+            assert_eq!(cancelled, Cancellation::Cancelled);
+            assert_eq!(reserve(&store, &i).unwrap(), Admission::Cancelled);
+        }
+    }
+
+    #[test]
+    fn cancellation_failure_preserves_reservation() {
+        let lab = Lab::new();
+        let i = intent();
+        let permit = reserved(&lab.store(), &i);
+        assert!(cancel_with(&lab.store(), &i, injected_failure).is_err());
+        assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Pending);
+        assert!(begin_dispatch(&lab.store(), permit).unwrap());
+        assert_eq!(
+            cancel_before_dispatch(&lab.store(), &i).unwrap(),
+            Cancellation::DispatchStarted
+        );
+    }
+
+    fn injected_failure() -> io::Result<()> {
+        Err(io::Error::other("injected before atomic publication"))
+    }
+
+    #[test]
+    fn reservation_publication_failure_never_returns_permit() {
+        let lab = Lab::new();
+        let i = intent();
+        assert!(reserve_with(&lab.store(), &i, injected_failure).is_err());
+        // No permit was returned and the transaction was not published.
+        let permit = reserved(&lab.store(), &i);
+        assert!(begin_dispatch(&lab.store(), permit).unwrap());
+    }
+
+    #[test]
+    fn dispatch_publication_failure_consumes_permit_and_preserves_pending() {
+        let lab = Lab::new();
+        let i = intent();
+        let permit = reserved(&lab.store(), &i);
+        assert!(begin_dispatch_with(&lab.store(), permit, injected_failure).is_err());
+        assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Pending);
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::NotDispatched
+        );
+        assert_eq!(
+            reserve(&lab.store(), &intent()).unwrap(),
+            Admission::TargetBusy
+        );
+    }
+
+    #[test]
+    fn settlement_publication_failure_never_unlocks_target() {
+        let lab = Lab::new();
+        let i = intent();
+        let permit = reserved(&lab.store(), &i);
+        assert!(begin_dispatch(&lab.store(), permit).unwrap());
+        assert!(confirm_with(&lab.store(), &i, &hash('d'), injected_failure).is_err());
+        assert_eq!(reserve(&lab.store(), &i).unwrap(), Admission::Pending);
+        assert_eq!(
+            reserve(&lab.store(), &intent()).unwrap(),
+            Admission::TargetBusy
+        );
+        // Only trusted verified readback may settle; it never dispatches again.
+        assert_eq!(
+            confirm(&lab.store(), &i, &hash('d')).unwrap(),
+            Settlement::Verified
+        );
+    }
+
+    #[test]
+    fn corrupted_ledger_refuses_new_admission() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let mut txn = store.begin().unwrap();
+        txn.put(NS, FILE, br#"{"version":3,"records":[{}]}"#.to_vec())
+            .unwrap();
+        txn.commit().unwrap();
+        assert!(reserve(&store, &intent()).is_err());
+    }
+
+    #[test]
+    fn conflicting_state_path_cannot_grant_reservation() {
+        let lab = Lab::new();
+        let store = lab.store();
+        // A directory at the reserved file path is a conflict, not empty state.
+        let mut txn = store.begin().unwrap();
+        txn.put(NS, "ledger.json/child", b"record".to_vec())
+            .unwrap();
+        txn.commit().unwrap();
+        assert!(reserve(&store, &intent()).is_err());
+    }
+}

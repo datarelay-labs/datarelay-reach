@@ -7,7 +7,38 @@ static FIXTURE: LazyLock<Value> = LazyLock::new(|| {
         .expect("generated gateway catalog")
 });
 
+// Compose the optional, scoped preview tool from the frozen helper contract.
+// Never advertise the other native tools until their actual runtime is bound.
+fn preview_tools(base: &str) -> Vec<Value> {
+    let mut tools = FIXTURE["profiles"][base].as_array().unwrap().clone();
+    let mut preview = FIXTURE["profiles"]["registered_native_workspace"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "native_preview_query")
+        .unwrap()
+        .clone();
+    let schema = &mut preview["inputSchema"];
+    schema["properties"]["site_id"] = json!({"type":"string","maxLength":36,"description":"Registered DP site ID from site_list"});
+    schema["properties"]["page_id"] = json!({"type":"string","maxLength":128,"description":"Page ID, required if more than one page is open"});
+    schema["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("site_id"));
+    tools.push(preview);
+    tools
+}
+
+static PREVIEW: LazyLock<Vec<Value>> =
+    LazyLock::new(|| preview_tools("registered_workspace_with_public_context"));
+static DESKTOP_PREVIEW: LazyLock<Vec<Value>> = LazyLock::new(|| preview_tools("desktop"));
+
 pub fn tools(profile: &str) -> Option<&'static [Value]> {
+    match profile {
+        "registered_workspace_with_native_preview" => return Some(PREVIEW.as_slice()),
+        "desktop_with_native_preview" => return Some(DESKTOP_PREVIEW.as_slice()),
+        _ => {}
+    }
     FIXTURE["profiles"]
         .get(profile)?
         .as_array()
@@ -15,6 +46,11 @@ pub fn tools(profile: &str) -> Option<&'static [Value]> {
 }
 
 pub fn initialize(profile: Option<&str>, protocol_version: &str) -> Value {
+    let profile = profile.map(|name| match name {
+        "registered_workspace_with_native_preview" => "registered_workspace_with_public_context",
+        "desktop_with_native_preview" => "desktop",
+        other => other,
+    });
     let handshake = profile.and_then(|profile| FIXTURE["handshakes"].get(profile));
     let mut result = json!({
         "protocolVersion": protocol_version,
@@ -82,6 +118,33 @@ mod tests {
 
     fn hash(bytes: impl AsRef<[u8]>) -> String {
         format!("{:x}", Sha256::digest(bytes))
+    }
+
+    #[test]
+    fn optional_preview_profiles_extend_only_the_reviewed_helper() {
+        for (base, extended) in [
+            (
+                "registered_workspace_with_public_context",
+                "registered_workspace_with_native_preview",
+            ),
+            ("desktop", "desktop_with_native_preview"),
+        ] {
+            let ordinary = tools(base).unwrap();
+            let native = tools(extended).unwrap();
+            assert_eq!(native.len(), ordinary.len() + 1);
+            assert_eq!(&native[..ordinary.len()], ordinary);
+            let preview = native.last().unwrap();
+            assert_eq!(preview["name"], "native_preview_query");
+            assert!(preview["inputSchema"]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("site_id")));
+            assert_eq!(preview["inputSchema"]["additionalProperties"], false);
+            assert_eq!(
+                initialize(Some(base), "2025-06-18"),
+                initialize(Some(extended), "2025-06-18")
+            );
+        }
     }
 
     #[test]

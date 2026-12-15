@@ -32,6 +32,7 @@ pub(crate) struct CoreRuntime {
     enrollment: OnceLock<Enrollment>,
     /// What the member's tools act on; without it no tool is served.
     plane: Option<Arc<dyn Plane>>,
+    native_reads: bool,
     /// The member's desktops, when the deployment serves any.
     desktop: Option<desktop::Desktop>,
     /// The whole resource reads under way, by member.
@@ -60,6 +61,7 @@ impl CoreRuntime {
             approved: Mutex::new(HashMap::new()),
             enrollment: OnceLock::new(),
             plane: None,
+            native_reads: false,
             desktop: None,
             whole_reads: artifacts::WholeReads::default(),
         }
@@ -67,6 +69,11 @@ impl CoreRuntime {
 
     pub(crate) fn with_desktop(mut self, desktop: desktop::Desktop) -> Self {
         self.desktop = Some(desktop);
+        self
+    }
+
+    pub(crate) fn with_native_reads(mut self, enabled: bool) -> Self {
+        self.native_reads = enabled;
         self
     }
 
@@ -160,20 +167,26 @@ impl BindingRuntime for CoreRuntime {
     }
 
     fn capabilities(&self, identity: &Identity) -> Option<BindingCapabilities> {
-        self.auth
-            .member_fingerprint(&identity.member)
-            .map(|_| BindingCapabilities {
-                profile: if self
-                    .desktop
-                    .as_ref()
-                    .is_some_and(|desktop| desktop.has_targets(&identity.member))
-                {
-                    "desktop"
-                } else {
-                    PROFILE
-                },
-                file_staging: false,
-            })
+        self.auth.member_fingerprint(&identity.member)?;
+        let desktop = self
+            .desktop
+            .as_ref()
+            .is_some_and(|desktop| desktop.has_targets(&identity.member));
+        let native = self.native_reads
+            && self.plane.as_ref().is_some_and(|plane| {
+                plane
+                    .sites(&identity.member)
+                    .is_ok_and(|sites| sites.iter().any(crate::native::eligible))
+            });
+        Some(BindingCapabilities {
+            profile: match (desktop, native) {
+                (true, true) => "desktop_with_native_preview",
+                (false, true) => "registered_workspace_with_native_preview",
+                (true, false) => "desktop",
+                (false, false) => PROFILE,
+            },
+            file_staging: false,
+        })
     }
 
     fn tool<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
@@ -260,6 +273,21 @@ impl CoreRuntime {
                 return BindingReply::Status(json!({"status": "ROUTE_UNAVAILABLE"}));
             };
             let member = &call.identity.member;
+            if call.name == "native_preview_query" {
+                if !self.native_reads {
+                    return BindingReply::Status(tools::status("ROUTE_UNAVAILABLE"));
+                }
+                return crate::native::preview(
+                    plane.as_ref(),
+                    member,
+                    call.arguments,
+                    pages::Bounds {
+                        deadline: call.deadline,
+                        cancellation: call.cancellation,
+                    },
+                )
+                .await;
+            }
             if tools::is_site_tool(call.name) {
                 if let Some(result) =
                     tools::site_tool(plane.as_ref(), member, call.name, call.arguments).await
@@ -455,6 +483,35 @@ mod tests {
             connection: known.connection.clone(),
         };
         assert!(runtime.capabilities(&stranger).is_none());
+    }
+
+    #[test]
+    fn native_preview_is_listed_only_for_opted_in_dp_members() {
+        use crate::tools::tests::{site, Fake};
+        use reach_gateway::sites::Kind;
+
+        let known = identity("alice");
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let web = site("Web", "https://web.example", Kind::Generic, None);
+        let runtime = |sites, enabled| {
+            CoreRuntime::new(auth(INVITATION))
+                .with_plane(Arc::new(Fake::new(sites)))
+                .with_native_reads(enabled)
+        };
+        for (sites, enabled, expected) in [
+            (vec![dp.clone()], false, PROFILE),
+            (vec![web], true, PROFILE),
+            (vec![], true, PROFILE),
+            (vec![dp], true, "registered_workspace_with_native_preview"),
+        ] {
+            assert_eq!(
+                runtime(sites, enabled)
+                    .capabilities(&known)
+                    .unwrap()
+                    .profile,
+                expected
+            );
+        }
     }
 
     struct NoWorker;

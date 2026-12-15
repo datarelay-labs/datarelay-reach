@@ -984,6 +984,154 @@ test("native ATH creation verifies an inactive definition without actions",async
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 
+test("ATH schedule plan fences query revision and reconciles a lost response without replay",async()=>{
+ const origin="https://fixture.invalid",path="/api/alert_watchers";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const parameters={id:"ath-1",name:"Lab definition",query_id:"q1",interval_minutes:8,minimum_hits:2,expected_minutes:5};
+ const args={origin,op:{id:"ath.definition.schedule",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
+   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
+ const body=minutes=>{
+   const interval=minutes+"m",scheduled="{{ctx.trigger.scheduled_time}}";
+   const conf={input:{search:{indices:["aella-ser-*"],reference:"q1",aggs:{},
+     time_range:{range:{write_time:{gte:scheduled+"||-"+interval,lte:scheduled}}}}},
+     trigger:{schedule:{interval}},condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},
+     actions:{},metadata:{name:parameters.name,query_id:"q1",interval:{type:"m",value:minutes},actions:{}}};
+   return {id:"ath-1",name:parameters.name,conf:JSON.stringify(conf),cust_id:"tenant-a",
+     tenants:["tenant-a"],tenant_grps:[],per_tenant:false,active:false};
+ };
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ let saved=body(5),query={id:"q1",type:"query",cust_id:"tenant-a",conditions:{fixture:"before"}},writes=0,mode="lost";
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url==="/api/queries/q1")return json({data:query});
+   assert.equal(url,path+"/ath-1");
+   if(options.method==="GET")return json({data:saved});
+   assert.equal(options.method,"PUT");writes++;
+   saved={id:"ath-1",...JSON.parse(options.body)};
+   if(mode==="lost")throw Error("response lost after commit");
+   if(mode==="drift")query={...query,conditions:{fixture:"after-effect"}};
+   return json({});
+ };
+ try{
+   const original=structuredClone(query);
+   const plan=await browserRead({...args,nativePlan:true});
+   assert.equal(plan.status,"NATIVE_PLAN");
+   assert.match(plan.data.query_revision,/^[a-f0-9]{64}$/);
+   assert.equal(plan.data.build_revision,args.buildDigest);
+   assert.equal(plan.data.tenant_id,"tenant-a");
+   assert.equal(plan.data.organization_id,"default-organization");
+   assert.equal(writes,0);
+   const revision=plan.data.query_revision;
+   const execute={...args,nativeAthQueryRevision:revision,nativeEffect:"fixture-permit"};
+   const recovery={...args,nativeAthQueryRevision:revision,nativeAthReconcile:true};
+   assert.deepEqual(await browserRead(recovery),{status:"NOT_OBSERVED"});
+   assert.equal(writes,0);
+   query={...query,conditions:{fixture:"changed"}};
+   assert.deepEqual(await browserRead(execute),{status:"REVISION_CHANGED"});
+   assert.equal(writes,0);
+   query=original;
+   assert.deepEqual(await browserRead({...args,nativeEffect:"fixture-permit"}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await browserRead({...recovery,nativeEffect:"fixture-permit"}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await browserRead(execute),{status:"OUTCOME_UNKNOWN"});
+   assert.equal(writes,1);
+   assert.deepEqual(await browserRead(recovery),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false,
+     interval_minutes:8,query_revision:revision,build_revision:args.buildDigest,tenant_id:"tenant-a",organization_id:"default-organization"}});
+   assert.equal(writes,1);
+   assert.deepEqual(await browserRead(execute),{status:"CONFLICT"});
+   assert.equal(writes,1);
+   saved={...saved,active:true};
+   assert.deepEqual(await browserRead(recovery),{status:"NOT_OBSERVED"});
+   saved=body(5);mode="drift";
+   assert.deepEqual(await browserRead(execute),{status:"OUTCOME_UNKNOWN"});
+   assert.deepEqual(await browserRead(recovery),{status:"REVISION_CHANGED"});
+   assert.equal(writes,2);
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
+
+test("ATH schedule transport fault matrix: 5 classes x 200 distinct intents, no evaluator replay",async()=>{
+ const origin="https://fixture.invalid",path="/api/alert_watchers";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const query={id:"q1",type:"query",cust_id:"tenant-a",conditions:{fixture:"stable"}};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ const definition=(name,minutes)=>{
+   const interval=minutes+"m",scheduled="{{ctx.trigger.scheduled_time}}";
+   return {input:{search:{indices:["aella-ser-*"],reference:"q1",aggs:{},
+     time_range:{range:{write_time:{gte:scheduled+"||-"+interval,lte:scheduled}}}}},
+     trigger:{schedule:{interval}},condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},
+     actions:{},metadata:{name,query_id:"q1",interval:{type:"m",value:minutes},actions:{}}};
+ };
+ const classes=["lost","abort","post-commit-503","readback-html","readback-schema"];
+ let run=null;
+ const totals=Object.fromEntries(classes.map(key=>[key,0]));
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url==="/api/queries/q1")return json({data:query});
+   assert.equal(url,path+"/"+run.id);
+   if(options.method==="GET"){
+     if(run.committed&&run.fault==="readback-html")return new Response("<html>changed gateway response</html>",{
+       status:200,headers:{"content-type":"text/html"}});
+     if(run.committed&&run.fault==="readback-schema")return json({data:{...run.saved,active:"false"}});
+     return json({data:run.saved});
+   }
+   assert.equal(options.method,"PUT");
+   run.writes++;
+   assert.equal(run.writes,1,"unexpected repeat dispatch");
+   const changed=JSON.parse(options.body);
+   assert.deepEqual(changed,{name:run.name,conf:JSON.stringify(definition(run.name,8)),cust_id:"tenant-a",
+     tenants:["tenant-a"],tenant_grps:[],per_tenant:false,active:false});
+   // All five inject faults AFTER recording an upstream state change.
+   run.saved={id:run.id,...changed};
+   run.committed=true;
+   if(run.fault==="lost")throw Error("injected lost response");
+   // Inject the same error type delivered by an aborted fetch, without
+   // making the regression suite wait 200 real eight-second deadlines.
+   if(run.fault==="abort")throw new DOMException("injected fetch abort","AbortError");
+   if(run.fault==="post-commit-503")return json({},503);
+   return json({});
+ };
+ try{
+   for(const fault of classes){
+     for(let sequence=0;sequence<200;sequence++){
+       const id=fault+"-"+sequence,name="Fixture "+id;
+       run={id,name,fault,writes:0,committed:false,saved:{id,name,conf:JSON.stringify(definition(name,5)),
+         cust_id:"tenant-a",tenants:["tenant-a"],tenant_grps:[],per_tenant:false,active:false}};
+       const parameters={id,name,query_id:"q1",expected_minutes:5,interval_minutes:8,minimum_hits:2};
+       const args={origin,op:{id:"ath.definition.schedule",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
+         buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
+       const plan=await browserRead({...args,nativePlan:true});
+       assert.equal(plan.status,"NATIVE_PLAN",id);
+       assert.equal(run.writes,0,id);
+       const revision=plan.data.query_revision;
+       assert.deepEqual(await browserRead({...args,nativeEffect:"fixture-permit",nativeAthQueryRevision:revision}),
+         {status:"OUTCOME_UNKNOWN"},id);
+       assert.equal(run.writes,1,id);
+       run.fault=null;
+       // Recovery uses a GET-only observation. No write permit is provided.
+       const witness=await browserRead({...args,nativeAthQueryRevision:revision,nativeAthReconcile:true});
+       assert.deepEqual(witness,{status:"OK",data:{id,name,active:false,interval_minutes:8,query_revision:revision,
+         build_revision:args.buildDigest,tenant_id:"tenant-a",organization_id:"default-organization"}},id);
+       assert.equal(run.writes,1,id);
+       // Even a stale old-state preflight must refuse a new attempt.
+       const stale=await browserRead({...args,nativePlan:true});
+       assert.deepEqual(stale,{status:"CONFLICT"},id);
+       assert.equal(run.writes,1,id);
+       totals[fault]++;
+     }
+   }
+   assert.deepEqual(totals,Object.fromEntries(classes.map(key=>[key,200])));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
+
 test("native sensor assignment writes one scoped device and verifies saved policy",async()=>{
  const origin="https://fixture.invalid",path="/api/devices/_assign_policy_to_engine";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
@@ -2268,6 +2416,19 @@ test("saved query test uses native execution and returns scoped match evidence o
      if(mode==="missing")return response({},404);
      if(mode==="cross-tenant")return response({data:{...query,cust_id:"other"}});
      if(mode==="unsupported")return response({data:{...query,conditions:{modifier:"or",conditions:[]}}});
+     if(mode==="extra-group")return response({data:{...query,conditions:{...conditions,negated:true}}});
+     if(mode==="extra-branch"||mode==="extra-leaf"||mode==="changed-condition"&&executions){
+       const changed=structuredClone(conditions);
+       if(mode==="extra-branch")changed.conditions[0].negated=true;
+       else if(mode==="extra-leaf")changed.conditions[0].conditions[0].negated=true;
+       else changed.conditions[0].conditions[0].value=["changed-event"];
+       return response({data:{...query,conditions:changed}});
+     }
+     if(mode==="changed-source"&&executions)return response({data:{...query,data_source:["other"]}});
+     if(mode==="post-denied"&&executions)return response({},403);
+     if(mode==="post-missing"&&executions)return response({},404);
+     if(mode==="post-foreign"&&executions)return response({data:{...query,cust_id:"other"}});
+     if(mode==="post-reordered"&&executions)return response({data:{conditions,type:query.type,cust_id:query.cust_id,id:query.id,name:query.name}});
      return response({data:query});
    }
    assert.equal(url,path);
@@ -2289,7 +2450,10 @@ test("saved query test uses native execution and returns scoped match evidence o
    assert.throws(()=>operation("query.saved.test"));
    for(const [scenario,status,count] of [["ok","OK",1],["zero","OK",1],["denied","FORBIDDEN",1],["lost","AUTH_REQUIRED",1],
      ["partial","UPSTREAM_ERROR",1],["wrong-row","UPSTREAM_ERROR",1],["outside-window","UPSTREAM_ERROR",1],
-     ["missing","NOT_OBSERVED",0],["unsupported","NOT_OBSERVED",0],["cross-tenant","FORBIDDEN",0]]){
+     ["missing","NOT_OBSERVED",0],["unsupported","NOT_OBSERVED",0],["cross-tenant","FORBIDDEN",0],
+     ["extra-group","NOT_OBSERVED",0],["extra-branch","NOT_OBSERVED",0],["extra-leaf","NOT_OBSERVED",0],
+     ["changed-condition","NOT_OBSERVED",1],["changed-source","NOT_OBSERVED",1],["post-denied","FORBIDDEN",1],
+     ["post-missing","NOT_OBSERVED",1],["post-foreign","FORBIDDEN",1],["post-reordered","OK",1]]){
      reset(scenario);
      const actual=await candidate().inspectInventoryCandidate("query.saved.test",parameters);
      assert.deepEqual(actual,status==="OK"?{status,data:{id:parameters.id,window_start:start,window_end:end,
@@ -3562,8 +3726,11 @@ test("ATH preview evaluates only the saved query and hit threshold through the n
    }
    if(url===query){
      assert.equal(options.method,"GET");
+     const changed=structuredClone(conditions);
+     if(mode==="query-changed"&&tests)changed.conditions[0].conditions[0].value=["changed-event"];
+     if(mode==="query-extra")changed.conditions[0].conditions[0].negated=true;
      return response({data:{id:"query-1",type:"query",cust_id:mode==="foreign-query"?"tenant-b":"tenant-a",
-       org_id:"org-a",conditions}});
+       org_id:"org-a",conditions:changed}});
    }
    assert.equal(url,"/api/queries/_test");
    assert.equal(options.method,"POST");
@@ -3583,7 +3750,8 @@ test("ATH preview evaluates only the saved query and hit threshold through the n
    for(const [scenario,status,count,total] of [
      ["ok","OK",1,3],["below","OK",1,1],["none","OK",1,0],["foreign","FORBIDDEN",0],["group","FORBIDDEN",0],
      ["missing","NOT_OBSERVED",0],["unsupported","NOT_OBSERVED",0],["foreign-query","FORBIDDEN",0],
-     ["changed","NOT_OBSERVED",1],["denied","FORBIDDEN",1],["wrong-hit","UPSTREAM_ERROR",1]
+     ["changed","NOT_OBSERVED",1],["query-changed","NOT_OBSERVED",1],["query-extra","NOT_OBSERVED",0],
+     ["denied","FORBIDDEN",1],["wrong-hit","UPSTREAM_ERROR",1]
    ]){
      mode=scenario;
      tests=0;

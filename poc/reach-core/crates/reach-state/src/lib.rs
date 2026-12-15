@@ -2,6 +2,7 @@
 //! All writers must use this store. The directory and its staging sibling must
 //! be on a filesystem supporting atomic directory exchange.
 pub mod legacy;
+pub mod native_intent;
 
 use sha2::{Digest, Sha256};
 use std::{
@@ -341,7 +342,25 @@ impl StateStore {
         if backup.starts_with(&self.root) {
             return Err(invalid("backup must be outside the state root"));
         }
-        self.publish(&verified_backup(&backup)?, || Ok(()))
+        let restored = verified_backup(&backup)?;
+        let current = read_tree(&self.root)?;
+        // A valid backup can still predate an external native effect. Restoring
+        // its ledger would erase dispatch markers or request tombstones and
+        // allow an already dispatched intent to obtain a fresh permit.
+        // Ordinary rollback is allowed only with identical intent history.
+        // A missing or divergent ledger requires separate recovery; an old
+        // backup alone cannot prove that no later effect occurred.
+        let namespace = Path::new("native-intents");
+        if !current
+            .iter()
+            .filter(|(path, _)| path.starts_with(namespace))
+            .eq(restored
+                .iter()
+                .filter(|(path, _)| path.starts_with(namespace)))
+        {
+            return Err(invalid("backup would change native intent history"));
+        }
+        self.publish(&restored, || Ok(()))
     }
 
     /// Takes over the Node gateway's `oauth`, `registered-sites` and `session-state` directories from `source`
@@ -651,6 +670,61 @@ mod tests {
         assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"{");
         reopened.restore_backup(report.backup).unwrap();
         assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn backup_cannot_erase_or_rewind_native_dispatch_history() {
+        use native_intent::{Admission, NativeIntent, Settlement};
+
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"1");
+        let empty = dir.0.join("before-native");
+        store.snapshot_backup(&empty).unwrap();
+        let intent = NativeIntent::new(
+            Uuid::new_v4(),
+            &"a".repeat(64),
+            &"b".repeat(64),
+            &"c".repeat(64),
+        )
+        .unwrap();
+        let permit =
+            match native_intent::reserve_checked(&store, &intent, "lease", |_| Ok(())).unwrap() {
+                Admission::Reserved(permit) => permit,
+                other => panic!("expected reservation, got {other:?}"),
+            };
+        let reserved = dir.0.join("reserved");
+        store.snapshot_backup(&reserved).unwrap();
+        let started = native_intent::begin_dispatch_checked(&store, permit, "lease", |_| Ok(()));
+        assert!(started.unwrap());
+        let dispatched = dir.0.join("dispatched");
+        store.snapshot_backup(&dispatched).unwrap();
+
+        for backup in [&empty, &reserved] {
+            assert!(store.restore_backup(backup).is_err());
+            assert_eq!(
+                native_intent::reserve_checked(&store, &intent, "lease", |_| Ok(())).unwrap(),
+                Admission::Pending
+            );
+        }
+        // Ordinary rollback of unrelated state is still possible if the
+        // complete native history is identical.
+        put(&store, b"2");
+        store.restore_backup(&dispatched).unwrap();
+        assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"1");
+        assert_eq!(
+            native_intent::confirm_checked(&store, &intent, &"d".repeat(64), |_| Ok(())).unwrap(),
+            Settlement::Verified
+        );
+        assert!(store.restore_backup(&dispatched).is_err());
+        assert_eq!(
+            native_intent::reserve_checked(&store, &intent, "lease", |_| Ok(())).unwrap(),
+            Admission::Verified
+        );
+        // A fresh store cannot establish the absence of newer native effects
+        // solely from an older backup containing a ledger.
+        let fresh = StateStore::open(dir.0.join("fresh")).unwrap();
+        assert!(fresh.restore_backup(&dispatched).is_err());
     }
 
     #[test]
