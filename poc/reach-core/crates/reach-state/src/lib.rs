@@ -688,12 +688,11 @@ mod tests {
             &"c".repeat(64),
         )
         .unwrap();
-        let permit = match native_intent::reserve_checked(&store, &intent, "lease", |_| Ok(()))
-            .unwrap()
-        {
-            Admission::Reserved(permit) => permit,
-            other => panic!("expected reservation, got {other:?}"),
-        };
+        let permit =
+            match native_intent::reserve_checked(&store, &intent, "lease", |_| Ok(())).unwrap() {
+                Admission::Reserved(permit) => permit,
+                other => panic!("expected reservation, got {other:?}"),
+            };
         let reserved = dir.0.join("reserved");
         store.snapshot_backup(&reserved).unwrap();
         let started = native_intent::begin_dispatch_checked(&store, permit, "lease", |_| Ok(()));
