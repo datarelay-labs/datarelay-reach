@@ -494,6 +494,37 @@ impl LeaseManager {
         )?)
     }
 
+    /// Persist the trusted create response ID and local quiescence together.
+    pub fn mark_native_creation_receipt(
+        &self,
+        key: &NativeIntentKey,
+        lease: &Lease,
+        intent: &KeyedNativeIntent,
+        id: &str,
+    ) -> Result<bool, Error> {
+        Ok(key.mark_creation_receipt(
+            &self.store,
+            intent,
+            (&lease.member, &lease.site),
+            &lease.id,
+            id,
+            |txn| self.check_native_lease(txn, lease),
+        )?)
+    }
+
+    pub fn native_creation_receipt(
+        &self,
+        key: &NativeIntentKey,
+        lease: &Lease,
+        request: Uuid,
+    ) -> Result<Option<String>, Error> {
+        Ok(
+            key.creation_receipt(&self.store, request, (&lease.member, &lease.site), |txn| {
+                self.check_native_lease(txn, lease)
+            })?,
+        )
+    }
+
     /// Commit the dispatch marker only on the original current lease.
     /// Revocation AFTER this marker remains an ambiguous effect boundary;
     /// the worker must validate its current generation/authority at dispatch.

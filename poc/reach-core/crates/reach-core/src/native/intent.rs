@@ -1111,6 +1111,13 @@ mod tests {
                 Admission::TargetBusy
             );
             assert!(manager.begin_native_dispatch(&key, &la, permit).unwrap());
+            assert!(!matches!(
+                manager.mark_native_creation_receipt(&key, &lb, &intent, "assigned-42"),
+                Ok(true)
+            ));
+            assert!(manager
+                .mark_native_creation_receipt(&key, &la, &intent, "assigned-42")
+                .unwrap());
             manager.revoke("a").unwrap();
             drop(manager);
             let store = StateStore::open(dir.path()).unwrap();
@@ -1118,7 +1125,18 @@ mod tests {
             let sa = manager.open_session("a", "new-conn").unwrap();
             let la = manager.acquire_site(&sa, &a.site_id.to_string()).unwrap();
             let recovered = manager.recover_native(&key, &la, request).unwrap().unwrap();
-            assert!(recovered.dispatched && recovered.intent == intent);
+            assert!(recovered.dispatched && recovered.intent == intent && recovered.quiesced);
+            assert_eq!(recovered.assigned_id.as_deref(), Some("assigned-42"));
+            assert_eq!(
+                manager
+                    .native_creation_receipt(&key, &la, request)
+                    .unwrap()
+                    .as_deref(),
+                Some("assigned-42")
+            );
+            assert!(!manager
+                .mark_native_creation_receipt(&key, &la, &intent, "wrong-id")
+                .unwrap());
             let restored = CreationPlan::restore(&a, &la, &recovered).unwrap();
             assert_eq!(restored.evidence.body_json, original.evidence.body_json);
             assert_eq!(

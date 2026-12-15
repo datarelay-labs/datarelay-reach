@@ -14,8 +14,8 @@ const MAX_RECORDS: usize = 4096;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 // A terminal proof replaces JSON null with a quoted 64-digit digest (+62).
 // Phase names can grow by at most two bytes. Reserve this space for every
-// unresolved row, even if its encrypted recovery would normally shrink.
-const TRANSITION_HEADROOM: usize = 64;
+// unresolved row, plus an encrypted assigned-ID receipt (128 bytes + AEAD overhead, hex encoded).
+const TRANSITION_HEADROOM: usize = 416;
 const HISTORY_MAC: &str = "history-v1";
 
 fn digest(value: &str) -> bool {
@@ -142,6 +142,7 @@ struct Record {
     owner_tag: Option<String>,
     lease_tag: Option<String>,
     quiesced: bool,
+    assigned_id: Option<String>,
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> io::Result<&'a str> {
@@ -158,7 +159,8 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
         return Err(invalid("native intent ledger too large"));
     }
     let data: Value = serde_json::from_slice(bytes)?;
-    if data.as_object().is_none_or(|o| o.len() != 2) || data["version"] != 5 {
+    let version = data["version"].as_u64();
+    if data.as_object().is_none_or(|o| o.len() != 2) || !matches!(version, Some(5 | 6)) {
         return Err(invalid("invalid native intent ledger version"));
     }
     let rows = data["records"]
@@ -169,7 +171,11 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
     let mut pending_targets = std::collections::HashSet::new();
     let mut records = Vec::with_capacity(rows.len());
     for row in rows {
-        if row.as_object().is_none_or(|o| o.len() != 11)
+        let has_receipt = row.get("assigned_id").is_some();
+        if row
+            .as_object()
+            .is_none_or(|o| o.len() != 11 + usize::from(has_receipt))
+            || (has_receipt && version != Some(6))
             || row.get("proof").is_none()
             || row.get("recovery").is_none()
         {
@@ -225,6 +231,23 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
         let quiesced = row["quiesced"]
             .as_bool()
             .ok_or_else(|| invalid("invalid native quiescence"))?;
+        let assigned_id = if has_receipt {
+            let value = field(row, "assigned_id")?;
+            if !(58..=320).contains(&value.len())
+                || value.len() % 2 != 0
+                || !value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || !quiesced
+                || owner_tag.is_none()
+                || !matches!(phase, Phase::Dispatched | Phase::Verified)
+            {
+                return Err(invalid("invalid native creation receipt"));
+            }
+            Some(value.to_owned())
+        } else {
+            None
+        };
         if owner_tag.is_some() != lease_tag.is_some()
             || (quiesced && !matches!(phase, Phase::Dispatched | Phase::Verified))
             || (owner_tag.is_some() && phase == Phase::Verified && !quiesced)
@@ -245,6 +268,7 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
             owner_tag,
             lease_tag,
             quiesced,
+            assigned_id,
         });
     }
     Ok(records)
@@ -254,7 +278,7 @@ fn encode(records: &[Record]) -> io::Result<Vec<u8>> {
     let rows: Vec<_> = records
         .iter()
         .map(|r| {
-            json!({
+            let mut row = json!({
                 "request": r.intent.request.to_string(),
                 "scope": r.intent.scope,
                 "target": r.intent.target,
@@ -266,10 +290,21 @@ fn encode(records: &[Record]) -> io::Result<Vec<u8>> {
                 "owner_tag": r.owner_tag,
                 "lease_tag": r.lease_tag,
                 "quiesced": r.quiesced,
-            })
+            });
+            if let Some(id) = &r.assigned_id {
+                row["assigned_id"] = json!(id);
+            }
+            row
         })
         .collect();
-    Ok(serde_json::to_vec(&json!({"version": 5, "records": rows}))?)
+    let version = if records.iter().any(|r| r.assigned_id.is_some()) {
+        6
+    } else {
+        5
+    };
+    Ok(serde_json::to_vec(
+        &json!({"version": version, "records": rows}),
+    )?)
 }
 
 fn fits_admission(records: &[Record], encoded_bytes: usize) -> bool {
@@ -332,6 +367,7 @@ pub struct RecoveredIntent {
     pub material: Value,
     pub dispatched: bool,
     pub quiesced: bool,
+    pub assigned_id: Option<String>,
 }
 
 /// Owner-scoped discovery reveals only request IDs and durable phase facts.
@@ -731,6 +767,7 @@ impl NativeIntentKey {
             material,
             dispatched: record.phase == Phase::Dispatched,
             quiesced: record.quiesced,
+            assigned_id: self.open_assigned_id(record, owner)?,
         }))
     }
 
@@ -797,6 +834,119 @@ impl NativeIntentKey {
         record.quiesced = true;
         save(txn, &records, Some(self), || Ok(()))?;
         Ok(true)
+    }
+
+    fn valid_assigned_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    }
+
+    fn creation_operation(intent: &KeyedNativeIntent) -> io::Result<bool> {
+        let material: Value = serde_json::from_slice(&intent.recovery)?;
+        Ok(matches!(
+            field(&material, "operation")?,
+            "ath.definition.create" | "query.saved.create"
+        ))
+    }
+
+    fn receipt_aad(intent: &NativeIntent, owner: (&str, &str)) -> io::Result<Vec<u8>> {
+        let mut aad = b"reach/native-intent/assigned-id/v1".to_vec();
+        aad.extend(Self::recovery_aad(intent, owner)?);
+        Ok(aad)
+    }
+
+    fn open_assigned_id(&self, record: &Record, owner: (&str, &str)) -> io::Result<Option<String>> {
+        let Some(value) = &record.assigned_id else {
+            return Ok(None);
+        };
+        let bytes = (0..value.len())
+            .step_by(2)
+            .map(|i| {
+                u8::from_str_radix(&value[i..i + 2], 16)
+                    .map_err(|_| invalid("invalid native creation receipt encoding"))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let plaintext = zeroize::Zeroizing::new(crate::legacy::decrypt(
+            &self.recovery_key(),
+            &Self::receipt_aad(&record.intent, owner)?,
+            &bytes,
+        )?);
+        let id =
+            std::str::from_utf8(&plaintext).map_err(|_| invalid("invalid native creation ID"))?;
+        if !Self::valid_assigned_id(id) {
+            return Err(invalid("invalid native creation ID"));
+        }
+        Ok(Some(id.to_owned()))
+    }
+
+    /// Only the original live allocation can atomically record a trusted
+    /// server-assigned ID and local quiescence after dispatch. Neither a
+    /// name lookup nor allocation retirement can manufacture this receipt.
+    pub fn mark_creation_receipt(
+        &self,
+        store: &StateStore,
+        intent: &KeyedNativeIntent,
+        owner: (&str, &str),
+        lease: &str,
+        id: &str,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        if !Self::creation_operation(intent)? || !Self::valid_assigned_id(id) {
+            return Err(invalid("invalid native creation receipt input"));
+        }
+        let bound = self.bind_owner(intent, owner)?;
+        let tag = self.lease_tag(owner, lease)?;
+        let txn = store.begin()?;
+        check(&txn)?;
+        let mut records = self.verified_records(&txn)?;
+        let Some(record) = records.iter_mut().find(|r| r.intent == bound) else {
+            return Ok(false);
+        };
+        if record.phase != Phase::Dispatched || record.lease_tag.as_ref() != Some(&tag) {
+            return Ok(false);
+        }
+        if let Some(existing) = self.open_assigned_id(record, owner)? {
+            return Ok(existing == id);
+        }
+        let encrypted = crate::legacy::seal_bytes(
+            &self.recovery_key(),
+            &Self::receipt_aad(&bound, owner)?,
+            id.as_bytes(),
+        )?;
+        use std::fmt::Write;
+        let mut encoded = String::with_capacity(encrypted.len() * 2);
+        for byte in encrypted {
+            write!(&mut encoded, "{byte:02x}").expect("writing to String cannot fail");
+        }
+        record.assigned_id = Some(encoded);
+        record.quiesced = true;
+        save(txn, &records, Some(self), || Ok(()))?;
+        Ok(true)
+    }
+
+    /// Historical assigned identity, not evidence of successful settlement.
+    /// The authenticated owner and current lease check share the read transaction.
+    pub fn creation_receipt(
+        &self,
+        store: &StateStore,
+        request: Uuid,
+        owner: (&str, &str),
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<Option<String>> {
+        let txn = store.begin()?;
+        check(&txn)?;
+        let tag = self.owner_tag(owner)?;
+        let records = self.verified_records(&txn)?;
+        match records
+            .iter()
+            .find(|r| r.intent.request == request && r.owner_tag.as_ref() == Some(&tag))
+        {
+            Some(record) => self.open_assigned_id(record, owner),
+            None => Ok(None),
+        }
     }
 
     /// Trusted allocation cleanup only, after positive child/profile reap and
@@ -928,7 +1078,27 @@ impl NativeIntentKey {
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Settlement> {
         let bound = self.bind_owner(intent, owner)?;
-        confirm_inner(store, &bound, evidence, Some(self), check, || Ok(()))
+        let creation = Self::creation_operation(intent)?;
+        confirm_inner(
+            store,
+            &bound,
+            evidence,
+            Some(self),
+            |txn| {
+                check(txn)?;
+                if creation {
+                    let rows = self.verified_records(txn)?;
+                    if !rows
+                        .iter()
+                        .any(|r| r.intent == bound && r.assigned_id.is_some())
+                    {
+                        return Err(invalid("native creation receipt missing"));
+                    }
+                }
+                Ok(())
+            },
+            || Ok(()),
+        )
     }
 }
 
@@ -1032,6 +1202,7 @@ fn reserve_inner(
         owner_tag,
         lease_tag,
         quiesced: false,
+        assigned_id: None,
     });
     // Capacity is a normal admission refusal, not an ambiguous storage
     // failure. Never consume the headroom owed to existing pending rows.
@@ -1316,7 +1487,10 @@ mod tests {
             .derive(
                 &store.begin().unwrap(),
                 Uuid::new_v4(),
-                &keyed_material("actor", &["build"], b"fixture-plan"),
+                &IntentMaterial {
+                    operation: "ath.definition.create",
+                    ..keyed_material("actor", &["build"], b"fixture-plan")
+                },
             )
             .unwrap();
         let permit = match key
@@ -1351,6 +1525,7 @@ mod tests {
             owner_tag,
             lease_tag,
             quiesced: true,
+            assigned_id: None,
         };
         let row_bytes = encode(std::slice::from_ref(&prototype)).unwrap().len()
             - encode(&[]).unwrap().len()
@@ -1368,6 +1543,7 @@ mod tests {
                 owner_tag: prototype.owner_tag.clone(),
                 lease_tag: prototype.lease_tag.clone(),
                 quiesced: true,
+                assigned_id: None,
             });
         }
         let bytes = encode(&rows).unwrap();
@@ -1398,7 +1574,14 @@ mod tests {
             .begin_dispatch(&store, permit, "lease-a", |_| Ok(()))
             .unwrap());
         assert!(key
-            .mark_quiesced(&store, &original, owner, "lease-a", |_| Ok(()))
+            .mark_creation_receipt(
+                &store,
+                &original,
+                owner,
+                "lease-a",
+                &"x".repeat(128),
+                |_| Ok(())
+            )
             .unwrap());
         assert_eq!(
             key.confirm(&store, &original, owner, &hash('e'), |_| Ok(()))
@@ -1477,6 +1660,142 @@ mod tests {
         let stored = std::str::from_utf8(stored).unwrap();
         for value in ["actor-one", "tenant-1", "watcher-1", "input-1"] {
             assert!(!stored.contains(value));
+        }
+    }
+
+    #[test]
+    fn creation_receipt_is_original_lease_bound_and_survives_reopen() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let owner = ("member-a", "site-a");
+        for operation in ["ath.definition.create", "query.saved.create"] {
+            let request = Uuid::new_v4();
+            let intent = key
+                .derive(
+                    &store.begin().unwrap(),
+                    request,
+                    &IntentMaterial {
+                        operation,
+                        resource_id: operation,
+                        ..keyed_material("actor", &["build"], b"original")
+                    },
+                )
+                .unwrap();
+            let permit = match key
+                .reserve(&store, &intent, owner, "lease-a", |_| Ok(()))
+                .unwrap()
+            {
+                Admission::Reserved(permit) => permit,
+                other => panic!("{other:?}"),
+            };
+            assert!(!key
+                .mark_creation_receipt(
+                    &store,
+                    &intent,
+                    owner,
+                    "lease-a",
+                    "server-id-42",
+                    |_| Ok(())
+                )
+                .unwrap());
+            assert!(key
+                .begin_dispatch(&store, permit, "lease-a", |_| Ok(()))
+                .unwrap());
+            assert!(!key
+                .mark_creation_receipt(
+                    &store,
+                    &intent,
+                    owner,
+                    "replacement",
+                    "server-id-42",
+                    |_| Ok(())
+                )
+                .unwrap());
+            assert!(!matches!(
+                key.mark_creation_receipt(
+                    &store,
+                    &intent,
+                    ("other", "site-a"),
+                    "lease-a",
+                    "server-id-42",
+                    |_| Ok(())
+                ),
+                Ok(true)
+            ));
+            assert!(key
+                .mark_quiesced(&store, &intent, owner, "lease-a", |_| Ok(()))
+                .unwrap());
+            assert!(key
+                .confirm(&store, &intent, owner, &hash('d'), |_| Ok(()))
+                .is_err());
+            assert!(key
+                .mark_creation_receipt(&store, &intent, owner, "lease-a", "bad/id", |_| Ok(()))
+                .is_err());
+            assert!(key
+                .mark_creation_receipt(
+                    &store,
+                    &intent,
+                    owner,
+                    "lease-a",
+                    "server-id-42",
+                    |_| Ok(())
+                )
+                .unwrap());
+            assert!(key
+                .mark_creation_receipt(
+                    &store,
+                    &intent,
+                    owner,
+                    "lease-a",
+                    "server-id-42",
+                    |_| Ok(())
+                )
+                .unwrap());
+            assert!(!key
+                .mark_creation_receipt(
+                    &store,
+                    &intent,
+                    owner,
+                    "lease-a",
+                    "different-id",
+                    |_| Ok(())
+                )
+                .unwrap());
+            let reopened = lab.store();
+            let recovered = key
+                .recover(&reopened, request, owner, |_| Ok(()))
+                .unwrap()
+                .unwrap();
+            assert!(recovered.dispatched && recovered.quiesced);
+            assert_eq!(recovered.assigned_id.as_deref(), Some("server-id-42"));
+            assert_eq!(
+                key.reserve(&reopened, &recovered.intent, owner, "replacement", |_| Ok(
+                    ()
+                ))
+                .unwrap(),
+                Admission::Pending
+            );
+            assert_eq!(
+                key.confirm(&reopened, &recovered.intent, owner, &hash('d'), |_| Ok(()))
+                    .unwrap(),
+                Settlement::Verified
+            );
+            assert_eq!(
+                key.creation_receipt(&reopened, request, owner, |_| Ok(()))
+                    .unwrap()
+                    .as_deref(),
+                Some("server-id-42")
+            );
+            assert!(key
+                .creation_receipt(&reopened, request, ("other", "site-a"), |_| Ok(()))
+                .unwrap()
+                .is_none());
+            let txn = reopened.begin().unwrap();
+            assert!(!std::str::from_utf8(txn.get(NS, FILE).unwrap().unwrap())
+                .unwrap()
+                .contains("server-id-42"));
         }
     }
 
