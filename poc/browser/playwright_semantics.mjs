@@ -866,15 +866,25 @@ export function createSemanticObserver(page,fileTransfer=false,
    if(view==="rows"){
      const previous=rowPage;
      const index=table??(row_cursor===undefined?0:previous?.table);
-     if(row_cursor!==undefined&&(!live(previous,scope)||previous.cursor!==row_cursor||previous.table!==index))return stale();
+     // A refused continuation says why, in fixed words and counters, so that it can be told from a page that really changed.
+     const refuse=(cause,now)=>{
+       const event={kind:"cursor_stale",cause,mutations:now?mutationDelta(previous?.mark,now):null};
+       if(!forwardDiagnostic(page,event))recordBrowserDiagnostic(page,event);
+       return stale();
+     };
+     if(row_cursor!==undefined){
+       if(!previous||!inScope(previous,scope)||previous.cursor!==row_cursor||previous.table!==index)return refuse("cursor_replaced");
+       if(!live(previous,scope))return refuse("cursor_expired");
+     }
      const mark=await mutationProbe?.();
-     if(row_cursor!==undefined&&mark&&!sameMutation(mark,previous.mark))return stale();
+     if(row_cursor!==undefined&&mark&&!sameMutation(mark,previous.mark))return refuse("observation_changed",mark);
      const result=await extractRows(page,{table:index,cursor:row_cursor===undefined?0:previous.next,limit});
      const afterMark=await mutationProbe?.();
      const denial=await finish();
      if(denial)return denial;
-     if(row_cursor!==undefined&&!live(previous,scope)||mark&&!sameMutation(mark,afterMark))return stale();
-     if(result.status!=="OK")return row_cursor===undefined?result:stale();
+     if(row_cursor!==undefined&&!live(previous,scope))return refuse("cursor_expired");
+     if(mark&&!sameMutation(mark,afterMark))return row_cursor===undefined?stale():refuse("changed_while_reading",afterMark);
+     if(result.status!=="OK")return row_cursor===undefined?result:refuse("rows_unreadable");
      const {status,cursor:_position,next_cursor:next,...data}=result;
      const token=next===null?null:randomUUID();
      rowPage={...context,cursor:token,next,table:index,mark};

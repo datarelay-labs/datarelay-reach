@@ -1743,6 +1743,11 @@ test("UB01 dense and virtualized tables stay readable through the universal bind
      const old=(await ui.observe({view:"rows"})).data.row_cursor;
      assert.equal((await ui.navigate({surface:"page",path:"/adaptive-window"})).status,"OK");
      assert.deepEqual(await ui.observe({view:"rows",row_cursor:old}),{status:"STALE_REFERENCE",data:{reason:"observation_changed"}});
+     // A refused row continuation says why in fixed words, so a stale cursor on a live page can be diagnosed from evidence.
+     const refused=browserDiagnosticsFor(viewer.page).findLast(event=>event.kind==="cursor_stale");
+     assert.ok(refused&&["cursor_replaced","observation_changed"].includes(refused.cause),JSON.stringify(refused));
+     assert.equal(await ui.observe({view:"rows",row_cursor:"00000000-0000-4000-8000-000000000000"}).then(result=>result.status),"STALE_REFERENCE");
+     assert.equal(browserDiagnosticsFor(viewer.page).findLast(event=>event.kind==="cursor_stale").cause,"cursor_replaced");
      const window=await ui.observe({view:"rows"});
      assert.equal(window.status,"OK");
      assert.equal(window.data.total_rows,1000);
