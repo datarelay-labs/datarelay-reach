@@ -485,6 +485,36 @@ mod tests {
         assert!(runtime.capabilities(&stranger).is_none());
     }
 
+    #[test]
+    fn native_preview_is_listed_only_for_opted_in_dp_members() {
+        use crate::tools::tests::{site, Fake};
+        use reach_gateway::sites::Kind;
+
+        let known = identity("alice");
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let web = site("Web", "https://web.example", Kind::Generic, None);
+        let runtime = |sites, enabled| {
+            CoreRuntime::new(auth(INVITATION))
+                .with_plane(Arc::new(Fake::new(sites)))
+                .with_native_reads(enabled)
+        };
+        for (sites, enabled, expected) in [
+            (vec![dp.clone()], false, PROFILE),
+            (vec![web], true, PROFILE),
+            (vec![], true, PROFILE),
+            (
+                vec![dp],
+                true,
+                "registered_workspace_with_native_preview",
+            ),
+        ] {
+            assert_eq!(
+                runtime(sites, enabled).capabilities(&known).unwrap().profile,
+                expected
+            );
+        }
+    }
+
     struct NoWorker;
 
     impl desktop::Spawner for NoWorker {
