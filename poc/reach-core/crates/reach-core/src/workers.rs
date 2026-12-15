@@ -79,6 +79,7 @@ pub(crate) struct Settings {
     pub artifact_root: PathBuf,
     pub idle: Duration,
     pub headless: bool,
+    pub native_reads: bool,
     /// Saved sign-ins older than this are dropped (the Node `sessionState.maxAgeMs`).
     pub session_max_age_ms: u64,
     /// An open, signed-in session is saved this often while it runs (the Node `sessionState.periodicMs`).
@@ -642,7 +643,7 @@ impl Workers {
         )
         .map_err(|_| SiteActivation::OutcomeUnknown)?;
         let headless = settings.headless;
-        let native_account = if site.kind == reach_gateway::sites::Kind::Dp {
+        let native_account = if settings.native_reads && site.kind == reach_gateway::sites::Kind::Dp {
             site.account.clone()
         } else {
             None
@@ -923,12 +924,82 @@ impl Workers {
         settings
     }
 
+    /// A native read never falls through to the public context. The exact
+    /// registered record, live worker allocation and lease must still agree.
+    async fn native_route(
+        &self,
+        member: &str,
+        site: &str,
+    ) -> Option<(Arc<WorkerHandle>, Arc<Control>, Lease)> {
+        if !self.settings.native_reads || !self.connection_current(member) {
+            return None;
+        }
+        let (worker, control, lease, record) = {
+            let live = self.live.lock().await;
+            let entry = live.get(&(member.to_owned(), site.to_owned()))?;
+            if !crate::native::eligible(&entry.site) {
+                return None;
+            }
+            (
+                entry.worker.clone(),
+                entry.control.clone(),
+                entry.lease.clone(),
+                entry.site.clone(),
+            )
+        };
+        if lease.member != member
+            || lease.site != site
+            || !control.ready.load(Ordering::Acquire)
+            || control.closed.load(Ordering::Acquire)
+            || self.settings.leases.native_lease_current(&lease).is_err()
+            || !self.settings.registry.list(member).ok()?.contains(&record)
+        {
+            return None;
+        }
+        Some((worker, control, lease))
+    }
+
     /// Runs one page operation in the member's open browser for the site. The operation keeps the browser awake;
     /// it ends with the caller's cancellation, and the worker's own deadline bounds it.
     pub(crate) async fn page_call(&self, member: &str, site: &str, call: PageCall) -> PageOutcome {
+        if call.operation == "native_read" {
+            let Some((worker, control, lease)) = self.native_route(member, site).await else {
+                return PageOutcome::Gone;
+            };
+            let generation = worker.generation();
+            let cancellation = call.cancellation.clone();
+            if cancellation.is_cancelled() {
+                return PageOutcome::Cancelled;
+            }
+            let outcome = Self::call_on_worker(worker.clone(), control.clone(), call).await;
+            if cancellation.is_cancelled() {
+                return PageOutcome::Cancelled;
+            }
+            let still_current = self.native_route(member, site).await.is_some_and(
+                |(current, current_control, current_lease)| {
+                    Arc::ptr_eq(&current, &worker)
+                        && Arc::ptr_eq(&current_control, &control)
+                        && current.generation() == generation
+                        && current_lease == lease
+                },
+            );
+            return if still_current {
+                outcome
+            } else {
+                PageOutcome::Gone
+            };
+        }
         let Some((worker, control)) = self.route(member, site).await else {
             return PageOutcome::Gone;
         };
+        Self::call_on_worker(worker, control, call).await
+    }
+
+    async fn call_on_worker(
+        worker: Arc<WorkerHandle>,
+        control: Arc<Control>,
+        call: PageCall,
+    ) -> PageOutcome {
         control.touch();
         let cancel = reach_supervisor::CancelToken::new();
         let forward = {

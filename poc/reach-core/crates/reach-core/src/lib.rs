@@ -4,6 +4,7 @@ mod check;
 mod config;
 mod desktop;
 mod migrate;
+mod native;
 mod observe;
 mod pages;
 mod publicweb;
@@ -325,6 +326,7 @@ fn assemble_with(
             artifact_root,
             idle: Duration::from_millis(config.idle_ms),
             headless: !config.headed,
+            native_reads: config.native_reads,
             session_max_age_ms: config.session_state.max_age_ms,
             session_periodic_ms: config.session_state.periodic_ms,
             // A site needs a browser of its own, so no more sites than the member may hold browsers.
@@ -337,10 +339,12 @@ fn assemble_with(
     );
 
     let mut core_runtime =
-        runtime::CoreRuntime::new(auth.clone()).with_plane(Arc::new(tools::CorePlane {
-            registry: registry.clone(),
-            workers: workers.clone(),
-        }));
+        runtime::CoreRuntime::new(auth.clone())
+            .with_plane(Arc::new(tools::CorePlane {
+                registry: registry.clone(),
+                workers: workers.clone(),
+            }))
+            .with_native_reads(config.native_reads);
     if let Some(service) = &desktop_service {
         core_runtime = core_runtime.with_desktop(service.clone());
     }

@@ -25,6 +25,9 @@ pub struct Config {
     pub(crate) members_file: PathBuf,
     pub(crate) node: PathBuf,
     pub(crate) worker_script: PathBuf,
+    /// Optional reviewed Native DP read plugin; Core-only is the default.
+    #[serde(default)]
+    pub(crate) native_reads: bool,
     pub(crate) openssl: PathBuf,
     /// The single-owner channel. Central deployments, which serve members only, leave it out.
     #[serde(default)]

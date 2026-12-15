@@ -411,6 +411,13 @@ impl LeaseManager {
         Ok(())
     }
 
+    /// Exact current logical lease, including expiry, for a native read fence.
+    pub fn native_lease_current(&self, lease: &Lease) -> Result<(), Error> {
+        let txn = self.store.begin()?;
+        self.check_native_lease(&txn, lease)?;
+        Ok(())
+    }
+
     /// Internal native write admission. The caller derives the exact
     /// actor/tenant/target/operation digests from its verified native context.
     pub fn reserve_native(
