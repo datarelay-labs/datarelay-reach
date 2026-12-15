@@ -19,7 +19,7 @@ const id = "00000000-0000-4000-8000-000000000001";
 const hash = value => createHash("sha256").update(value).digest("hex");
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const sampleString = (schema, key) => ({
-  revision: id, ref: id, since: id, cursor: id, row_cursor: id, target_ref: id,
+  id, revision: id, ref: id, since: id, cursor: id, row_cursor: id, target_ref: id,
   path: "/", url: origin + "/", index: "aella-ser-fixture", upload_id: id, mime_type: "text/plain",
   sha256: hash(""), data_base64: "", effect_id: "fixture"
 })[key] ?? (schema.pattern ? "a" : "x");
@@ -361,7 +361,7 @@ test("browser input schema and navigation validator match the measured different
           ? await ui.snapshot() : await ui[operation](input);
         const refused = result.status === "INVALID_INPUT" ||
           (!schemaValid && ["INVALID_OFFSET", "FILE_TOO_LARGE", "FILE_HASH_MISMATCH"].includes(result.status));
-        if (operation !== "file_put" && operation !== "artifact_list")
+        if (!["file_put", "artifact_list", "artifact_retain"].includes(operation))
           assert.ok(["INVALID_INPUT", "AUTH_REQUIRED"].includes(result.status), key + ": " + result.status);
         if (schemaValid === refused)
           (mismatches[key] ??= []).push([schemaValid, result.status, witness(input)]);
@@ -380,7 +380,7 @@ test("browser input schema and navigation validator match the measured different
 const baseNames = [
   "auth_status", "authenticate", "browser_snapshot", "browser_observe", "browser_inspect_ref",
   "browser_act_ref", "browser_act_point", "browser_navigate", "browser_ready", "browser_dialog", "browser_preview",
-  "browser_scroll", "browser_capture", "browser_batch", "artifact_list", "file_put"
+  "browser_scroll", "browser_capture", "browser_batch", "artifact_list", "artifact_retain", "file_put"
 ];
 const siteNames = ["site_list", "site_add", "site_update", "site_remove", "site_login", "site_close", "site_request_control"];
 const artifactNames = ["logout", "artifact_fetch", "artifact_view"];

@@ -6,6 +6,7 @@ use crate::{
 #[cfg(test)]
 mod native_fixture;
 mod public;
+use crate::evidence::{digest, EvidenceVault};
 use axum::http::HeaderMap;
 use futures_util::future::BoxFuture;
 use reach_artifact::{ArtifactStore, Env, SharedUsage, Spool, StoreConfig};
@@ -139,6 +140,8 @@ pub(crate) struct Workers {
     /// Byte counters every artifact store of the Core shares (browser sessions and desktops alike), so that the
     /// server-wide and the per-member limits count what the member holds in both.
     artifact_usage: std::sync::Mutex<Arc<SharedUsage>>,
+    /// What members asked to keep, apart from any session (see [`crate::evidence`]).
+    evidence: Arc<EvidenceVault>,
 }
 
 /// An internal native effect transport never re-routes to a new browser.
@@ -484,6 +487,7 @@ fn decide_hand_back(
 
 impl Workers {
     pub fn new(settings: Settings, stopping: Arc<AtomicBool>) -> Arc<Self> {
+        let usage = Arc::<SharedUsage>::default();
         Arc::new(Self {
             settings,
             stopping,
@@ -493,7 +497,8 @@ impl Workers {
             ended: Default::default(),
             made_room: Default::default(),
             public: Default::default(),
-            artifact_usage: Default::default(),
+            artifact_usage: std::sync::Mutex::new(usage.clone()),
+            evidence: EvidenceVault::new(usage),
         })
     }
 
@@ -1704,6 +1709,7 @@ impl Workers {
 
     pub async fn tick(&self) {
         self.tick_public().await;
+        self.evidence.tick();
         let mut live = self.live.lock().await;
         let expired: Vec<_> = live
             .iter_mut()
@@ -1898,6 +1904,10 @@ impl Workers {
     /// as a verified file, never as base64, into the lease's own store, and the worker's copy is released only after the
     /// store holds it; the lease lock is held for the transfer (bounded by the worker's 60 s take deadline): tick, close
     /// and a second open of the same member wait for it, so a transfer never races a lease that ends.
+    ///
+    /// What the member asked to keep (`Retain`) moves on into the member's evidence store, which no session owns: it is
+    /// listed with the site's own artifacts while the site is open and is all that is left of them once the site closed.
+    /// An empty `site` asks for the member's kept evidence of every site.
     pub(crate) async fn artifact(
         &self,
         member: &str,
@@ -1906,43 +1916,108 @@ impl Workers {
     ) -> Option<ArtifactAnswer> {
         // The map is only asked which session this is; the transfer holds that session's own store, so one member's download
         // (bounded by the worker's 60 s take deadline) never holds up another member's call or the health check.
-        let (worker, artifacts) = {
+        let session = {
             let live = self.live.lock().await;
-            let entry = live
-                .get(&(member.to_owned(), site.to_owned()))
-                .filter(|entry| !entry.control.closed.load(Ordering::Acquire))?;
-            entry.control.touch();
-            (entry.worker.clone(), entry.artifacts.clone())
+            live.get(&(member.to_owned(), site.to_owned()))
+                .filter(|entry| !entry.control.closed.load(Ordering::Acquire))
+                .map(|entry| {
+                    entry.control.touch();
+                    (entry.worker.clone(), entry.artifacts.clone())
+                })
+        };
+        let Some((worker, artifacts)) = session else {
+            return self
+                .evidence
+                .serve::<ArtifactSession>(None, member, site, operation)
+                .unwrap_or(None);
         };
         let mut store = artifacts.lock().unwrap();
-        Some(match operation {
-            ArtifactOp::List => ArtifactAnswer::Reply(store.list()),
-            ArtifactOp::Read { id, options } => ArtifactAnswer::Read(store.read(&id, &options)),
-            ArtifactOp::Acknowledge {
-                ticket,
-                start,
-                length,
-            } => {
-                store.acknowledge(&ticket, start, length);
-                ArtifactAnswer::Done
-            }
-            ArtifactOp::Adopt { worker_artifact } => ArtifactAnswer::Reply(
-                tokio::task::block_in_place(|| {
-                    adopt_artifact(&*worker, &mut store, &worker_artifact)
+        match self
+            .evidence
+            .serve(Some(&mut *store), member, site, operation)
+        {
+            Ok(answer) => answer,
+            // A transfer into or out of the browser is the session's own.
+            Err(operation) => Some(match operation {
+                ArtifactOp::Adopt { worker_artifact } => ArtifactAnswer::Reply(
+                    tokio::task::block_in_place(|| {
+                        adopt_artifact(&*worker, &mut store, &worker_artifact)
+                    })
+                    .reply,
+                ),
+                ArtifactOp::Put { input } => ArtifactAnswer::Reply(store.put(&input)),
+                ArtifactOp::Lend { ids } => {
+                    ArtifactAnswer::Lending(tokio::task::block_in_place(|| {
+                        lend_artifacts(&*worker, &mut *store, &ids)
+                    }))
+                }
+                ArtifactOp::Return { lent } => {
+                    // Copies the browser cannot release go with their own expiry or its close.
+                    tokio::task::block_in_place(|| return_lent(&*worker, &lent));
+                    ArtifactAnswer::Returned
+                }
+                _ => return None,
+            }),
+        }
+    }
+
+    /// What the artifact stores hold, for the health check: counts and bytes by kind, never an artifact or a member's name.
+    /// A store a transfer holds at the moment is reported as busy rather than waited for.
+    pub(crate) async fn artifact_report(&self) -> Value {
+        let usage = self.artifact_usage();
+        let captures = usage.capture_bytes();
+        let rdp = usage.rdp_capture_bytes();
+        let files = usage.held_bytes();
+        let pinned = usage.pinned_bytes();
+        let (reclaimed_items, reclaimed_bytes) = usage.reclaimed();
+        let sessions: Vec<Value> = {
+            let live = self.live.lock().await;
+            live.iter()
+                .map(|((member, site), entry)| match entry.artifacts.try_lock() {
+                    Ok(store) => {
+                        let held = store.capture_usage();
+                        json!({"member":digest(member),"site":site,"captures":held.items,
+                               "capture_bytes":held.bytes,"preserved_items":held.pinned_items,
+                               "files":held.file_items,"file_bytes":held.file_bytes})
+                    }
+                    Err(_) => json!({"member":digest(member),"site":site,"busy":true}),
                 })
-                .reply,
-            ),
-            ArtifactOp::Put { input } => ArtifactAnswer::Reply(store.put(&input)),
-            ArtifactOp::Lend { ids } => {
-                ArtifactAnswer::Lending(tokio::task::block_in_place(|| {
-                    lend_artifacts(&*worker, &mut *store, &ids)
-                }))
-            }
-            ArtifactOp::Return { lent } => {
-                // Copies the browser cannot release go with their own expiry or its close.
-                tokio::task::block_in_place(|| return_lent(&*worker, &lent));
-                ArtifactAnswer::Returned
-            }
+                .collect()
+        };
+        let kept: Vec<Value> = self
+            .evidence
+            .report()
+            .into_iter()
+            .map(|(member, held)| json!({"member":member,"items":held.items,"bytes":held.bytes}))
+            .collect();
+        let mut members: std::collections::BTreeMap<String, (u64, u64)> = Default::default();
+        for (member, bytes) in usage.captures_by_owner() {
+            members.entry(digest(&member)).or_default().0 += bytes;
+        }
+        for (member, bytes) in usage.files_by_owner() {
+            members.entry(digest(&member)).or_default().1 += bytes;
+        }
+        let members: Vec<Value> = members
+            .into_iter()
+            .map(|(member, (capture_bytes, file_bytes))| {
+                json!({"member":member,"capture_bytes":capture_bytes,"file_bytes":file_bytes})
+            })
+            .collect();
+        json!({
+            // Everything the stores hold: pictures in memory and files on disk, Browser and desktop together.
+            "held_bytes": files + captures,
+            "capture_bytes": captures,
+            "browser_capture_bytes": captures.saturating_sub(rdp),
+            "rdp_capture_bytes": rdp,
+            "file_bytes": files,
+            // What was kept on request, and what only was observed and goes with its session or lifetime.
+            "preserved_bytes": pinned,
+            "temporary_bytes": (files + captures).saturating_sub(pinned),
+            "reclaimed_items": reclaimed_items,
+            "reclaimed_bytes": reclaimed_bytes,
+            "members": members,
+            "sessions": sessions,
+            "evidence": kept,
         })
     }
 
@@ -1976,6 +2051,7 @@ impl Workers {
 impl Workspace for Workers {
     fn revoke<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move {
+            self.evidence.forget(member);
             let public = self.close_public(member).await;
             let mine: Vec<Live> = {
                 let mut live = self.live.lock().await;

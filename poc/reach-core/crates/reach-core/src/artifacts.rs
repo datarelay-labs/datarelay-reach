@@ -28,7 +28,7 @@ const MAX_OFFSET: i64 = 67_108_863;
 pub(crate) fn is_artifact_tool(name: &str) -> bool {
     matches!(
         name,
-        "artifact_list" | "artifact_fetch" | "artifact_view" | "file_put"
+        "artifact_list" | "artifact_fetch" | "artifact_view" | "artifact_retain" | "file_put"
     )
 }
 
@@ -644,6 +644,59 @@ async fn open_site(
     Ok(wanted.filter(|wanted| lives.iter().any(|live| &live.site == wanted)))
 }
 
+/// The site an artifact tool is about, open or not: what the member kept of a site is there to ask for after the site closed.
+/// `None` when no site was named and none is open.
+async fn named_site(
+    plane: &dyn Plane,
+    member: &str,
+    site_id: Option<&str>,
+) -> Result<Option<String>, Value> {
+    match site_id {
+        None => Ok(plane
+            .lives(member)
+            .await
+            .first()
+            .map(|live| live.site.clone())),
+        Some(site_id) => {
+            let sites = plane.sites(member).map_err(status)?;
+            Ok(Some(select(&sites, Some(site_id))?.site_id.to_string()))
+        }
+    }
+}
+
+/// Keeps a picture the member's browser took, beyond the browser's own session: the answer says where it is kept.
+async fn artifact_retain(plane: &dyn Plane, member: &str, arguments: Value) -> Value {
+    let Value::Object(mut input) = arguments else {
+        return invalid();
+    };
+    let site_id = match input.remove("site_id") {
+        None => None,
+        Some(Value::String(id)) if !id.is_empty() && alias_length(&id) <= ALIAS_LIMIT => Some(id),
+        Some(_) => return invalid(),
+    };
+    let id = match input.remove("id") {
+        Some(Value::String(id)) if is_file_id(&id) => id,
+        _ => return invalid(),
+    };
+    if !input.is_empty() {
+        return invalid();
+    }
+    let site = match named_site(plane, member, site_id.as_deref()).await {
+        Ok(site) => site.unwrap_or_default(),
+        Err(refusal) => return refusal,
+    };
+    match plane
+        .artifact(member, &site, ArtifactOp::Retain { id })
+        .await
+    {
+        Some(ArtifactAnswer::Reply(kept)) if kept.status == "OK" => {
+            json!({"status": "OK", "data": kept.data.unwrap_or(Value::Null)})
+        }
+        Some(ArtifactAnswer::Reply(refused)) => json!({"status": refused.status}),
+        _ => unavailable(),
+    }
+}
+
 /// Stages one chunk of a file the client is uploading, in the member's open browser. Nothing is staged while the person has
 /// the browser.
 async fn file_put(plane: &dyn Plane, member: &str, arguments: Value) -> Value {
@@ -707,6 +760,11 @@ pub(crate) async fn artifact_tool(
             file_put(plane, member, arguments).await,
         ));
     }
+    if name == "artifact_retain" {
+        return Some(BindingReply::Status(
+            artifact_retain(plane, member, arguments).await,
+        ));
+    }
     let list = name == "artifact_list";
     let Value::Object(mut input) = arguments else {
         return reply(if list { invalid() } else { unavailable() });
@@ -716,7 +774,7 @@ pub(crate) async fn artifact_tool(
         Some(Value::String(id)) if !id.is_empty() && alias_length(&id) <= ALIAS_LIMIT => Some(id),
         Some(_) => return reply(invalid()),
     };
-    let site = match open_site(plane, member, site_id.as_deref()).await {
+    let site = match named_site(plane, member, site_id.as_deref()).await {
         Ok(site) => site,
         Err(refusal) => return reply(refusal),
     };
@@ -738,18 +796,35 @@ pub(crate) async fn serve<S: ArtifactSource + ?Sized>(
         if !input.is_empty() {
             return reply(invalid());
         }
-        let answer = match &site {
-            Some(site) => source.artifact_op(member, site, ArtifactOp::List).await,
-            None => None,
-        };
+        let answer = source
+            .artifact_op(
+                member,
+                site.as_deref().unwrap_or_default(),
+                ArtifactOp::List,
+            )
+            .await;
         return reply(match (site, answer) {
             (Some(site), Some(ArtifactAnswer::Reply(list))) if list.status == "OK" => annotate(
                 json!({"status": "OK", "data": list.data.unwrap_or(Value::Null)}),
                 &site,
                 None,
             ),
-            (Some(_), Some(ArtifactAnswer::Reply(refused))) => json!({"status": refused.status}),
-            // Nothing is open, so nothing is stored.
+            // No site was named and none is open: what the member kept of any site, each as its own site's.
+            (None, Some(ArtifactAnswer::Reply(list))) if list.status == "OK" => {
+                let mut data = list.data.unwrap_or(Value::Null);
+                if let Some(items) = data.get_mut("artifacts").and_then(Value::as_array_mut) {
+                    for item in items {
+                        let own = item["site_id"].as_str().unwrap_or_default().to_owned();
+                        let stamped = annotate(json!({"data": item.clone()}), &own, None);
+                        *item = stamped["data"].clone();
+                    }
+                }
+                json!({"status": "OK", "data": data})
+            }
+            (_, Some(ArtifactAnswer::Reply(refused))) if refused.status != "OK" => {
+                json!({"status": refused.status})
+            }
+            // Nothing is open and nothing was kept, so nothing is stored.
             _ => json!({"status": "OK", "data": {"artifacts": []}}),
         });
     }
@@ -758,9 +833,11 @@ pub(crate) async fn serve<S: ArtifactSource + ?Sized>(
         && input
             .keys()
             .all(|key| key == "id" || !view && matches!(key.as_str(), "offset" | "limit"));
-    let Some(site) = site.filter(|_| shaped) else {
+    if !shaped {
         return reply(unavailable());
-    };
+    }
+    // A site that is not open (or none) is still asked: what the member kept of it is read from their evidence.
+    let site = site.unwrap_or_default();
     let Some(id) = input["id"].as_str() else {
         return reply(unavailable());
     };
@@ -1538,5 +1615,125 @@ mod tests {
             BindingReply::Result(json!({"isError": false, "content": []})),
         ));
         assert!(result && value["content"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_capture_is_kept_by_asking_for_it_by_id() {
+        let (_, plane) = docs_plane();
+        let plane = plane.worker_capture("w1", png(8, 6, 600));
+        let capture = plane.stored("w1");
+        let kept = call(&plane, "artifact_retain", json!({"id": capture})).await;
+        assert_eq!(kept["status"], "OK", "{kept}");
+        assert_eq!(kept["data"]["id"], json!(capture));
+        assert_eq!(kept["data"]["retained"], true);
+        // Asking again changes nothing, and the picture is still listed and readable.
+        let again = call(&plane, "artifact_retain", json!({"id": capture})).await;
+        assert_eq!(again["status"], "OK");
+        let listed = call(&plane, "artifact_list", json!({})).await;
+        assert_eq!(listed["data"]["artifacts"][0]["id"], json!(capture));
+        assert_eq!(listed["data"]["artifacts"][0]["retained"], true);
+    }
+
+    #[tokio::test]
+    async fn keeping_takes_an_id_and_a_site_and_nothing_else() {
+        let (_, plane) = docs_plane();
+        for bad in [
+            json!({}),
+            json!({"id": "not-an-id"}),
+            json!({"id": 7}),
+            json!({"id": "dddddddd-2222-4222-8222-000000000001", "extra": true}),
+            json!({"id": "dddddddd-2222-4222-8222-000000000001", "site_id": 3}),
+            json!({"id": "dddddddd-2222-4222-8222-000000000001", "site_id": ""}),
+            json!("dddddddd-2222-4222-8222-000000000001"),
+        ] {
+            assert_eq!(
+                call(&plane, "artifact_retain", bad.clone()).await["status"],
+                "INVALID_INPUT",
+                "{bad}"
+            );
+        }
+        // What is not there cannot be kept, and a site nobody has is refused as every artifact tool does.
+        let missing = "dddddddd-2222-4222-8222-0000000000ff";
+        assert_eq!(
+            call(&plane, "artifact_retain", json!({"id": missing})).await["status"],
+            "NOT_OBSERVED"
+        );
+        assert_eq!(
+            call(
+                &plane,
+                "artifact_retain",
+                json!({"id": missing, "site_id": "Nowhere"})
+            )
+            .await["status"],
+            "SITE_UNAVAILABLE"
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_is_kept_from_a_browser_that_is_not_open_unless_it_was_kept_before() {
+        let docs = site("Docs", "https://docs.example", Kind::Generic, None);
+        let closed = Fake::new(vec![docs]).with_store();
+        let id = "dddddddd-2222-4222-8222-000000000001";
+        assert_eq!(
+            call(&closed, "artifact_retain", json!({"id": id})).await["status"],
+            "ARTIFACT_UNAVAILABLE"
+        );
+        assert!(closed.store_calls.lock().unwrap().is_empty());
+    }
+
+    /// An artifact source that holds what the member kept of two sites, as the Core's evidence does once the sites closed.
+    struct Kept;
+
+    impl ArtifactSource for Kept {
+        fn artifact_op<'a>(
+            &'a self,
+            _: &'a str,
+            site: &'a str,
+            operation: ArtifactOp,
+        ) -> futures_util::future::BoxFuture<'a, Option<ArtifactAnswer>> {
+            Box::pin(async move {
+                assert!(matches!(operation, ArtifactOp::List));
+                let items: Vec<Value> = [("docs", "a"), ("mail", "b")]
+                    .into_iter()
+                    .filter(|(own, _)| site.is_empty() || *own == site)
+                    .map(|(own, id)| {
+                        json!({"id": id, "uri": format!("isoc-artifact://capture/{id}"), "site_id": own})
+                    })
+                    .collect();
+                Some(ArtifactAnswer::Reply(reach_artifact::Reply {
+                    status: "OK",
+                    data: Some(json!({"artifacts": items})),
+                }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn kept_evidence_is_listed_after_its_site_closed_each_inside_its_own_site() {
+        let BindingReply::Status(listed) =
+            serve(&Kept, "alice", None, "artifact_list", Map::new()).await
+        else {
+            panic!("a status answer");
+        };
+        assert_eq!(listed["status"], "OK");
+        let items = listed["data"]["artifacts"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["uri"], "isoc-artifact://capture/docs/a");
+        assert_eq!(items[1]["uri"], "isoc-artifact://capture/mail/b");
+        assert_eq!(items[1]["site_id"], "mail");
+        // Naming a closed site lists that site's evidence only.
+        let BindingReply::Status(named) = serve(
+            &Kept,
+            "alice",
+            Some("mail".into()),
+            "artifact_list",
+            Map::new(),
+        )
+        .await
+        else {
+            panic!("a status answer");
+        };
+        assert_eq!(named["data"]["artifacts"].as_array().unwrap().len(), 1);
+        assert_eq!(named["data"]["artifacts"][0]["site_id"], "mail");
     }
 }

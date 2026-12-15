@@ -152,7 +152,8 @@ tools.push(["batch","Run browser steps in order, stopping at the first failed st
  model({steps:{type:"array",minItems:1,maxItems:4,items:{oneOf:[...tools.filter(([op])=>batchable.has(op)).map(([op,,args])=>
    model({op:choice(op),args,expect:target},["op","args"])),model({op:choice("act_target"),args:boundActSchema,expect:target},["op","args"])]}}})]);
 
-tools.push(["artifact_list","List the current browser session's file and capture metadata.",model()],
+tools.push(["artifact_list","List the current browser session's file and capture metadata. Evidence kept with artifact_retain is listed too, also after its site was closed.",model()],
+ ["artifact_retain","Keep a saved capture as evidence beyond this site's browser session. A capture that is not kept ends with the session it was taken in (the site closing to make room, idle, or its browser ending) and expires after about an hour. A kept capture moves into your own evidence store: artifact_list, artifact_view and artifact_fetch still answer for it after the site closed, until it expires 24 hours after it was kept or you sign out. At most 16 captures and 64 MiB are kept per member; keeping the same capture again changes nothing. The answer says where it is kept in preserved.",model({id:{type:"string",format:"uuid"}})],
  ["file_put","Stage one ordered base64 file chunk in the current browser session. Use a fresh upload_id for each file and repeat its name, MIME type, byte count and whole-file SHA-256 on every call.",{...model({
    upload_id:fileId,name:{type:"string",minLength:1,maxLength:1024,pattern:"^[^\\x00-\\x1f\\x7f]+$"},
    mime_type:{type:"string",maxLength:256,pattern:"^[\\w!#$&^.+*-]+/[\\w!#$&^.+*-]+(?:;[ -~]*)?$"},
@@ -163,7 +164,7 @@ tools.push(["artifact_list","List the current browser session's file and capture
  }),if:{properties:{total_bytes:{minimum:1}}},then:{properties:{data_base64:{minLength:1}}}}]);
 
 export const browserTools=Object.freeze(tools.map(([operation,description,inputSchema])=>
- Object.freeze({operation,name:["file_put","artifact_list"].includes(operation)?operation:"browser_"+operation,description,inputSchema})));
+ Object.freeze({operation,name:["file_put","artifact_list","artifact_retain"].includes(operation)?operation:"browser_"+operation,description,inputSchema})));
 
 const handle={type:"string",format:"uuid"};
 export const workspaceTools=Object.freeze([
@@ -192,7 +193,7 @@ export const desktopTools=Object.freeze([
  {name:"desktop_login",annotations:desktopToolAnnotations.desktop_login,description:"Prepare a desktop session and return a link for the person to sign in",inputSchema:model({target:desktopSelector},["target"])},
  {name:"desktop_close",annotations:desktopToolAnnotations.desktop_close,description:"Close a desktop session",inputSchema:model({target:desktopSelector},["target"])}
 ]);
-const siteTools=new Set(["artifact_fetch","artifact_view","artifact_list","file_put","auth_status","authenticate","logout"]);
+const siteTools=new Set(["artifact_fetch","artifact_view","artifact_list","artifact_retain","file_put","auth_status","authenticate","logout"]);
 export function browserRoute(name){
  if(siteTools.has(name))return "site";
  return name.startsWith("browser_")?"page":null;

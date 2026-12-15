@@ -32,6 +32,8 @@ export const toolAnnotations=Object.freeze({
  browser_scroll:entry("Scroll the page",false,false,false,true),
  browser_capture:entry("Capture the page",false,false,false,true),
  file_put:entry("Stage a file for upload",false,false,false,false),
+ // Moves a stored capture into the member's own evidence store; nothing is removed that the person had and a repeat changes nothing.
+ artifact_retain:entry("Keep a capture as evidence",false,false,true,false),
  site_add:entry("Register a site",false,false,false,false),
  // Moves control to the person in the same session; refs and staged files are dropped and the person has a time limit to return.
  site_request_control:entry("Ask the person to take control",false,false,true,true),

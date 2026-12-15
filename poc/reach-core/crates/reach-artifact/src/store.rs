@@ -30,6 +30,10 @@ pub const MAX_CAPTURE_ITEMS: usize = 8;
 const MAX_EXPIRED_RECORDS: usize = 64;
 /// Artifacts kept on request across one store, so that room for new observations always remains.
 pub const MAX_PINNED_ITEMS: usize = 4;
+/// What a member's evidence store holds: evidence kept on request outlives the session it was taken in, so that it needs
+/// a bound of its own over all of the member's sessions.
+pub const MAX_EVIDENCE_ITEMS: usize = 16;
+pub const MAX_EVIDENCE_BYTES: u64 = 64 * 1024 * 1024;
 /// How many of the newest unread observation batches are given up last when room is needed.
 const RECENT_BATCHES: usize = 1;
 pub const FILE_CHUNK: u64 = 512 * 1024;
@@ -99,9 +103,80 @@ pub struct SharedUsage {
     owners: Mutex<HashMap<String, u64>>,
     reclaimed_items: AtomicU64,
     reclaimed_bytes: AtomicU64,
+    /// Pictures held in memory by every store: Browser captures and desktop pictures together, and the desktop's share.
+    capture_bytes: AtomicU64,
+    rdp_capture_bytes: AtomicU64,
+    /// What of them was kept on request (evidence).
+    pinned_bytes: AtomicU64,
+    /// Picture bytes held per member, across every session of the member.
+    owner_captures: Mutex<HashMap<String, u64>>,
 }
 
 impl SharedUsage {
+    /// Pictures held in memory now (Browser captures and desktop pictures).
+    pub fn capture_bytes(&self) -> u64 {
+        self.capture_bytes.load(Ordering::SeqCst)
+    }
+
+    /// The desktop's share of `capture_bytes`.
+    pub fn rdp_capture_bytes(&self) -> u64 {
+        self.rdp_capture_bytes.load(Ordering::SeqCst)
+    }
+
+    /// What of the pictures was kept on request.
+    pub fn pinned_bytes(&self) -> u64 {
+        self.pinned_bytes.load(Ordering::SeqCst)
+    }
+
+    pub fn owner_capture_bytes(&self, owner: &str) -> u64 {
+        self.owner_captures
+            .lock()
+            .map_or(0, |owners| owners.get(owner).copied().unwrap_or(0))
+    }
+
+    /// Every member that holds files, with the bytes: for an operator, never for a connector.
+    pub fn files_by_owner(&self) -> Vec<(String, u64)> {
+        self.owners.lock().map_or_else(
+            |_| Vec::new(),
+            |owners| {
+                owners
+                    .iter()
+                    .map(|(owner, bytes)| (owner.clone(), *bytes))
+                    .collect()
+            },
+        )
+    }
+
+    /// Every member that holds pictures, with the bytes: for an operator, never for a connector.
+    pub fn captures_by_owner(&self) -> Vec<(String, u64)> {
+        self.owner_captures.lock().map_or_else(
+            |_| Vec::new(),
+            |owners| {
+                owners
+                    .iter()
+                    .map(|(owner, bytes)| (owner.clone(), *bytes))
+                    .collect()
+            },
+        )
+    }
+
+    fn owner_captures_add(&self, owner: &str, bytes: u64) {
+        if let Ok(mut owners) = self.owner_captures.lock() {
+            *owners.entry(owner.to_owned()).or_insert(0) += bytes;
+        }
+    }
+
+    fn owner_captures_sub(&self, owner: &str, bytes: u64) {
+        if let Ok(mut owners) = self.owner_captures.lock() {
+            if let Some(held) = owners.get_mut(owner) {
+                *held = held.saturating_sub(bytes);
+                if *held == 0 {
+                    owners.remove(owner);
+                }
+            }
+        }
+    }
+
     /// `(items, bytes)` given back for room since the process started.
     pub fn reclaimed(&self) -> (u64, u64) {
         (
@@ -315,6 +390,7 @@ struct Disk {
     reserved: u64,
 }
 
+#[derive(Clone)]
 struct Entry {
     id: String,
     serial: u64,
@@ -479,6 +555,22 @@ fn storage_error(error: &std::io::Error, fallback: &'static str) -> &'static str
     }
 }
 
+/// A picture that was asked to be kept, on its way from the session it was taken in to the member's evidence store.
+pub struct Evidence {
+    entry: Entry,
+}
+
+/// What one store holds: pictures in memory and files on disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoreUsage {
+    pub items: u64,
+    pub bytes: u64,
+    pub pinned_items: u64,
+    pub pinned_bytes: u64,
+    pub file_items: u64,
+    pub file_bytes: u64,
+}
+
 pub struct ArtifactStore<E: Env> {
     env: E,
     origin: String,
@@ -563,11 +655,52 @@ impl<E: Env> ArtifactStore<E> {
         self.entries.iter().position(|entry| entry.id == id)
     }
 
+    // ---- counters -----------------------------------------------------------------------------
+
+    /// Counts a picture held in memory in (or out of) the process-wide counters. Bytes only ever change hands here, so that
+    /// the counters equal what the stores hold.
+    fn track(&self, entry: &Entry, held: bool) {
+        let Some(data) = entry.data.as_ref() else {
+            return;
+        };
+        let bytes = data.len() as u64;
+        let rdp = entry
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get("source"))
+            .is_some_and(|source| source == "rdp");
+        let pinned = entry.retention == Retention::Pinned;
+        if held {
+            SharedUsage::add(&self.shared.capture_bytes, bytes);
+            if rdp {
+                SharedUsage::add(&self.shared.rdp_capture_bytes, bytes);
+            }
+            if pinned {
+                SharedUsage::add(&self.shared.pinned_bytes, bytes);
+            }
+            if let Some(owner) = &self.owner {
+                self.shared.owner_captures_add(owner, bytes);
+            }
+        } else {
+            SharedUsage::sub(&self.shared.capture_bytes, bytes);
+            if rdp {
+                SharedUsage::sub(&self.shared.rdp_capture_bytes, bytes);
+            }
+            if pinned {
+                SharedUsage::sub(&self.shared.pinned_bytes, bytes);
+            }
+            if let Some(owner) = &self.owner {
+                self.shared.owner_captures_sub(owner, bytes);
+            }
+        }
+    }
+
     // ---- removal ------------------------------------------------------------------------------
 
     fn remove(&mut self, id: &str, expired_at: Option<i64>) {
         let Some(at) = self.position(id) else { return };
         let mut entry = self.entries.remove(at);
+        self.track(&entry, false);
         if let Some(data) = entry.data.as_mut() {
             self.total -= data.len() as u64;
             data.fill(0);
@@ -1011,6 +1144,7 @@ impl<E: Env> ArtifactStore<E> {
         };
         refresh(&mut entry, &self.limits, now);
         self.total += bytes.len() as u64;
+        self.track(&entry, true);
         let metadata = Value::Object(entry.metadata.clone().unwrap_or_default());
         self.entries.push(entry);
         metadata
@@ -1798,6 +1932,11 @@ impl<E: Env> ArtifactStore<E> {
                 return Reply::status("ARTIFACT_LIMIT");
             }
             let limits = self.limits.clone();
+            let held = self.entries[at]
+                .data
+                .as_ref()
+                .map_or(0, |data| data.len() as u64);
+            SharedUsage::add(&self.shared.pinned_bytes, held);
             let entry = &mut self.entries[at];
             entry.retention = Retention::Pinned;
             refresh(entry, &limits, now);
@@ -1808,6 +1947,115 @@ impl<E: Env> ArtifactStore<E> {
         Reply::ok(Value::Object(
             self.entries[at].metadata.clone().unwrap_or_default(),
         ))
+    }
+
+    /// Whether the store holds the artifact (readable or not yet expired away).
+    pub fn holds(&self, id: &str) -> bool {
+        self.position(id).is_some()
+    }
+
+    /// A copy of a picture that was asked to be kept, for the member's evidence store. A file on disk cannot move out of its
+    /// session: it is kept for the session as `retain` does and `None` says so. The session's own copy stays until the evidence
+    /// store accepted the copy and `release_preserved` gives it up, so that a refusal loses nothing.
+    pub fn preserve(&mut self, id: &str) -> Result<Option<Evidence>, &'static str> {
+        if !is_file_id(id) {
+            return Err("INVALID_INPUT");
+        }
+        if !self.authorized() {
+            return Err("AUTH_REQUIRED");
+        }
+        let now = self.now();
+        let at = self.position(id).ok_or("NOT_OBSERVED")?;
+        if self.entries[at].expires_at <= now {
+            let expires_at = self.entries[at].expires_at;
+            self.remove(id, Some(expires_at));
+            return Err("ARTIFACT_EXPIRED");
+        }
+        if self.entries[at].metadata.is_none() {
+            return Err("NOT_OBSERVED");
+        }
+        if self.entries[at].data.is_none() {
+            let reply = self.retain(id);
+            return if reply.status == "OK" {
+                Ok(None)
+            } else {
+                Err(reply.status)
+            };
+        }
+        let mut copy = self.entries[at].clone();
+        copy.retention = Retention::Pinned;
+        Ok(Some(Evidence { entry: copy }))
+    }
+
+    /// Gives up the session's copy of a picture its evidence store holds now.
+    pub fn release_preserved(&mut self, id: &str) {
+        self.remove(id, None);
+    }
+
+    /// Takes a kept picture into this store (the member's evidence store) from the session it was taken in. It lives for its
+    /// own lifetime from now, whatever happens to that session. `site` says where it was taken.
+    pub fn accept_evidence(&mut self, evidence: Evidence, site: &str) -> Reply {
+        if !self.authorized() {
+            return Reply::status("AUTH_REQUIRED");
+        }
+        let mut entry = evidence.entry;
+        if let Some(at) = self.position(&entry.id) {
+            return Reply::ok(Value::Object(
+                self.entries[at].metadata.clone().unwrap_or_default(),
+            ));
+        }
+        let size = entry.data.as_ref().map_or(0, |data| data.len() as u64);
+        let items = self
+            .entries
+            .iter()
+            .filter(|held| held.data.is_some())
+            .count();
+        if items >= MAX_EVIDENCE_ITEMS || self.total + size > MAX_EVIDENCE_BYTES {
+            return Reply::status("ARTIFACT_LIMIT");
+        }
+        let now = self.now();
+        entry.serial = self.bump_serial();
+        self.access_order += 1;
+        entry.last_access = self.access_order;
+        entry.created = now;
+        entry.retention = Retention::Pinned;
+        entry.uses = 0;
+        entry.delivered = false;
+        entry.delivered_at = 0;
+        entry.redeliver_until = None;
+        entry.ranges.clear();
+        entry.expires_at = i64::MIN;
+        if let Some(meta) = entry.metadata.as_mut() {
+            meta.insert("retained".into(), Value::Bool(true));
+            meta.insert("site_id".into(), Value::String(site.to_owned()));
+        }
+        refresh(&mut entry, &self.limits, now);
+        self.total += size;
+        self.track(&entry, true);
+        let metadata = Value::Object(entry.metadata.clone().unwrap_or_default());
+        self.entries.push(entry);
+        Reply::ok(metadata)
+    }
+
+    /// What this store holds, for an operator.
+    pub fn capture_usage(&self) -> StoreUsage {
+        let mut usage = StoreUsage {
+            file_items: self.file_items,
+            file_bytes: self.file_bytes,
+            ..Default::default()
+        };
+        for entry in self.entries.iter().filter(|entry| entry.metadata.is_some()) {
+            let Some(data) = entry.data.as_ref() else {
+                continue;
+            };
+            usage.items += 1;
+            usage.bytes += data.len() as u64;
+            if entry.retention == Retention::Pinned {
+                usage.pinned_items += 1;
+                usage.pinned_bytes += data.len() as u64;
+            }
+        }
+        usage
     }
 
     /// The client confirmed receipt of `length` bytes from `start` of a deferred read.
