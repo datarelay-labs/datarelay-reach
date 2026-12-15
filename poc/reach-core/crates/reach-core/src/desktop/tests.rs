@@ -1962,6 +1962,65 @@ fn a_worker_that_never_connects_times_out_is_killed_and_leaves_nothing() {
     panic!("the worker is still running");
 }
 
+fn host_budget(
+    max_workers: usize,
+) -> Arc<reach_scheduler::Scheduler<reach_scheduler::LinuxUsageReader>> {
+    Arc::new(
+        reach_scheduler::Scheduler::new(
+            reach_scheduler::Limits {
+                max_workers,
+                min_free_memory_bytes: 0,
+                max_tree_rss_bytes: None,
+                max_open_fds: None,
+                max_spool_bytes: None,
+                retry_after_seconds: 5,
+                cpu: None,
+            },
+            reach_scheduler::LinuxUsageReader,
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn a_desktop_worker_is_admitted_from_the_hosts_budget_before_anything_starts() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("started");
+    let script = format!("#!/bin/sh\necho $$ > {}\nexec sleep 30\n", marker.display());
+    let budget = host_budget(1);
+    // The budget is spent: another member's browser holds the only slot.
+    let mut browser = budget.admit("bob").unwrap();
+    let spawner = spawner(root.path(), &script, None).with_scheduler(budget.clone());
+    assert_eq!(spawner.spawn("rick").err(), Some(Failure::Refused));
+    // Nothing was started or left behind, and the refusal is the budget's, counted there.
+    assert!(!marker.exists());
+    assert_eq!(fs::read_dir(root.path().join("run")).unwrap().count(), 0);
+    assert_eq!(budget.status(), (1, 1, 1));
+    // When the browser's slot is free again the desktop worker gets as far as starting (this one never connects).
+    browser.release();
+    assert_eq!(spawner.spawn("rick").err(), Some(Failure::Hello));
+    assert!(marker.exists());
+    // A worker that did not start gives its slot back.
+    assert_eq!(budget.status(), (0, 1, 1));
+}
+
+#[test]
+fn a_member_holds_a_desktop_beside_the_browser_and_both_count_toward_the_budget() {
+    let root = tempfile::tempdir().unwrap();
+    let budget = host_budget(2);
+    let mut browser = budget.admit("rick").unwrap();
+    // The member's own browser does not stand in the desktop's way, as the browser's own rule would have it.
+    let spawner =
+        spawner(root.path(), "#!/bin/sh\nexec sleep 30\n", None).with_scheduler(budget.clone());
+    assert_eq!(spawner.spawn("rick").err(), Some(Failure::Hello));
+    assert_eq!(budget.status(), (1, 2, 0));
+    // With one slot left for the two of them, the second desktop of the member is the one refused.
+    let extra = budget.admit_additional("rick").unwrap();
+    assert_eq!(spawner.spawn("rick").err(), Some(Failure::Refused));
+    drop(extra);
+    browser.release();
+}
+
 #[test]
 fn the_worker_gets_an_empty_environment_a_private_socket_and_a_private_spool() {
     let root = tempfile::tempdir().unwrap();

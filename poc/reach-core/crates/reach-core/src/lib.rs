@@ -159,12 +159,20 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
         .map_err(invalid)?;
     // The roster's desktop targets and the worker runtime go together: serving targets without a verified worker, or a
     // worker without targets, would silently drop or invent a capability.
+    // Admission looks at what the workers hold and at whether the group is stalling, not at its clean file cache. The
+    // browser workers and the desktop workers draw on this one budget.
+    let scheduler = Arc::new(
+        Scheduler::new(scheduler_limits(config.max_workers)?, LinuxUsageReader)?
+            .with_memory_stress(StressLimits::default()),
+    );
     let desktop_service = match (&roster.desktop, &config.rdp) {
         (Some(raw), Some(runtime)) => {
             let targets = Arc::new(desktop::Targets::new(raw, &roster.members)?);
             let manager = desktop::Manager::new(
                 targets.clone(),
-                Arc::new(desktop::WorkerSpawner::new(runtime.clone())?),
+                Arc::new(
+                    desktop::WorkerSpawner::new(runtime.clone())?.with_scheduler(scheduler.clone()),
+                ),
                 runtime.capacity,
                 runtime.member_capacity,
             );
@@ -229,11 +237,8 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
     )
     .map_err(invalid)?;
     let stopping = Arc::new(AtomicBool::new(false));
-    // Admission looks at what the workers hold and at whether the group is stalling, not at its clean file cache.
-    let scheduler = Scheduler::new(scheduler_limits(config.max_workers)?, LinuxUsageReader)?
-        .with_memory_stress(StressLimits::default());
     let supervisor = Supervisor::new(
-        Arc::new(scheduler),
+        scheduler,
         SupervisorConfig {
             browser: Some(Launch {
                 program: config.node,

@@ -206,7 +206,32 @@ impl<R: UsageReader + Send + Sync + 'static> Supervisor<R> {
         writer: Box<dyn Write + Send>,
         process: Arc<dyn ProcessControl>,
     ) -> Result<WorkerHandle, SpawnError> {
-        let mut grant = self.scheduler.admit(member).map_err(SpawnError::Refused)?;
+        let grant = self.admit(kind, member).map_err(SpawnError::Refused)?;
+        self.attach_granted(grant, kind, member, limits, reader, writer, process)
+    }
+
+    /// The scheduler's grant for a worker of `kind`. A desktop is held beside the member's browser, from the same
+    /// budget, not in its place. Taking the grant before the process starts means a refusal starts nothing.
+    pub fn admit(&self, kind: WorkerKind, member: &str) -> Result<reach_scheduler::Grant, Refusal> {
+        match kind {
+            WorkerKind::Browser => self.scheduler.admit(member),
+            WorkerKind::Rdp => self.scheduler.admit_additional(member),
+        }
+    }
+
+    /// Attach a worker that was admitted by [`Supervisor::admit`]; the grant is released as for any other worker.
+    #[allow(clippy::too_many_arguments)]
+    pub fn attach_granted(
+        &self,
+        grant: reach_scheduler::Grant,
+        kind: WorkerKind,
+        member: &str,
+        limits: WorkerLimits,
+        reader: Box<dyn Read + Send>,
+        writer: Box<dyn Write + Send>,
+        process: Arc<dyn ProcessControl>,
+    ) -> Result<WorkerHandle, SpawnError> {
+        let mut grant = grant;
         let Some(generation) = next_generation() else {
             grant.observe_cleanup(Cleanup::ConfirmedGone);
             return Err(SpawnError::GenerationExhausted);

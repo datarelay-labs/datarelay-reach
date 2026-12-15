@@ -342,11 +342,26 @@ pub(crate) trait Spawner: Send + Sync {
     fn spawn(&self, member: &str) -> Result<Arc<Live>, Failure>;
 }
 
+/// The budget grant of a worker that has not been attached yet: given back if the worker never gets that far (its process
+/// is confirmed gone by then).
+struct Held(Option<reach_scheduler::Grant>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Some(grant) = self.0.as_mut() {
+            grant.release();
+        }
+    }
+}
+
 /// Starts real IronRDP workers.
 pub(crate) struct WorkerSpawner {
     runtime: DesktopRuntime,
     prefix: String,
     hello: Duration,
+    /// The host's worker budget, shared with the browser workers; without one a worker is limited by the manager's
+    /// capacity alone.
+    scheduler: Option<Arc<Scheduler<LinuxUsageReader>>>,
 }
 
 pub(crate) fn sha256_file(path: &Path) -> io::Result<String> {
@@ -421,7 +436,14 @@ impl WorkerSpawner {
             prefix: format!("r-{pid}-{start}-{boot}-"),
             runtime,
             hello: HELLO,
+            scheduler: None,
         })
+    }
+
+    /// Admits the workers it starts from the host's budget, shared with the browser workers.
+    pub(crate) fn with_scheduler(mut self, scheduler: Arc<Scheduler<LinuxUsageReader>>) -> Self {
+        self.scheduler = Some(scheduler);
+        self
     }
 
     #[cfg(test)]
@@ -430,7 +452,38 @@ impl WorkerSpawner {
         self
     }
 
-    fn start(&self, member: &str, dir: &Path) -> Result<Arc<Live>, Failure> {
+    /// The supervisor that admits and attaches the workers: over the host's shared budget when there is one.
+    fn supervisor(&self) -> Result<Supervisor<LinuxUsageReader>, Failure> {
+        // The desktop manager's capacity limits what a member and the service hold; the host's budget, which the
+        // browser workers use too, limits what the machine can carry.
+        let scheduler = match &self.scheduler {
+            Some(shared) => shared.clone(),
+            None => Arc::new(
+                Scheduler::new(
+                    Limits {
+                        max_workers: usize::MAX,
+                        min_free_memory_bytes: 0,
+                        max_tree_rss_bytes: None,
+                        max_open_fds: None,
+                        max_spool_bytes: None,
+                        retry_after_seconds: 5,
+                        cpu: None,
+                    },
+                    LinuxUsageReader,
+                )
+                .map_err(|_| Failure::Launch)?,
+            ),
+        };
+        Ok(Supervisor::new(scheduler, SupervisorConfig::default()))
+    }
+
+    fn start(
+        &self,
+        member: &str,
+        dir: &Path,
+        supervisor: &Supervisor<LinuxUsageReader>,
+        held: &mut Held,
+    ) -> Result<Arc<Live>, Failure> {
         let socket = dir.join("w.sock");
         // Linux sun_path has 108 bytes including its terminator.
         if socket.as_os_str().len() > 107 {
@@ -485,26 +538,12 @@ impl WorkerSpawner {
             abandon(&process);
             return Err(Failure::Launch);
         };
-        // The RDP worker is admitted by the desktop manager's own capacity, not by the browser scheduler, whose one
-        // grant per member would stop a member from holding a browser and a desktop at once.
-        let scheduler = Scheduler::new(
-            Limits {
-                max_workers: 1,
-                min_free_memory_bytes: 0,
-                max_tree_rss_bytes: None,
-                max_open_fds: None,
-                max_spool_bytes: None,
-                retry_after_seconds: 5,
-                cpu: None,
-            },
-            LinuxUsageReader,
-        )
-        .map_err(|_| {
+        let Some(grant) = held.0.take() else {
             abandon(&process);
-            Failure::Launch
-        })?;
-        let supervisor = Supervisor::new(Arc::new(scheduler), SupervisorConfig::default());
-        let attached = supervisor.attach(
+            return Err(Failure::Launch);
+        };
+        let attached = supervisor.attach_granted(
+            grant,
             WorkerKind::Rdp,
             member,
             WorkerLimits {
@@ -537,6 +576,13 @@ impl Spawner for WorkerSpawner {
             Ok(digest) if digest == self.runtime.worker_sha256 => (),
             _ => return Err(Failure::Binary),
         }
+        // The host's budget is asked before anything starts: a refusal costs no process.
+        let supervisor = self.supervisor()?;
+        let mut held = Held(Some(
+            supervisor
+                .admit(WorkerKind::Rdp, member)
+                .map_err(|_| Failure::Refused)?,
+        ));
         let name = uuid::Uuid::new_v4().simple().to_string();
         let dir = self
             .runtime
@@ -546,7 +592,7 @@ impl Spawner for WorkerSpawner {
             .mode(0o700)
             .create(&dir)
             .map_err(|_| Failure::Launch)?;
-        let result = self.start(member, &dir);
+        let result = self.start(member, &dir, &supervisor, &mut held);
         if result.is_err() {
             let _ = fs::remove_dir_all(&dir);
         }

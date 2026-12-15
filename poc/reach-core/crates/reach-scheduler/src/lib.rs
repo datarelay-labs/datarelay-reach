@@ -162,6 +162,8 @@ pub enum Cleanup {
 #[derive(Debug)]
 pub struct Grant {
     member: String,
+    /// Held beside the member's own worker (a desktop's), not in its place.
+    additional: bool,
     state: Arc<Mutex<State>>,
     released: bool,
 }
@@ -177,11 +179,12 @@ impl Grant {
     /// start with confirmed cleanup.
     pub fn release(&mut self) {
         if !self.released {
-            self.state
-                .lock()
-                .expect("scheduler lock poisoned")
-                .held
-                .remove(&self.member);
+            let mut state = self.state.lock().expect("scheduler lock poisoned");
+            if self.additional {
+                state.additional = state.additional.saturating_sub(1);
+            } else {
+                state.held.remove(&self.member);
+            }
             self.released = true;
         }
     }
@@ -190,6 +193,8 @@ impl Grant {
 #[derive(Debug, Default)]
 struct State {
     held: HashSet<String>,
+    /// Workers held beside a member's own, which count toward the same limits.
+    additional: usize,
     refused: usize,
     cpu: VecDeque<(Instant, u64)>,
     last_cpu: Option<u64>,
@@ -233,18 +238,34 @@ impl<R: UsageReader> Scheduler<R> {
         self
     }
 
+    /// A member's worker: one at a time.
     pub fn admit(&self, member: &str) -> Result<Grant, Refusal> {
+        self.admit_as(member, false)
+    }
+
+    /// A worker the member holds beside its own (a desktop's): the member may hold several, and each counts toward the
+    /// worker limit and meets every other limit exactly as a member's own worker does.
+    pub fn admit_additional(&self, member: &str) -> Result<Grant, Refusal> {
+        self.admit_as(member, true)
+    }
+
+    fn admit_as(&self, member: &str, additional: bool) -> Result<Grant, Refusal> {
         let mut state = self.state.lock().expect("scheduler lock poisoned");
-        if let Some(reason) = self.refusal(&mut state, member, Instant::now()) {
+        if let Some(reason) = self.refusal_for(&mut state, member, Instant::now(), additional) {
             state.refused += 1;
             return Err(Refusal {
                 reason,
                 retry_after_seconds: self.limits.retry_after_seconds,
             });
         }
-        state.held.insert(member.to_owned());
+        if additional {
+            state.additional += 1;
+        } else {
+            state.held.insert(member.to_owned());
+        }
         Ok(Grant {
             member: member.to_owned(),
+            additional,
             state: self.state.clone(),
             released: false,
         })
@@ -252,17 +273,32 @@ impl<R: UsageReader> Scheduler<R> {
 
     pub fn status(&self) -> (usize, usize, usize) {
         let state = self.state.lock().expect("scheduler lock poisoned");
-        (state.held.len(), self.limits.max_workers, state.refused)
+        (
+            state.held.len() + state.additional,
+            self.limits.max_workers,
+            state.refused,
+        )
     }
 
+    #[cfg(test)]
     fn refusal(&self, state: &mut State, member: &str, now: Instant) -> Option<&'static str> {
+        self.refusal_for(state, member, now, false)
+    }
+
+    fn refusal_for(
+        &self,
+        state: &mut State,
+        member: &str,
+        now: Instant,
+        additional: bool,
+    ) -> Option<&'static str> {
         if !(1..=128).contains(&member.encode_utf16().count()) {
             return Some("invalid_member");
         }
-        if state.held.contains(member) {
+        if !additional && state.held.contains(member) {
             return Some("member_in_use");
         }
-        if state.held.len() >= self.limits.max_workers {
+        if state.held.len() + state.additional >= self.limits.max_workers {
             return Some("worker_limit");
         }
         let Ok(usage) = self.reader.read(self.limits.cpu.is_some()) else {
@@ -502,6 +538,82 @@ mod tests {
             watched.refusal(&mut State::default(), "a", start),
             Some("memory_pressure")
         );
+    }
+
+    fn idle(
+        max_workers: usize,
+        tree_rss_limit: Option<u64>,
+        tree_rss: u64,
+    ) -> Scheduler<impl UsageReader> {
+        Scheduler::new(
+            Limits {
+                max_workers,
+                min_free_memory_bytes: 0,
+                max_tree_rss_bytes: tree_rss_limit,
+                max_open_fds: None,
+                max_spool_bytes: None,
+                retry_after_seconds: 5,
+                cpu: None,
+            },
+            move |_: bool| {
+                Ok(Usage {
+                    mem_available_bytes: u64::MAX,
+                    tree_rss_bytes: tree_rss,
+                    open_fds: 0,
+                    spool_bytes: 0,
+                    cpu_usage_usec: None,
+                })
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_worker_held_beside_the_members_own_counts_toward_the_same_limit() {
+        let scheduler = idle(3, None, 0);
+        let mut browser = scheduler.admit("rick").unwrap();
+        assert_eq!(scheduler.admit("rick").unwrap_err().reason, "member_in_use");
+        // A member may hold several beside its own worker, and each takes a place.
+        let mut first = scheduler.admit_additional("rick").unwrap();
+        let mut second = scheduler.admit_additional("rick").unwrap();
+        assert_eq!(scheduler.status(), (3, 3, 1));
+        for refused in [scheduler.admit("bob"), scheduler.admit_additional("bob")] {
+            assert_eq!(refused.unwrap_err().reason, "worker_limit");
+        }
+        // A place is given back once, and only the grant that held it gives it back.
+        first.release();
+        first.release();
+        assert_eq!(scheduler.status().0, 2);
+        let mut other = scheduler.admit("bob").unwrap();
+        assert_eq!(scheduler.status().0, 3);
+        assert_eq!(
+            scheduler.admit_additional("rick").unwrap_err().reason,
+            "worker_limit"
+        );
+        // The member's browser leaving does not free what it did not hold.
+        browser.release();
+        assert_eq!(scheduler.status().0, 2);
+        assert!(scheduler.admit("rick").is_ok());
+        second.release();
+        other.release();
+        // Invalid members are refused for a desktop as for a browser.
+        for member in ["", &"x".repeat(129)] {
+            assert_eq!(
+                scheduler.admit_additional(member).unwrap_err().reason,
+                "invalid_member"
+            );
+        }
+    }
+
+    #[test]
+    fn a_worker_held_beside_the_members_own_meets_the_memory_limit_too() {
+        let scheduler = idle(4, Some(1 << 20), 2 << 20);
+        assert_eq!(scheduler.admit("rick").unwrap_err().reason, "memory");
+        assert_eq!(
+            scheduler.admit_additional("rick").unwrap_err().reason,
+            "memory"
+        );
+        assert_eq!(scheduler.status(), (0, 4, 2));
     }
 
     #[test]
