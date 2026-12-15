@@ -737,6 +737,7 @@ fn validate_creation_plan(
     result: &Value,
 ) -> bool {
     if !eligible(site)
+        || result["status"] != "NATIVE_PLAN"
         || !valid_creation_input(operation, parameters)
         || result.as_object().is_none_or(|o| o.len() != 2)
         || reach_netproxy::canonical_site_origin(&site.origin).is_err()
@@ -800,6 +801,130 @@ fn validate_creation_plan(
     }
 }
 
+/// Durable identity for a reviewed creation plan. A name is the exclusion
+/// target, never proof of a server-assigned resource ID. Only the existing
+/// ledger is used; the effect executor must still consume a one-shot permit.
+#[allow(dead_code)]
+struct CreationPlan {
+    site_id: Uuid,
+    origin: String,
+    operation: &'static str,
+    resource_kind: &'static str,
+    parameters: Value,
+    evidence: CreationEvidence,
+}
+#[allow(dead_code)]
+impl CreationPlan {
+    fn parse(site: &Site, operation: &str, parameters: &Value, result: &Value) -> io::Result<Self> {
+        if !validate_creation_plan(site, operation, parameters, result) {
+            return Err(denied());
+        }
+        let (operation, resource_kind) = match operation {
+            CREATE_ATH_PLAN => ("ath.definition.create", "ath.creation-name"),
+            CREATE_QUERY_PLAN => ("query.saved.create", "query.creation-name"),
+            _ => return Err(denied()),
+        };
+        Ok(Self {
+            site_id: site.site_id,
+            origin: reach_netproxy::canonical_site_origin(&site.origin).map_err(|_| denied())?,
+            operation,
+            resource_kind,
+            parameters: parameters.clone(),
+            evidence: serde_json::from_value(result["data"].clone()).map_err(|_| denied())?,
+        })
+    }
+
+    fn with_material<T>(
+        &self,
+        f: impl FnOnce(&IntentMaterial<'_>) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let e = &self.evidence;
+        let mut revisions = vec![e.build_revision.as_str(), e.registry_revision.as_str()];
+        if let Some(query) = &e.query_revision {
+            revisions.push(query);
+        }
+        let canonical = serde_json::to_vec(&json!({
+            "parameters":self.parameters,
+            "body_json":e.body_json,
+            "organization_id":e.organization_id,
+        }))?;
+        let name = self.parameters["name"].as_str().ok_or_else(denied)?;
+        f(&IntentMaterial {
+            origin: &self.origin,
+            actor: &e.identity_binding,
+            partition: &[&e.tenant_id],
+            resource_kind: self.resource_kind,
+            resource_id: name,
+            operation: self.operation,
+            revisions: &revisions,
+            canonical_input: &canonical,
+        })
+    }
+
+    fn reserve(
+        &self,
+        store: &StateStore,
+        manager: &LeaseManager,
+        lease: &Lease,
+        key: &NativeIntentKey,
+        request: Uuid,
+    ) -> io::Result<(KeyedNativeIntent, Admission)> {
+        if lease.site != self.site_id.to_string() {
+            return Err(denied());
+        }
+        let intent = self.with_material(|m| key.derive(&store.begin()?, request, m))?;
+        let admission = manager
+            .reserve_native(key, lease, &intent)
+            .map_err(io::Error::other)?;
+        Ok((intent, admission))
+    }
+
+    fn restore(site: &Site, lease: &Lease, recovered: &RecoveredIntent) -> io::Result<Self> {
+        if lease.site != site.site_id.to_string() {
+            return Err(denied());
+        }
+        let material = &recovered.material;
+        let operation = match material["operation"].as_str() {
+            Some("ath.definition.create") => CREATE_ATH_PLAN,
+            Some("query.saved.create") => CREATE_QUERY_PLAN,
+            _ => return Err(denied()),
+        };
+        let bytes: Vec<u8> =
+            serde_json::from_value(material["canonical_input"].clone()).map_err(|_| denied())?;
+        let saved: Value = serde_json::from_slice(&bytes).map_err(|_| denied())?;
+        let body_json = saved["body_json"].as_str().ok_or_else(denied)?;
+        let body: Value = serde_json::from_str(body_json).map_err(|_| denied())?;
+        let mut data = json!({
+            "body":body, "body_json":body_json,
+            "build_revision":material["revisions"][0],
+            "registry_revision":material["revisions"][1],
+            "identity_binding":material["actor"],
+            "tenant_id":material["partition"][0],
+            "organization_id":saved["organization_id"],
+        });
+        if operation == CREATE_ATH_PLAN {
+            data["query_revision"] = material["revisions"][2].clone();
+        }
+        let plan = Self::parse(
+            site,
+            operation,
+            &saved["parameters"],
+            &json!({"status":"NATIVE_PLAN","data":data}),
+        )?;
+        plan.with_material(|m| {
+            if material != &json!({
+                "origin":m.origin,"actor":m.actor,"partition":m.partition,
+                "resource_kind":m.resource_kind,"resource_id":m.resource_id,
+                "operation":m.operation,"revisions":m.revisions,"canonical_input":m.canonical_input,
+            }) {
+                return Err(denied());
+            }
+            Ok(())
+        })?;
+        Ok(plan)
+    }
+}
+
 /// Keep the private plan evidence behind the same Worker/lease/site/page
 /// fence as native reads. Public preview remains unchanged.
 pub(crate) fn validate_inspection(
@@ -839,7 +964,7 @@ pub(crate) fn validate_inspection(
                     .is_ok_and(|(p, rev)| WitnessData::parse(&p, &rev, body).is_ok())
         }
         (Some(op @ (CREATE_ATH_PLAN | CREATE_QUERY_PLAN)), Some("NATIVE_PLAN")) => {
-            exact_page() && validate_creation_plan(site, op, &input["parameters"], body)
+            exact_page() && CreationPlan::parse(site, op, &input["parameters"], body).is_ok()
         }
         (Some(CREATE_ATH_PLAN | CREATE_QUERY_PLAN), Some("OK" | "UNCHANGED")) => false,
         (_, Some("NATIVE_PLAN")) => false,
@@ -887,6 +1012,9 @@ mod tests {
         ath["data"]["body"]["created_user"] = json!("fixture");
         ath["data"]["body_json"] = json!(ath["data"]["body"].to_string());
         assert!(validate_creation_plan(&dp, CREATE_ATH_PLAN, &p, &ath));
+        let mut wrong_status = ath.clone();
+        wrong_status["status"] = json!("OK");
+        assert!(CreationPlan::parse(&dp, CREATE_ATH_PLAN, &p, &wrong_status).is_err());
         let mut bad = ath.clone();
         bad["data"]["body"]["active"] = json!(true);
         bad["data"]["body_json"] = json!(bad["data"]["body"].to_string());
@@ -920,6 +1048,90 @@ mod tests {
             CREATE_QUERY_PLAN,
             &json!({"name":"Fixture query","event_type":"dns","cust_id":"tenant-1"})
         ));
+    }
+
+    #[test]
+    fn creation_reservation_restores_original_and_excludes_cross_actor_name() {
+        for operation in [CREATE_ATH_PLAN, CREATE_QUERY_PLAN] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = StateStore::open(dir.path()).unwrap();
+            let key = NativeIntentKey::from_state_key(&[42; 32]);
+            key.provision_new(&store).unwrap();
+            let manager = LeaseManager::new(store.clone(), 5, 5, None).unwrap();
+            let a = site("DP A", "https://dp.example", Kind::Dp, Some("fixture"));
+            let b = site("DP B", "https://dp.example", Kind::Dp, Some("other"));
+            let mut data = plan();
+            let mut parameters = params();
+            if operation == CREATE_ATH_PLAN {
+                parameters.as_object_mut().unwrap().remove("id");
+                parameters
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("expected_minutes");
+                data["data"]["body"]["created_user"] = json!("fixture");
+            } else {
+                parameters = json!({"name":"Fixture ATH","event_type":"dns"});
+                data["data"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("query_revision");
+                data["data"]["body"] = json!({"name":"Fixture ATH","cust_id":"tenant-1","conditions":{"modifier":"or",
+                    "conditions":[{"modifier":"and","conditions":[{"field":"event_type","type":"string","op":"==","value":["dns"]}]}]}});
+            }
+            data["data"]["body_json"] = json!(data["data"]["body"].to_string());
+            let original = CreationPlan::parse(&a, operation, &parameters, &data).unwrap();
+            let sa = manager.open_session("a", "conn-a").unwrap();
+            let la = manager.acquire_site(&sa, &a.site_id.to_string()).unwrap();
+            let request = Uuid::new_v4();
+            let (intent, admission) = original
+                .reserve(&store, &manager, &la, &key, request)
+                .unwrap();
+            let Admission::Reserved(permit) = admission else {
+                panic!("reservation expected")
+            };
+            let mut second = data.clone();
+            second["data"]["identity_binding"] = json!("e".repeat(64));
+            second["data"]["organization_id"] = json!("org-2");
+            second["data"]["build_revision"] = json!("f".repeat(64));
+            if operation == CREATE_ATH_PLAN {
+                second["data"]["body"]["created_user"] = json!("other");
+                second["data"]["body_json"] = json!(second["data"]["body"].to_string());
+            }
+            let other = CreationPlan::parse(&b, operation, &parameters, &second).unwrap();
+            let sb = manager.open_session("b", "conn-b").unwrap();
+            let lb = manager.acquire_site(&sb, &b.site_id.to_string()).unwrap();
+            assert!(original
+                .reserve(&store, &manager, &lb, &key, Uuid::new_v4())
+                .is_err());
+            assert_eq!(
+                other
+                    .reserve(&store, &manager, &lb, &key, Uuid::new_v4())
+                    .unwrap()
+                    .1,
+                Admission::TargetBusy
+            );
+            assert!(manager.begin_native_dispatch(&key, &la, permit).unwrap());
+            manager.revoke("a").unwrap();
+            drop(manager);
+            let store = StateStore::open(dir.path()).unwrap();
+            let manager = LeaseManager::new(store.clone(), 5, 5, None).unwrap();
+            let sa = manager.open_session("a", "new-conn").unwrap();
+            let la = manager.acquire_site(&sa, &a.site_id.to_string()).unwrap();
+            let recovered = manager.recover_native(&key, &la, request).unwrap().unwrap();
+            assert!(recovered.dispatched && recovered.intent == intent);
+            let restored = CreationPlan::restore(&a, &la, &recovered).unwrap();
+            assert_eq!(restored.evidence.body_json, original.evidence.body_json);
+            assert_eq!(
+                restored
+                    .reserve(&store, &manager, &la, &key, request)
+                    .unwrap()
+                    .1,
+                Admission::Pending
+            );
+            let mut moved = a.clone();
+            moved.origin = "https://other.example".into();
+            assert!(CreationPlan::restore(&moved, &la, &recovered).is_err());
+        }
     }
 
     #[test]
