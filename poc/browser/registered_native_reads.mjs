@@ -6,6 +6,7 @@ import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {createPublicNativeDispatcher,nativeOperationRegistry} from "../mcp/public_native_operations.mjs";
 import Ajv from "ajv";
 import {composeReadEngines} from "../native-api/read_engines.mjs";
+import {collectNativeEvents} from "../native-api/collector.mjs";
 import {socReadRegistry} from "../native-api/soc_reads.mjs";
 import {athReadRegistry} from "../native-api/ath_reads.mjs";
 import {inactiveAthBody,savedQueryCreateBody} from "./planned_body_permit.mjs";
@@ -293,6 +294,19 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     return value;
    });
    const socReads=createSocReadEngine(async(id,args)=>{
+    if(id==="internal.soc.event_collection"){
+      const leaf=(operation,parameters)=>live()&&phase()==="AI"?socReads.execute(operation,parameters,socReadRegistry.revision):fail("AUTH_REQUIRED");
+      const collected=await collectNativeEvents(args,(helper,parameters)=>helper==="native_search_events"?leaf("event.search",parameters):fail("UNVERIFIED_OPERATION"));
+      if(collected.status!=="OK")return collected;
+      // A malformed or failed leaf is not evidence for a partial investigation.
+      // Only the intentional fixed pagination bound may return partial rows.
+      if(collected.coverage==="partial"&&collected.reason!=="page_limit")return fail(collected.reason);
+      const timeline=await leaf("event.count_by_minute",args);
+      if(timeline.status!=="OK")return timeline;
+      const {items,pages,duplicates,unkeyed,coverage,reason}=collected;
+      return {status:"OK",data:{items,pages,duplicates,unkeyed,coverage,reason,collected:items.length,
+        window_start:args.start,window_end:args.end,pagination:"unstable_snapshot",completeness:"unverified",timeline:timeline.data}};
+    }
     if(id!=="internal.soc.investigation"){
       const value=await bound.inspectInventoryCandidate(id,args);
       // The list endpoint's total is not independently tenant-scoped.

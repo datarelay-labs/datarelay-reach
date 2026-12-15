@@ -23,6 +23,7 @@ let workflowHoldCreate=process.argv.includes("--workflow-hold-create"),workflowH
 let workflowPreviewBlocked=workflow&&!workflowHoldCreate&&!workflowHoldPreview&&!workflowHoldReplace;
 let dependencyMode=false,dependencyDrift=false,dependencyReads=0;
 let lifecycleActive=false,lifecycleMissing=false,lifecycleDrift=false,lifecycleReads=0,lifecycleDenied=false;
+let socMode="normal",socOffsets=[];
 let renameWrites=0,validRenames=0,queryName="Fixture query",renameFault=process.argv.includes("--rename-lost"),renameDrift=process.argv.includes("--rename-drift");
 let manualWrites=0,validManualWrites=0,previewRequests=0,validPreviews=0,previewDrift=false,queryDrift=false,previewWrongHit=false;
 let watcherName="Fixture ATH",minimumHits=2,watcherQuery="query-1";
@@ -74,6 +75,20 @@ const server=https.createServer({key,cert},async(req,res)=>{
      if(!must.some(v=>isDeepStrictEqual(v.range?.timestamp,{gte:1000,lte:2000}))||!must.some(v=>v.range?.score?.gte===70))return json({},400);
      if(q.size===0&&q.aggs?.events_by_minute?.date_histogram?.fixed_interval==="1m")
        return json({data:{...d,aggregations:{events_by_minute:{buckets:[{key:0,doc_count:1}]}}}});
+     if(q.size===50&&Number.isSafeInteger(q.from)&&q.from>=0&&q.from<=450&&q.from%50===0&&isDeepStrictEqual(q.sort,[{timestamp:{order:"desc"}}])){
+       socOffsets.push(q.from);
+       if(socMode==="full"){
+         const items=Array.from({length:50},(_,i)=>({_id:"event-"+(q.from+i),_index:"aella-ser-fixture",
+           _source:{tenantid:identity.cust_id,timestamp:1800,score:80,event_name:"증거".repeat(42),event_type:"x".repeat(256)}}));
+         return json({data:{...d,hits:{hits:items}}});
+       }
+       if(![0,50].includes(q.from))return json({},400);
+       const items=q.from===0?Array.from({length:50},(_,i)=>({_id:"event-"+i,_index:"aella-ser-fixture",_source:{tenantid:identity.cust_id,timestamp:1800,score:80}})):
+         [{_id:"event-49",_index:"aella-ser-fixture",_source:{tenantid:identity.cust_id,timestamp:1800,score:80}},
+          {_source:{tenantid:identity.cust_id,timestamp:1700,score:80}}];
+       if(socMode==="foreign"&&q.from===50)items[0]._source.tenantid="foreign-fixture";
+       return json({data:{...d,hits:{hits:items}}});
+     }
      if(q.size===5&&q.from===0&&isDeepStrictEqual(q.sort,[{timestamp:{order:"desc"}}]))
        return json({data:{...d,hits:{hits:[{...ref,_source:{tenantid:identity.cust_id,timestamp:1500,score:85,event_type:"fixture-event"}}]}}});
      return json({},400);
@@ -193,6 +208,9 @@ const server=https.createServer({key,cert},async(req,res)=>{
 server.listen(0,"127.0.0.1",()=>process.stdout.write(JSON.stringify({port:server.address().port,pin:"sha256//"+pin,build})+"\n"));
 const commands=createInterface({input:process.stdin});
 commands.on("line",line=>{
+ if(line==="soc-full"||line==="soc-foreign"){socMode=line==="soc-full"?"full":"foreign";socOffsets=[];process.stdout.write(JSON.stringify({ready:true})+"\n");}
+ if(line==="soc-offsets")process.stdout.write(JSON.stringify({offsets:socOffsets})+"\n");
+
  if(line==="lifecycle-active"){lifecycleActive=true;lifecycleMissing=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="lifecycle-drift"){lifecycleDrift=true;lifecycleReads=0;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="lifecycle-denied"){lifecycleDrift=false;lifecycleDenied=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}

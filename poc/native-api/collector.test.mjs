@@ -43,3 +43,15 @@ test('native event adapter rejects wrong window, offset and out-of-scope scores'
   const r=await collectNativeEvents({start:1000,end:2000,min_score:70},async(_,a)=>({status:'OK',data:{items:[],window_start:1000,window_end:2000,offset:a.offset,limit:a.limit,pagination:'unstable_snapshot',completeness:'unverified',...change}}));assert.equal(r.status,'UPSTREAM_ERROR');
  }
 });
+
+test('native collector deduplicates exact SER references but refuses contradictory or moving pages',async()=>{
+ const run=async mode=>collectNativeEvents({start:1000,end:2000,min_score:70},async(_,a)=>{
+  const items=a.offset===0?Array.from({length:50},(_,i)=>({...row('e'+i),timestamp:1800,score:80})):
+   [{...row('e49'),timestamp:mode==='movement'?1900:1800,score:mode==='conflict'?85:80},
+    {...row('e49'),alert:{id:'e49',index:'aella-ser-other'},timestamp:1700,score:80},{timestamp:1600,score:75}];
+  return {status:'OK',data:{items,window_start:1000,window_end:2000,offset:a.offset,limit:a.limit,pagination:'unstable_snapshot',completeness:'unverified'}};
+ });
+ const r=await run('ok');
+ assert.equal(r.pages,2);assert.equal(r.collected,52);assert.equal(r.duplicates,1);assert.equal(r.unkeyed,1);assert.equal(r.coverage,'unverified');
+ for(const m of ['movement','conflict'])assert.deepEqual(await run(m),{status:'REVISION_CHANGED'});
+});

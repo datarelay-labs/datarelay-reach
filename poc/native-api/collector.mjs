@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from "node:util";
 // Bounded read collection over a trusted, already-authorized page adapter.
 // A terminal page is not a completeness witness without a stable snapshot.
 const plain=v=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype;
@@ -59,6 +60,10 @@ export async function collectNativeEvents(input,invoke,{signal,now=Date.now()}={
  const {start,end}=input;
  const filter=Object.freeze({start,end,...(Object.hasOwn(input,'min_score')?{min_score:input.min_score}:{})});
  const key=row=>row.alert?JSON.stringify([row.alert.index,row.alert.id]):null;
+ // Offsets are not a snapshot. Refuse observed movement or contradictory
+ // metadata for an exact reference; unkeyed rows cannot be deduplicated.
+ let previous=end;
+ const observed=new Map();
  const validRow=row=>plain(row)&&Object.keys(row).every(k=>['timestamp','alert','event_name','event_type','score','severity'].includes(k))&&
   integer(row.timestamp,start,end)&&(!Object.hasOwn(filter,'min_score')||Number.isFinite(row.score)&&row.score>=filter.min_score)&&
   ['event_name','event_type'].every(k=>!Object.hasOwn(row,k)||typeof row[k]==='string'&&row[k].length>0&&Buffer.byteLength(row[k])<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(row[k]))&&
@@ -70,6 +75,15 @@ export async function collectNativeEvents(input,invoke,{signal,now=Date.now()}={
   if(response?.status!=='OK')return fixed(response?.status);
   const d=response.data;
   if(!plain(d)||d.window_start!==start||d.window_end!==end||d.offset!==offset||d.limit!==limit||d.pagination!=='unstable_snapshot'||d.completeness!=='unverified'||!Array.isArray(d.items)||d.items.length>limit||!d.items.every(validRow))return fixed('UPSTREAM_ERROR');
+  for(const row of d.items){
+   if(row.timestamp>previous)return fixed('REVISION_CHANGED');
+   previous=row.timestamp;
+   const id=key(row);
+   if(id!==null){
+    if(observed.has(id)&&!isDeepStrictEqual(observed.get(id),row))return fixed('REVISION_CHANGED');
+    observed.set(id,structuredClone(row));
+   }
+  }
   return {status:'OK',items:structuredClone(d.items),next:d.items.length===limit?offset+limit:null,total:null,snapshot:null};
  }});
 }

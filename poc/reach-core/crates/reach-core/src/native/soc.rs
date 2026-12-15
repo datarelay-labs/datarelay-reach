@@ -21,6 +21,11 @@ pub(crate) enum SocRead<'a> {
         offset: u64,
         min_score: Option<f64>,
     },
+    Collection {
+        start: u64,
+        end: u64,
+        min_score: Option<f64>,
+    },
     Timeline {
         start: u64,
         end: u64,
@@ -103,7 +108,9 @@ fn input_ok(op: &str, p: &Value) -> bool {
         "event.search" => {
             fields(p, &["start", "end", "limit", "offset"], &["min_score"]) && window(p) && page(p)
         }
-        "event.count_by_minute" => fields(p, &["start", "end"], &["min_score"]) && window(p),
+        "event.count_by_minute" | "internal.soc.event_collection" => {
+            fields(p, &["start", "end"], &["min_score"]) && window(p)
+        }
         "internal.soc.investigation" => {
             fields(
                 p,
@@ -125,6 +132,7 @@ pub(super) fn operation(op: &str) -> bool {
             | "alert.detail"
             | "event.search"
             | "event.count_by_minute"
+            | "internal.soc.event_collection"
             | "internal.soc.investigation"
     )
 }
@@ -150,6 +158,15 @@ impl SocRead<'_> {
             } => (
                 "event.search",
                 json!({"start":start,"end":end,"limit":limit,"offset":offset}),
+                min_score,
+            ),
+            Self::Collection {
+                start,
+                end,
+                min_score,
+            } => (
+                "internal.soc.event_collection",
+                json!({"start":start,"end":end}),
                 min_score,
             ),
             Self::Timeline {
@@ -208,13 +225,38 @@ fn alert(p: &Value, d: &Value) -> bool {
             .iter()
             .all(|k| d.get(*k).is_none_or(num))
 }
-fn events(p: &Value, d: &Value) -> bool {
-    let (Some(start), Some(mut prev), Some(limit)) =
-        (p["start"].as_u64(), p["end"].as_u64(), p["limit"].as_u64())
-    else {
+fn event_rows(p: &Value, rows: &[Value]) -> bool {
+    let (Some(start), Some(mut prev)) = (p["start"].as_u64(), p["end"].as_u64()) else {
         return false;
     };
     let mut refs = HashSet::new();
+    rows.iter().all(|r| {
+        let Some(t) = r["timestamp"].as_u64() else {
+            return false;
+        };
+        let valid = fields(
+            r,
+            &["timestamp"],
+            &["event_name", "event_type", "score", "severity", "alert"],
+        ) && (start..=prev).contains(&t)
+            && ["event_name", "event_type"]
+                .iter()
+                .all(|k| r.get(*k).is_none_or(text))
+            && ["score", "severity"]
+                .iter()
+                .all(|k| r.get(*k).is_none_or(num))
+            && p["min_score"]
+                .as_f64()
+                .is_none_or(|n| r["score"].as_f64().is_some_and(|v| v >= n))
+            && r.get("alert").is_none_or(|a| {
+                reference(a)
+                    && refs.insert((a["index"].as_str().unwrap(), a["id"].as_str().unwrap()))
+            });
+        prev = t;
+        valid
+    })
+}
+fn events(p: &Value, d: &Value) -> bool {
     fields(
         d,
         &[
@@ -234,36 +276,59 @@ fn events(p: &Value, d: &Value) -> bool {
         && d["completeness"] == "unverified"
         && d["pagination"] == "unstable_snapshot"
         && d["items"].as_array().is_some_and(|rows| {
-            rows.len() <= limit as usize
-                && rows.iter().all(|r| {
-                    let Some(t) = r["timestamp"].as_u64() else {
-                        return false;
-                    };
-                    let valid = fields(
-                        r,
-                        &["timestamp"],
-                        &["event_name", "event_type", "score", "severity", "alert"],
-                    ) && (start..=prev).contains(&t)
-                        && ["event_name", "event_type"]
-                            .iter()
-                            .all(|k| r.get(*k).is_none_or(text))
-                        && ["score", "severity"]
-                            .iter()
-                            .all(|k| r.get(*k).is_none_or(num))
-                        && p["min_score"]
-                            .as_f64()
-                            .is_none_or(|n| r["score"].as_f64().is_some_and(|v| v >= n))
-                        && r.get("alert").is_none_or(|a| {
-                            reference(a)
-                                && refs.insert((
-                                    a["index"].as_str().unwrap(),
-                                    a["id"].as_str().unwrap(),
-                                ))
-                        });
-                    prev = t;
-                    valid
-                })
+            rows.len() <= p["limit"].as_u64().unwrap_or(0) as usize && event_rows(p, rows)
         })
+}
+fn collection(p: &Value, d: &Value) -> bool {
+    let (Some(rows), Some(collected), Some(pages), Some(duplicates), Some(unkeyed)) = (
+        d["items"].as_array(),
+        d["collected"].as_u64(),
+        d["pages"].as_u64(),
+        d["duplicates"].as_u64(),
+        d["unkeyed"].as_u64(),
+    ) else {
+        return false;
+    };
+    if !fields(
+        d,
+        &[
+            "items",
+            "window_start",
+            "window_end",
+            "completeness",
+            "collected",
+            "pages",
+            "duplicates",
+            "unkeyed",
+            "coverage",
+            "reason",
+            "pagination",
+            "timeline",
+        ],
+        &[],
+    ) || d["window_start"] != p["start"]
+        || d["window_end"] != p["end"]
+        || d["completeness"] != "unverified"
+        || d["pagination"] != "unstable_snapshot"
+        || !(1..=10).contains(&pages)
+        || collected > 500
+        || duplicates > 499
+        || collected != rows.len() as u64
+        || unkeyed != rows.iter().filter(|r| r.get("alert").is_none()).count() as u64
+        || (duplicates > 0 && collected <= unkeyed)
+        || !event_rows(p, rows)
+        || !timeline(p, &d["timeline"])
+    {
+        return false;
+    }
+    let received = collected + duplicates;
+    match d["coverage"].as_str() {
+        Some("partial") => d["reason"] == "page_limit" && pages == 10 && received == 500,
+        Some("unverified") => {
+            d["reason"] == "coverage_unproven" && ((pages - 1) * 50..pages * 50).contains(&received)
+        }
+        _ => false,
+    }
 }
 fn timeline(p: &Value, d: &Value) -> bool {
     let (Some(start), Some(end)) = (p["start"].as_u64(), p["end"].as_u64()) else {
@@ -327,6 +392,7 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
         "alert.detail" => alert(p, d),
         "event.search" => events(p, d),
         "event.count_by_minute" => timeline(p, d),
+        "internal.soc.event_collection" => collection(p, d),
         "internal.soc.investigation" => {
             let mut event = p.clone();
             event["offset"] = json!(0);
@@ -359,6 +425,53 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn collection_count_and_coverage_independent_validation() {
+        let input = SocRead::Collection {
+            start: 1000,
+            end: 2000,
+            min_score: Some(70.0),
+        }
+        .input()
+        .unwrap();
+        let p = &input["parameters"];
+        let op = input["operation"].as_str().unwrap();
+        let mut rows=(0..50).map(|i|json!({"timestamp":1800,"score":80,"alert":{"id":format!("e{i}"),"index":"aella-ser-fixture"}})).collect::<Vec<_>>();
+        rows.push(json!({"timestamp":1700,"score":80}));
+        let data = json!({"status":"OK","data":{"items":rows,"collected":51,"pages":2,"duplicates":1,"unkeyed":1,"coverage":"unverified","reason":"coverage_unproven","window_start":1000,"window_end":2000,"completeness":"unverified","pagination":"unstable_snapshot","timeline":{"items":[{"minute_start":0,"event_count":1000}],"window_start":1000,"window_end":2000,"completeness":"unverified"}}});
+        assert!(valid_result(op, p, &data));
+        for (key, bad) in [
+            ("collected", json!(50)),
+            ("pages", json!(3)),
+            ("duplicates", json!(50)),
+            ("unkeyed", json!(0)),
+            ("coverage", json!("complete")),
+            ("reason", json!("page_limit")),
+        ] {
+            let mut tampered = data.clone();
+            tampered["data"][key] = bad;
+            assert!(!valid_result(op, p, &tampered), "{key}");
+        }
+        let mut tampered = data.clone();
+        tampered["data"]["items"][50]["timestamp"] = json!(1900);
+        assert!(!valid_result(op, p, &tampered));
+        let mut tampered = data.clone();
+        tampered["data"]["items"][49] = tampered["data"]["items"][0].clone();
+        assert!(!valid_result(op, p, &tampered));
+        let mut full = data.clone();
+        full["data"]["items"]=json!((0..500).map(|i|json!({"timestamp":1800,"score":80,"alert":{"id":format!("e{i}"),"index":"aella-ser-fixture"}})).collect::<Vec<_>>());
+        full["data"]["collected"] = json!(500);
+        full["data"]["duplicates"] = json!(0);
+        full["data"]["unkeyed"] = json!(0);
+        full["data"]["pages"] = json!(10);
+        full["data"]["coverage"] = json!("partial");
+        full["data"]["reason"] = json!("page_limit");
+        assert!(valid_result(op, p, &full));
+        full["data"]["coverage"] = json!("unverified");
+        full["data"]["reason"] = json!("coverage_unproven");
+        assert!(!valid_result(op, p, &full));
+    }
+
     #[test]
     fn typed_requests_and_semantic_result_denials() {
         let input = SocRead::Investigation {

@@ -534,6 +534,7 @@ scenarios:
       - "Private typed case list/detail, exact SER alert reference, bounded event search and per-minute counts share the same registered member/site/page/lease and native login"
       - "Case list rows require tenant/organization scope, aggregate total not projected; exact case-alert membership and alert read verified, both re-read after event collection"
       - "No inferred relationship or complete/atomic snapshot claim; invalid/foreign reference denied; fixture independently checks tenant filter, time/score, limits and zero mutation effects"
+      - "Existing Collector composes up to 10 native 50-row pages with exact SER deduplication, retains unkeyed rows, independently validates coverage counters and collects separate minute counts; contradictory/moving pages or denied/failed leaves return no accumulated evidence"
     release_gate: false
 
   - id: POC-NATIVE-CONDITION-WORKFLOW-001

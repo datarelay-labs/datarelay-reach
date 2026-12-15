@@ -1066,6 +1066,101 @@ async fn run_fixture(mode: Fault) {
                 analysis["data"]["events"]["items"][0]["alert"]["id"],
                 "alert-1"
             );
+            let collection = workers
+                .read_native_soc(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::Collection {
+                        start: 1000,
+                        end: 2000,
+                        min_score: Some(70.0),
+                    },
+                    bounds(),
+                )
+                .await;
+            assert_eq!(collection["status"], "OK", "{collection}");
+            assert_eq!(collection["data"]["collected"], 51);
+            assert_eq!(collection["data"]["pages"], 2);
+            assert_eq!(collection["data"]["duplicates"], 1);
+            assert_eq!(collection["data"]["unkeyed"], 1);
+            assert_eq!(collection["data"]["coverage"], "unverified");
+            assert_eq!(collection["data"]["timeline"]["items"][0]["event_count"], 1);
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"soc-full\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
+            let began = Instant::now();
+            let full = workers
+                .read_native_soc(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::Collection {
+                        start: 1000,
+                        end: 2000,
+                        min_score: Some(70.0),
+                    },
+                    bounds(),
+                )
+                .await;
+            assert_eq!(full["status"], "OK", "{full}");
+            assert_eq!(full["data"]["collected"], 500);
+            assert_eq!(full["data"]["pages"], 10);
+            assert_eq!(full["data"]["coverage"], "partial");
+            assert_eq!(full["data"]["reason"], "page_limit");
+            assert_eq!(full["data"]["duplicates"], 0);
+            let bytes = serde_json::to_vec(&full).unwrap().len();
+            assert!(bytes > 256 * 1024);
+            eprintln!(
+                "SOC full 500-row collection: {} bytes, {}ms",
+                bytes,
+                began.elapsed().as_millis()
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"soc-offsets\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap()["offsets"],
+                json!((0..10).map(|i| i * 50).collect::<Vec<_>>())
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"soc-foreign\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
+            let foreign = workers
+                .read_native_soc(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::Collection {
+                        start: 1000,
+                        end: 2000,
+                        min_score: Some(70.0),
+                    },
+                    bounds(),
+                )
+                .await;
+            assert_eq!(foreign["status"], "FORBIDDEN", "{foreign}");
+            assert!(foreign.get("data").is_none());
             let wrong = workers
                 .read_native_soc(
                     member,

@@ -133,3 +133,38 @@ test("ATH lifecycle checks exact state and revisions without attributing history
  mode="drift";reads=0;assert.equal((await run(params)).status,"REVISION_CHANGED");
  mode="denied";assert.deepEqual(await run(params),{status:"FORBIDDEN"});
 });
+
+test("SOC collection uses bounded native pages and refuses invalid later evidence",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="normal",calls=[];
+ const row=(id,t=1800)=>({timestamp:t,score:80,alert:{id,index:"aella-ser-fixture"}});
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({inspectInventoryCandidate:async(op,args)=>{
+   calls.push([op,args]);
+   if(op==="event.count_by_minute")return mode==="timeline_denied"?{status:"FORBIDDEN"}:{status:"OK",data:{items:[{minute_start:0,event_count:1000}],window_start:1000,window_end:2000,completeness:"unverified"}};
+   assert.equal(op,"event.search");
+   assert.equal(args.limit,50);
+   if(args.offset&&mode==="denied")return {status:"FORBIDDEN"};
+   if(args.offset&&mode==="bad")return {status:"OK",data:{items:[]}};
+   if(args.offset&&mode==="lost"){phase="HUMAN";return {status:"OK",data:{}};}
+   const items=mode==="full"||args.offset===0?Array.from({length:50},(_,i)=>row("e"+(args.offset+i))):
+    [row("e49"),{timestamp:1700,score:80}];
+   if(args.offset&&mode==="conflict")items[0].score=90;
+   return {status:"OK",data:{items,window_start:1000,window_end:2000,offset:args.offset,limit:args.limit,pagination:"unstable_snapshot",completeness:"unverified"}};
+  }})
+ });
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const run=(p={start:1000,end:2000,min_score:70})=>carrier.execute(page,{operation:"internal.soc.event_collection",parameters:p});
+ assert.equal((await run({start:1000,end:2000,tenant:"other"})).status,"INVALID_INPUT");assert.equal(calls.length,0);
+ const normal=await run();
+ assert.equal(normal.status,"OK");assert.equal(normal.data.collected,51);assert.equal(normal.data.duplicates,1);
+ assert.equal(normal.data.unkeyed,1);assert.equal(normal.data.pages,2);assert.equal(normal.data.coverage,"unverified");
+ assert.equal(normal.data.timeline.items[0].event_count,1000);
+ assert.deepEqual(calls.map(([op,args])=>[op,args.offset]),[["event.search",0],["event.search",50],["event.count_by_minute",undefined]]);
+ calls=[];mode="full";const full=await run();
+ assert.equal(full.status,"OK");assert.equal(full.data.collected,500);assert.equal(full.data.pages,10);
+ assert.equal(full.data.reason,"page_limit");assert.equal(full.data.coverage,"partial");assert.equal(calls.length,11);
+ for(const [m,status] of [["denied","FORBIDDEN"],["bad","UPSTREAM_ERROR"],["conflict","REVISION_CHANGED"],["timeline_denied","FORBIDDEN"],["lost","AUTH_REQUIRED"]]){
+   mode=m;assert.deepEqual(await run(),{status});
+ }
+});
