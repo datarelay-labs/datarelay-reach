@@ -17,7 +17,7 @@ test("all 66 frozen operation contracts and five helpers compile without schema 
  for(const op of registry.operations)assert.equal(typeof c.operation(op.operation.operation_id,c.revision).output,"function");
  for(const helper of registry.helpers)assert.equal(typeof c.helper(helper.name,c.revision),"function");
  assert.equal(c.operation(id,"stale"),undefined);
- assert.throws(()=>createNativeReadExecutor({registry,contracts:c,handlers:{"ath.definition.create":queryReadHandlers[id]},dispatch:()=>{}}));
+ assert.throws(()=>createNativeReadExecutor({registry,contracts:c,handlers:{"ath.definition.create":queryReadHandlers[id]},dispatch:()=>{},isKnownFailure:()=>false}),/Unverified read handler/);
 });
 test("ATH and saved-query reads preserve contract, explicit identity and incomplete coverage",async()=>{
  const e=createQueryReadEngine(async(op,input)=>{
@@ -58,7 +58,7 @@ test("schema-valid wrong entity/window/threshold never returns successful data",
  }
 });
 test("authorization, upstream failures and caller mutation are fail closed without retry",async()=>{
- for(const status of ["AUTH_REQUIRED","FORBIDDEN","NOT_OBSERVED","UPSTREAM_TIMEOUT","TENANT_UNCONFIRMED"]){
+ for(const status of ["AUTH_REQUIRED","FORBIDDEN","NOT_OBSERVED","UPSTREAM_TIMEOUT","TENANT_UNCONFIRMED","ROLE_MISMATCH","EFFECT_BLOCKED","READ_DENIED_OR_UNAVAILABLE","SESSION_REQUIRED"]){
   let calls=0;const e=createQueryReadEngine(async()=>{calls++;return {status,data:{untrusted:"discard"}};});
   assert.deepEqual(await e.execute(id,args,e.revision),{status});assert.equal(calls,1);
  }

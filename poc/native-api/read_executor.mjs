@@ -2,7 +2,6 @@
 // JSON Schema compiler and an already-authorized worker transport. No login,
 // network route, session export, effect dispatch, or retry is owned here.
 const plain=v=>v!==null&&typeof v==="object"&&Object.getPrototypeOf(v)===Object.prototype;
-const failures=new Set(["AUTH_REQUIRED","FORBIDDEN","ACCOUNT_RESTRICTED","TENANT_UNCONFIRMED","NOT_FOUND","NOT_OBSERVED","UPSTREAM_ERROR","UPSTREAM_TIMEOUT","LIMIT_EXCEEDED","CONTROL_NOT_READY","HUMAN_CONTROL","SESSION_GONE","INVALID_INPUT","ROUTE_UNAVAILABLE","BROWSER_BUSY","CANCELLED","REVISION_CHANGED"]);
 const fixed=status=>({status});
 
 function snapshot(value,parents=new Set()){
@@ -46,8 +45,8 @@ export function compileNativeContracts(registry,compile){
   helper:(id,revision)=>revision===registry.revision?helpers.get(id):undefined});
 }
 
-export function createNativeReadExecutor({registry,contracts,handlers,dispatch}){
- if(registry.revision!==contracts.revision||typeof dispatch!=="function"||!plain(handlers))throw Error("Invalid read composition");
+export function createNativeReadExecutor({registry,contracts,handlers,dispatch,isKnownFailure}){
+ if(registry.revision!==contracts.revision||typeof dispatch!=="function"||typeof isKnownFailure!=="function"||!plain(handlers))throw Error("Invalid read composition");
  const revision=registry.revision,definitions=new Map();
  for(const [id,handler] of Object.entries(handlers)){
   if(registry.operation(id,revision)?.operation.effect!=="read"||typeof handler?.checkInput!=="function"||typeof handler?.checkResult!=="function")throw Error("Unverified read handler");
@@ -69,7 +68,7 @@ export function createNativeReadExecutor({registry,contracts,handlers,dispatch})
    const result=await dispatch(id,args);
    if(!plain(result))return fixed("UPSTREAM_ERROR");
    if(result.authenticated===false&&result.status===undefined)return fixed("AUTH_REQUIRED");
-   if(result.status!=="OK")return fixed(failures.has(result.status)?result.status:"UPSTREAM_ERROR");
+   if(result.status!=="OK")return fixed(typeof result.status==="string"&&isKnownFailure(result.status)?result.status:"UPSTREAM_ERROR");
    const output=snapshot(result);
    if(!contract.output(output))return fixed("UPSTREAM_ERROR");
    if(!handler.checkResult(args,output.data))return fixed("NOT_OBSERVED");
