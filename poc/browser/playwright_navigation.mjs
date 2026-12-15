@@ -958,7 +958,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
     },shown,reservation);
   }
-  async function genericAct(input,data,element,stillCurrent,actionTimeout,reservation,frame){
+  async function genericAct(input,data,element,stillCurrent,actionTimeout,reservation,frame,documentCurrent=stillCurrent){
     const role=data.role,kind=input.kind;
     const replaceSelection=selectAllTarget?.revision===input.revision&&selectAllTarget.ref===input.ref;
     selectAllTarget=null;
@@ -1051,7 +1051,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(facts.value_confirmed!==true)return unverified(facts);
         }
         if(kind==="type"){
-          const confirmed=typed.expected===null||!await stillCurrent()?"unknown":
+          const confirmed=typed.expected===null||!await documentCurrent()?"unknown":
             await element.evaluate((node,{selector,expected})=>
               !node.isConnected||node.closest(selector)?"unknown":node.value===expected,
             {selector:credentialFields,expected:typed.expected}).catch(()=>"unknown");
@@ -1146,7 +1146,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             return {rich:false,match:isInput&&node.value===expected,state:!isInput?"changed":node.value===expected?"same":node.value===""?"emptied":"changed"};
           },input.text).catch(()=>null);
           if(filled?.rich&&filled.match===false&&filled.shape)diagnostic({...filled.shape,kind:"fill_rich_mismatch"});
-          if(!filled?.match||!await stillCurrent())return unverified({...input.expect&&facts,...(filled?
+          // The value is confirmed against the element that was filled; a page that moved its own address meanwhile has not
+          // replaced it. Anything that did replace the document or the element is still refused.
+          if(!filled?.match||!await documentCurrent())return unverified({...input.expect&&facts,...(filled?
             {value_confirmed:false,field_kind:filled.rich?"rich_text":"form_field",field_state:filled.state}:{value_confirmed:"unknown"})});
         }
         if(kind==="check"&&await element.isChecked()!==input.checked)return unverified(facts);
@@ -1188,7 +1190,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(bound.status)return bound;
       input={...input,revision:bound.revision,ref:bound.ref};
     }
-    return semantics.resolve(input,scope,async({data,element,locator,frame,stillCurrent,matchesLink,checkLink})=>{
+    return semantics.resolve(input,scope,async({data,element,locator,frame,stillCurrent,documentCurrent,matchesLink,checkLink})=>{
       if(input.kind==="download"){
         if(!downloadBrowserOriginal||!["img","figure","link"].includes(data.role)||!data.enabled||
            !await element.isEnabled())return {status:"FILE_TRANSFER_UNAVAILABLE"};
@@ -1304,7 +1306,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           const target=node.closest("a[target],area[target],form[target]")?.getAttribute("target")?.trim().toLowerCase();
           return !!target&&!["_self","_parent","_top"].includes(target);
         }).catch(()=>false);
-      return navigationResult(()=>genericAct(input,data,element,stillCurrent,actionTimeout,reservation,frame),reservation);
+      return navigationResult(()=>genericAct(input,data,element,stillCurrent,actionTimeout,reservation,frame,documentCurrent),reservation);
     },reservation?.revision===input.revision?tracker?.begin:null);
     },reservation,!["download","drag","slide"].includes(input.kind));
   }
@@ -1525,10 +1527,43 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   // pagination: `complete` says every part of the content was returned, `render.state` says the page had settled when it
   // was read. A page that finished loading with nothing to show is READY and empty; the same read of a page that is still
   // loading is LOADING, so an empty result is never mistaken for the final content.
+  // What READY rests on. Application content readiness cannot be proven by anything generic, so READY is the absence of
+  // every loading signal below and says so (`certainty`); a page that draws its content late after all of them are quiet is
+  // outside what can be known without a witness (`browser_ready` with witnesses).
+  const renderBasis=Object.freeze(["document","requests","navigation","busy_region","progress_indicator","frames"]);
+  // Visible, unfinished progress indicators in a frame: an element with the progressbar role (not at its maximum) or a
+  // native indeterminate <progress>. Read in the page, so only what a person would see counts.
+  const progressInFrame=()=>{
+    const visible=element=>{
+      const box=element.getBoundingClientRect();
+      if(box.width<1||box.height<1)return false;
+      const style=getComputedStyle(element);
+      return style.visibility!=="hidden"&&style.display!=="none"&&Number(style.opacity)!==0;
+    };
+    const finished=element=>{
+      const now=element.getAttribute("aria-valuenow");
+      if(now===null)return false;
+      const max=element.getAttribute("aria-valuemax");
+      return Number(now)>=Number(max===null?100:max);
+    };
+    return [...document.querySelectorAll('[role="progressbar"],progress:not([value])')]
+      .some(element=>visible(element)&&!finished(element));
+  };
   async function renderState(){
     const signals=tracker?await tracker.loadingSignals():[];
     try{if(await page.locator('[aria-busy="true"]:visible').count()>0)signals.push("busy_region");}catch{}
-    return {state:signals.length?"LOADING":"READY",...(signals.length?{signals}:{})};
+    try{if(tracker?.mainNavigation?.())signals.push("navigation_pending");}catch{}
+    const frames=(()=>{try{return page.frames?.()??[];}catch{return [];}})();
+    // Reads are bounded: a frame that cannot answer quickly is itself a sign that it is busy.
+    const bounded=(frame,read)=>Promise.race([frame.evaluate(read),new Promise(resolve=>setTimeout(resolve,400,"timeout"))]).catch(()=>null);
+    try{if(await bounded(page.mainFrame?.()??page,progressInFrame)===true)signals.push("progress_indicator");}catch{}
+    try{
+      const children=frames.filter(frame=>frame!==page.mainFrame?.()&&frame.url()!=="about:blank"&&!frame.isDetached?.()).slice(0,8);
+      const states=await Promise.all(children.map(frame=>bounded(frame,()=>document.readyState)));
+      if(states.some(state=>state==="loading"||state==="timeout"))signals.push("frame_loading");
+    }catch{}
+    const unique=[...new Set(signals)];
+    return unique.length?{state:"LOADING",signals:unique,basis:renderBasis}:{state:"READY",basis:renderBasis,certainty:"no_loading_signal"};
   }
   async function observe(input,reservation=null){
     if(!validateObserve(input))return invalid();
