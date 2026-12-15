@@ -41,35 +41,69 @@
     "artifact_list": {
       "generic": {
         "sha256": "9d7657f65ed45e00f7ecddefb52df2b5a34333bea081f21d89c681e92b137fe1",
-        "description_sha256": "99d76c6bb0c84fe43ec1e0c42c73c78b1a616cf3a7cc308870472f248cf214cc"
+        "description_sha256": "4dce7fccaf692c5bbb1202d52fa1a0f454658702d65db990477645900aea5e95"
       },
       "workspace": {
         "sha256": "55f48081cab519795fd9f4b4ce8d48b8ff70554e7e972277bf368162e36525be",
-        "description_sha256": "99d76c6bb0c84fe43ec1e0c42c73c78b1a616cf3a7cc308870472f248cf214cc"
+        "description_sha256": "4dce7fccaf692c5bbb1202d52fa1a0f454658702d65db990477645900aea5e95"
       },
       "registered_workspace": {
         "sha256": "5524b1207ee1fc8b923ee7f7fbd0d6074c89a47c58bf1088a02c1dde21eba68b",
-        "description_sha256": "99d76c6bb0c84fe43ec1e0c42c73c78b1a616cf3a7cc308870472f248cf214cc"
+        "description_sha256": "4dce7fccaf692c5bbb1202d52fa1a0f454658702d65db990477645900aea5e95"
       },
       "public_context": {
         "sha256": "5524b1207ee1fc8b923ee7f7fbd0d6074c89a47c58bf1088a02c1dde21eba68b",
-        "description_sha256": "99d76c6bb0c84fe43ec1e0c42c73c78b1a616cf3a7cc308870472f248cf214cc"
+        "description_sha256": "4dce7fccaf692c5bbb1202d52fa1a0f454658702d65db990477645900aea5e95"
       },
       "registered_workspace_with_public_context": {
         "sha256": "5524b1207ee1fc8b923ee7f7fbd0d6074c89a47c58bf1088a02c1dde21eba68b",
-        "description_sha256": "99d76c6bb0c84fe43ec1e0c42c73c78b1a616cf3a7cc308870472f248cf214cc"
+        "description_sha256": "4dce7fccaf692c5bbb1202d52fa1a0f454658702d65db990477645900aea5e95"
       },
       "desktop": {
         "sha256": "5524b1207ee1fc8b923ee7f7fbd0d6074c89a47c58bf1088a02c1dde21eba68b",
-        "description_sha256": "99d76c6bb0c84fe43ec1e0c42c73c78b1a616cf3a7cc308870472f248cf214cc"
+        "description_sha256": "4dce7fccaf692c5bbb1202d52fa1a0f454658702d65db990477645900aea5e95"
       },
       "registered_native_workspace_with_public_context": {
         "sha256": "5524b1207ee1fc8b923ee7f7fbd0d6074c89a47c58bf1088a02c1dde21eba68b",
-        "description_sha256": "99d76c6bb0c84fe43ec1e0c42c73c78b1a616cf3a7cc308870472f248cf214cc"
+        "description_sha256": "4dce7fccaf692c5bbb1202d52fa1a0f454658702d65db990477645900aea5e95"
       },
       "browser_native_helpers": {
         "sha256": "9d7657f65ed45e00f7ecddefb52df2b5a34333bea081f21d89c681e92b137fe1",
-        "description_sha256": "99d76c6bb0c84fe43ec1e0c42c73c78b1a616cf3a7cc308870472f248cf214cc"
+        "description_sha256": "4dce7fccaf692c5bbb1202d52fa1a0f454658702d65db990477645900aea5e95"
+      }
+    },
+    "artifact_retain": {
+      "generic": {
+        "sha256": "6f59570d75a14af2670764aeef201a74636a224c317f108413c7f22c95f1df3e",
+        "description_sha256": "0cddd925dc9380182891e7b536a3aac454ec21c752db069db66f8ce9bbd10efd"
+      },
+      "workspace": {
+        "sha256": "3b7bda9a57fa9afbdf0e00d28a69ab9da6571e0fb32544de77741ccc74014e9d",
+        "description_sha256": "0cddd925dc9380182891e7b536a3aac454ec21c752db069db66f8ce9bbd10efd"
+      },
+      "registered_workspace": {
+        "sha256": "e60f537bd95157d693782d15809fcb369fe3f1443e21ea57adf629ea54272da7",
+        "description_sha256": "0cddd925dc9380182891e7b536a3aac454ec21c752db069db66f8ce9bbd10efd"
+      },
+      "public_context": {
+        "sha256": "e60f537bd95157d693782d15809fcb369fe3f1443e21ea57adf629ea54272da7",
+        "description_sha256": "0cddd925dc9380182891e7b536a3aac454ec21c752db069db66f8ce9bbd10efd"
+      },
+      "registered_workspace_with_public_context": {
+        "sha256": "e60f537bd95157d693782d15809fcb369fe3f1443e21ea57adf629ea54272da7",
+        "description_sha256": "0cddd925dc9380182891e7b536a3aac454ec21c752db069db66f8ce9bbd10efd"
+      },
+      "desktop": {
+        "sha256": "e60f537bd95157d693782d15809fcb369fe3f1443e21ea57adf629ea54272da7",
+        "description_sha256": "0cddd925dc9380182891e7b536a3aac454ec21c752db069db66f8ce9bbd10efd"
+      },
+      "registered_native_workspace_with_public_context": {
+        "sha256": "e60f537bd95157d693782d15809fcb369fe3f1443e21ea57adf629ea54272da7",
+        "description_sha256": "0cddd925dc9380182891e7b536a3aac454ec21c752db069db66f8ce9bbd10efd"
+      },
+      "browser_native_helpers": {
+        "sha256": "6f59570d75a14af2670764aeef201a74636a224c317f108413c7f22c95f1df3e",
+        "description_sha256": "0cddd925dc9380182891e7b536a3aac454ec21c752db069db66f8ce9bbd10efd"
       }
     },
     "artifact_view": {

@@ -175,6 +175,10 @@ pub(crate) enum ArtifactOp {
     Return {
         lent: Lent,
     },
+    /// Keep a picture beyond the session it was taken in (`artifact_retain`).
+    Retain {
+        id: String,
+    },
 }
 
 pub(crate) enum ArtifactAnswer {
@@ -1551,10 +1555,22 @@ pub(crate) mod tests {
         fn artifact<'a>(
             &'a self,
             _: &'a str,
-            _: &'a str,
+            site: &'a str,
             operation: ArtifactOp,
         ) -> BoxFuture<'a, Option<ArtifactAnswer>> {
             Box::pin(async move {
+                // A site that is not open has no session store (what a member kept of it is the vault's).
+                let open = {
+                    let world = self.world.lock().unwrap();
+                    world
+                        .live
+                        .iter()
+                        .chain(world.also_live.iter())
+                        .any(|state| state.site == site)
+                };
+                if !open {
+                    return None;
+                }
                 let mut guard = self.store.lock().unwrap();
                 let store = &mut guard.as_mut()?.store;
                 let mut calls = self.store_calls.lock().unwrap();
@@ -1607,6 +1623,10 @@ pub(crate) mod tests {
                         let lending = reach_compose::lend_artifacts(&sink, store, &ids);
                         calls.extend(sink.events.into_inner());
                         ArtifactAnswer::Lending(lending)
+                    }
+                    ArtifactOp::Retain { id } => {
+                        calls.push(format!("retain {id}"));
+                        ArtifactAnswer::Reply(store.retain(&id))
                     }
                     ArtifactOp::Return { lent } => {
                         let sink = StandIn {

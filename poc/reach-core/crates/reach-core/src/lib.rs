@@ -3,6 +3,7 @@ mod artifacts;
 mod check;
 mod config;
 mod desktop;
+mod evidence;
 mod migrate;
 mod observe;
 mod pages;
@@ -413,13 +414,11 @@ fn assemble_with(
     runtime.serve(enrollment.clone());
     let health_workers = workers.clone();
     let health_desktops = desktop_manager.clone();
-    let health_usage = artifact_usage.clone();
     let mut authorization = Router::new().route(
         "/health",
         get(move || {
             let workers = health_workers.clone();
             let desktops = health_desktops.clone();
-            let usage = health_usage.clone();
             async move {
                 // Counts only: what a restart would lose, for an operator (the deploy asks before it restarts).
                 // `desktops` are the desktop sessions open or opening: a Windows sign-in is never saved, so a restart
@@ -427,11 +426,9 @@ fn assemble_with(
                 let mut sessions = json!(workers.session_counts().await);
                 sessions["desktops"] =
                     json!(desktops.as_ref().map_or(0, |manager| manager.live_count()));
-                // Bytes the artifact stores hold now, and what was given back for room since the start.
-                let (reclaimed_items, reclaimed_bytes) = usage.reclaimed();
+                // What the artifact stores hold now, by kind, and what was given back for room since the start.
                 Json(json!({"status":"ok","sessions":sessions,
-                    "artifacts":{"held_bytes":usage.held_bytes(),"reclaimed_items":reclaimed_items,
-                                   "reclaimed_bytes":reclaimed_bytes}}))
+                    "artifacts":workers.artifact_report().await}))
             }
         }),
     );

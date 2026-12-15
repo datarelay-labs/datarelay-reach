@@ -1691,7 +1691,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   return Object.freeze({
     dialog:dialogTool,
-    ...(transfer?{artifact_list:input=>exact(input,[])?artifacts.list():invalid(),file_put:artifacts.put}:{}),capture,preview,act_ref:actRef,act_point:actPoint,ready,observe,navigate,batch,clearClientState,
+    ...(transfer?{artifact_list:input=>exact(input,[])?artifacts.list():invalid(),
+    // Keeping evidence beyond a session is the Rust Core's evidence store; this reference worker keeps nothing beyond its session.
+    artifact_retain:input=>exact(input,["id"])&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(input.id)?{status:"NOT_IMPLEMENTED"}:invalid(),
+    file_put:artifacts.put}:{}),capture,preview,act_ref:actRef,act_point:actPoint,ready,observe,navigate,batch,clearClientState,
     inspect_ref:input=>{
       if(!exact(input,["revision","ref"])||!opaque(input.revision)||!opaque(input.ref))
         return Promise.resolve({status:"INVALID_INPUT"});

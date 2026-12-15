@@ -241,6 +241,8 @@ impl Manager {
                 store.acknowledge(&ticket, start, length);
                 Some(ArtifactAnswer::Done)
             }
+            // A frame kept on request lives as long as the desktop session does.
+            ArtifactOp::Retain { id } => Some(ArtifactAnswer::Reply(store.retain(&id))),
             // Files go into a desktop only with the file transfer of the native viewer.
             _ => None,
         }
@@ -395,6 +397,31 @@ impl Desktop {
             "browser_act_point" => self.point_tool(member, &row, &rest).await,
             "browser_act_ref" => self.ref_tool(member, &row, &rest).await,
             "browser_scroll" => self.scroll_tool(member, &row, &rest).await,
+            "artifact_retain" => {
+                // A frame is kept for as long as the desktop session lasts; it does not move out of it.
+                let id = rest
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| rest.len() == 1 && reach_artifact::text::is_file_id(id));
+                BindingReply::Status(match id {
+                    None => json!({"status": "INVALID_INPUT"}),
+                    Some(id) => match self.manager.artifact(
+                        member,
+                        &row,
+                        ArtifactOp::Retain { id: id.to_owned() },
+                    ) {
+                        Some(ArtifactAnswer::Reply(kept)) if kept.status == "OK" => {
+                            let mut data = kept.data.unwrap_or(Value::Null);
+                            if let Some(data) = data.as_object_mut() {
+                                data.insert("preserved".into(), json!("session"));
+                            }
+                            json!({"status": "OK", "data": data})
+                        }
+                        Some(ArtifactAnswer::Reply(refused)) => json!({"status": refused.status}),
+                        _ => json!({"status": "ARTIFACT_UNAVAILABLE"}),
+                    },
+                })
+            }
             "artifact_list" | "artifact_fetch" | "artifact_view" => {
                 let source = SessionArtifacts {
                     manager: &self.manager,
