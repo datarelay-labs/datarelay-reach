@@ -39,6 +39,8 @@ test("error contracts use fixed guidance and distinguish denial, loading, sign-i
    ["DEADLINE_REACHED",{effect:"dispatched"},"deadline","after_observe"],
    ["NATIVE_CREATION_RECEIPT",{},"effect_unverified","never"],
    ["NATIVE_EFFECT_QUIESCED",{},"effect_unverified","never"],
+   ["NATIVE_MANUAL_ACK",{},"effect_unverified","never"],
+   ["ACKNOWLEDGED_UNVERIFIED",{},"effect_unverified","never"],
    ["UPSTREAM_ERROR",{},"upstream","after_wait"]
  ]){
    const expected=errorContract(status,data);

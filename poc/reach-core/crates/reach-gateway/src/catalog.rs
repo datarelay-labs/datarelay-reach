@@ -163,7 +163,12 @@ mod tests {
             error_contract("BROWSER_UNAVAILABLE", &json!({})).unwrap()["retry"],
             "after_observe"
         );
-        for status in ["NATIVE_EFFECT_QUIESCED", "NATIVE_CREATION_RECEIPT"] {
+        for status in [
+            "NATIVE_EFFECT_QUIESCED",
+            "NATIVE_CREATION_RECEIPT",
+            "NATIVE_MANUAL_ACK",
+            "ACKNOWLEDGED_UNVERIFIED",
+        ] {
             let effect = error_contract(status, &json!({})).unwrap();
             assert_eq!(effect["class"], "effect_unverified");
             assert_eq!(effect["retry"], "never");
