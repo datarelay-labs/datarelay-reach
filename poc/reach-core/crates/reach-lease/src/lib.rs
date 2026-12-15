@@ -657,7 +657,9 @@ mod native_intent_tests {
         manager.revoke("member").unwrap();
         let evidence = "d".repeat(64);
         assert!(manager.confirm_native(&lease, &request, &evidence).is_err());
-        assert!(manager.cancel_native_before_dispatch(&lease, &request).is_err());
+        assert!(manager
+            .cancel_native_before_dispatch(&lease, &request)
+            .is_err());
 
         let stranger = manager.open_session("other", "foreign").unwrap();
         let wrong_member = manager.acquire_site(&stranger, "site").unwrap();
@@ -666,7 +668,9 @@ mod native_intent_tests {
             native_intent::Admission::Conflict
         );
         assert_eq!(
-            manager.confirm_native(&wrong_member, &request, &evidence).unwrap(),
+            manager
+                .confirm_native(&wrong_member, &request, &evidence)
+                .unwrap(),
             native_intent::Settlement::Conflict
         );
         manager.close_session(&stranger).unwrap();
@@ -674,7 +678,9 @@ mod native_intent_tests {
         let session = manager.open_session("member", "replacement").unwrap();
         let wrong_site = manager.acquire_site(&session, "other-site").unwrap();
         assert_eq!(
-            manager.confirm_native(&wrong_site, &request, &evidence).unwrap(),
+            manager
+                .confirm_native(&wrong_site, &request, &evidence)
+                .unwrap(),
             native_intent::Settlement::Conflict
         );
         let replacement = manager.acquire_site(&session, "site").unwrap();
@@ -683,11 +689,15 @@ mod native_intent_tests {
             native_intent::Admission::Pending
         );
         assert_eq!(
-            manager.cancel_native_before_dispatch(&replacement, &request).unwrap(),
+            manager
+                .cancel_native_before_dispatch(&replacement, &request)
+                .unwrap(),
             native_intent::Cancellation::DispatchStarted
         );
         assert_eq!(
-            manager.confirm_native(&replacement, &request, &evidence).unwrap(),
+            manager
+                .confirm_native(&replacement, &request, &evidence)
+                .unwrap(),
             native_intent::Settlement::Verified
         );
         assert_eq!(
@@ -708,7 +718,9 @@ mod native_intent_tests {
         let session = manager.open_session("member", "replacement").unwrap();
         let replacement = manager.acquire_site(&session, "site").unwrap();
         assert_eq!(
-            manager.cancel_native_before_dispatch(&replacement, &request).unwrap(),
+            manager
+                .cancel_native_before_dispatch(&replacement, &request)
+                .unwrap(),
             native_intent::Cancellation::Cancelled
         );
         assert!(!manager.begin_native_dispatch(&replacement, p).unwrap());
