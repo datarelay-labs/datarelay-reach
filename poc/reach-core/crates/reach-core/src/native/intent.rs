@@ -630,6 +630,48 @@ pub(crate) struct ScheduleExecution<'a> {
     pub bounds: Bounds,
 }
 
+// Only AND/OR ordering is immaterial. Preserve every predicate, operand
+// sequence and duplicate; reject unknown shapes instead of dropping fields.
+fn same_query_conditions(expected: &Value, observed: &Value) -> bool {
+    fn ordered(tree: &Value) -> Option<Vec<Vec<String>>> {
+        let root = tree.as_object()?;
+        if root.len() != 2 || tree["modifier"] != "or" {
+            return None;
+        }
+        let groups = tree["conditions"].as_array()?;
+        if !(1..=128).contains(&groups.len()) {
+            return None;
+        }
+        let mut count = 0;
+        let mut result = Vec::with_capacity(groups.len());
+        for group in groups {
+            if group.as_object()?.len() != 2 || group["modifier"] != "and" {
+                return None;
+            }
+            let leaves = group["conditions"].as_array()?;
+            count += leaves.len();
+            if leaves.is_empty() || count > 1024 {
+                return None;
+            }
+            let mut branch = Vec::with_capacity(leaves.len());
+            for leaf in leaves {
+                if leaf.as_object()?.len() != 4
+                    || !["field", "type", "op"].iter().all(|k| leaf[*k].is_string())
+                    || !leaf["value"].is_array()
+                {
+                    return None;
+                }
+                branch.push(serde_json::to_string(leaf).ok()?);
+            }
+            branch.sort_unstable();
+            result.push(branch);
+        }
+        result.sort_unstable();
+        Some(result)
+    }
+    ordered(expected).is_some_and(|v| ordered(observed).as_ref() == Some(&v))
+}
+
 fn workflow_scope(data: &Value) -> Value {
     json!({"build_revision":data["build_revision"],"registry_revision":data["registry_revision"],
         "identity_binding":data["identity_binding"],"tenant_id":data["tenant_id"],
@@ -988,7 +1030,10 @@ impl ScheduleExecution<'_> {
                 return query;
             }
             let d = &query["data"];
-            if d["id"] != id || d["name"] != p.new_query["name"] || d["conditions"] != conditions {
+            if d["id"] != id
+                || d["name"] != p.new_query["name"]
+                || !same_query_conditions(&conditions, &d["conditions"])
+            {
                 return status("CONFLICT");
             }
             let Some(rev) = d["definition_revision"].as_str().filter(|v| revision(v)) else {
@@ -2324,6 +2369,28 @@ mod tests {
     use crate::tools::tests::site;
     use reach_gateway::sites::Kind;
     use reach_state::{native_intent::Admission, StateStore};
+
+    #[test]
+    fn workflow_conditions_ignore_only_boolean_order() {
+        let a = json!({"field":"event_type","type":"string","op":"==","value":["dns","http"]});
+        let b = json!({"field":"score","type":"number","op":">=","value":[70]});
+        let original = json!({"modifier":"or","conditions":[{"modifier":"and","conditions":[a.clone(),b.clone()]},{"modifier":"and","conditions":[a.clone()]}]});
+        let reordered = json!({"modifier":"or","conditions":[{"modifier":"and","conditions":[a.clone()]},{"modifier":"and","conditions":[b.clone(),a.clone()]}]});
+        assert!(same_query_conditions(&original, &reordered));
+        let mut bad = reordered.clone();
+        bad["conditions"][1]["conditions"][1]["value"] = json!(["http", "dns"]);
+        assert!(!same_query_conditions(&original, &bad));
+        let mut bad = reordered.clone();
+        bad["conditions"][1]["conditions"]
+            .as_array_mut()
+            .unwrap()
+            .push(b);
+        assert!(!same_query_conditions(&original, &bad));
+        let mut bad = reordered.clone();
+        bad["conditions"][0]["conditions"][0]["unknown"] = json!(true);
+        assert!(!same_query_conditions(&original, &bad));
+        assert!(!same_query_conditions(&Value::Null, &Value::Null));
+    }
 
     fn params() -> Value {
         json!({"id":"watcher-1","name":"Fixture ATH","query_id":"query-1",

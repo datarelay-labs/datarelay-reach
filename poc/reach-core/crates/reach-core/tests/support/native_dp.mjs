@@ -92,12 +92,15 @@ const server=https.createServer({key,cert},async(req,res)=>{
    let body;try{body=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
    const expected={type:"query",cust_id:identity.cust_id,data_source:["aella-ser-*"],time_range:{type:"absolute",from:1,to:2},conditions,limit:1};
    if(workflowPreviewBlocked)return json({},503);
-   const workflowQuery=workflow&&isDeepStrictEqual(body,{...expected,conditions:created.get("query-created")?.conditions});
+   const workflowConditions=structuredClone(created.get("query-created")?.conditions);
+   const workflowCompound=workflow&&created.get("query-created")?.name==="New fixture compound query";
+   if(workflowCompound){workflowConditions.conditions.reverse();for(const b of workflowConditions.conditions)b.conditions.reverse();}
+   const workflowQuery=workflow&&isDeepStrictEqual(body,{...expected,conditions:workflowConditions});
    const compound=isDeepStrictEqual(body,{...expected,conditions:compoundConditions});
    if(!workflowQuery&&!compound&&!isDeepStrictEqual(body,expected))return json({},400);
    validPreviews++;
    if(previewDrift)queryDrift=true;
-   const sample=compound?{event_type:"http",score:previewWrongHit?79:80}:{event_type:workflowQuery?"dns":"fixture-event"};
+   const sample=(compound||workflowCompound)?{event_type:"http",score:previewWrongHit?79:80}:{event_type:workflowQuery?"dns":"fixture-event"};
    return json({data:{total:3,results:[{_source:{tenantid:identity.cust_id,...sample,timestamp:1500}}]}});
  }
  // Explicitly test only the two known fixture create bodies, not arbitrary writes.

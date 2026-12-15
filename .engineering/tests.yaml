@@ -489,6 +489,28 @@ scenarios:
       - "Private query dependency analysis classifies known references, other observed references and unresolved definitions; original query and watcher revisions rechecked; no completeness assertion or effect"
     release_gate: false
 
+  - id: POC-NATIVE-CONDITION-WORKFLOW-001
+    cost: medium
+    estimated_seconds: 120
+    timeout_seconds: 300
+    agent_default: false
+    scope: integration
+    name: Private Native condition workflow resume
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_condition_workflow_resume -- --ignored --test-threads=1"
+    invariants:
+      - "Single and reviewed compound query workflows retain immutable owner-bound parent and child IDs after an interrupted preview and a replacement browser allocation"
+      - "Reordered Boolean branches and predicates are semantically equivalent; operand order, multiplicity, unknown fields and exact preview revision remain fenced"
+      - "Exactly one create POST and one replacement PUT, no manual-run POST, unchanged original shared query, changed-input refusal and terminal replay without extra effects"
+    release_gate: false
+
   - id: POC-WORKER-BENCH-001
     cost: cheap
     estimated_seconds: 3

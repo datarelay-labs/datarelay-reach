@@ -198,6 +198,12 @@ async fn private_native_condition_workflow_resume() {
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_condition_workflow_resume_compound() {
+    run_fixture(Fault::CompoundConditionWorkflow).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_creation_revision_pinned_clone() {
     run_fixture(Fault::DefinitionClone).await;
 }
@@ -325,13 +331,15 @@ enum Fault {
     DefinitionClone,
     QueryReplacement,
     ConditionWorkflow,
+    CompoundConditionWorkflow,
     ManualPlan,
     ManualDispatch(bool),
     QueryRename(u8),
 }
 
 async fn run_fixture(mode: Fault) {
-    let workflow = mode == Fault::ConditionWorkflow;
+    let compound_workflow = mode == Fault::CompoundConditionWorkflow;
+    let workflow = mode == Fault::ConditionWorkflow || compound_workflow;
     let compound = mode == Fault::CompoundCreation;
     let replace = mode == Fault::QueryReplacement;
     let edit = mode == Fault::DefinitionEdit || replace;
@@ -436,7 +444,7 @@ async fn run_fixture(mode: Fault) {
         &root.path().join("runtime"),
         target["build"].as_str().unwrap(),
     );
-    if compound {
+    if compound || compound_workflow {
         fs::copy(
             project.join("tests/support/query_creation_profiles.json"),
             root.path()
@@ -1065,10 +1073,17 @@ async fn run_fixture(mode: Fault) {
                 .await;
             assert_eq!(q["status"], "OK", "{q}");
             assert_eq!(w["status"], "OK", "{w}");
-            let parameters = json!({"id":"watcher-1","name":"Fixture ATH","query_id":"query-1",
+            let mut parameters = json!({"id":"watcher-1","name":"Fixture ATH","query_id":"query-1",
                 "definition_revision":w["data"]["definition_revision"],"query_revision":q["data"]["definition_revision"],
                 "interval_minutes":5,"minimum_hits":2,"new_query":{"name":"New fixture query","event_type":"dns"},
                 "start":1000,"end":2000});
+            if compound_workflow {
+                let profiles: Value = serde_json::from_str(include_str!(
+                    "../../tests/support/query_creation_profiles.json"
+                ))
+                .unwrap();
+                parameters["new_query"] = json!({"name":"New fixture compound query","expression":{"all":[{"any":[{"field":"event_type","operator":"eq","values":["dns"]},{"field":"event_type","operator":"eq","values":["http"]}]},{"field":"score","operator":"gte","values":[70]}]},"profile_revision":profiles[0]["revision"]});
+            }
             let first = workers
                 .execute_native_condition_workflow(
                     member,
@@ -1118,6 +1133,14 @@ async fn run_fixture(mode: Fault) {
                     .await["status"],
                 "CONFLICT"
             );
+            // Recreate the actual browser allocation, not merely a second
+            // invocation on the original Worker. The checkpoint must survive.
+            assert!(workers.close_all().await);
+            assert!(matches!(
+                workers.open_for_connection(member, &id).await,
+                SiteActivation::Ready
+            ));
+            let page = workers.pages(member, &id).await.unwrap().remove(0);
             let resumed = workers
                 .execute_native_condition_workflow(
                     member,
