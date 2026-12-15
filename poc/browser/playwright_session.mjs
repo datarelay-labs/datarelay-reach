@@ -5,6 +5,7 @@ import {createBrowserFileTransfer} from "./file_transfer.mjs";
 import {createSessionArtifacts,originalDownloadLimit} from "./session_artifacts.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createDialogControl} from "./dialog_control.mjs";
+import {createTabActionGate} from "./tab_action_gate.mjs";
 import {createExactOriginMatcher,createSiteMatcher} from "./same_site.mjs";
 import {mimeValue} from "./file_spool.mjs";
 import {settings} from "./target_settings.mjs";
@@ -411,17 +412,9 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     }finally{for(const chunk of result.chunks)chunk.fill(0);}
   }
   const navigation=new Map();
-  let actionPage,activeActions=0;
-  // Native download accounting is context-wide. Keep overlapping page actions
-  // from associating another tab's completed download with their result.
-  const tabAction=(candidate,name,fn)=>!tabs||["artifact_list","file_put"].includes(name)?fn:async(...args)=>{
-    if(actionPage&&actionPage!==candidate)return {status:"BROWSER_BUSY",
-      data:{hint:"Wait for the current operation, then reobserve the page before acting."}};
-    actionPage=candidate;
-    activeActions++;
-    try{return await fn(...args);}
-    finally{if(--activeActions===0)actionPage=null;}
-  };
+  const tabGate=createTabActionGate();
+  // See tab_action_gate.mjs: overlapping actions in different tabs are refused, reads are not.
+  const tabAction=(candidate,name,fn)=>!tabs||["artifact_list","file_put"].includes(name)?fn:tabGate.wrap(candidate,name,fn);
   function pageUi(candidate){
     if(navigation.has(candidate))return navigation.get(candidate).ui;
     // A Native API carrier has no Browser UI: only the product API helpers of its adapter.
@@ -629,7 +622,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     return true;
   }
   function beginReauthentication(){
-    if(!generic||phase!=="AI"||activeActions||!clearClientState())return false;
+    if(!generic||phase!=="AI"||tabGate.active()||!clearClientState())return false;
     phase="HUMAN";
     handBack=null;
     humanFingerprint=null;
