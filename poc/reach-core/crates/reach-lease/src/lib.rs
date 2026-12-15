@@ -435,6 +435,70 @@ impl LeaseManager {
         )?)
     }
 
+    pub fn bind_native_workflow(
+        &self,
+        key: &NativeIntentKey,
+        lease: &Lease,
+        request: Uuid,
+        input: &serde_json::Value,
+    ) -> Result<native_intent::WorkflowCheckpoint, Error> {
+        Ok(key.bind_workflow(
+            &self.store,
+            request,
+            (&lease.member, &lease.site),
+            input,
+            |txn| self.check_native_lease(txn, lease),
+        )?)
+    }
+
+    pub fn recover_native_workflow(
+        &self,
+        key: &NativeIntentKey,
+        lease: &Lease,
+        request: Uuid,
+    ) -> Result<Option<native_intent::WorkflowCheckpoint>, Error> {
+        Ok(
+            key.recover_workflow(&self.store, request, (&lease.member, &lease.site), |txn| {
+                self.check_native_lease(txn, lease)
+            })?,
+        )
+    }
+
+    pub fn checkpoint_native_workflow_preview(
+        &self,
+        key: &NativeIntentKey,
+        lease: &Lease,
+        request: Uuid,
+        expected: &native_intent::WorkflowCheckpoint,
+        preview: &serde_json::Value,
+    ) -> Result<native_intent::WorkflowCheckpoint, Error> {
+        Ok(key.checkpoint_workflow_preview(
+            &self.store,
+            request,
+            (&lease.member, &lease.site),
+            expected,
+            preview,
+            |txn| self.check_native_lease(txn, lease),
+        )?)
+    }
+
+    pub fn reserve_native_workflow_child(
+        &self,
+        key: &NativeIntentKey,
+        lease: &Lease,
+        intent: &KeyedNativeIntent,
+        parent: Uuid,
+    ) -> Result<native_intent::Admission, Error> {
+        Ok(key.reserve_workflow_child(
+            &self.store,
+            intent,
+            (&lease.member, &lease.site),
+            &lease.id,
+            parent,
+            |txn| self.check_native_lease(txn, lease),
+        )?)
+    }
+
     /// Recover original authenticated intent material for the current owner,
     /// without issuing a new dispatch permit. A replacement lease for the
     /// same member/site may reconcile; foreign or revoked leases cannot.

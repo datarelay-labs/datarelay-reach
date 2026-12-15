@@ -17,6 +17,84 @@ const MAX_BYTES: usize = 2 * 1024 * 1024;
 // unresolved row, plus an encrypted assigned-ID receipt (128 bytes + AEAD overhead, hex encoded).
 const TRANSITION_HEADROOM: usize = 416;
 const HISTORY_MAC: &str = "history-v1";
+const MAX_WORKFLOWS: usize = 128;
+const MAX_WORKFLOW_INPUT: usize = 65536;
+const MAX_WORKFLOW_PREVIEW: usize = 4096;
+const WORKFLOW_HEADROOM: usize = 2 * MAX_WORKFLOW_PREVIEW + 256;
+
+// Parent checkpoints are part of the same authenticated history, not a second ledger.
+// v8 is deliberately unreadable by earlier binaries.
+fn workflow_rows(data: &Value) -> io::Result<Vec<Value>> {
+    if data["version"] != 8 {
+        return if data.get("workflows").is_none() {
+            Ok(vec![])
+        } else {
+            Err(invalid("unexpected native workflow history"))
+        };
+    }
+    let rows = data["workflows"]
+        .as_array()
+        .filter(|r| !r.is_empty() && r.len() <= MAX_WORKFLOWS)
+        .ok_or_else(|| invalid("invalid native workflow history"))?;
+    let mut ids = std::collections::HashSet::new();
+    for row in rows {
+        if row.as_object().is_none_or(|o| o.len() != 6)
+            || !digest(field(row, "owner")?)
+            || !matches!(row["sequence"].as_u64(), Some(0 | 1))
+        {
+            return Err(invalid("invalid native workflow record"));
+        }
+        for name in ["request", "create", "replace"] {
+            let id = Uuid::parse_str(field(row, name)?)
+                .map_err(|_| invalid("invalid native workflow id"))?;
+            if id.is_nil() || id.to_string() != field(row, name)? || !ids.insert(id) {
+                return Err(invalid("duplicate native workflow id"));
+            }
+        }
+        let ciphertext = field(row, "sealed")?;
+        if !(58..=2 * (MAX_WORKFLOW_INPUT + MAX_WORKFLOW_PREVIEW + 128)).contains(&ciphertext.len())
+            || ciphertext.len() % 2 != 0
+            || !ciphertext
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(invalid("invalid encrypted native workflow"));
+        }
+    }
+    Ok(rows.clone())
+}
+fn stored_workflows(txn: &Txn) -> io::Result<Vec<Value>> {
+    match txn.get(NS, FILE)? {
+        Some(bytes) => workflow_rows(&serde_json::from_slice(bytes)?),
+        None => Ok(vec![]),
+    }
+}
+fn with_workflows(bytes: Vec<u8>, rows: &[Value]) -> io::Result<Vec<u8>> {
+    if rows.is_empty() {
+        return Ok(bytes);
+    }
+    let mut data: Value = serde_json::from_slice(&bytes)?;
+    data["version"] = json!(8);
+    data["workflows"] = json!(rows);
+    workflow_rows(&data)?;
+    Ok(serde_json::to_vec(&data)?)
+}
+fn workflow_headroom(rows: &[Value]) -> usize {
+    rows.iter()
+        .filter(|r| r["sequence"] == 0)
+        .count()
+        .saturating_mul(WORKFLOW_HEADROOM)
+}
+fn workflow_child(row: &Value, request: Uuid) -> Option<&'static str> {
+    let id = request.to_string();
+    if row["create"] == id {
+        Some("query.saved.create")
+    } else if row["replace"] == id {
+        Some("ath.definition.schedule")
+    } else {
+        None
+    }
+}
 
 fn digest(value: &str) -> bool {
     value.len() == 64
@@ -161,9 +239,14 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
     }
     let data: Value = serde_json::from_slice(bytes)?;
     let version = data["version"].as_u64();
-    if data.as_object().is_none_or(|o| o.len() != 2) || !matches!(version, Some(5..=7)) {
+    if data
+        .as_object()
+        .is_none_or(|o| o.len() != if version == Some(8) { 3 } else { 2 })
+        || !matches!(version, Some(5..=8))
+    {
         return Err(invalid("invalid native intent ledger version"));
     }
+    let workflows = workflow_rows(&data)?;
     let rows = data["records"]
         .as_array()
         .filter(|rows| rows.len() <= MAX_RECORDS)
@@ -177,8 +260,8 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
         if row
             .as_object()
             .is_none_or(|o| o.len() != 11 + usize::from(has_receipt) + usize::from(has_manual_ack))
-            || (has_receipt && !matches!(version, Some(6 | 7)))
-            || (has_manual_ack && (version != Some(7) || has_receipt))
+            || (has_receipt && !matches!(version, Some(6..=8)))
+            || (has_manual_ack && (!matches!(version, Some(7 | 8)) || has_receipt))
             || row.get("proof").is_none()
             || row.get("recovery").is_none()
         {
@@ -275,6 +358,14 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
         {
             return Err(invalid("duplicate native intent ledger reservation"));
         }
+        for workflow in &workflows {
+            if workflow["request"] == request.to_string()
+                || (workflow_child(workflow, request).is_some()
+                    && owner_tag.as_deref() != workflow["owner"].as_str())
+            {
+                return Err(invalid("native workflow child ownership mismatch"));
+            }
+        }
         records.push(Record {
             intent,
             nonce,
@@ -350,6 +441,16 @@ fn save(
 }
 
 fn save_encoded(
+    txn: Txn,
+    bytes: Vec<u8>,
+    key: Option<&NativeIntentKey>,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let bytes = with_workflows(bytes, &stored_workflows(&txn)?)?;
+    write_history(txn, bytes, key, before_rename)
+}
+
+fn write_history(
     mut txn: Txn,
     bytes: Vec<u8>,
     key: Option<&NativeIntentKey>,
@@ -406,6 +507,22 @@ pub struct PendingIntent {
 pub enum TerminalReceipt {
     Verified,
     Cancelled,
+}
+
+/// Private Core continuation. Only the original member/site under a current
+/// lease may read or advance it. Child IDs are never effect permits.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WorkflowCheckpoint {
+    pub create: Uuid,
+    pub replace: Uuid,
+    pub sequence: u64,
+    pub input: Value,
+    pub preview: Option<Value>,
+}
+impl std::fmt::Debug for WorkflowCheckpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WorkflowCheckpoint(..)")
+    }
 }
 
 const KEY_FILE: &str = "key-v1";
@@ -627,6 +744,235 @@ impl NativeIntentKey {
         )
     }
 
+    fn open_workflow(&self, row: &Value, owner: (&str, &str)) -> io::Result<WorkflowCheckpoint> {
+        if row["owner"] != self.owner_tag(owner)? {
+            return Err(invalid("native workflow owner mismatch"));
+        }
+        let aad = serde_json::to_vec(&json!([
+            "reach/native-workflow/v1",
+            row["request"],
+            row["create"],
+            row["replace"],
+            row["owner"],
+            row["sequence"]
+        ]))?;
+        let ciphertext = field(row, "sealed")?;
+        let bytes = (0..ciphertext.len())
+            .step_by(2)
+            .map(|i| {
+                u8::from_str_radix(&ciphertext[i..i + 2], 16)
+                    .map_err(|_| invalid("invalid native workflow encoding"))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let plaintext =
+            zeroize::Zeroizing::new(crate::legacy::decrypt(&self.recovery_key(), &aad, &bytes)?);
+        let data: Value = serde_json::from_slice(&plaintext)?;
+        let sequence = row["sequence"]
+            .as_u64()
+            .ok_or_else(|| invalid("invalid native workflow sequence"))?;
+        if data
+            .as_object()
+            .is_none_or(|o| o.len() != 2 || !o.contains_key("input") || !o.contains_key("preview"))
+            || !data["input"].is_object()
+            || (sequence == 0) != data["preview"].is_null()
+            || (sequence == 1 && !data["preview"].is_object())
+        {
+            return Err(invalid("invalid native workflow material"));
+        }
+        let id = |name| {
+            Uuid::parse_str(field(row, name)?).map_err(|_| invalid("invalid native workflow child"))
+        };
+        Ok(WorkflowCheckpoint {
+            create: id("create")?,
+            replace: id("replace")?,
+            sequence,
+            input: data["input"].clone(),
+            preview: (!data["preview"].is_null()).then(|| data["preview"].clone()),
+        })
+    }
+
+    fn seal_workflow(
+        &self,
+        request: Uuid,
+        owner: (&str, &str),
+        checkpoint: &WorkflowCheckpoint,
+    ) -> io::Result<Value> {
+        if !checkpoint.input.is_object()
+            || serde_json::to_vec(&checkpoint.input)?.len() > MAX_WORKFLOW_INPUT
+            || !matches!(checkpoint.sequence, 0 | 1)
+            || (checkpoint.sequence == 0) != checkpoint.preview.is_none()
+            || checkpoint.preview.as_ref().is_some_and(|v| !v.is_object())
+        {
+            return Err(invalid("invalid native workflow material"));
+        }
+        if let Some(preview) = &checkpoint.preview {
+            if serde_json::to_vec(preview)?.len() > MAX_WORKFLOW_PREVIEW {
+                return Err(invalid("native workflow preview too large"));
+            }
+        }
+        let tag = self.owner_tag(owner)?;
+        let mut row = json!({"request":request.to_string(),"create":checkpoint.create.to_string(),"replace":checkpoint.replace.to_string(),"owner":tag,"sequence":checkpoint.sequence});
+        let aad = serde_json::to_vec(&json!([
+            "reach/native-workflow/v1",
+            row["request"],
+            row["create"],
+            row["replace"],
+            row["owner"],
+            row["sequence"]
+        ]))?;
+        let data = zeroize::Zeroizing::new(serde_json::to_vec(
+            &json!({"input":checkpoint.input,"preview":checkpoint.preview}),
+        )?);
+        let encrypted = crate::legacy::seal_bytes(&self.recovery_key(), &aad, &data)?;
+        use std::fmt::Write;
+        let mut hex = String::with_capacity(encrypted.len() * 2);
+        for b in encrypted {
+            write!(&mut hex, "{b:02x}").expect("string write");
+        }
+        row["sealed"] = json!(hex);
+        Ok(row)
+    }
+
+    /// Persist immutable parent input and two exclusive child request IDs before
+    /// any native effect. Replay with a changed input is never a new workflow.
+    pub fn bind_workflow(
+        &self,
+        store: &StateStore,
+        request: Uuid,
+        owner: (&str, &str),
+        input: &Value,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<WorkflowCheckpoint> {
+        if request.is_nil() {
+            return Err(invalid("invalid native workflow request"));
+        }
+        let txn = store.begin()?;
+        check(&txn)?;
+        let records = self.verified_records(&txn)?;
+        let mut workflows = stored_workflows(&txn)?;
+        if let Some(row) = workflows
+            .iter()
+            .find(|r| r["request"] == request.to_string())
+        {
+            let checkpoint = self.open_workflow(row, owner)?;
+            if checkpoint.input != *input {
+                return Err(invalid("native workflow input conflict"));
+            }
+            return Ok(checkpoint);
+        }
+        let used = |id: Uuid| {
+            records.iter().any(|r| r.intent.request == id)
+                || workflows.iter().any(|r| {
+                    ["request", "create", "replace"]
+                        .iter()
+                        .any(|k| r[*k] == id.to_string())
+                })
+        };
+        if used(request) || workflows.len() >= MAX_WORKFLOWS {
+            return Err(invalid("native workflow capacity or request conflict"));
+        }
+        let create = Uuid::new_v4();
+        let replace = Uuid::new_v4();
+        if used(create)
+            || used(replace)
+            || create == replace
+            || create == request
+            || replace == request
+        {
+            return Err(invalid("native workflow child conflict"));
+        }
+        let checkpoint = WorkflowCheckpoint {
+            create,
+            replace,
+            sequence: 0,
+            input: input.clone(),
+            preview: None,
+        };
+        workflows.push(self.seal_workflow(request, owner, &checkpoint)?);
+        let bytes = with_workflows(encode(&records)?, &workflows)?;
+        if !fits_admission(
+            &records,
+            bytes.len().saturating_add(workflow_headroom(&workflows)),
+        ) {
+            return Err(invalid("native workflow capacity"));
+        }
+        write_history(txn, bytes, Some(self), || Ok(()))?;
+        Ok(checkpoint)
+    }
+
+    /// Recovery is a read of the original checkpoint, not a fresh admission.
+    pub fn recover_workflow(
+        &self,
+        store: &StateStore,
+        request: Uuid,
+        owner: (&str, &str),
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<Option<WorkflowCheckpoint>> {
+        let txn = store.begin()?;
+        check(&txn)?;
+        self.verify(&txn)?;
+        stored_workflows(&txn)?
+            .iter()
+            .find(|r| r["request"] == request.to_string())
+            .map(|r| self.open_workflow(r, owner))
+            .transpose()
+    }
+
+    /// The positive creation receipt and immutable preview checkpoint are
+    /// checked and committed under the same current-lease transaction.
+    pub fn checkpoint_workflow_preview(
+        &self,
+        store: &StateStore,
+        request: Uuid,
+        owner: (&str, &str),
+        expected: &WorkflowCheckpoint,
+        preview: &Value,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<WorkflowCheckpoint> {
+        let txn = store.begin()?;
+        check(&txn)?;
+        let records = self.verified_records(&txn)?;
+        let mut workflows = stored_workflows(&txn)?;
+        let row = workflows
+            .iter_mut()
+            .find(|r| r["request"] == request.to_string())
+            .ok_or_else(|| invalid("native workflow not found"))?;
+        let current = self.open_workflow(row, owner)?;
+        if current != *expected || current.sequence != 0 {
+            return Err(invalid("native workflow checkpoint conflict"));
+        }
+        let tag = self.owner_tag(owner)?;
+        let child = records
+            .iter()
+            .find(|r| {
+                r.intent.request == current.create
+                    && r.phase == Phase::Verified
+                    && r.owner_tag.as_ref() == Some(&tag)
+            })
+            .ok_or_else(|| invalid("native workflow creation not verified"))?;
+        let id = self
+            .open_assigned_id(child, owner)?
+            .ok_or_else(|| invalid("native workflow creation id missing"))?;
+        if preview["id"] != id {
+            return Err(invalid("native workflow preview id mismatch"));
+        }
+        let next = WorkflowCheckpoint {
+            sequence: 1,
+            preview: Some(preview.clone()),
+            ..current
+        };
+        *row = self.seal_workflow(request, owner, &next)?;
+        let bytes = with_workflows(encode(&records)?, &workflows)?;
+        if !fits_admission(
+            &records,
+            bytes.len().saturating_add(workflow_headroom(&workflows)),
+        ) {
+            return Err(invalid("native workflow capacity"));
+        }
+        write_history(txn, bytes, Some(self), || Ok(()))?;
+        Ok(next)
+    }
+
     /// Bounded authenticated snapshot. No plan, foreign request ID or permit.
     pub fn discover(
         &self,
@@ -804,6 +1150,31 @@ impl NativeIntentKey {
         lease: &str,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Admission> {
+        self.reserve_bound(store, intent, owner, lease, None, check)
+    }
+
+    /// Only a trusted parent coordinator may admit its named child.
+    pub fn reserve_workflow_child(
+        &self,
+        store: &StateStore,
+        intent: &KeyedNativeIntent,
+        owner: (&str, &str),
+        lease: &str,
+        parent: Uuid,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<Admission> {
+        self.reserve_bound(store, intent, owner, lease, Some(parent), check)
+    }
+
+    fn reserve_bound(
+        &self,
+        store: &StateStore,
+        intent: &KeyedNativeIntent,
+        owner: (&str, &str),
+        lease: &str,
+        parent: Option<Uuid>,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<Admission> {
         let bound = self.bind_owner(intent, owner)?;
         let recovery = self.seal_recovery(intent, &bound, owner)?;
         reserve_inner(
@@ -815,6 +1186,12 @@ impl NativeIntentKey {
                 recovery,
                 owner_tag: self.owner_tag(owner)?,
                 lease_tag: self.lease_tag(owner, lease)?,
+                operation: field(
+                    &serde_json::from_slice::<Value>(&intent.recovery)?,
+                    "operation",
+                )?
+                .to_owned(),
+                parent,
             }),
             check,
             || Ok(()),
@@ -1211,6 +1588,8 @@ struct KeyedReservation<'a> {
     recovery: String,
     owner_tag: String,
     lease_tag: String,
+    operation: String,
+    parent: Option<Uuid>,
 }
 
 fn reserve_inner(
@@ -1230,6 +1609,27 @@ fn reserve_inner(
         Some(r) => r.key.verified_records(&txn)?,
         None => load(&txn)?,
     };
+    let workflows = stored_workflows(&txn)?;
+    let mut parent_found = false;
+    for row in &workflows {
+        if row["request"] == intent.request.to_string() {
+            return Ok(Admission::Conflict);
+        }
+        if let Some(operation) = workflow_child(row, intent.request) {
+            if keyed_recovery.as_ref().is_none_or(|r| {
+                row["owner"] != r.owner_tag
+                    || operation != r.operation
+                    || r.parent.is_none_or(|p| row["request"] != p.to_string())
+            }) || (operation == "ath.definition.schedule" && row["sequence"] != 1)
+            {
+                return Ok(Admission::Conflict);
+            }
+            parent_found = true;
+        }
+    }
+    if keyed_recovery.as_ref().is_some_and(|r| r.parent.is_some()) && !parent_found {
+        return Ok(Admission::Conflict);
+    }
     if let Some(existing) = records.iter().find(|r| r.intent.request == intent.request) {
         return Ok(if existing.intent != *intent {
             Admission::Conflict
@@ -1274,11 +1674,14 @@ fn reserve_inner(
     });
     // Capacity is a normal admission refusal, not an ambiguous storage
     // failure. Never consume the headroom owed to existing pending rows.
-    let bytes = encode(&records)?;
-    if !fits_admission(&records, bytes.len()) {
+    let bytes = with_workflows(encode(&records)?, &workflows)?;
+    if !fits_admission(
+        &records,
+        bytes.len().saturating_add(workflow_headroom(&workflows)),
+    ) {
         return Ok(Admission::Capacity);
     }
-    save_encoded(txn, bytes, key, before_rename)?;
+    write_history(txn, bytes, key, before_rename)?;
     Ok(Admission::Reserved(DispatchPermit {
         root: store.root.clone(),
         request: intent.request,
@@ -1542,6 +1945,120 @@ mod tests {
             revisions,
             canonical_input: input,
         }
+    }
+
+    #[test]
+    fn workflow_checkpoint_is_owner_bound_immutable_and_survives_child_transitions() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let owner = ("member-a", "site-a");
+        let request = Uuid::new_v4();
+        let input = json!({"name":"fixture","window":[1,2]});
+        let checkpoint = key
+            .bind_workflow(&store, request, owner, &input, |_| Ok(()))
+            .unwrap();
+        assert_eq!(checkpoint.input, input);
+        assert_ne!(checkpoint.create, checkpoint.replace);
+        assert_eq!(checkpoint.sequence, 0);
+        assert!(checkpoint.preview.is_none());
+        let same = key
+            .bind_workflow(&store, request, owner, &input, |_| Ok(()))
+            .unwrap();
+        assert_eq!(same, checkpoint);
+        assert!(key
+            .bind_workflow(&store, request, owner, &json!({"name":"changed"}), |_| Ok(
+                ()
+            ))
+            .is_err());
+        assert!(key
+            .bind_workflow(&store, request, ("member-b", "site-a"), &input, |_| Ok(()))
+            .is_err());
+        assert!(key
+            .bind_workflow(&store, request, owner, &input, |_| Err(invalid("revoked")))
+            .is_err());
+        let child = key
+            .derive(
+                &store.begin().unwrap(),
+                checkpoint.create,
+                &IntentMaterial {
+                    operation: "query.saved.create",
+                    ..keyed_material("actor", &["build"], b"fixture")
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            key.reserve(&store, &child, owner, "lease-a", |_| Ok(()))
+                .unwrap(),
+            Admission::Conflict
+        );
+        assert_eq!(
+            key.reserve_workflow_child(
+                &store,
+                &child,
+                owner,
+                "lease-a",
+                Uuid::new_v4(),
+                |_| Ok(())
+            )
+            .unwrap(),
+            Admission::Conflict
+        );
+        let permit = match key
+            .reserve_workflow_child(&store, &child, owner, "lease-a", request, |_| Ok(()))
+            .unwrap()
+        {
+            Admission::Reserved(p) => p,
+            other => panic!("{other:?}"),
+        };
+        assert!(key
+            .begin_dispatch(&store, permit, "lease-a", |_| Ok(()))
+            .unwrap());
+        assert!(key
+            .mark_creation_receipt(
+                &store,
+                &child,
+                owner,
+                "lease-a",
+                "query-created",
+                |_| Ok(())
+            )
+            .unwrap());
+        assert_eq!(
+            key.confirm(&store, &child, owner, &hash('a'), |_| Ok(()))
+                .unwrap(),
+            Settlement::Verified
+        );
+        let reopened = lab.store();
+        let same = key
+            .bind_workflow(&reopened, request, owner, &input, |_| Ok(()))
+            .unwrap();
+        assert_eq!(same, checkpoint);
+        let preview = json!({"id":"query-created","revision":hash('a'),"reported_total":42});
+        let next = key
+            .checkpoint_workflow_preview(&reopened, request, owner, &checkpoint, &preview, |_| {
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(next.sequence, 1);
+        assert_eq!(next.preview.as_ref(), Some(&preview));
+        assert!(key
+            .checkpoint_workflow_preview(
+                &reopened,
+                request,
+                owner,
+                &checkpoint,
+                &json!({"id":"other"}),
+                |_| Ok(())
+            )
+            .is_err());
+        assert_eq!(
+            key.bind_workflow(&reopened, request, owner, &input, |_| Ok(()))
+                .unwrap(),
+            next
+        );
+        assert!(key.verify(&reopened.begin().unwrap()).is_ok());
     }
 
     #[test]
