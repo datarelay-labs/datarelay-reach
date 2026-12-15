@@ -1850,7 +1850,7 @@ async fn the_tools_list_log_in_and_close_a_members_desktops() {
         .tool("rick", "desktop_login", &json!({"target": "jump"}))
         .await;
     assert_eq!(login["status"], "AUTH_REQUIRED");
-    assert_eq!(login["expires_in_s"], 600);
+    assert_eq!(login["expires_in_s"], 1800);
     let url = login["login_url"].as_str().unwrap();
     assert!(
         url.starts_with("https://reach.example/native-login/desktop/"),

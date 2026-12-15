@@ -709,6 +709,22 @@ export function createSemanticObserver(page,fileTransfer=false,
  const protectedView=(overview=false)=>protectedBrowserView(page,{overview,loginDominanceK,mainStatus});
  const sameScope=(left,right)=>JSON.stringify(left)===JSON.stringify(right);
  const refKey=(ref,path)=>path.join(".")+"/"+ref;
+ // A link with neither a name nor text says where it goes by its path alone (no query, fragment or other origin): enough to tell a
+ // logo from a case link without showing an address that may carry an identifier or a token (MCP-09).
+ // A control whose box lies wholly outside the visible viewport (a closed drawer parked off screen, content scrolled away) says so, so
+ // that the caller does not take it for something on the screen (MCP-08).
+ const outsideViewport=box=>{
+   const view=page.viewportSize?.();
+   if(!box||!view)return false;
+   return box.x+box.width<=0||box.y+box.height<=0||box.x>=view.width||box.y>=view.height;
+ };
+ const pathHint=value=>{
+   if(typeof value!=="string"||!value)return null;
+   try{
+     const base=new URL(page.url()),url=new URL(value,base);
+     return url.origin===base.origin&&url.pathname.length>1?url.pathname.slice(0,120):null;
+   }catch{return null;}
+ };
  const refLocator=(ref,frame)=>(frame===page.mainFrame?.()?page:frame).locator("aria-ref="+ref);
 
  const inScope=(state,scope)=>state?.documentEpoch===epoch&&sameScope(scope(),state.observed);
@@ -1283,7 +1299,9 @@ export function createSemanticObserver(page,fileTransfer=false,
            const text=form?"":clean(generic?detail?.text:safeRaw||!node.box?node.text:"");
            const item={role,depth,...frameField(path),...(name?{name}:{}),...(text?{text}:{}),
              ...(actionable&&box?{box}:{}),...(generic?{clickable:true}:{}),
+             ...(actionable&&box&&outsideViewport(box)?{offscreen:true}:{}),
              ...(unnamed&&(field?.fallback||detail?.label)?{label_hint:clean(field?.fallback||detail.label).slice(0,120)}:{}),
+             ...(role==="link"&&!name&&!text&&pathHint(node.url)?{path_hint:pathHint(node.url)}:{}),
              ...(field?.value!=null?{value:clean(field.value)}:{})};
            for(const flag of flags)if(typeof node[flag]==="boolean"||(["checked","pressed"].includes(flag)&&node[flag]==="mixed"))
              item[flag]=node[flag];

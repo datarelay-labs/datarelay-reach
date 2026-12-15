@@ -21,6 +21,7 @@ const deadline = contract("deadline", "after_wait", "Wait briefly before trying 
 const dispatchedDeadline = contract("deadline", "after_observe", observe);
 const upstream = contract("upstream", "after_wait", "Wait for the upstream service to recover before trying again.");
 const unavailable = contract("unavailable", "after_observe", "Check current availability before deciding whether to try again.");
+const pageUnresponsive = contract("unavailable", "after_wait", "The page is not answering. Wait briefly and observe again; if it still does not answer, ask the person to close the site and open it again.");
 const missing = contract("not_found", "after_fix", "Check the available items and correct the requested target.");
 const notObserved = contract("not_found", "after_observe", "Observe again before deciding what to do next.");
 const conflict = contract("conflict", "after_observe", "Check the current state before deciding what to do next.");
@@ -145,6 +146,7 @@ export function errorContract(status, data) {
   if (status === "AUTH_REQUIRED" && data?.reason === "site_registration_required") return register;
   if (status === "FORBIDDEN" &&
       (data?.credential_isolation === "unavailable" || data?.reason === "credential_isolation_unavailable")) return isolation;
+  if (status === "BROWSER_UNAVAILABLE" && data?.reason === "page_unresponsive") return pageUnresponsive;
   if ((status === "DEADLINE_REACHED" || status === "OPERATION_TIMEOUT") &&
       ["dispatched", "unknown"].includes(data?.effect)) return dispatchedDeadline;
   if (Object.hasOwn(STATUS_CONTRACTS, status)) return STATUS_CONTRACTS[status];

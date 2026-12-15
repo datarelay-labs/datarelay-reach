@@ -11,6 +11,10 @@ export function isDocumentReplacementError(error){
 export const credentialFields=credentialSelector;
 
 export const isolationUnavailable=()=>({status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
+// The page's main document did not answer a read at all (a renderer that is busy or wedged). Nothing was proven or refused about
+// its credentials: the page is not answering, which is a different fact from "isolation could not be shown" and needs different
+// guidance (wait; if it persists the browser must be reopened), so it is reported as such.
+export const pageUnresponsive=()=>({status:"BROWSER_UNAVAILABLE",data:{reason:"page_unresponsive"}});
 
 // Which check ended a refused scan. The refusal itself is unchanged; the reporter receives one content-free event
 // (a cause word, the stage the scan was in and a few counts) so a refusal can be explained from the journal.
@@ -51,6 +55,7 @@ function noteNavigation(page,trace){
 }
 function deny(page,trace,cause,main){
  noteNavigation(page,trace);
+ const unresponsive=cause==="scan_deadline"&&main==="unresponsive"&&trace.navigations.size===0;
  const loading=loadingCauses.has(cause)&&trace.navigations.size===1;
  if(loading)cause="navigation_pending";
  if(!trace.reported){
@@ -63,7 +68,7 @@ function deny(page,trace,cause,main){
        ms:Math.max(0,Math.round(performance.now()-trace.started))});}catch{/* a diagnostic never changes the answer */}
    }
  }
- return {denial:loading?documentLoading():isolationUnavailable()};
+ return {denial:loading?documentLoading():unresponsive?pageUnresponsive():isolationUnavailable()};
 }
 
 function outsideControls(fields,selector){
