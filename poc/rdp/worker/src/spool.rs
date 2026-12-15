@@ -131,6 +131,58 @@ pub(crate) fn valid_dimensions(frame: &Frame<'_>) -> bool {
         && frame.pixels.len() == usize::from(frame.width) * usize::from(frame.height) * 4
 }
 
+/// Bytes per pixel of the encoded picture (8-bit RGBA).
+const BPP: usize = 4;
+
+fn paeth(left: u8, up: u8, upper_left: u8) -> u8 {
+    let (a, b, c) = (i16::from(left), i16::from(up), i16::from(upper_left));
+    let p = a + b - c;
+    let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs());
+    if pa <= pb && pa <= pc {
+        left
+    } else if pb <= pc {
+        up
+    } else {
+        upper_left
+    }
+}
+
+/// How well a filtered row will compress, estimated by the usual heuristic: the sum of the bytes read as signed values.
+fn cost(filtered: &[u8]) -> u64 {
+    filtered[1..]
+        .iter()
+        .map(|byte| u64::from((*byte as i8).unsigned_abs()))
+        .sum()
+}
+
+/// Filters `row` (the row above is `previous`, empty for the first row) four ways, leaves the cheapest in
+/// `scratch[index]` with its filter type in front, and returns `index`.
+fn filter_row(row: &[u8], previous: &[u8], scratch: &mut [Vec<u8>; 2]) -> usize {
+    let up = |i: usize| previous.get(i).copied().unwrap_or(0);
+    let left = |i: usize| if i >= BPP { row[i - BPP] } else { 0 };
+    let upper_left = |i: usize| if i >= BPP { up(i - BPP) } else { 0 };
+    let mut best = (u64::MAX, 0usize);
+    let mut work = 0usize;
+    for kind in [0u8, 1, 2, 4] {
+        let target = &mut scratch[work];
+        target[0] = kind;
+        for (i, byte) in row.iter().enumerate() {
+            target[i + 1] = byte.wrapping_sub(match kind {
+                0 => 0,
+                1 => left(i),
+                2 => up(i),
+                _ => paeth(left(i), up(i), upper_left(i)),
+            });
+        }
+        let score = cost(target);
+        if score < best.0 {
+            best = (score, work);
+            work = 1 - work;
+        }
+    }
+    best.1
+}
+
 pub(crate) fn encode_png(
     frame: &Frame<'_>,
     cancelled: impl Fn() -> bool,
@@ -141,12 +193,18 @@ pub(crate) fn encode_png(
     let (width, height) = (frame.width, frame.height);
     let stride = usize::from(width) * 4;
     let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
+    // Each row is filtered against its neighbours (PNG filters Sub, Up and Paeth, or none) before deflate, which is
+    // what makes a desktop's flat areas small. The pixels are unchanged: this is the same lossless picture, only
+    // smaller, so that it stays within what a person or an AI can be shown.
+    let mut filtered = [vec![0u8; stride + 1], vec![0u8; stride + 1]];
+    let mut previous: &[u8] = &[];
     for row in frame.pixels.chunks_exact(stride) {
         if cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        compressed.write_all(&[0])?;
-        compressed.write_all(row)?;
+        let best = filter_row(row, previous, &mut filtered);
+        compressed.write_all(&filtered[best])?;
+        previous = row;
     }
     let data = compressed.finish()?;
     if data.len() + 57 > MAX_CAPTURE_BYTES {
@@ -163,6 +221,29 @@ pub(crate) fn encode_png(
     png_chunk(&mut png, b"IEND", &[]);
     let sha256 = format!("{:x}", Sha256::digest(&png));
     Ok(EncodedCapture { png, sha256 })
+}
+
+/// The decoder side of the PNG filters this encoder may choose.
+#[cfg(test)]
+pub(crate) fn unfilter(kind: u8, data: &[u8], above: &[u8]) -> Vec<u8> {
+    let mut line = vec![0u8; data.len()];
+    for i in 0..data.len() {
+        let left = if i >= BPP { line[i - BPP] } else { 0 };
+        let up = above.get(i).copied().unwrap_or(0);
+        let upper_left = if i >= BPP {
+            above.get(i - BPP).copied().unwrap_or(0)
+        } else {
+            0
+        };
+        line[i] = data[i].wrapping_add(match kind {
+            0 => 0,
+            1 => left,
+            2 => up,
+            4 => paeth(left, up, upper_left),
+            other => panic!("filter {other} is not one this encoder writes"),
+        });
+    }
+    line
 }
 
 #[cfg(test)]
@@ -294,12 +375,62 @@ mod tests {
         let size = u32::from_be_bytes(capture.png[33..37].try_into().unwrap()) as usize;
         let mut decoded = flate2::read::ZlibDecoder::new(&capture.png[41..41 + size]);
         let mut row = vec![0; stride + 1];
+        let mut above = Vec::new();
         for original in pixels.chunks_exact(stride) {
             decoded.read_exact(&mut row).unwrap();
-            assert_eq!(row[0], 0);
-            assert_eq!(&row[1..], original);
+            let line = unfilter(row[0], &row[1..], &above);
+            assert_eq!(line, original);
+            above = line;
         }
         assert_eq!(decoded.read(&mut row).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_desktop_with_flat_areas_and_gradients_is_far_smaller_than_raw_and_round_trips() {
+        use std::io::Read;
+        let (width, height) = (1920u16, 1080u16);
+        let stride = usize::from(width) * 4;
+        let mut pixels = vec![255; stride * usize::from(height)];
+        for (y, line) in pixels.chunks_exact_mut(stride).enumerate() {
+            for (x, pixel) in line.chunks_exact_mut(4).enumerate() {
+                // A smooth wallpaper with a flat taskbar and a window.
+                let (red, green, blue) = if y > 1040 {
+                    (30, 30, 40)
+                } else if (400..1200).contains(&x) && (200..800).contains(&y) {
+                    (245, 245, 245)
+                } else {
+                    ((x / 8) as u8, (y / 6) as u8, ((x + y) / 14) as u8)
+                };
+                pixel.copy_from_slice(&[red, green, blue, 255]);
+            }
+        }
+        let capture = encode_png(
+            &Frame {
+                width,
+                height,
+                revision: 5,
+                damage: [0, 0, width, height],
+                pixels: &pixels,
+            },
+            || false,
+        )
+        .unwrap();
+        assert!(
+            capture.png.len() < pixels.len() / 20,
+            "{} of {}",
+            capture.png.len(),
+            pixels.len()
+        );
+        let size = u32::from_be_bytes(capture.png[33..37].try_into().unwrap()) as usize;
+        let mut decoded = flate2::read::ZlibDecoder::new(&capture.png[41..41 + size]);
+        let mut row = vec![0; stride + 1];
+        let mut above = Vec::new();
+        for original in pixels.chunks_exact(stride) {
+            decoded.read_exact(&mut row).unwrap();
+            let line = unfilter(row[0], &row[1..], &above);
+            assert_eq!(line, original);
+            above = line;
+        }
     }
 
     #[test]

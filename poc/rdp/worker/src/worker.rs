@@ -1257,7 +1257,10 @@ pub(crate) mod tests {
                         &mut scanline,
                     )
                     .unwrap();
-                    assert_eq!(scanline, [0, 23, 23, 23, 23, 23, 23, 23, 23]);
+                    assert_eq!(
+                        crate::spool::unfilter(scanline[0], &scanline[1..], &[]),
+                        [23, 23, 23, 23, 23, 23, 23, 23]
+                    );
                     send(
                         &mut client,
                         CONTROL,
