@@ -14,6 +14,12 @@ const {createAthReadEngine,createQueryReadEngine}=composeReadEngines(Ajv);
 const allowed=new Set(["query.saved.test","ath.query.preview"]);
 const planOperation="internal.ath.schedule.plan",recoveryOperation="internal.ath.schedule.reconcile";
 const creationOperations=Object.freeze({"internal.ath.create.plan":"ath.definition.create","internal.query.create.plan":"query.saved.create"});
+const creationReconciliations=Object.freeze({"internal.ath.create.reconcile":"ath.definition.create","internal.query.create.reconcile":"query.saved.create"});
+const creationPath=id=>id==="ath.definition.create"?"/api/alert_watchers":id==="query.saved.create"?"/api/queries":null;
+function creationScope(id,scope,mode,assigned_id){
+ return {mode,build_revision:scope.build_revision,tenant_id:scope.tenant_id,organization_id:scope.organization_id,
+   ...(mode==="reconcile"?{assigned_id}:{})};
+}
 function creationInput(id,value){
  const ath=id==="ath.definition.create";
  const keys=ath?["name","query_id","interval_minutes","minimum_hits"]:["name","event_type"];
@@ -52,22 +58,22 @@ const scheduleOperation="ath.definition.schedule";
 // Only a private, already validated plan may create this one-shot grant.
 // Keep normal browser traffic on its original route. The marker is never
 // forwarded to DP; the existing browser connection and native RBAC remain.
-async function runExactEffect(page,{url,bodyJson,live,signal,run}){
+async function runExactEffect(page,{url,method="PUT",bodyJson,live,signal,run}){
  const marker=randomUUID(),pending=new Set();
  let armed=true,admitted=false,forwarded=false,failed=false,installed=false;
  async function handle(route){
   const request=route.request();
-  const method=request.method(),target=request.url()===url;
+  const requestMethod=request.method(),target=request.url()===url;
   let headers;
   try{headers=request.headers();}catch{failed=true;await route.abort().catch(()=>{});return;}
   const marked=Object.hasOwn(headers,markerHeader);
   if(!marked){
-   if(armed&&target&&method==="PUT"){await route.abort().catch(()=>{});return;}
+   if(armed&&target&&requestMethod===method){await route.abort().catch(()=>{});return;}
    await route.fallback();return;
   }
   // Consume synchronously before any await. Never grant a second attempt.
   let exact=false;
-  try{exact=armed&&!admitted&&!signal?.aborted&&live()&&target&&method==="PUT"&&
+  try{exact=armed&&!admitted&&!signal?.aborted&&live()&&target&&requestMethod===method&&
     headers[markerHeader]===marker&&headers["content-type"]==="application/json"&&
     request.frame()===page.mainFrame()&&request.postDataBuffer()?.equals(Buffer.from(bodyJson));}catch{}
   if(!exact){await route.abort().catch(()=>{});return;}
@@ -100,6 +106,9 @@ async function runExactEffect(page,{url,bodyJson,live,signal,run}){
  }
  if(failed||signal?.aborted||!live())return fail("OUTCOME_UNKNOWN");
  const status=outcome?.status;
+ if(method==="POST"&&admitted&&forwarded&&status==="NATIVE_CREATION_RECEIPT"&&plain(outcome)&&
+    Reflect.ownKeys(outcome).length===2&&plain(outcome.data)&&Reflect.ownKeys(outcome.data).length===1&&identifier(outcome.data.id))
+   return {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:status,assigned_id:outcome.data.id}};
  const evaluator_status=["OK","FORBIDDEN","AUTH_REQUIRED","CONFLICT","REVISION_CHANGED","NOT_OBSERVED",
    "UNCHANGED","INVALID_INPUT","OUTCOME_UNKNOWN","UPSTREAM_ERROR"].includes(status)?status:"OUTCOME_UNKNOWN";
  // This describes local evaluator/route quiescence only, not a remote commit
@@ -168,21 +177,46 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   if(!input||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).length!==2||
      !Object.hasOwn(input,"operation")||!Object.hasOwn(input,"parameters"))return fail("INVALID_INPUT");
   const creation=Object.hasOwn(creationOperations,input.operation)?creationOperations[input.operation]:null;
+  const reconcile=Object.hasOwn(creationReconciliations,input.operation)?creationReconciliations[input.operation]:null;
+  let reconciliation=null;
+  if(reconcile){
+   if(!plain(input.parameters))return fail("INVALID_INPUT");
+   const {assigned_id,build_revision,tenant_id,organization_id,identity_binding,registry_revision,query_revision,...parameters}=input.parameters;
+   const ath=reconcile==="ath.definition.create";
+   const scope={build_revision,tenant_id,organization_id,identity_binding,registry_revision,...(ath?{query_revision}:{})};
+   if(!creationInput(reconcile,parameters)||!nativeScope(scope)||!hex(identity_binding)||!hex(registry_revision)||
+      !identifier(assigned_id)||(ath?!hex(query_revision):Object.hasOwn(input.parameters,"query_revision")))return fail("INVALID_INPUT");
+   reconciliation={parameters,scope,assigned_id};
+  }
   const creationParameters=creation?creationInput(creation,input.parameters):null;
   if(creation&&!creationParameters)return fail("INVALID_INPUT");
   const internal=input.operation===planOperation||input.operation===recoveryOperation;
   const athRead=athReadRegistry.operation(input.operation,athReadRegistry.revision)!==undefined;
-  if(!creation&&!internal&&!athRead&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  if(!creation&&!reconcile&&!internal&&!athRead&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
   if(!active||active.page!==page||!active.live()||phase()!=="AI")return fail("AUTH_REQUIRED");
   if(busy)return fail("BROWSER_BUSY");
   busy=true;
-  if(input.operation===planOperation)active.plan=null;
+  if(input.operation===planOperation||creation)active.plan=null;
   try{
    let result;
    if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
+   else if(reconcile){
+    const {parameters,scope,assigned_id}=reconciliation;
+    if(scope.identity_binding!==active.pin||scope.registry_revision!==nativeOperationRegistry.revision)
+      return fail("REVISION_CHANGED");
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const value=await page.evaluate(browserRead,{origin,op:{id:reconcile,path:creationPath(reconcile),method:"POST"},
+      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,
+      nativeAthQueryRevision:scope.query_revision??null,nativeCreation:creationScope(reconcile,scope,"reconcile",assigned_id)});
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    if(value?.status!=="OK")return readFailure(value);
+    const {identity_binding,registry_revision,...expectedScope}=scope;
+    if(!isDeepStrictEqual(value.data,{id:assigned_id,...expectedScope}))return fail("UPSTREAM_ERROR");
+    result={status:"OK",data:{id:assigned_id,...scope}};
+   }
    else if(creation){
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await active.raw.planCreation(creation,account,active.pin,creationParameters);
@@ -193,7 +227,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
        data.tenant_id!==data.body.cust_id||
        !(ath?hex(data.query_revision)&&inactiveAthBody(data.body,creationParameters,account):
         savedQueryCreateBody(data.body,creationParameters)))return fail("UPSTREAM_ERROR");
-    // No saved effect grant: a creation plan cannot authorize executeEffect.
+    // Exact private evidence is cached only for a subsequent fenced effect.
     result={status:"NATIVE_PLAN",data:{...data,body_json:JSON.stringify(data.body),
       identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
    }
@@ -231,29 +265,39 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    if(input.operation===planOperation&&result.status==="NATIVE_PLAN"){
     // The original plan belongs to this page/epoch. A later planning call
     // supersedes it; recovery and public previews never create a grant.
-    active.plan={parameters:structuredClone(inspection.parameters),data:structuredClone(result.data)};
+    active.plan={operation:scheduleOperation,parameters:structuredClone(inspection.parameters),data:structuredClone(result.data)};
    }
+   if(creation&&result.status==="NATIVE_PLAN")
+    active.plan={operation:creation,parameters:structuredClone(creationParameters),data:structuredClone(result.data)};
    return result;
   }catch{return fail("UPSTREAM_ERROR");}
   finally{busy=false;}
  }
  // Private Core IPC only; never reachable from execute()/native_read.
  async function executeEffect(page,input,signal){
-  if(!plain(input)||Reflect.ownKeys(input).length!==3||input.operation!==scheduleOperation||
+  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||creationPath(input.operation))||
      !Object.hasOwn(input,"parameters")||!Object.hasOwn(input,"plan"))return fail("INVALID_INPUT");
-  const inspection=scheduleInput(input.parameters,false);
-  if(!inspection||!plain(input.plan))return fail("INVALID_INPUT");
+  const creation=creationPath(input.operation);
+  const parametersInput=creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
+  if(!parametersInput||!plain(input.plan))return fail("INVALID_INPUT");
   const active=current;
   const live=()=>current===active&&active?.page===page&&active.live()&&phase()==="AI";
   if(!live()||signal?.aborted)return fail("AUTH_REQUIRED");
   if(busy)return fail("BROWSER_BUSY");
   const planned=active.plan;
-  if(!planned||!isDeepStrictEqual(planned.parameters,inspection.parameters)||
+  if(!planned||planned.operation!==input.operation||!isDeepStrictEqual(planned.parameters,parametersInput)||
      !isDeepStrictEqual(planned.data,input.plan))return fail("CONFLICT");
   active.plan=null;busy=true;
   try{
    if((await active.bound.status()).authenticated!==true||!live()||signal?.aborted)return fail("AUTH_REQUIRED");
    const data=planned.data,parameters=planned.parameters;
+   if(creation)return await runExactEffect(page,{
+    url:origin+creation,method:"POST",bodyJson:data.body_json,live,signal,
+    run:marker=>page.evaluate(browserRead,{origin,op:{id:planned.operation,path:creation,method:"POST"},
+      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,
+      nativeEffect:marker,nativeAthQueryRevision:data.query_revision??null,
+      nativeCreation:creationScope(planned.operation,data,"effect")}),
+   });
    return await runExactEffect(page,{
     url:origin+"/api/alert_watchers/"+encodeURIComponent(parameters.id),
     bodyJson:data.body_json,live,signal,
