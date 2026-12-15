@@ -115,7 +115,14 @@ pub(crate) struct Workers {
     pub settings: Settings,
     pub stopping: Arc<AtomicBool>,
     /// The open registered sites, one browser each, by (member, site).
+    ///
+    /// This lock guards the map and nothing else: it is held for a lookup, an insert or a removal, never across a browser
+    /// starting, a sign-in being saved or a session being closed. Every tool call of every member routes through it, and so does
+    /// the health check, so a slow opening must not be able to hold it.
     live: tokio::sync::Mutex<HashMap<(String, String), Live>>,
+    /// One opening at a time per member (the member's capacity and room are decided by it), so that two openings of the same site
+    /// cannot both start a browser. Routing never waits for it.
+    opening: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Sites closed to make room for another, with whether their sign-in was saved first; kept until the site is
     /// opened or closed again.
     evicted: std::sync::Mutex<HashMap<(String, String), bool>>,
@@ -136,7 +143,8 @@ struct Live {
     proxy: Arc<Proxy>,
     worker: Arc<WorkerHandle>,
     control: Arc<Control>,
-    artifacts: ArtifactStore<ArtifactSession>,
+    /// Shared so that a transfer holds the session's own store, not the map of all sessions.
+    artifacts: Arc<std::sync::Mutex<ArtifactStore<ArtifactSession>>>,
     spool: PathBuf,
     viewer_url: String,
 }
@@ -403,6 +411,7 @@ impl Workers {
             settings,
             stopping,
             live: Default::default(),
+            opening: Default::default(),
             evicted: Default::default(),
             ended: Default::default(),
             made_room: Default::default(),
@@ -442,21 +451,31 @@ impl Workers {
         if !current() {
             return SiteActivation::SiteUnavailable;
         }
-        let mut live = self.live.lock().await;
+        let gate = self
+            .opening
+            .lock()
+            .unwrap()
+            .entry(member.to_owned())
+            .or_default()
+            .clone();
+        let _opening = gate.lock().await;
         if !current() {
             return SiteActivation::SiteUnavailable;
         }
         let key = (member.to_owned(), id.to_owned());
-        if let Some(entry) = live.get(&key) {
-            if entry.control.closed.load(Ordering::Acquire) {
-                return SiteActivation::SiteBusy;
+        {
+            let live = self.live.lock().await;
+            if let Some(entry) = live.get(&key) {
+                if entry.control.closed.load(Ordering::Acquire) {
+                    return SiteActivation::SiteBusy;
+                }
+                entry.control.touch();
+                return if entry.control.ready.load(Ordering::Acquire) {
+                    SiteActivation::Ready
+                } else {
+                    SiteActivation::Login(entry.viewer_url.clone())
+                };
             }
-            entry.control.touch();
-            return if entry.control.ready.load(Ordering::Acquire) {
-                SiteActivation::Ready
-            } else {
-                SiteActivation::Login(entry.viewer_url.clone())
-            };
         }
         let Ok(sites) = self.settings.registry.list(member) else {
             return SiteActivation::SiteUnavailable;
@@ -478,7 +497,7 @@ impl Workers {
         if target.origin != site.origin || !current() {
             return SiteActivation::SiteUnavailable;
         }
-        if let Some(refusal) = self.make_room(&mut live, member, id).await {
+        if let Some(refusal) = self.make_room(member, id).await {
             return refusal;
         }
         let settings = &self.settings;
@@ -494,7 +513,9 @@ impl Workers {
         };
         match self.launch(lease.clone(), site, target).await {
             Ok(entry) => {
+                let mut live = self.live.lock().await;
                 if !current() {
+                    drop(live);
                     self.close(entry, false).await;
                     return SiteActivation::SiteUnavailable;
                 }
@@ -516,12 +537,7 @@ impl Workers {
     /// Closes the member's least recently used browser, with its sign-in saved, while opening one more would pass the
     /// member's site capacity. A browser the person holds (a sign-in or a hand-over) is never taken from them; when
     /// every browser is held that way, nothing is closed and the opening is refused.
-    async fn make_room(
-        &self,
-        live: &mut HashMap<(String, String), Live>,
-        member: &str,
-        id: &str,
-    ) -> Option<SiteActivation> {
+    async fn make_room(&self, member: &str, id: &str) -> Option<SiteActivation> {
         self.made_room.lock().unwrap().remove(member);
         self.evicted
             .lock()
@@ -532,26 +548,31 @@ impl Workers {
             .unwrap()
             .remove(&(member.to_owned(), id.to_owned()));
         loop {
-            let mine = live.keys().filter(|(owner, _)| owner == member).count();
-            if mine < self.settings.site_capacity {
-                return None;
-            }
-            let victim =
-                eviction_victim(live.iter().filter(|((owner, _), _)| owner == member).map(
-                    |(key, entry)| {
-                        (
-                            key.clone(),
-                            entry.control.closed.load(Ordering::Acquire),
-                            entry.control.ready.load(Ordering::Acquire),
-                            *entry.control.last_activity.lock().unwrap(),
-                        )
-                    },
-                ));
-            let Some(victim) = victim else {
-                return Some(SiteActivation::LimitExceeded);
-            };
-            let Some(entry) = live.remove(&victim) else {
-                return Some(SiteActivation::OutcomeUnknown);
+            // The victim leaves the map under the lock; its sign-in is saved and its browser closed after the lock is let go.
+            let (victim, entry) = {
+                let mut live = self.live.lock().await;
+                let mine = live.keys().filter(|(owner, _)| owner == member).count();
+                if mine < self.settings.site_capacity {
+                    return None;
+                }
+                let victim =
+                    eviction_victim(live.iter().filter(|((owner, _), _)| owner == member).map(
+                        |(key, entry)| {
+                            (
+                                key.clone(),
+                                entry.control.closed.load(Ordering::Acquire),
+                                entry.control.ready.load(Ordering::Acquire),
+                                *entry.control.last_activity.lock().unwrap(),
+                            )
+                        },
+                    ));
+                let Some(victim) = victim else {
+                    return Some(SiteActivation::LimitExceeded);
+                };
+                let Some(entry) = live.remove(&victim) else {
+                    return Some(SiteActivation::OutcomeUnknown);
+                };
+                (victim, entry)
             };
             let signed_in = entry.control.ready.load(Ordering::Acquire)
                 && !entry.control.closed.load(Ordering::Acquire);
@@ -761,7 +782,7 @@ impl Workers {
         }
         let spool = settings.artifact_root.join(&lease.id);
         private_dir(&spool).map_err(|_| SiteActivation::OutcomeUnknown)?;
-        let artifacts = ArtifactStore::new(
+        let artifacts = Arc::new(std::sync::Mutex::new(ArtifactStore::new(
             ArtifactSession(control.clone()),
             StoreConfig {
                 origin: site.origin.clone(),
@@ -770,7 +791,7 @@ impl Workers {
                 limits: Default::default(),
                 shared: self.artifact_usage.clone(),
             },
-        );
+        )));
         self.events(worker.clone(), control.clone(), lease.clone(), site.clone());
         Ok(Live {
             lease,
@@ -1141,13 +1162,11 @@ impl Workers {
 
     pub async fn tick(&self) {
         self.tick_public().await;
-        let Ok(mut live) = self.live.try_lock() else {
-            return;
-        };
+        let mut live = self.live.lock().await;
         let expired: Vec<_> = live
             .iter_mut()
             .filter_map(|(member, entry)| {
-                entry.artifacts.tick();
+                entry.artifacts.lock().unwrap().tick();
                 let reason = if entry.control.closed.load(Ordering::Acquire) {
                     Some(
                         entry
@@ -1175,6 +1194,7 @@ impl Workers {
                 reason.map(|reason| (member.clone(), reason))
             })
             .collect();
+        let mut ending = Vec::new();
         for (member, reason) in expired {
             if let Some(entry) = live.remove(&member) {
                 crate::observe::event(
@@ -1188,7 +1208,7 @@ impl Workers {
                     ],
                 );
                 self.ended.lock().unwrap().insert(member, reason);
-                let _ = self.close(entry, true).await;
+                ending.push(entry);
             }
         }
         let periodic = Duration::from_millis(self.settings.session_periodic_ms);
@@ -1199,6 +1219,11 @@ impl Workers {
             {
                 self.save_in_background(entry);
             }
+        }
+        // The sessions that ended are saved and closed once the map is free again.
+        drop(live);
+        for entry in ending {
+            let _ = self.close(entry, true).await;
         }
     }
 
@@ -1232,7 +1257,7 @@ impl Workers {
     }
 
     /// Closes the session; whether everything was released, and whether a sign-in was written for it.
-    async fn close_saved(&self, mut entry: Live, save: bool) -> (bool, bool) {
+    async fn close_saved(&self, entry: Live, save: bool) -> (bool, bool) {
         entry.control.closed.store(true, Ordering::Release);
         let store = self.settings.store.clone();
         let key = self.settings.state_key.clone();
@@ -1273,7 +1298,7 @@ impl Workers {
             // supervisor's process/profile cleanup without issuing a second snapshot.
             let clean = entry.worker.close(CloseMode::Immediate);
             entry.proxy.close();
-            entry.artifacts.close();
+            entry.artifacts.lock().unwrap().close();
             let spool_clean = fs::remove_dir_all(entry.spool).is_ok();
             let released = clean
                 && (manager.close_session(&entry.lease.session).is_ok()
@@ -1302,55 +1327,71 @@ impl Workers {
         site: &str,
         operation: ArtifactOp,
     ) -> Option<ArtifactAnswer> {
-        let mut live = self.live.lock().await;
-        let entry = live
-            .get_mut(&(member.to_owned(), site.to_owned()))
-            .filter(|entry| !entry.control.closed.load(Ordering::Acquire))?;
-        entry.control.touch();
+        // The map is only asked which session this is; the transfer holds that session's own store, so one member's download
+        // (bounded by the worker's 60 s take deadline) never holds up another member's call or the health check.
+        let (worker, artifacts) = {
+            let live = self.live.lock().await;
+            let entry = live
+                .get(&(member.to_owned(), site.to_owned()))
+                .filter(|entry| !entry.control.closed.load(Ordering::Acquire))?;
+            entry.control.touch();
+            (entry.worker.clone(), entry.artifacts.clone())
+        };
+        let mut store = artifacts.lock().unwrap();
         Some(match operation {
-            ArtifactOp::List => ArtifactAnswer::Reply(entry.artifacts.list()),
-            ArtifactOp::Read { id, options } => {
-                ArtifactAnswer::Read(entry.artifacts.read(&id, &options))
-            }
+            ArtifactOp::List => ArtifactAnswer::Reply(store.list()),
+            ArtifactOp::Read { id, options } => ArtifactAnswer::Read(store.read(&id, &options)),
             ArtifactOp::Acknowledge {
                 ticket,
                 start,
                 length,
             } => {
-                entry.artifacts.acknowledge(&ticket, start, length);
+                store.acknowledge(&ticket, start, length);
                 ArtifactAnswer::Done
             }
             ArtifactOp::Adopt { worker_artifact } => ArtifactAnswer::Reply(
                 tokio::task::block_in_place(|| {
-                    adopt_artifact(&*entry.worker, &mut entry.artifacts, &worker_artifact)
+                    adopt_artifact(&*worker, &mut store, &worker_artifact)
                 })
                 .reply,
             ),
-            ArtifactOp::Put { input } => ArtifactAnswer::Reply(entry.artifacts.put(&input)),
+            ArtifactOp::Put { input } => ArtifactAnswer::Reply(store.put(&input)),
             ArtifactOp::Lend { ids } => {
                 ArtifactAnswer::Lending(tokio::task::block_in_place(|| {
-                    lend_artifacts(&*entry.worker, &mut entry.artifacts, &ids)
+                    lend_artifacts(&*worker, &mut *store, &ids)
                 }))
             }
             ArtifactOp::Return { lent } => {
                 // Copies the browser cannot release go with their own expiry or its close.
-                tokio::task::block_in_place(|| return_lent(&*entry.worker, &lent));
+                tokio::task::block_in_place(|| return_lent(&*worker, &lent));
                 ArtifactAnswer::Returned
             }
         })
     }
 
     pub async fn drain_admission(&self) {
+        // An opening that is still starting a browser finishes (or closes it, the Core being stopped) before admission is drained.
+        let gates: Vec<_> = self.opening.lock().unwrap().values().cloned().collect();
+        for gate in gates {
+            drop(gate.lock().await);
+        }
         drop(self.live.lock().await);
         drop(self.public.lock().await);
     }
 
     pub async fn close_all(&self) -> bool {
         let public = self.close_all_public().await;
-        let mut live = self.live.lock().await;
-        let results =
-            futures_util::future::join_all(live.drain().map(|(_, entry)| self.close(entry, true)))
-                .await;
+        let entries: Vec<_> = self
+            .live
+            .lock()
+            .await
+            .drain()
+            .map(|(_, entry)| entry)
+            .collect();
+        let results = futures_util::future::join_all(
+            entries.into_iter().map(|entry| self.close(entry, true)),
+        )
+        .await;
         public && results.into_iter().all(|result| result)
     }
 }
@@ -1359,17 +1400,18 @@ impl Workspace for Workers {
     fn revoke<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             let public = self.close_public(member).await;
-            let mut live = self.live.lock().await;
-            let mine: Vec<_> = live
-                .keys()
-                .filter(|(owner, _)| owner == member)
-                .cloned()
-                .collect();
+            let mine: Vec<Live> = {
+                let mut live = self.live.lock().await;
+                let keys: Vec<_> = live
+                    .keys()
+                    .filter(|(owner, _)| owner == member)
+                    .cloned()
+                    .collect();
+                keys.iter().filter_map(|key| live.remove(key)).collect()
+            };
             let mut clean = public;
-            for key in mine {
-                if let Some(entry) = live.remove(&key) {
-                    clean = self.close(entry, false).await && clean;
-                }
+            for entry in mine {
+                clean = self.close(entry, false).await && clean;
             }
             self.evicted
                 .lock()
@@ -1403,10 +1445,10 @@ impl Workspace for Workers {
     fn close_site<'a>(&'a self, member: &'a str, site: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             let key = (member.to_owned(), site.to_owned());
-            let mut live = self.live.lock().await;
+            let entry = self.live.lock().await.remove(&key);
             self.evicted.lock().unwrap().remove(&key);
             self.ended.lock().unwrap().remove(&key);
-            if let Some(entry) = live.remove(&key) {
+            if let Some(entry) = entry {
                 return self.close(entry, true).await;
             }
             true
