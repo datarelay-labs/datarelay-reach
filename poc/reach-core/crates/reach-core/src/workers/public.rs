@@ -125,12 +125,13 @@ impl Workers {
                 json!({ "headless": headless, "proxy": proxy_arguments }),
                 60_000,
             );
-            let ready = reply.is_ok()
-                && worker
-                    .read_result(&reply)
-                    .is_ok_and(|result| result["status"] == "OK");
-            if ready {
-                Ok(worker)
+            let result = reply
+                .is_ok()
+                .then(|| worker.read_result(&reply).ok())
+                .flatten()
+                .filter(|result| result["status"] == "OK");
+            if let Some(result) = result {
+                Ok((worker, super::browser_settings(&result["browserSettings"])))
             } else {
                 let _ = worker.close(CloseMode::Immediate);
                 Err("BROWSER_UNAVAILABLE")
@@ -138,7 +139,7 @@ impl Workers {
         })
         .await;
         let worker = match opened {
-            Ok(Ok(worker)) => Arc::new(worker),
+            Ok(Ok((worker, browser))) => (Arc::new(worker), browser),
             Ok(Err(code)) => {
                 proxy.close();
                 return Err(code);
@@ -148,7 +149,9 @@ impl Workers {
                 return Err("OUTCOME_UNKNOWN");
             }
         };
+        let (worker, browser) = worker;
         let control = Arc::new(Control::new(true));
+        *control.settings.lock().unwrap() = browser;
         let events_worker = worker.clone();
         let events_control = control.clone();
         tokio::task::spawn_blocking(move || {

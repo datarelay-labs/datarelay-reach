@@ -603,7 +603,7 @@ impl Workers {
             let (username, password) = proxy.credentials();
             json!({ "port": proxy.address().port(), "username": username, "password": password })
         };
-        let (worker, ready) = tokio::task::spawn_blocking(move || {
+        let (worker, ready, browser) = tokio::task::spawn_blocking(move || {
             let worker = supervisor.spawn(WorkerKind::Browser, &member, WorkerLimits {
                 hello_timeout: Duration::from_secs(10),
                 ..WorkerLimits::default()
@@ -634,10 +634,12 @@ impl Workers {
             if !ready && result["viewer"]["socket"] != "viewer.sock" {
                 return Err(SiteActivation::ViewerUnavailable);
             }
-            Ok((Arc::new(worker), ready))
+            let browser = browser_settings(&result["browserSettings"]);
+            Ok((Arc::new(worker), ready, browser))
         }).await.map_err(|_| SiteActivation::OutcomeUnknown)??;
 
         let control = Arc::new(Control::new(ready));
+        *control.settings.lock().unwrap() = browser;
         let mut viewer_url = String::new();
         if !ready {
             let path = worker
