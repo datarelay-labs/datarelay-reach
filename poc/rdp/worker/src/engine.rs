@@ -380,6 +380,7 @@ impl Engine for IronRdp {
             input: Database::new(),
             deferred_releases: Vec::new(),
             last_resize: None,
+            mark: "active",
         })
     }
 }
@@ -452,6 +453,9 @@ pub(crate) struct Desktop {
     input: Database,
     deferred_releases: Vec<FastPathInputEvent>,
     last_resize: Option<tokio::time::Instant>,
+    /// What the session was doing when it last started a step that can fail, as a fixed word. Read only to say where a
+    /// session that ended with a failure was; it never changes what the session does.
+    mark: &'static str,
 }
 
 pub(crate) enum Packet {
@@ -475,6 +479,7 @@ impl Desktop {
     }
 
     async fn reactivate(&mut self, pdu: Bytes) -> Result<(), ErrorCode> {
+        self.mark = "reactivation_step";
         let Some(sequence) = &mut self.reactivation else {
             return Err(classify(Failure::Protocol));
         };
@@ -491,6 +496,7 @@ impl Desktop {
                 drawing_orders_color_depth,
                 ..
             } => {
+                self.mark = "reactivation_stage";
                 if !self.stage.reactivate(
                     sequence.io_channel_id(),
                     sequence.user_channel_id(),
@@ -509,6 +515,7 @@ impl Desktop {
                 if (self.image.width(), self.image.height())
                     != (desktop_size.width, desktop_size.height)
                 {
+                    self.mark = "reactivation_image";
                     self.image = new_image(desktop_size)?;
                 }
                 bump_revision(&mut self.revision)?;
@@ -523,6 +530,7 @@ impl Desktop {
             _ => self.reactivation_deadline = Some(tokio::time::Instant::now() + STEP_TIMEOUT),
         }
         if written.size().is_some() {
+            self.mark = "reactivation_write";
             self.write(buf.filled()).await?;
         }
         if self.reactivation.is_none() && !self.deferred_releases.is_empty() {
@@ -536,7 +544,16 @@ impl Desktop {
 impl Session for Desktop {
     type Packet = Packet;
 
+    fn failure_stage(&self) -> Option<&'static str> {
+        Some(self.mark)
+    }
+
     async fn read(&mut self) -> Result<Packet, ErrorCode> {
+        self.mark = if self.reactivation.is_some() {
+            "reactivation_read"
+        } else {
+            "active_read"
+        };
         if let Some(sequence) = &self.reactivation {
             let hint = sequence
                 .next_pdu_hint()
@@ -564,10 +581,12 @@ impl Session for Desktop {
             Packet::Reactivation(bytes) => return self.reactivate(bytes).await,
             Packet::Active(action, bytes) => (action, bytes),
         };
+        self.mark = "update_process";
         let outputs = self
             .stage
             .process(&mut self.image, action, &bytes, self.wire.last_read_at())
             .map_err(|_| classify(Failure::Protocol))?;
+        self.mark = "update_apply";
         let mut damage: Option<[u16; 4]> = None;
         for output in outputs {
             match output {

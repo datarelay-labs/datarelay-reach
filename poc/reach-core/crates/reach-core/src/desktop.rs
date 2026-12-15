@@ -1060,6 +1060,26 @@ impl Manager {
             {
                 return false;
             }
+            if event.name == "diagnostic" {
+                // Where a failed session was, in the words the worker was allowed to send.
+                let word = |key: &str| {
+                    event
+                        .data
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .unwrap_or("none")
+                        .to_owned()
+                };
+                observe::event(
+                    "desktop_diagnostic",
+                    &[
+                        ("kind", &word("kind")),
+                        ("cause", &word("cause")),
+                        ("stage", &word("stage")),
+                    ],
+                );
+                return false;
+            }
             let mut ended = false;
             // The last thing the worker said, in the worker's own fixed words, for the line that records how the session ended.
             if matches!(event.name.as_str(), "error" | "status") {
@@ -1086,8 +1106,10 @@ impl Manager {
                     "authenticating" => (),
                     _ => session.auth = Some("CONNECT_FAILED"),
                 },
-                ("active", "error") if code == "DISCONNECTED_BY_SERVER" => {
-                    transition(&mut session, "disconnected", Some("DISCONNECTED_BY_SERVER"));
+                // A worker reports an error of its own accord only when the session cannot go on; the session ends in the
+                // code it gave, not as an active session with no worker behind it.
+                ("active", "error") if !code.is_empty() => {
+                    transition(&mut session, "disconnected", Some(fixed(code)));
                     ended = true;
                 }
                 ("active", "status") if state == "disconnected" => {

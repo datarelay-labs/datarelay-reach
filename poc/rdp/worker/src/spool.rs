@@ -160,7 +160,7 @@ pub(crate) fn scaled_size(width: u16, height: u16, scale: Scale) -> Option<(u16,
         (width, height)
     };
     ((1..=3840).contains(&out_w) && (1..=2160).contains(&out_h))
-        .then(|| (out_w as u16, out_h as u16))
+        .then_some((out_w as u16, out_h as u16))
 }
 
 /// Resamples 8-bit RGBA pixels: an enlargement repeats each pixel (text stays as sharp as it was captured), a reduction
@@ -188,7 +188,10 @@ pub(crate) fn resample(
         return out;
     }
     for y in 0..out_height {
-        let (top, bottom) = (y * height / out_height, ((y + 1) * height).div_ceil(out_height));
+        let (top, bottom) = (
+            y * height / out_height,
+            ((y + 1) * height).div_ceil(out_height),
+        );
         for x in 0..out_width {
             let (left, right) = (x * width / out_width, ((x + 1) * width).div_ceil(out_width));
             let mut sum = [0u32; BPP];
@@ -530,17 +533,60 @@ mod tests {
     fn a_region_is_enlarged_pixel_for_pixel_and_a_preview_is_averaged() {
         let none = Scale::default();
         assert_eq!(scaled_size(100, 50, none), Some((100, 50)));
-        assert_eq!(scaled_size(100, 50, Scale { max_edge: None, zoom: Some(4) }), Some((400, 200)));
+        assert_eq!(
+            scaled_size(
+                100,
+                50,
+                Scale {
+                    max_edge: None,
+                    zoom: Some(4)
+                }
+            ),
+            Some((400, 200))
+        );
         // The longest side is reduced to the edge; a smaller picture is left as it is.
-        assert_eq!(scaled_size(1920, 1080, Scale { max_edge: Some(960), zoom: None }), Some((960, 540)));
-        assert_eq!(scaled_size(300, 200, Scale { max_edge: Some(960), zoom: None }), Some((300, 200)));
+        assert_eq!(
+            scaled_size(
+                1920,
+                1080,
+                Scale {
+                    max_edge: Some(960),
+                    zoom: None
+                }
+            ),
+            Some((960, 540))
+        );
+        assert_eq!(
+            scaled_size(
+                300,
+                200,
+                Scale {
+                    max_edge: Some(960),
+                    zoom: None
+                }
+            ),
+            Some((300, 200))
+        );
         // What could not be encoded is not made.
-        assert_eq!(scaled_size(1000, 600, Scale { max_edge: None, zoom: Some(4) }), None);
+        assert_eq!(
+            scaled_size(
+                1000,
+                600,
+                Scale {
+                    max_edge: None,
+                    zoom: Some(4)
+                }
+            ),
+            None
+        );
         // 2x2 pixels (one per channel value) enlarged twice: each pixel becomes a 2x2 square.
         let source = [1, 1, 1, 255, 2, 2, 2, 255, 3, 3, 3, 255, 4, 4, 4, 255];
         let big = resample(&source, 2, 2, 4, 4);
         let at = |x: usize, y: usize| big[(y * 4 + x) * 4];
-        assert_eq!([at(0, 0), at(1, 1), at(2, 0), at(3, 1), at(0, 2), at(3, 3)], [1, 1, 2, 2, 3, 4]);
+        assert_eq!(
+            [at(0, 0), at(1, 1), at(2, 0), at(3, 1), at(0, 2), at(3, 3)],
+            [1, 1, 2, 2, 3, 4]
+        );
         // Reduced to one pixel it is the average of the four.
         assert_eq!(resample(&source, 2, 2, 1, 1), vec![2, 2, 2, 255]);
     }

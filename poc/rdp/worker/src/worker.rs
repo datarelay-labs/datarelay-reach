@@ -51,6 +51,10 @@ pub(crate) trait Session {
     async fn release_input(&mut self) -> Result<(), ErrorCode>;
     async fn resize(&mut self, width: u32, height: u32) -> Result<(), ErrorCode>;
     async fn close(&mut self);
+    /// Where a session that failed was, as a fixed word, when the engine can say.
+    fn failure_stage(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 pub(crate) struct Frame<'a> {
@@ -215,6 +219,25 @@ impl<W: AsyncWrite + Unpin> Control<W> {
 
     async fn status(&mut self, state: WorkerState) -> io::Result<()> {
         self.reply(Reply::Status { state }).await
+    }
+
+    /// Says where a session that is about to end with `code` was: two fixed words and nothing from the desktop, so that a
+    /// failure the server's reply does not explain can be told apart from the others.
+    async fn diagnose(&mut self, code: ErrorCode, stage: Option<&'static str>) -> io::Result<()> {
+        let Some(stage) = stage else {
+            return Ok(());
+        };
+        let cause = serde_json::to_value(code)?
+            .as_str()
+            .unwrap_or("unknown")
+            .to_ascii_lowercase();
+        self.wire
+            .send(
+                Kind::Event,
+                0,
+                json!({"event":"diagnostic","data":{"kind":"session_failed","cause":cause,"stage":stage}}),
+            )
+            .await
     }
 
     async fn capture(
@@ -663,6 +686,7 @@ async fn active(
                     Err(code) => Err(code),
                 };
                 if let Err(code) = outcome {
+                    let stage = session.failure_stage();
                     drop(session);
                     let code = match code {
                         ErrorCode::ConnectFailed | ErrorCode::ConnectTimeout => {
@@ -670,6 +694,7 @@ async fn active(
                         }
                         other => other,
                     };
+                    control.diagnose(code, stage).await?;
                     return control.error(code).await;
                 }
             }
@@ -993,6 +1018,9 @@ pub(crate) mod tests {
         }
         async fn close(&mut self) {
             self.graceful_closes.fetch_add(1, Ordering::SeqCst);
+        }
+        fn failure_stage(&self) -> Option<&'static str> {
+            Some("fake_step")
         }
     }
 
@@ -1395,6 +1423,11 @@ pub(crate) mod tests {
                     match end {
                         "server" => {
                             tx.send(FakePacket::End).await.unwrap();
+                            // A session that fails says where it was, in fixed words, before it says why it ended.
+                            assert_eq!(
+                                reply(&mut client).await,
+                                json!({"kind": "session_failed", "cause": "disconnected_by_server", "stage": "fake_step"})
+                            );
                             assert_eq!(reply(&mut client).await["code"], "DISCONNECTED_BY_SERVER");
                         }
                         "disconnect" => {
