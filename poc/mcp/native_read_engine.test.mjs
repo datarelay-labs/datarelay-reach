@@ -118,3 +118,21 @@ test("private ATH lifecycle reads use immutable schemas and never promote candid
  const denied=createAthReadEngine(async()=>({status:"FORBIDDEN",data:{secret:"discard"}}));
  assert.deepEqual(await denied.execute("query.saved.list",{},denied.revision),{status:"FORBIDDEN"});
 });
+
+test("private definition read validates all conditions and never upgrades observed semantics",async()=>{
+ const id="query-1",revision="a".repeat(64);
+ const leaf={field:"event_type",type:"string",op:"==",value:["dns"]};
+ const data={id,name:"Fixture",conditions:{modifier:"or",conditions:[{modifier:"and",conditions:[leaf]}]},
+   definition_revision:revision,semantics:"unverified"};
+ const make=d=>createAthReadEngine(async()=>({status:"OK",data:d}));
+ const valid=make(data);
+ assert.deepEqual(await valid.execute("query.saved.definition",{id},valid.revision),{status:"OK",data});
+ for(const bad of [{...data,semantics:"verified"},{...data,definition_revision:"stale"},{...data,conditions:{...data.conditions,conditions:[
+  {modifier:"and",conditions:[{...leaf,unknown:true}]}]}},{...data,conditions:{modifier:"or",conditions:[{modifier:"and",conditions:[]}]}},
+  {...data,conditions:{modifier:"or",conditions:Array.from({length:2},()=>({modifier:"and",conditions:Array.from({length:513},()=>leaf)}))}}]){
+  const e=make(bad);
+  assert.notEqual((await e.execute("query.saved.definition",{id},e.revision)).status,"OK");
+ }
+ assert.equal(registry.operation("query.saved.definition",registry.revision),undefined);
+ assert.equal(registry.operation("ath.definition.read",registry.revision),undefined);
+});

@@ -250,7 +250,7 @@ const nativeOperationDefinitions=[
 export const nativeOperationRegistry=createNativeRegistry(nativeOperationDefinitions,nativeHelperTools);
 export const publicNativeOperations=nativeOperationRegistry.operations;
 
-export function createPublicNativeDispatcher(proof){
+export function createPublicNativeDispatcher(proof,{createQueryReadEngine:localQueryEngine}={}){
  // The optional query engine loads only when this reviewed API slice is used.
  // Keep Browser-only consumers independent of the MCP schema compiler.
  let queryEngine;
@@ -317,7 +317,8 @@ export function createPublicNativeDispatcher(proof){
    case "query.saved.test":
    case "ath.query.preview":{
     try{
-     queryEngine??=import("./native_read_engine.mjs").then(({createQueryReadEngine})=>
+     queryEngine??=localQueryEngine?Promise.resolve(localQueryEngine((op,args)=>proof.inspectInventoryCandidate(op,args))):
+      import("./native_read_engine.mjs").then(({createQueryReadEngine})=>
       createQueryReadEngine((op,args)=>proof.inspectInventoryCandidate(op,args)));
      const engine=await queryEngine;
      return engine.execute(id,parameters,engine.revision);

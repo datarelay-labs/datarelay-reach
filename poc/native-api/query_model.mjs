@@ -62,22 +62,31 @@ export function createQueryCompiler(profile){
  // boolean branch/leaf order is irrelevant; no inference about unknown forms.
  const canonical=conditions=>JSON.stringify(conditions.conditions.map(branch=>
   JSON.stringify(branch.conditions.map(leaf=>JSON.stringify([leaf.field,leaf.type,leaf.op,leaf.value])).sort())).sort());
+ function decode(observed,pinned){
+  if(pinned!==revision)fail();
+  if(!exact(observed,['modifier','conditions'])||observed.modifier!=='or'||!list(observed.conditions,1,branches))return null;
+  let count=0;
+  const groups=[];
+  for(const branch of observed.conditions){
+   if(!exact(branch,['modifier','conditions'])||branch.modifier!=='and'||!list(branch.conditions,1,leaves))return null;
+   count+=branch.conditions.length;
+   if(count>leaves)return null;
+   const predicates=[];
+   for(const leaf of branch.conditions){
+    if(!exact(leaf,['field','type','op','value']))return null;
+    const f=byField.get(leaf.field),o=f?.nativeOps.get(leaf.op);
+    if(!o||leaf.type!==f.def.nativeType||!list(leaf.value,o.min,o.max)||!leaf.value.every(v=>scalar(f.def.kind,v)))return null;
+    predicates.push(Object.freeze({field:f.def.name,operator:o.id,values:Object.freeze([...leaf.value])}));
+   }
+   groups.push(Object.freeze({all:Object.freeze(predicates)}));
+  }
+  return Object.freeze({any:Object.freeze(groups)});
+ }
  function verifyReadback(expr,observed,pinned){
   const expected=compile(expr,pinned);
   const result=status=>Object.freeze({status,revision});
-  if(!exact(observed,['modifier','conditions'])||observed.modifier!=='or'||!list(observed.conditions,1,branches))return result('unverified');
-  let count=0;
-  for(const branch of observed.conditions){
-   if(!exact(branch,['modifier','conditions'])||branch.modifier!=='and'||!list(branch.conditions,1,leaves))return result('unverified');
-   count+=branch.conditions.length;
-   if(count>leaves)return result('unverified');
-   for(const leaf of branch.conditions){
-    if(!exact(leaf,['field','type','op','value']))return result('unverified');
-    const f=byField.get(leaf.field),o=f?.nativeOps.get(leaf.op);
-    if(!o||leaf.type!==f.def.nativeType||!list(leaf.value,o.min,o.max)||!leaf.value.every(v=>scalar(f.def.kind,v)))return result('unverified');
-   }
-  }
+  if(!decode(observed,pinned))return result('unverified');
   return result(canonical(expected)===canonical(observed)?'match':'mismatch');
  }
- return Object.freeze({revision,compile,verifyReadback});
+ return Object.freeze({revision,compile,decode,verifyReadback});
 }

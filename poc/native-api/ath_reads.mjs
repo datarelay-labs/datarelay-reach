@@ -10,6 +10,11 @@ const stages=["schedule","check","input","condition","action"];
 const stageSchema={...object(Object.fromEntries(stages.map(k=>[k,status])),[]),minProperties:1};
 const summary=watcher=>object({id,name,...(watcher?{active:{type:"boolean"}}:{})});
 const inventory=watcher=>object({items:{type:"array",maxItems:1000,items:summary(watcher)},completeness:{const:"unverified"}});
+const revision={type:"string",pattern:"^[a-f0-9]{64}$"};
+const scalar={anyOf:[{type:"string",minLength:1,maxLength:256},{type:"boolean"},{type:"number",minimum:-Number.MAX_SAFE_INTEGER,maximum:Number.MAX_SAFE_INTEGER}]};
+const leaf=object({field:name,type:{type:"string",minLength:1,maxLength:64},op:{type:"string",minLength:1,maxLength:64},value:{type:"array",maxItems:64,items:scalar}});
+const branch=object({modifier:{const:"and"},conditions:{type:"array",minItems:1,maxItems:1024,items:leaf}});
+const tree=object({modifier:{const:"or"},conditions:{type:"array",minItems:1,maxItems:128,items:branch}});
 const spec=(operation_id,summary,parameters,data)=>({operation:{operation_id,summary,area:"detection",
  effect:"read",risk_class:"ordinary_read",native_auth_required:true},parameters,
  result_schema:object({status:{const:"OK"},data})});
@@ -19,7 +24,12 @@ export const athReadRegistry=createNativeRegistry([
  spec("alert.watcher.list","List scoped ATH summaries",object({}),inventory(true)),
  spec("alert.watcher.detail","Read scoped ATH summary",object({id}),summary(true)),
  spec("ath.run.history","Read one observed manual or scheduled run",object({id,kind}),
-  object({id,kind,start_ts:time,end_ts:time,stages:stageSchema}))
+  object({id,kind,start_ts:time,end_ts:time,stages:stageSchema})),
+ spec("query.saved.definition","Inspect saved native condition tree without execution promotion",object({id}),
+  object({id,name,conditions:tree,definition_revision:revision,semantics:{const:"unverified"}})),
+ spec("ath.definition.read","Inspect exact actionless single-query threshold definition",object({id}),
+  object({id,name,active:{type:"boolean"},query_id:id,interval_minutes:time,minimum_hits:time,
+   definition_revision:revision,definition_kind:{const:"single_query_threshold_actionless"}}))
 ],[]);
 const text=value=>typeof value==="string"&&Buffer.byteLength(value)<=256&&
  !/[\u0000-\u001f\u007f-\u009f]/u.test(value);
@@ -32,5 +42,9 @@ export const athReadHandlers=Object.freeze({
  "query.saved.detail":rule(detail),
  "alert.watcher.list":rule(list),
  "alert.watcher.detail":rule(detail),
- "ath.run.history":rule((args,data)=>data.id===args.id&&data.kind===args.kind&&data.end_ts>=data.start_ts)
+ "ath.run.history":rule((args,data)=>data.id===args.id&&data.kind===args.kind&&data.end_ts>=data.start_ts),
+ "query.saved.definition":rule((args,data)=>detail(args,data)&&
+  data.conditions.conditions.reduce((n,b)=>n+b.conditions.length,0)<=1024&&
+  data.conditions.conditions.every(b=>b.conditions.every(l=>text(l.field)&&text(l.type)&&text(l.op)&&l.value.every(v=>typeof v!=="string"||text(v))))),
+ "ath.definition.read":rule(detail)
 });

@@ -532,6 +532,14 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id,path,method:["event.recent","event.search","event.count_by_minute","alert.detail","query.saved.test","ath.query.preview","dashboard.counter.render","ingestion.syslog.verify","ingestion.syslog.errors"].includes(id)?"POST":"GET"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,strictAthInventory});
     },
+    ...(strictAthInventory?{inspectAthDefinition:async(id,expected,binding,parameters)=>{
+      const watcher=id==="ath.definition.read";
+      if(!watcher&&id!=="query.saved.definition")throw Error("Unknown native definition read");
+      if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
+      return page.evaluate(browserRead,{origin,op:{id:watcher?"alert.watcher.detail":"query.saved.detail",
+        path:watcher?"/api/alert_watchers":"/api/queries",method:"GET"},field:"trusted_binding",
+        expected,denial:false,buildDigest,binding,parameters,strictAthInventory:true,nativeDefinitionRead:true});
+    }}:{}),
     inspectPreferences:async (timezone,language)=>{
       if(typeof timezone!=="string"||!timezone||timezone.length>128||
          typeof language!=="string"||!/^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/.test(language))
@@ -545,7 +553,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false}) {
+export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,nativeDefinitionRead=false}) {
       const validPrivateIpCidr=value=>{
         if(typeof value!=="string"||!/^\d{1,3}(?:\.\d{1,3}){3}\/(?:[0-9]|[12][0-9]|3[0-2])$/u.test(value))return false;
         return value.split("/")[0].split(".").every(octet=>String(Number(octet))===octet&&Number(octet)<=255);
@@ -4732,6 +4740,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         const receiverRead=["receiver.list","receiver.detail"].includes(op.id);
         const tenantScopedRead=receiverRead||["query.saved.list","ingestion.port.list","system.dhcp_lease_period","system.notification.settings","dashboard.custom.detail","dashboard.custom.list","sensor.profile.list","watchlist.list"].includes(op.id);
         const strictInventory=strictAthInventory&&["query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail"].includes(op.id);
+        if(nativeDefinitionRead&&(!strictInventory||!["query.saved.detail","alert.watcher.detail"].includes(op.id)||!detailId))
+          return {status:"INVALID_INPUT"};
         if(strictInventory&&!scopedTenant)return {status:"FORBIDDEN"};
         // Use the already reviewed list scoping and detail routes. Watcher
         // list may contain other scopes; verify every returned row rather
@@ -4878,6 +4888,52 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(!row||(watcher?typeof row.active!=="boolean":row.type!=="query")||!text(row.id)||!text(row.name)||seen.has(row.id)||
                (queryTenant&&row.cust_id!==queryTenant))return {status:"UPSTREAM_ERROR"};
             seen.add(row.id);items.push({id:row.id,name:row.name,...(watcher?{active:row.active}:{})});
+          }
+          if(nativeDefinitionRead){
+            const text=(v,max)=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=max&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+            const only=(v,keys)=>v!==null&&typeof v==="object"&&Object.getPrototypeOf(v)===Object.prototype&&
+              Object.keys(v).length===keys.length&&keys.every(key=>Object.hasOwn(v,key));
+            const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?
+              Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+            const digest=async v=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical(v)))))).map(x=>x.toString(16).padStart(2,"0")).join("");
+            if(!text(d.name,256))return {status:"UPSTREAM_ERROR"};
+            if(watcher){
+              if(d.per_tenant!==false||d.default===true||["recipients","custom_sec_events"].some(key=>d[key]!==undefined&&(!Array.isArray(d[key])||d[key].length))||
+                 typeof d.conf!=="string")return {status:"NOT_OBSERVED"};
+              let conf;
+              try{conf=JSON.parse(d.conf);}catch{return {status:"NOT_OBSERVED"};}
+              const query_id=conf?.input?.search?.reference,interval_minutes=conf?.metadata?.interval?.value,
+                minimum_hits=conf?.condition?.compare?.["ctx.payload.hits.total.value"]?.gte;
+              if(typeof query_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(query_id)||
+                 ![interval_minutes,minimum_hits].every(v=>Number.isSafeInteger(v)&&v>0)||
+                 (d.query_ids!==undefined&&(!Array.isArray(d.query_ids)||d.query_ids.length!==1||d.query_ids[0]!==query_id))||
+                 JSON.stringify(canonical(conf))!==JSON.stringify(canonical(athDefinition(d.name,query_id,interval_minutes,minimum_hits))))
+                return {status:"NOT_OBSERVED"};
+              return {status:"OK",data:{...items[0],query_id,interval_minutes,minimum_hits,
+                definition_revision:await digest(d),definition_kind:"single_query_threshold_actionless"}};
+            }
+            // Only return the complete recognized condition tree, never raw
+            // definition/metadata. Structure is evidence, not authorization
+            // to execute unqualified fields/operators or other query forms.
+            if(d.metadata?.legacy===true||d.metadata?.expressions!=null||d.expressions!=null||
+               ["aggregations","data"].some(k=>d[k]!=null&&(!only(d[k],[])))||
+               (d.data_source!==undefined&&(!Array.isArray(d.data_source)||d.data_source.length!==1||d.data_source[0]!=="aella-ser-*")))
+              return {status:"NOT_OBSERVED"};
+            const group=d.conditions;
+            if(!only(group,["modifier","conditions"])||group.modifier!=="or"||!Array.isArray(group.conditions)||
+               !group.conditions.length||group.conditions.length>128)return {status:"NOT_OBSERVED"};
+            let count=0;
+            for(const branch of group.conditions){
+              if(!only(branch,["modifier","conditions"])||branch.modifier!=="and"||!Array.isArray(branch.conditions)||
+                 !branch.conditions.length||(count+=branch.conditions.length)>1024)return {status:"NOT_OBSERVED"};
+              for(const leaf of branch.conditions){
+                if(!only(leaf,["field","type","op","value"])||!text(leaf.field,256)||!text(leaf.type,64)||!text(leaf.op,64)||
+                   !Array.isArray(leaf.value)||leaf.value.length>64||!leaf.value.every(v=>text(v,256)||typeof v==="boolean"||
+                     typeof v==="number"&&Number.isFinite(v)&&Math.abs(v)<=Number.MAX_SAFE_INTEGER))
+                  return {status:"NOT_OBSERVED"};
+              }
+            }
+            return {status:"OK",data:{...items[0],conditions:group,definition_revision:await digest(d),semantics:"unverified"}};
           }
           return {status:"OK",data:detailId?items[0]:{items,completeness:"unverified"}};
         }

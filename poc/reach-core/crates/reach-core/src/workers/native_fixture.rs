@@ -439,6 +439,7 @@ async fn run_fixture(mode: Fault) {
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
         let params = fixture_params();
+        let mut original_definition_revision = None;
         if mode == Fault::None {
             use crate::native::AthRead;
             let query = json!({"id":"query-1","name":"Fixture query"});
@@ -474,6 +475,48 @@ async fn run_fixture(mode: Fault) {
                     .await;
                 assert_eq!(actual, json!({"status":"OK","data":expected}));
             }
+            let read = |op| workers.read_native_ath(member, &id, &page, op, bounds());
+            let definition = read(AthRead::WatcherDefinition("watcher-1")).await;
+            assert_eq!(definition["status"], "OK", "{definition}");
+            assert_eq!(definition["data"]["interval_minutes"], 5);
+            assert_eq!(definition["data"]["minimum_hits"], 2);
+            assert_eq!(definition["data"]["query_id"], "query-1");
+            assert_eq!(
+                definition["data"]["definition_kind"],
+                "single_query_threshold_actionless"
+            );
+            assert_eq!(
+                definition["data"]["definition_revision"]
+                    .as_str()
+                    .unwrap()
+                    .len(),
+                64
+            );
+            original_definition_revision = definition["data"]["definition_revision"]
+                .as_str()
+                .map(str::to_owned);
+            let compound = read(AthRead::SavedDefinition("query-compound")).await;
+            assert_eq!(compound["status"], "OK", "{compound}");
+            assert_eq!(compound["data"]["semantics"], "unverified");
+            assert_eq!(
+                compound["data"]["conditions"],
+                json!({"modifier":"or","conditions":[
+                  {"modifier":"and","conditions":[{"field":"event_type","type":"string","op":"==","value":["dns"]},{"field":"score","type":"number","op":">=","value":[70]}]},
+                  {"modifier":"and","conditions":[{"field":"event_type","type":"string","op":"==","value":["http"]},{"field":"score","type":"number","op":">=","value":[80]}]}
+                ]})
+            );
+            assert_eq!(
+                compound,
+                read(AthRead::SavedDefinition("query-compound")).await
+            );
+            assert_eq!(
+                read(AthRead::SavedDefinition("query-unsupported")).await["status"],
+                "NOT_OBSERVED"
+            );
+            assert_eq!(
+                read(AthRead::WatcherDefinition("watcher-unsupported")).await["status"],
+                "NOT_OBSERVED"
+            );
             assert_eq!(
                 workers
                     .read_native_ath(member, &id, &page, AthRead::Watcher("../bad"), bounds())
@@ -584,6 +627,23 @@ async fn run_fixture(mode: Fault) {
             if fault { "PENDING" } else { "VERIFIED" },
             "{answer}"
         );
+        if let Some(before) = original_definition_revision {
+            let after = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    crate::native::AthRead::WatcherDefinition("watcher-1"),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(after["status"], "OK", "{after}");
+            assert_eq!(after["data"]["interval_minutes"], 8);
+            assert_ne!(
+                after["data"]["definition_revision"].as_str().unwrap(),
+                before
+            );
+        }
         if held {
             // Before the Core-owned close path publishes the reap/relay
             // receipt, even a known dead Worker cannot settle the ledger.

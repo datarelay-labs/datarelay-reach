@@ -4,9 +4,12 @@ import {isDeepStrictEqual} from "node:util";
 import {browserRead,buildDigest,createReadProof} from "./read_catalog.mjs";
 import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {createPublicNativeDispatcher,nativeOperationRegistry} from "../mcp/public_native_operations.mjs";
-import {createAthReadEngine} from "../mcp/native_read_engine.mjs";
+import Ajv from "ajv";
+import {composeReadEngines} from "../native-api/read_engines.mjs";
 import {athReadRegistry} from "../native-api/ath_reads.mjs";
 import {inactiveAthBody} from "./planned_body_permit.mjs";
+
+const {createAthReadEngine,createQueryReadEngine}=composeReadEngines(Ajv);
 
 const allowed=new Set(["query.saved.test","ath.query.preview"]);
 const planOperation="internal.ath.schedule.plan",recoveryOperation="internal.ath.schedule.reconcile";
@@ -135,7 +138,13 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     return prior===null&&v?.authenticated===true&&v.identity_match===true&&v.current_user_read===true?
      {...v,binding:pin}:v;
    }},account);
-   current={page,live,dispatch:makeDispatcher(bound),athReads:createAthReadEngine((id,args)=>bound.inspectInventoryCandidate(id,args)),raw,bound,pin,plan:null};
+   current={page,live,dispatch:makeDispatcher(bound,{createQueryReadEngine}),athReads:createAthReadEngine(async(id,args)=>{
+    if(!["query.saved.definition","ath.definition.read"].includes(id))return bound.inspectInventoryCandidate(id,args);
+    if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const value=await raw.inspectAthDefinition(id,account,pin,args);
+    if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    return value;
+   }),raw,bound,pin,plan:null};
    return true;
   }catch{return false;}
  }

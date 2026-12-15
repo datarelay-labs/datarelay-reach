@@ -44,3 +44,14 @@ test("human control, changed native identity and foreign origin refuse reads",as
  f.ai();f.foreign();assert.equal((await f.carrier.execute(f.page,input)).status,"AUTH_REQUIRED");
  assert.equal(f.reads(),1);
 });
+
+test("registered browser passes its own query compiler to the public dispatcher",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING";
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({inspectInventoryCandidate:async(op,args)=>({status:"OK",data:{id:args.id,window_start:args.start,
+   window_end:args.end,reported_total:0,match_observed:false,completeness:"unverified",minimum_hits:2,threshold_met:false}})}),
+ });
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ assert.equal((await carrier.execute(page,input)).status,"OK");
+});

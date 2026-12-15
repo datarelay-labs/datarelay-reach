@@ -32,6 +32,14 @@ const server=https.createServer({key,cert},async(req,res)=>{
      tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes))};
  if(req.url==="/api/queries?cust_id="+identity.cust_id&&req.method==="GET")return json({data:[query]});
  if(req.url==="/api/queries/query-1"&&req.method==="GET")return json({data:query});
+ if(req.url==="/api/queries/query-compound"&&req.method==="GET")return json({data:{...query,id:"query-compound",name:"Compound fixture",conditions:{
+   modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]},{field:"score",type:"number",op:">=",value:[70]}]},
+   {modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["http"]},{field:"score",type:"number",op:">=",value:[80]}]}]}}});
+ if(req.url==="/api/queries/query-unsupported"&&req.method==="GET")return json({data:{...query,id:"query-unsupported",expressions:{unexpected:true}}});
+ if(req.url==="/api/alert_watchers/watcher-unsupported"&&req.method==="GET"){
+   const conf=definition(minutes);conf.actions={custom:{unknown:true}};
+   return json({data:{...watcher,id:"watcher-unsupported",conf:JSON.stringify(conf)}});
+ }
  if(req.url==="/api/alert_watchers"&&req.method==="GET")return json({data:[watcher]});
  if(req.url==="/api/watch_status?cust_id="+identity.cust_id&&req.method==="GET"){
    const run={track_rule_id:watcher.id,track_rule_name:watcher.name,org_id:identity.org_id,

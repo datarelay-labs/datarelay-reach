@@ -40,8 +40,10 @@ fn valid_id(id: &str) -> bool {
 pub(crate) enum AthRead<'a> {
     SavedQueries,
     SavedQuery(&'a str),
+    SavedDefinition(&'a str),
     Watchers,
     Watcher(&'a str),
+    WatcherDefinition(&'a str),
     RunHistory { id: &'a str, manual: bool },
 }
 impl AthRead<'_> {
@@ -50,6 +52,12 @@ impl AthRead<'_> {
         let (operation, parameters) = match self {
             Self::SavedQueries => ("query.saved.list", json!({})),
             Self::SavedQuery(id) if valid_id(id) => ("query.saved.detail", json!({"id":id})),
+            Self::SavedDefinition(id) if valid_id(id) => {
+                ("query.saved.definition", json!({"id":id}))
+            }
+            Self::WatcherDefinition(id) if valid_id(id) => {
+                ("ath.definition.read", json!({"id":id}))
+            }
             Self::Watchers => ("alert.watcher.list", json!({})),
             Self::Watcher(id) if valid_id(id) => ("alert.watcher.detail", json!({"id":id})),
             Self::RunHistory { id, manual } if valid_id(id) => (

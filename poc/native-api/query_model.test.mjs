@@ -77,3 +77,15 @@ test('readback does not equate order-sensitive operand sequences or erase duplic
  const repeated=structuredClone(compile(c,expr));repeated.conditions[0].conditions.push(structuredClone(repeated.conditions[0].conditions[0]));
  assert.equal(c.verifyReadback(expr,repeated,c.revision).status,'mismatch');
 });
+
+test('native compound readback decodes and recompiles every branch with operand order intact',()=>{
+ const c=createQueryCompiler(profile([event,score],{branches:4,leaves:8}));
+ const original=compile(c,all(any(p('event_type','eq','dns'),p('event_type','eq','http')),p('score','gte',70)));
+ const decoded=c.decode(original,c.revision);
+ assert.ok(Object.isFrozen(decoded.any[0].all[0].values));
+ assert.deepEqual(compile(c,decoded),original);
+ const observed=structuredClone(original);observed.conditions[1].conditions[1].op='unknown';
+ assert.equal(c.decode(observed,c.revision),null);
+ assert.throws(()=>c.decode(original,'stale'));
+ assert.equal(createQueryCompiler(profile()).decode(original,createQueryCompiler(profile()).revision),null);
+});
