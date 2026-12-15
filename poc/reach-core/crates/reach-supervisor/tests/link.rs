@@ -910,6 +910,43 @@ fn a_browser_worker_neither_takes_credentials_nor_forwards_rdp_events() {
     assert!(handle.status().live);
 }
 
+#[test]
+fn a_browser_diagnostic_forwards_only_its_fixed_vocabulary() {
+    let sup = supervisor(1);
+    let l = launch(&sup, "m1", Hello::default(), echo_handler(), limits());
+    let handle = ok_handle(&l);
+    l.fake.out.event(
+        "diagnostic",
+        json!({
+            "kind": "isolation_denied", "cause": "scan_deadline", "stage": "rescan", "main": "loading",
+            "rounds": 2, "attempts": 5, "frames": 3, "ms": 8001,
+            // none of these may be forwarded: not a word, not a counter, not a known field
+            "url": "https://secret.example/path", "title": "Account Settings", "cause_text": "has SPACES",
+            "extra": 7
+        }),
+    );
+    let event = handle
+        .next_event(Duration::from_millis(1000))
+        .expect("the diagnostic event");
+    assert_eq!(event.name, "diagnostic");
+    assert_eq!(
+        event.data,
+        json!({
+            "kind": "isolation_denied", "cause": "scan_deadline", "stage": "rescan", "main": "loading",
+            "rounds": 2, "attempts": 5, "frames": 3, "ms": 8001
+        })
+    );
+    // A word with an upper-case letter, a space, or a counter that is negative or absurd is dropped.
+    l.fake.out.event(
+        "diagnostic",
+        json!({ "kind": "Bad Kind", "cause": "ok_word", "ms": -1, "frames": 4_000_000_000u64, "rounds": 1 }),
+    );
+    let event = handle
+        .next_event(Duration::from_millis(1000))
+        .expect("the second diagnostic event");
+    assert_eq!(event.data, json!({ "cause": "ok_word", "rounds": 1 }));
+}
+
 // ---- an RDP worker's frames -------------------------------------------------------------------
 
 /// A capture answer: the frame's description and the handle of the PNG the worker wrote, for the request `id`.

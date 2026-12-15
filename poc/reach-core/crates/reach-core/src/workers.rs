@@ -801,6 +801,35 @@ impl Workers {
                         *control.end_reason.lock().unwrap() = reason_token(&event.data["reason"]);
                         control.closed.store(true, Ordering::Release);
                     }
+                    // A browser refusal explained by its fixed vocabulary (kind, cause, stage, counters).
+                    "diagnostic" => {
+                        if let Some(kind) = event.data["kind"].as_str() {
+                            let fields: Vec<(String, String)> = event
+                                .data
+                                .as_object()
+                                .into_iter()
+                                .flatten()
+                                .filter(|(name, _)| name.as_str() != "kind")
+                                .map(|(name, value)| {
+                                    (
+                                        name.clone(),
+                                        value
+                                            .as_str()
+                                            .map_or_else(|| value.to_string(), str::to_owned),
+                                    )
+                                })
+                                .collect();
+                            let mut line: Vec<(&str, &dyn std::fmt::Display)> = vec![
+                                ("site", &site.site_id),
+                                ("session", &lease.session),
+                                ("kind", &kind),
+                            ];
+                            for (name, value) in &fields {
+                                line.push((name.as_str(), value));
+                            }
+                            crate::observe::event("browser_diagnostic", &line);
+                        }
+                    }
                     "hand_back_requested" => {
                         let is_current = || {
                             !stopping.load(Ordering::Acquire)

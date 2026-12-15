@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from "node:crypto";
 import {readTextDocument} from "./text_document.mjs";
 import {extractContent,extractOverview,extractRows} from "./page_extract.mjs";
-import {baselineMainDocument,credentialFields,frameVersion,isolationUnavailable,loadedMainDocument,protectedBrowserView,restatedMainDocument} from "./playwright_protected_view.mjs";
+import {baselineMainDocument,credentialFields,frameVersion,isolationUnavailable,loadedMainDocument,protectedBrowserView,restatedMainDocument,forwardDiagnostic} from "./playwright_protected_view.mjs";
 
 // ARIA strings are page data. Never forward Playwright refs, credential values,
 // URLs, raw markup, or frame identifiers. A pinned document ref is private.
@@ -816,7 +816,10 @@ export function createSemanticObserver(page,fileTransfer=false,
      if(!live(state,scope)||state.view!==view||state.cursor!==cursor)return stale();
      const mark=await mutationProbe?.();
      const changedSince=(now)=>{
-       recordBrowserDiagnostic(page,{cursor_stale:"observation_changed",mutations:mutationDelta(state.mark,now)});
+       {
+         const event={kind:"cursor_stale",cause:"observation_changed",mutations:mutationDelta(state.mark,now)};
+         if(!forwardDiagnostic(page,event))recordBrowserDiagnostic(page,event);
+       }
        return stale();
      };
      if(mark&&!sameMutation(mark,state.mark))return changedSince(mark);

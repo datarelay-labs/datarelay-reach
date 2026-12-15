@@ -97,8 +97,8 @@ test("a cursor goes stale when it is reused, when the page changes, after a new 
   await page.evaluate(()=>document.querySelector("main").prepend(Object.assign(document.createElement("h2"),{textContent:"Inserted"})));
   assert.equal((await ui.observe({view:"compact",cursor:second.data.next_cursor})).status,"STALE_REFERENCE","the page changed under the continuation");
   // The refusal says what changed (counts by kind, never page text), so a stale continuation on a live page can be diagnosed.
-  const cause=browserDiagnosticsFor(page).findLast(event=>event.cursor_stale);
-  assert.equal(cause.cursor_stale,"observation_changed");
+  const cause=browserDiagnosticsFor(page).findLast(event=>event.kind==="cursor_stale");
+  assert.equal(cause.cause,"observation_changed");
   assert.ok(cause.mutations.kinds.childList>0,JSON.stringify(cause));
 
   const fresh=await ui.observe({view:"compact"});

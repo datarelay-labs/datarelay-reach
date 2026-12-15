@@ -312,6 +312,45 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().expect("link lock poisoned")
 }
 
+/// The fields of a browser diagnostic that may be forwarded: words of 1..=32 lowercase letters and underscores, and counters
+/// up to a billion. Any other field, or a value of another shape, is dropped.
+fn diagnostic_vocabulary(data: &Value) -> Value {
+    const WORDS: [&str; 4] = ["kind", "cause", "stage", "main"];
+    const COUNTERS: [&str; 12] = [
+        "rounds",
+        "attempts",
+        "frames",
+        "ms",
+        "child_list",
+        "attributes",
+        "character_data",
+        "class",
+        "style",
+        "aria",
+        "data",
+        "other",
+    ];
+    let mut out = serde_json::Map::new();
+    for key in WORDS {
+        if let Some(word) = data.get(key).and_then(Value::as_str).filter(|word| {
+            (1..=32).contains(&word.len())
+                && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        }) {
+            out.insert(key.to_owned(), json!(word));
+        }
+    }
+    for key in COUNTERS {
+        if let Some(count) = data
+            .get(key)
+            .and_then(Value::as_u64)
+            .filter(|count| *count <= 1_000_000_000)
+        {
+            out.insert(key.to_owned(), json!(count));
+        }
+    }
+    Value::Object(out)
+}
+
 fn object(value: &Value) -> bool {
     value.is_object()
 }
@@ -1243,10 +1282,11 @@ impl Core {
                 name: name.to_owned(),
                 data: data.clone(),
             }),
-            // Advisory only; its content is never forwarded.
+            // Advisory only. Only a fixed vocabulary leaves the worker: a few short lowercase words (what was refused, why,
+            // at which stage) and counters. Nothing else it sends is forwarded.
             "diagnostic" => self.push_event(Event {
                 name: name.to_owned(),
-                data: json!({}),
+                data: diagnostic_vocabulary(data),
             }),
             // An RDP worker reports its session state and fixed error codes; only those two short
             // vocabulary fields are forwarded, never any other content.

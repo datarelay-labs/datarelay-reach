@@ -18,6 +18,13 @@ const reporters=new WeakMap();
 export function setIsolationReporter(page,report){
  if(page&&typeof page==="object"&&typeof report==="function")reporters.set(page,report);
 }
+// A diagnostic from another part of the browser runtime goes through the page's reporter too; true when one is set.
+export function forwardDiagnostic(page,event){
+ const report=reporters.get(page);
+ if(!report)return false;
+ try{report(event);}catch{/* a diagnostic never changes the answer */}
+ return true;
+}
 // What state the main document is in when a scan ran out of time: still loading, parsed, or not answering at all.
 const READY_STATES=["loading","interactive","complete"];
 async function mainDocumentState(page){
