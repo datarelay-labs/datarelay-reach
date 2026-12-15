@@ -34,7 +34,7 @@ pub struct NativeIntent {
 }
 
 impl NativeIntent {
-    pub fn new(request: Uuid, scope: &str, target: &str, intent: &str) -> io::Result<Self> {
+    pub(crate) fn new(request: Uuid, scope: &str, target: &str, intent: &str) -> io::Result<Self> {
         if request.is_nil() || ![scope, target, intent].into_iter().all(digest) {
             return Err(invalid("invalid native write identity"));
         }
@@ -44,26 +44,6 @@ impl NativeIntent {
             target: target.to_owned(),
             intent: intent.to_owned(),
         })
-    }
-
-    /// Bind the caller's verified native scope to the Core's stable member
-    /// and registered site. This preserves cross-actor target exclusion and
-    /// permits a new lease for the same member/site to reconcile, not replay.
-    /// The original native scope/intent digests must still be derived by the
-    /// trusted caller from exact DP identity and validated operation evidence.
-    pub fn for_member_site(&self, member: &str, site: &str) -> io::Result<Self> {
-        if member.is_empty() || member.len() > 1024 || site.is_empty() || site.len() > 1024 {
-            return Err(invalid("invalid native intent owner"));
-        }
-        let encoded = serde_json::to_vec(&json!([
-            "reach/native-intent/owner/v1",
-            member,
-            site,
-            self.scope,
-        ]))?;
-        let mut bound = self.clone();
-        bound.scope = format!("{:x}", Sha256::digest(encoded));
-        Ok(bound)
     }
 }
 
@@ -252,6 +232,14 @@ fn save(
 /// An existing namespace is never silently re-keyed or re-created.
 pub struct NativeIntentKey(zeroize::Zeroizing<[u8; 32]>);
 
+/// Opaque result of verified keyed derivation. Only the keyed ledger methods
+/// can consume it. It cannot be constructed from arbitrary caller digests.
+#[derive(PartialEq, Eq)]
+pub struct KeyedNativeIntent {
+    intent: NativeIntent,
+    anchor: Vec<u8>,
+}
+
 const KEY_FILE: &str = "key-v1";
 const KEY_LABEL: &[u8] = b"reach/native-intent/key/v1";
 const ANCHOR_LABEL: &[u8] = b"reach/native-intent/anchor/v1";
@@ -339,7 +327,7 @@ impl NativeIntentKey {
         txn: &Txn,
         request: Uuid,
         material: &IntentMaterial<'_>,
-    ) -> io::Result<NativeIntent> {
+    ) -> io::Result<KeyedNativeIntent> {
         use hmac::Mac;
         self.verify(txn)?;
         let valid = |text: &str| {
@@ -389,7 +377,112 @@ impl NativeIntentKey {
         mac.update(&metadata);
         mac.update(material.canonical_input);
         let intent = format!("{:x}", mac.finalize().into_bytes());
-        NativeIntent::new(request, &scope, &target, &intent)
+        Ok(KeyedNativeIntent {
+            intent: NativeIntent::new(request, &scope, &target, &intent)?,
+            anchor: self.mac(ANCHOR_LABEL).finalize().into_bytes().to_vec(),
+        })
+    }
+
+    fn bind_owner(
+        &self,
+        intent: &KeyedNativeIntent,
+        owner: (&str, &str),
+    ) -> io::Result<NativeIntent> {
+        use hmac::Mac;
+        self.mac(ANCHOR_LABEL)
+            .verify_slice(&intent.anchor)
+            .map_err(|_| invalid("native intent key mismatch"))?;
+        let (member, site) = owner;
+        if member.is_empty() || member.len() > 1024 || site.is_empty() || site.len() > 1024 {
+            return Err(invalid("invalid native intent owner"));
+        }
+        let mut bound = intent.intent.clone();
+        bound.scope = self.digest_parts(
+            b"reach/native-intent/owner/v1",
+            &json!([member, site, bound.scope]),
+        )?;
+        Ok(bound)
+    }
+
+    /// The lease check and key/history check share the ledger transaction.
+    pub fn reserve(
+        &self,
+        store: &StateStore,
+        intent: &KeyedNativeIntent,
+        owner: (&str, &str),
+        lease: &str,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<Admission> {
+        let bound = self.bind_owner(intent, owner)?;
+        reserve_inner(
+            store,
+            &bound,
+            lease,
+            |txn| {
+                self.verify(txn)?;
+                check(txn)
+            },
+            || Ok(()),
+        )
+    }
+
+    pub fn begin_dispatch(
+        &self,
+        store: &StateStore,
+        permit: DispatchPermit,
+        lease: &str,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        dispatch_inner(
+            store,
+            permit,
+            lease,
+            |txn| {
+                self.verify(txn)?;
+                check(txn)
+            },
+            || Ok(()),
+        )
+    }
+
+    pub fn cancel_before_dispatch(
+        &self,
+        store: &StateStore,
+        intent: &KeyedNativeIntent,
+        owner: (&str, &str),
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<Cancellation> {
+        let bound = self.bind_owner(intent, owner)?;
+        cancel_inner(
+            store,
+            &bound,
+            |txn| {
+                self.verify(txn)?;
+                check(txn)
+            },
+            || Ok(()),
+        )
+    }
+
+    pub fn confirm(
+        &self,
+        store: &StateStore,
+        intent: &KeyedNativeIntent,
+        owner: (&str, &str),
+        evidence: &str,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<Settlement> {
+        let bound = self.bind_owner(intent, owner)?;
+        confirm_inner(
+            store,
+            &bound,
+            evidence,
+            |txn| {
+                self.verify(txn)?;
+                check(txn)
+            },
+            || Ok(()),
+        )
     }
 }
 
@@ -399,7 +492,8 @@ impl NativeIntentKey {
 /// The trusted lease owner supplies a check against this exact transaction.
 /// It must not acquire another StateStore lock. The lease identifier binds
 /// the in-process permit to its original allocation, not to a new session.
-pub fn reserve_checked(
+#[cfg(test)]
+pub(crate) fn reserve_checked(
     store: &StateStore,
     intent: &NativeIntent,
     lease: &str,
@@ -474,7 +568,8 @@ fn reserve_inner(
 /// Consume the original permit and durably mark the dispatch boundary.
 /// The trusted caller must check the current lease before and after this
 /// operation. A crash or commit failure must never cause automatic dispatch.
-pub fn begin_dispatch_checked(
+#[cfg(test)]
+pub(crate) fn begin_dispatch_checked(
     store: &StateStore,
     permit: DispatchPermit,
     lease: &str,
@@ -529,7 +624,8 @@ fn dispatch_inner(
 /// A surviving permit is invalidated by the cancelled tombstone. A request
 /// that crossed the dispatch boundary cannot be cancelled by this function.
 /// Never use a timeout, a missing object or a failed read as no-effect proof.
-pub fn cancel_before_dispatch_checked(
+#[cfg(test)]
+fn cancel_before_dispatch_checked(
     store: &StateStore,
     intent: &NativeIntent,
     check: impl FnOnce(&Txn) -> io::Result<()>,
@@ -582,7 +678,8 @@ fn cancel_inner(
 /// confirms the effect. The proof is a digest of the validated witness, NOT
 /// caller-supplied approval. No negative/timeout/cancel receipt clears a target.
 /// Future integration must enforce quiescence, authority and witness binding.
-pub fn confirm_checked(
+#[cfg(test)]
+pub(crate) fn confirm_checked(
     store: &StateStore,
     intent: &NativeIntent,
     evidence: &str,
@@ -728,9 +825,9 @@ mod tests {
                 &keyed_material("actor-two", &["build-2"], b"input-2"),
             )
             .unwrap();
-        assert_ne!(original.scope, foreign.scope);
-        assert_eq!(original.target, foreign.target);
-        assert_ne!(original.intent, foreign.intent);
+        assert_ne!(original.intent.intent.scope, foreign.intent.intent.scope);
+        assert_eq!(original.intent.intent.target, foreign.intent.intent.target);
+        assert_ne!(original.intent.intent, foreign.intent.intent);
         let changed = reopened
             .derive(
                 &store.begin().unwrap(),
@@ -738,20 +835,41 @@ mod tests {
                 &keyed_material("actor-one", &["build-1", "registry-1"], b"input-2"),
             )
             .unwrap();
-        assert_eq!(original.target, changed.target);
-        assert_ne!(original.intent, changed.intent);
-        let _permit = match reserve_checked(&store, &original, "lease-a", |txn| key.verify(txn))
+        assert_eq!(original.intent.intent.target, changed.intent.intent.target);
+        assert_ne!(original.intent.intent, changed.intent.intent);
+        let _permit = match key
+            .reserve(
+                &store,
+                &original,
+                ("member-a", "site-a"),
+                "lease-a",
+                |_| Ok(()),
+            )
             .unwrap()
         {
             Admission::Reserved(permit) => permit,
             other => panic!("expected reservation, got {other:?}"),
         };
         assert_eq!(
-            reserve_checked(&store, &foreign, "lease-b", |txn| key.verify(txn)).unwrap(),
+            key.reserve(
+                &store,
+                &foreign,
+                ("member-b", "site-b"),
+                "lease-b",
+                |_| Ok(()),
+            )
+                .unwrap(),
             Admission::TargetBusy
         );
         assert_eq!(
-            reserve_checked(&store, &changed, "lease-a", |txn| key.verify(txn)).unwrap(),
+            key.reserve(
+                &store,
+                &changed,
+                ("member-a", "site-a"),
+                "lease-a",
+                |_| Ok(()),
+            )
+                .unwrap(),
             Admission::Conflict
         );
         let txn = store.begin().unwrap();

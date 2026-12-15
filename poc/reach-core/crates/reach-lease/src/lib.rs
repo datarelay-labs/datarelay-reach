@@ -20,7 +20,7 @@
 //! the supervisor, independently of logical lease invalidation.
 
 use reach_state::{
-    native_intent::{self, DispatchPermit, NativeIntent},
+    native_intent::{self, DispatchPermit, KeyedNativeIntent, NativeIntentKey},
     StateStore, Txn,
 };
 use serde::{Deserialize, Serialize};
@@ -418,17 +418,18 @@ impl LeaseManager {
         Ok(())
     }
 
-    /// Internal native write admission. The caller derives the exact
-    /// actor/tenant/target/operation digests from its verified native context.
+    /// Internal native write admission. Only an opaque keyed intent derived
+    /// from verified native context can enter the lease/ledger transaction.
     pub fn reserve_native(
         &self,
+        key: &NativeIntentKey,
         lease: &Lease,
-        intent: &NativeIntent,
+        intent: &KeyedNativeIntent,
     ) -> Result<native_intent::Admission, Error> {
-        let bound = intent.for_member_site(&lease.member, &lease.site)?;
-        Ok(native_intent::reserve_checked(
+        Ok(key.reserve(
             &self.store,
-            &bound,
+            intent,
+            (&lease.member, &lease.site),
             &lease.id,
             |txn| self.check_native_lease(txn, lease),
         )?)
@@ -439,28 +440,27 @@ impl LeaseManager {
     /// the worker must validate its current generation/authority at dispatch.
     pub fn begin_native_dispatch(
         &self,
+        key: &NativeIntentKey,
         lease: &Lease,
         permit: DispatchPermit,
     ) -> Result<bool, Error> {
-        Ok(native_intent::begin_dispatch_checked(
-            &self.store,
-            permit,
-            &lease.id,
-            |txn| self.check_native_lease(txn, lease),
-        )?)
+        Ok(key.begin_dispatch(&self.store, permit, &lease.id, |txn| {
+            self.check_native_lease(txn, lease)
+        })?)
     }
 
     /// Recovery of a known pre-dispatch abandonment. A new lease is allowed
     /// only for the original member/site and the exact native intent.
     pub fn cancel_native_before_dispatch(
         &self,
+        key: &NativeIntentKey,
         lease: &Lease,
-        intent: &NativeIntent,
+        intent: &KeyedNativeIntent,
     ) -> Result<native_intent::Cancellation, Error> {
-        let bound = intent.for_member_site(&lease.member, &lease.site)?;
-        Ok(native_intent::cancel_before_dispatch_checked(
+        Ok(key.cancel_before_dispatch(
             &self.store,
-            &bound,
+            intent,
+            (&lease.member, &lease.site),
             |txn| self.check_native_lease(txn, lease),
         )?)
     }
@@ -472,14 +472,15 @@ impl LeaseManager {
     /// reconcile the identical intent without ever obtaining a new permit.
     pub fn confirm_native(
         &self,
+        key: &NativeIntentKey,
         lease: &Lease,
-        intent: &NativeIntent,
+        intent: &KeyedNativeIntent,
         evidence: &str,
     ) -> Result<native_intent::Settlement, Error> {
-        let bound = intent.for_member_site(&lease.member, &lease.site)?;
-        Ok(native_intent::confirm_checked(
+        Ok(key.confirm(
             &self.store,
-            &bound,
+            intent,
+            (&lease.member, &lease.site),
             evidence,
             |txn| self.check_native_lease(txn, lease),
         )?)
@@ -582,7 +583,9 @@ mod native_intent_tests {
         }
 
         fn manager(&self) -> LeaseManager {
-            LeaseManager::new(StateStore::open(self.0.join("state")).unwrap(), 5, 5, None).unwrap()
+            let store = StateStore::open(self.0.join("state")).unwrap();
+            key().provision_new(&store).unwrap();
+            LeaseManager::new(store, 5, 5, None).unwrap()
         }
     }
 
@@ -592,18 +595,31 @@ mod native_intent_tests {
         }
     }
 
-    fn intent() -> NativeIntent {
-        NativeIntent::new(
-            Uuid::new_v4(),
-            &"a".repeat(64),
-            &"b".repeat(64),
-            &"c".repeat(64),
-        )
-        .unwrap()
+    fn key() -> NativeIntentKey {
+        NativeIntentKey::from_state_key(&[42; 32])
     }
 
-    fn permit(manager: &LeaseManager, lease: &Lease, intent: &NativeIntent) -> DispatchPermit {
-        match manager.reserve_native(lease, intent).unwrap() {
+    fn intent(manager: &LeaseManager) -> KeyedNativeIntent {
+        key()
+            .derive(
+                &manager.store.begin().unwrap(),
+                Uuid::new_v4(),
+                &native_intent::IntentMaterial {
+                    origin: "https://dp.example",
+                    actor: "fixture-account",
+                    partition: &["tenant", "organization"],
+                    resource_kind: "ath-definition",
+                    resource_id: "watcher",
+                    operation: "ath.definition.schedule",
+                    revisions: &["build", "registry", "query"],
+                    canonical_input: b"fixture-input",
+                },
+            )
+            .unwrap()
+    }
+
+    fn permit(manager: &LeaseManager, lease: &Lease, intent: &KeyedNativeIntent) -> DispatchPermit {
+        match manager.reserve_native(&key(), lease, intent).unwrap() {
             native_intent::Admission::Reserved(permit) => permit,
             _ => panic!("expected native admission"),
         }
@@ -615,15 +631,15 @@ mod native_intent_tests {
         let manager = lab.manager();
         let session = manager.open_session("member", "connection").unwrap();
         let lease = manager.acquire_site(&session, "site").unwrap();
-        let request = intent();
+        let request = intent(&manager);
         let p = permit(&manager, &lease, &request);
         manager.revoke("member").unwrap();
-        assert!(manager.begin_native_dispatch(&lease, p).is_err());
-        assert!(manager.reserve_native(&lease, &request).is_err());
+        assert!(manager.begin_native_dispatch(&key(), &lease, p).is_err());
+        assert!(manager.reserve_native(&key(), &lease, &request).is_err());
         let session = manager.open_session("member", "new-connection").unwrap();
         let live = manager.acquire_site(&session, "site").unwrap();
         assert_eq!(
-            manager.reserve_native(&live, &request).unwrap(),
+            manager.reserve_native(&key(), &live, &request).unwrap(),
             native_intent::Admission::Pending
         );
     }
@@ -634,13 +650,13 @@ mod native_intent_tests {
         let manager = lab.manager();
         let session = manager.open_session("member", "connection").unwrap();
         let first = manager.acquire_site(&session, "site").unwrap();
-        let request = intent();
+        let request = intent(&manager);
         let p = permit(&manager, &first, &request);
         let session = manager.open_session("member", "connection").unwrap();
         let other = manager.acquire_site(&session, "site").unwrap();
-        assert!(!manager.begin_native_dispatch(&other, p).unwrap());
+        assert!(!manager.begin_native_dispatch(&key(), &other, p).unwrap());
         assert_eq!(
-            manager.reserve_native(&first, &request).unwrap(),
+            manager.reserve_native(&key(), &first, &request).unwrap(),
             native_intent::Admission::Pending
         );
     }
@@ -651,25 +667,25 @@ mod native_intent_tests {
         let manager = lab.manager();
         let session = manager.open_session("member", "connection").unwrap();
         let lease = manager.acquire_site(&session, "site").unwrap();
-        let request = intent();
+        let request = intent(&manager);
         let p = permit(&manager, &lease, &request);
-        assert!(manager.begin_native_dispatch(&lease, p).unwrap());
+        assert!(manager.begin_native_dispatch(&key(), &lease, p).unwrap());
         manager.revoke("member").unwrap();
         let evidence = "d".repeat(64);
-        assert!(manager.confirm_native(&lease, &request, &evidence).is_err());
+        assert!(manager.confirm_native(&key(), &lease, &request, &evidence).is_err());
         assert!(manager
-            .cancel_native_before_dispatch(&lease, &request)
+            .cancel_native_before_dispatch(&key(), &lease, &request)
             .is_err());
 
         let stranger = manager.open_session("other", "foreign").unwrap();
         let wrong_member = manager.acquire_site(&stranger, "site").unwrap();
         assert_eq!(
-            manager.reserve_native(&wrong_member, &request).unwrap(),
+            manager.reserve_native(&key(), &wrong_member, &request).unwrap(),
             native_intent::Admission::Conflict
         );
         assert_eq!(
             manager
-                .confirm_native(&wrong_member, &request, &evidence)
+                .confirm_native(&key(), &wrong_member, &request, &evidence)
                 .unwrap(),
             native_intent::Settlement::Conflict
         );
@@ -679,29 +695,29 @@ mod native_intent_tests {
         let wrong_site = manager.acquire_site(&session, "other-site").unwrap();
         assert_eq!(
             manager
-                .confirm_native(&wrong_site, &request, &evidence)
+                .confirm_native(&key(), &wrong_site, &request, &evidence)
                 .unwrap(),
             native_intent::Settlement::Conflict
         );
         let replacement = manager.acquire_site(&session, "site").unwrap();
         assert_eq!(
-            manager.reserve_native(&replacement, &request).unwrap(),
+            manager.reserve_native(&key(), &replacement, &request).unwrap(),
             native_intent::Admission::Pending
         );
         assert_eq!(
             manager
-                .cancel_native_before_dispatch(&replacement, &request)
+                .cancel_native_before_dispatch(&key(), &replacement, &request)
                 .unwrap(),
             native_intent::Cancellation::DispatchStarted
         );
         assert_eq!(
             manager
-                .confirm_native(&replacement, &request, &evidence)
+                .confirm_native(&key(), &replacement, &request, &evidence)
                 .unwrap(),
             native_intent::Settlement::Verified
         );
         assert_eq!(
-            manager.reserve_native(&replacement, &request).unwrap(),
+            manager.reserve_native(&key(), &replacement, &request).unwrap(),
             native_intent::Admission::Verified
         );
     }
@@ -712,21 +728,38 @@ mod native_intent_tests {
         let manager = lab.manager();
         let session = manager.open_session("member", "connection").unwrap();
         let lease = manager.acquire_site(&session, "site").unwrap();
-        let request = intent();
+        let request = intent(&manager);
         let p = permit(&manager, &lease, &request);
         manager.revoke("member").unwrap();
         let session = manager.open_session("member", "replacement").unwrap();
         let replacement = manager.acquire_site(&session, "site").unwrap();
         assert_eq!(
             manager
-                .cancel_native_before_dispatch(&replacement, &request)
+                .cancel_native_before_dispatch(&key(), &replacement, &request)
                 .unwrap(),
             native_intent::Cancellation::Cancelled
         );
-        assert!(!manager.begin_native_dispatch(&replacement, p).unwrap());
+        assert!(!manager.begin_native_dispatch(&key(), &replacement, p).unwrap());
         assert_eq!(
-            manager.reserve_native(&replacement, &request).unwrap(),
+            manager.reserve_native(&key(), &replacement, &request).unwrap(),
             native_intent::Admission::Cancelled
+        );
+    }
+
+    #[test]
+    fn key_change_refuses_admission_and_dispatch() {
+        let lab = Lab::new();
+        let manager = lab.manager();
+        let session = manager.open_session("member", "connection").unwrap();
+        let lease = manager.acquire_site(&session, "site").unwrap();
+        let request = intent(&manager);
+        let wrong = NativeIntentKey::from_state_key(&[43; 32]);
+        assert!(manager.reserve_native(&wrong, &lease, &request).is_err());
+        let p = permit(&manager, &lease, &request);
+        assert!(manager.begin_native_dispatch(&wrong, &lease, p).is_err());
+        assert_eq!(
+            manager.reserve_native(&key(), &lease, &request).unwrap(),
+            native_intent::Admission::Pending
         );
     }
 
@@ -736,11 +769,11 @@ mod native_intent_tests {
         let manager = lab.manager();
         let session = manager.open_session("member", "connection").unwrap();
         let lease = manager.acquire_site(&session, "site").unwrap();
-        let request = intent();
+        let request = intent(&manager);
         let p = permit(&manager, &lease, &request);
-        assert!(manager.begin_native_dispatch(&lease, p).unwrap());
+        assert!(manager.begin_native_dispatch(&key(), &lease, p).unwrap());
         assert_eq!(
-            manager.reserve_native(&lease, &request).unwrap(),
+            manager.reserve_native(&key(), &lease, &request).unwrap(),
             native_intent::Admission::Pending
         );
     }
