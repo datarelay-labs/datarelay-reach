@@ -14,6 +14,7 @@ const {createAthReadEngine,createQueryReadEngine}=composeReadEngines(Ajv);
 
 const allowed=new Set(["query.saved.test","ath.query.preview"]);
 const planOperation="internal.ath.schedule.plan",recoveryOperation="internal.ath.schedule.reconcile";
+const manualPlanOperation="internal.ath.manual.plan";
 const creationOperations=Object.freeze({"internal.ath.create.plan":"ath.definition.create","internal.query.create.plan":"query.saved.create"});
 const creationReconciliations=Object.freeze({"internal.ath.create.reconcile":"ath.definition.create","internal.query.create.reconcile":"query.saved.create"});
 const creationPath=id=>id==="ath.definition.create"?"/api/alert_watchers":id==="query.saved.create"?"/api/queries":null;
@@ -161,6 +162,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(args?.op?.id==="ath.definition.schedule"&&
        (args.nativeEffect||Boolean(args.nativePlan)===Boolean(args.nativeAthReconcile)||phase()!=="AI"))
      throw Error("Native write unavailable");
+    if(args?.op?.id==="ath.run.manual"&&(args.nativeManualInspection!==true||args.nativePlan!==true||args.nativeEffect||phase()!=="AI"))throw Error("Native manual run unavailable");
     if(["ath.definition.create","query.saved.create"].includes(args?.op?.id)&&
        (args.nativeCreationInspection!==true||args.nativePlan!==true||args.nativeEffect||phase()!=="AI"))
      throw Error("Native creation unavailable");
@@ -210,7 +212,10 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   if(creation&&!creationParameters)return fail("INVALID_INPUT");
   const internal=input.operation===planOperation||input.operation===recoveryOperation;
   const athRead=athReadRegistry.operation(input.operation,athReadRegistry.revision)!==undefined;
-  if(!creation&&!reconcile&&!internal&&!athRead&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  const manual=input.operation===manualPlanOperation;
+  const m=input.parameters;
+  if(manual&&(!plain(m)||Reflect.ownKeys(m).length!==3||!identifier(m.id)||!hex(m.definition_revision)||typeof m.expected_name!=="string"||!m.expected_name.trim()||m.expected_name!==m.expected_name.trim()||Buffer.byteLength(m.expected_name)>256||/[\x00-\x1f\x7f-\x9f]/u.test(m.expected_name)))return fail("INVALID_INPUT");
+  if(!creation&&!reconcile&&!internal&&!athRead&&!manual&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
@@ -221,6 +226,18 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   try{
    let result;
    if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
+   else if(manual){
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const value=await active.raw.planAthManual(account,active.pin,structuredClone(m));
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    if(value?.status!=="NATIVE_PLAN")return readFailure(value);
+    const d=value.data,b=d?.body;
+    if(!plain(d)||Reflect.ownKeys(d).length!==7||!nativeScope(d)||!hex(d.query_revision)||d.definition_revision!==m.definition_revision||
+       !(d.previous_start===null||Number.isSafeInteger(d.previous_start)&&d.previous_start>0)||!plain(b)||b.id!==m.id||b.name!==m.expected_name||b.active!==false||b.cust_id!==d.tenant_id||b.org_id!==d.organization_id||
+       !identifier(b.query_id)||typeof b.query_name!=="string"||b.disp_status!=="Inactive"||b.last_checked!==""||b.last_triggered!==""||b.is_using_built_in_detection!==false||JSON.stringify(b).length>32768)return fail("UPSTREAM_ERROR");
+    // No active.plan cache entry: this inspection cannot grant dispatch.
+    result={status:"NATIVE_PLAN",data:{...d,body_json:JSON.stringify(b),identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
+   }
    else if(reconcile){
     const {parameters,scope,assigned_id}=reconciliation;
     if(scope.identity_binding!==active.pin||scope.registry_revision!==nativeOperationRegistry.revision)

@@ -164,6 +164,12 @@ async fn private_native_creation_compound_query() {
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_manual_plan_is_read_only() {
+    run_fixture(Fault::ManualPlan).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_query_replacement() {
     run_fixture(Fault::QueryReplacement).await;
 }
@@ -296,6 +302,7 @@ enum Fault {
     DefinitionEdit,
     DefinitionClone,
     QueryReplacement,
+    ManualPlan,
 }
 
 async fn run_fixture(mode: Fault) {
@@ -303,7 +310,8 @@ async fn run_fixture(mode: Fault) {
     let replace = mode == Fault::QueryReplacement;
     let edit = mode == Fault::DefinitionEdit || replace;
     let clone = mode == Fault::DefinitionClone;
-    let fault = mode != Fault::None && !compound && !edit && !clone;
+    let manual = mode == Fault::ManualPlan;
+    let fault = mode != Fault::None && !compound && !edit && !clone && !manual;
     let creation = match mode {
         Fault::CreationResponseLost(ath)
         | Fault::CreationReadbackLost(ath)
@@ -344,7 +352,9 @@ async fn run_fixture(mode: Fault) {
     let mut fixture = Fixture(
         Command::new("node")
             .arg(project.join("tests/support/native_dp.mjs"))
-            .args(if edit {
+            .args(if manual {
+                Some("--manual-plan")
+            } else if edit {
                 Some(if replace {
                     "--query-replacement"
                 } else {
@@ -720,6 +730,70 @@ async fn run_fixture(mode: Fault) {
             _ => panic!("fixture worker activation refused"),
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
+        if manual {
+            use crate::native::AthRead;
+            let before = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::WatcherDefinition("watcher-1"),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(before["status"], "OK", "{before}");
+            let rev = before["data"]["definition_revision"].as_str().unwrap();
+            let bad = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::PlanManualRun {
+                        id: "watcher-1",
+                        expected_name: "Fixture ATH",
+                        definition_revision: &"0".repeat(64),
+                    },
+                    bounds(),
+                )
+                .await;
+            assert_eq!(bad["status"], "REVISION_CHANGED", "{bad}");
+            let plan = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::PlanManualRun {
+                        id: "watcher-1",
+                        expected_name: "Fixture ATH",
+                        definition_revision: rev,
+                    },
+                    bounds(),
+                )
+                .await;
+            assert_eq!(plan["status"], "NATIVE_PLAN", "{plan}");
+            assert_eq!(plan["data"]["definition_revision"], rev);
+            assert_eq!(plan["data"]["previous_start"], 1000);
+            assert_eq!(plan["data"]["body"]["query_id"], "query-1");
+            assert_eq!(plan["data"]["body"]["active"], false);
+            assert_eq!(
+                serde_json::from_str::<Value>(plan["data"]["body_json"].as_str().unwrap()).unwrap(),
+                plan["data"]["body"]
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"manual-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"manualWrites":0,"writes":0,"creationWrites":0})
+            );
+            return;
+        }
         if edit {
             let before = workers
                 .read_native_ath(

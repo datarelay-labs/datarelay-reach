@@ -49,6 +49,11 @@ pub(crate) enum AthRead<'a> {
         interval_minutes: u64,
         minimum_hits: u64,
     },
+    PlanManualRun {
+        id: &'a str,
+        expected_name: &'a str,
+        definition_revision: &'a str,
+    },
     SavedQuery(&'a str),
     SavedDefinition(&'a str),
     Watchers,
@@ -82,6 +87,25 @@ impl AthRead<'_> {
                     return None;
                 }
                 ("internal.ath.create.plan", p)
+            }
+            Self::PlanManualRun {
+                id,
+                expected_name,
+                definition_revision,
+            } if valid_id(id)
+                && !expected_name.is_empty()
+                && expected_name.trim() == expected_name
+                && expected_name.len() <= 256
+                && !expected_name.chars().any(char::is_control)
+                && definition_revision.len() == 64
+                && definition_revision
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+            {
+                (
+                    "internal.ath.manual.plan",
+                    json!({"id":id,"expected_name":expected_name,"definition_revision":definition_revision}),
+                )
             }
             Self::SavedQuery(id) if valid_id(id) => ("query.saved.detail", json!({"id":id})),
             Self::SavedDefinition(id) if valid_id(id) => {

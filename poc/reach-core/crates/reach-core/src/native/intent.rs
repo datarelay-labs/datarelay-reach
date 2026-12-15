@@ -1303,6 +1303,144 @@ impl CreationPlan {
 
 /// Keep the private plan evidence behind the same Worker/lease/site/page
 /// fence as native reads. Public preview remains unchanged.
+// Manual execution is not a desired-state mutation. This evidence is only
+// a read-only candidate plan; it cannot reserve, dispatch, or settle a run.
+fn valid_manual_plan(site: &Site, params: &Value, result: &Value) -> bool {
+    let Some(p) = params.as_object() else {
+        return false;
+    };
+    let (Some(id), Some(name), Some(def_rev)) = (
+        params["id"].as_str(),
+        params["expected_name"].as_str(),
+        params["definition_revision"].as_str(),
+    ) else {
+        return false;
+    };
+    if !eligible(site)
+        || p.len() != 3
+        || !valid_id(id)
+        || !valid_name(name)
+        || !revision(def_rev)
+        || result.as_object().is_none_or(|o| o.len() != 2)
+    {
+        return false;
+    }
+    let d = &result["data"];
+    let Some(data) = d.as_object() else {
+        return false;
+    };
+    let Some(tenant) = d["tenant_id"].as_str().filter(|v| valid_id(v)) else {
+        return false;
+    };
+    let Some(org) = d["organization_id"].as_str().filter(|v| bounded(v, 256)) else {
+        return false;
+    };
+    if data.len() != 10
+        || d["definition_revision"] != def_rev
+        || ![
+            "query_revision",
+            "build_revision",
+            "registry_revision",
+            "identity_binding",
+        ]
+        .iter()
+        .all(|k| d[*k].as_str().is_some_and(revision))
+        || !data.contains_key("previous_start")
+        || !(d["previous_start"].is_null()
+            || d["previous_start"]
+                .as_u64()
+                .is_some_and(|v| (1..=MAX_SAFE).contains(&v)))
+    {
+        return false;
+    }
+    let b = &d["body"];
+    let Some(fields) = b.as_object() else {
+        return false;
+    };
+    let Some(wire) = d["body_json"].as_str().filter(|v| v.len() <= 32768) else {
+        return false;
+    };
+    if serde_json::from_str::<Value>(wire).ok().as_ref() != Some(b)
+        || fields.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "_id"
+                    | "id"
+                    | "name"
+                    | "description"
+                    | "cust_id"
+                    | "org_id"
+                    | "conf"
+                    | "active"
+                    | "default"
+                    | "in_default_state"
+                    | "created_user"
+                    | "last_modified_user"
+                    | "per_tenant"
+                    | "query_ids"
+                    | "tenants"
+                    | "tenant_grps"
+                    | "recipients"
+                    | "custom_sec_events"
+                    | "version"
+                    | "data"
+                    | "disp_status"
+                    | "last_checked"
+                    | "last_triggered"
+                    | "query_id"
+                    | "query_name"
+                    | "is_using_built_in_detection"
+            )
+        })
+        || b["id"] != id
+        || b["name"] != name
+        || b["cust_id"] != tenant
+        || b["org_id"] != org
+        || b["disp_status"] != "Inactive"
+        || b["last_checked"] != ""
+        || b["last_triggered"] != ""
+        || b["is_using_built_in_detection"] != false
+        || b["default"] == true
+        || ["recipients", "custom_sec_events"]
+            .iter()
+            .any(|k| fields.contains_key(*k) && b[*k].as_array().is_none_or(|a| !a.is_empty()))
+    {
+        return false;
+    }
+    let Some(query) = b["query_id"].as_str().filter(|v| valid_id(v)) else {
+        return false;
+    };
+    if b["query_ids"] != json!([query])
+        || !b["query_name"].as_str().is_some_and(|v| bounded(v, 256))
+    {
+        return false;
+    }
+    let Some(conf) = b["conf"].as_str() else {
+        return false;
+    };
+    let def = &b["data"];
+    if serde_json::from_str::<Value>(conf).ok().as_ref() != Some(def) {
+        return false;
+    }
+    let (Some(minutes), Some(hits)) = (
+        def["metadata"]["interval"]["value"].as_u64(),
+        def["condition"]["compare"]["ctx.payload.hits.total.value"]["gte"].as_u64(),
+    ) else {
+        return false;
+    };
+    if ![minutes, hits]
+        .into_iter()
+        .all(|v| (1..=MAX_SAFE).contains(&v))
+    {
+        return false;
+    }
+    inactive_ath_body(name, query, minutes, hits, tenant, conf).is_some_and(|expected| {
+        expected
+            .as_object()
+            .is_some_and(|o| o.iter().all(|(k, v)| b[k] == *v))
+    })
+}
+
 pub(crate) fn validate_inspection(
     site: &Site,
     page: &str,
@@ -1343,6 +1481,10 @@ pub(crate) fn validate_inspection(
             exact_page() && CreationPlan::parse(site, op, &input["parameters"], body).is_ok()
         }
         (Some(CREATE_ATH_PLAN | CREATE_QUERY_PLAN), Some("OK" | "UNCHANGED")) => false,
+        (Some("internal.ath.manual.plan"), Some("NATIVE_PLAN")) => {
+            exact_page() && valid_manual_plan(site, &input["parameters"], body)
+        }
+        (Some("internal.ath.manual.plan"), Some("OK" | "UNCHANGED")) => false,
         (_, Some("NATIVE_PLAN")) => false,
         (Some(PLAN), Some("OK")) => false,
         _ => true,
@@ -1376,6 +1518,48 @@ mod tests {
             "query_revision":"a".repeat(64),"build_revision":"b".repeat(64),
             "registry_revision":"c".repeat(64),"identity_binding":"d".repeat(64),
             "tenant_id":"tenant-1","organization_id":"org-1"}})
+    }
+
+    #[test]
+    fn manual_plan_requires_exact_inactive_definition_and_noncausal_history() {
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let mut candidate = plan();
+        let rev = "e".repeat(64);
+        let params =
+            json!({"id":"watcher-1","expected_name":"Fixture ATH","definition_revision":rev});
+        let b = &mut candidate["data"]["body"];
+        b["id"] = json!("watcher-1");
+        b["org_id"] = json!("org-1");
+        b["query_id"] = json!("query-1");
+        b["query_name"] = json!("Fixture query");
+        b["query_ids"] = json!(["query-1"]);
+        b["data"] = serde_json::from_str(b["conf"].as_str().unwrap()).unwrap();
+        b["disp_status"] = json!("Inactive");
+        b["last_checked"] = json!("");
+        b["last_triggered"] = json!("");
+        b["is_using_built_in_detection"] = json!(false);
+        candidate["data"]["body_json"] = json!(b.to_string());
+        candidate["data"]["definition_revision"] = json!(rev);
+        candidate["data"]["previous_start"] = json!(1000);
+        assert!(valid_manual_plan(&dp, &params, &candidate));
+        for (key, value) in [
+            ("active", json!(true)),
+            ("query_id", json!("different")),
+            ("recipients", json!(["recipient"])),
+            ("unreviewed", json!(true)),
+        ] {
+            let mut changed = candidate.clone();
+            changed["data"]["body"][key] = value;
+            changed["data"]["body_json"] = json!(changed["data"]["body"].to_string());
+            assert!(!valid_manual_plan(&dp, &params, &changed), "{key}");
+        }
+        let mut wrong = candidate.clone();
+        wrong["data"]["previous_start"] = json!(0);
+        assert!(!valid_manual_plan(&dp, &params, &wrong));
+        let mut wrong = candidate.clone();
+        wrong["data"]["definition_revision"] = json!("f".repeat(64));
+        assert!(!valid_manual_plan(&dp, &params, &wrong));
+        assert!(WriteKind::from_effect("ath.run.manual").is_none());
     }
 
     #[test]

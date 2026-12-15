@@ -17,7 +17,8 @@ function definition(minutes,name="Fixture ATH",queryId="query-1",hits=2){
    actions:{},metadata:{name,query_id:queryId,interval:{type:"m",value:minutes},actions:{}}};
 }
 let minutes=5,writes=0,validWrites=0,creationWrites=0,validCreations=0;
-const edit=process.argv.includes("--definition-edit"),replace=process.argv.includes("--query-replacement");
+const edit=process.argv.includes("--definition-edit"),replace=process.argv.includes("--query-replacement"),manual=process.argv.includes("--manual-plan");
+let manualWrites=0;
 let watcherName="Fixture ATH",minimumHits=2,watcherQuery="query-1";
 const created=new Map();
 const competing=process.argv.includes("--creation-competing");
@@ -52,7 +53,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
  const query={id:"query-1",name:"Fixture query",type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions};
  const watcher={id:"watcher-1",name:watcherName,cust_id:identity.cust_id,org_id:identity.org_id,
-     tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes,watcherName,watcherQuery,minimumHits))};
+     tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes,watcherName,watcherQuery,minimumHits)),...(manual?{query_ids:[watcherQuery]}:{})};
  if(req.url==="/api/queries?cust_id="+identity.cust_id&&req.method==="GET")return json({data:await raceInventory("/api/queries",identity,[query,...[...created.values()].filter(x=>x.type==="query")])});
  if(req.url==="/api/queries/query-1"&&req.method==="GET")return json({data:query});
  if(req.url==="/api/queries/query-compound"&&req.method==="GET")return json({data:{...query,id:"query-compound",name:"Compound fixture",conditions:{
@@ -86,6 +87,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
      return json({data:saved});
    }
  }
+ if(req.method==="POST"&&req.url.startsWith("/api/alert_watchers/run_playbook/")){manualWrites++;return json({},400);}
  if(req.method==="POST"&&["/api/queries","/api/alert_watchers"].includes(req.url)){
    creationWrites++;
    const chunks=[];for await(const chunk of req)chunks.push(chunk);
@@ -124,6 +126,7 @@ commands.on("line",line=>{
    process.stdout.write(JSON.stringify({armed:true})+"\n");
  }
  if(line==="race-proof")process.stdout.write(JSON.stringify({accounts:[...raceAccounts].sort(),creationWrites,validCreations})+"\n");
+ if(line==="manual-count")process.stdout.write(JSON.stringify({manualWrites,writes,creationWrites})+"\n");
  if(line==="creation-count")process.stdout.write(JSON.stringify({creationWrites,validCreations})+"\n");
  if(line==="count")process.stdout.write(JSON.stringify({writes,validWrites,minutes})+"\n");
  if(line==="healthy"){fault=false;holdCreation=false;creationResponseLost=false;creationReadbackLost=false;process.stdout.write(JSON.stringify({healthy:true})+"\n");}
