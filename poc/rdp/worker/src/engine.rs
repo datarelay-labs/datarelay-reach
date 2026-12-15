@@ -484,9 +484,12 @@ impl Desktop {
             return Err(classify(Failure::Protocol));
         };
         let mut buf = WriteBuf::new();
-        let written = sequence
-            .step(&pdu, self.wire.last_read_at(), &mut buf)
-            .map_err(|error| connector_failure(error, false))?;
+        let stepped = if pdu.is_empty() {
+            sequence.step_no_input(&mut buf)
+        } else {
+            sequence.step(&pdu, self.wire.last_read_at(), &mut buf)
+        };
+        let written = stepped.map_err(|error| connector_failure(error, false))?;
         match sequence.connection_activation_state() {
             ConnectionActivationState::Finalized {
                 desktop_size,
@@ -560,8 +563,15 @@ impl Session for Desktop {
                 ConnectionActivationState::ConnectionFinalization { .. }
             );
             let Some(hint) = sequence.next_pdu_hint() else {
-                self.mark = "reactivation_no_hint";
-                return Err(classify(Failure::Protocol));
+                return match reactivation_without_hint(finalizing) {
+                    // The sequence is in a state where it sends its next PDU and waits for nothing: its step takes no
+                    // input (IronRDP's own driver does the same with `step_no_input`). An empty packet says so.
+                    ReactivationTurn::Send => Ok(Packet::Reactivation(Bytes::new())),
+                    ReactivationTurn::Stuck => {
+                        self.mark = "reactivation_no_hint";
+                        Err(classify(Failure::Protocol))
+                    }
+                };
             };
             let read = self.wire.read_by_hint(hint);
             let Some(deadline) = self.reactivation_deadline else {
@@ -729,6 +739,23 @@ impl Session for Desktop {
     }
 }
 
+/// What the reactivation sequence does when it has no PDU shape to wait for.
+#[derive(Debug, PartialEq, Eq)]
+enum ReactivationTurn {
+    /// It is in a "send" state of the connection finalization: its next step makes a PDU from no input.
+    Send,
+    /// It is in no state that can go on (consumed, finalized, redirected): a defect, not something to wait for.
+    Stuck,
+}
+
+fn reactivation_without_hint(finalizing: bool) -> ReactivationTurn {
+    if finalizing {
+        ReactivationTurn::Send
+    } else {
+        ReactivationTurn::Stuck
+    }
+}
+
 /// The words that say where a read of the reactivation sequence failed (see `Session::failure_stage`).
 fn reactivation_read_stage(finalizing: bool, error: &io::Error, first: Option<u8>) -> &'static str {
     let source = error.get_ref();
@@ -796,6 +823,28 @@ fn active_read_failure(error: io::Error) -> ErrorCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reactivation_in_a_send_state_steps_without_input_until_it_waits_for_the_server() {
+        use ironrdp::connector::{ConnectionFinalizationSequence, Sequence as _};
+        let mut sequence = ConnectionFinalizationSequence::new(1003, 1004, 66_538);
+        let mut buf = ironrdp::core::WriteBuf::new();
+        let mut sent = 0;
+        // Synchronize, Control Cooperate, Request Control and Font List are all sent with no PDU read in between.
+        while sequence.next_pdu_hint().is_none() {
+            assert!(sent < 8, "the sequence never came to wait for the server");
+            buf.clear();
+            let written = sequence
+                .step_no_input(&mut buf)
+                .expect("a send state steps");
+            assert!(written.size().is_some());
+            sent += 1;
+        }
+        assert_eq!(sent, 4);
+        // That is what the engine does when the sequence is finalizing and has no hint; any other state is stuck.
+        assert_eq!(reactivation_without_hint(true), ReactivationTurn::Send);
+        assert_eq!(reactivation_without_hint(false), ReactivationTurn::Stuck);
+    }
 
     #[test]
     fn a_failed_reactivation_read_says_where_in_the_sequence_and_what_framing_was_next() {
