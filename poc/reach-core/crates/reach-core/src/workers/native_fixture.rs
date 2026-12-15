@@ -65,28 +65,45 @@ fn fixture_runtime(source: &Path, dest: &Path, build: &str) -> PathBuf {
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_schedule_runs_through_real_worker_and_durable_ledger() {
-    run_fixture(false, false).await;
+    run_fixture(Fault::None).await;
 }
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_after_restart() {
-    run_fixture(true, false).await;
+    run_fixture(Fault::Response503).await;
 }
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_after_worker_loss() {
-    run_fixture(true, true).await;
+    run_fixture(Fault::WorkerLoss).await;
 }
 
-async fn run_fixture(fault: bool, worker_loss: bool) {
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_after_cancellation() {
+    run_fixture(Fault::Cancellation).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None,
+    Response503,
+    WorkerLoss,
+    Cancellation,
+}
+
+async fn run_fixture(mode: Fault) {
+    let fault = mode != Fault::None;
+    let worker_loss = mode == Fault::WorkerLoss;
+    let held = worker_loss || mode == Fault::Cancellation;
     let project = Path::new(env!("CARGO_MANIFEST_DIR"));
     let poc = project.join("../../..").canonicalize().unwrap();
     let mut fixture = Fixture(
         Command::new("node")
             .arg(project.join("tests/support/native_dp.mjs"))
-            .args(if worker_loss {
+            .args(if held {
                 Some("--hold-post-commit")
             } else {
                 fault.then_some("--post-commit-503")
@@ -178,17 +195,19 @@ async fn run_fixture(fault: bool, worker_loss: bool) {
         let params = json!({"id":"watcher-1","name":"Fixture ATH","query_id":"query-1","interval_minutes":8,"minimum_hits":2,"expected_minutes":5});
         let (original_worker, _, original_lease, _) =
             workers.native_route(member, &id).await.unwrap();
-        let answer = if worker_loss {
+        let answer = if held {
             // Poll the independent synthetic server, never an inferred timing.
             // Kill only this test's own Worker after the server has committed,
             // before it can send a local completion response.
+            let effect_bounds = bounds();
+            let cancellation = effect_bounds.cancellation.clone();
             let execute = workers.execute_native_schedule(
                 member,
                 &id,
                 &page,
                 request,
                 params.clone(),
-                bounds(),
+                effect_bounds,
             );
             let kill = async {
                 let deadline = Instant::now() + Duration::from_secs(15);
@@ -215,16 +234,22 @@ async fn run_fixture(fault: bool, worker_loss: bool) {
                     .unwrap();
                 assert_eq!(pending.len(), 1);
                 assert!(pending[0].dispatched && !pending[0].quiesced);
-                let worker = original_worker.clone();
-                assert!(
-                    tokio::task::spawn_blocking(move || worker.close(CloseMode::Immediate))
-                        .await
-                        .unwrap()
-                );
-                assert!(
-                    original_worker.native_reap_confirmed(),
-                    "expected exact supervisor reap evidence"
-                );
+                if worker_loss {
+                    let worker = original_worker.clone();
+                    assert!(
+                        tokio::task::spawn_blocking(move || worker.close(CloseMode::Immediate))
+                            .await
+                            .unwrap()
+                    );
+                    assert!(
+                        original_worker.native_reap_confirmed(),
+                        "expected exact supervisor reap evidence"
+                    );
+                } else {
+                    // Real cancellation while the server's response is held.
+                    // CANCELLED IPC is not a completed effect witness.
+                    cancellation.cancel();
+                }
             };
             let (result, ()) = tokio::join!(execute, kill);
             result
@@ -238,7 +263,7 @@ async fn run_fixture(fault: bool, worker_loss: bool) {
             if fault { "PENDING" } else { "VERIFIED" },
             "{answer}"
         );
-        if worker_loss {
+        if held {
             // Before the Core-owned close path publishes the reap/relay
             // receipt, even a known dead Worker cannot settle the ledger.
             let inventory = workers
@@ -248,7 +273,18 @@ async fn run_fixture(fault: bool, worker_loss: bool) {
                 .unwrap();
             assert_eq!(inventory.len(), 1);
             assert!(inventory[0].dispatched && !inventory[0].quiesced);
-            assert!(workers.discover_native_pending(member, &id).await.is_none());
+            if worker_loss {
+                assert!(workers.discover_native_pending(member, &id).await.is_none());
+            } else {
+                // Cancellation alone must not promote the row; no new effect
+                // or positive readback is attempted until trusted retirement.
+                assert_eq!(
+                    workers
+                        .reconcile_native_schedule(member, &id, &page, request, bounds())
+                        .await["status"],
+                    "PENDING"
+                );
+            }
             return;
         }
         let inventory = workers.discover_native_pending(member, &id).await.unwrap();
@@ -310,8 +346,8 @@ async fn run_fixture(fault: bool, worker_loss: bool) {
     // Always close the fixture-owned allocation, including assertion failure.
     use futures_util::FutureExt;
     let result = std::panic::AssertUnwindSafe(result).catch_unwind().await;
-    if worker_loss {
-        // A dead worker cannot snapshot/dispose, but the real close path
+    if held {
+        // A dead or cancelled worker may not snapshot/dispose, but the real close path
         // must still reap, drain, release and record the exact allocation.
         let _ = workers.close_all().await;
         assert!(workers.live.lock().await.is_empty());

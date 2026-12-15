@@ -12,6 +12,10 @@ const NS: &str = "native-intents";
 const FILE: &str = "ledger.json";
 const MAX_RECORDS: usize = 4096;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
+// A terminal proof replaces JSON null with a quoted 64-digit digest (+62).
+// Phase names can grow by at most two bytes. Reserve this space for every
+// unresolved row, even if its encrypted recovery would normally shrink.
+const TRANSITION_HEADROOM: usize = 64;
 const HISTORY_MAC: &str = "history-v1";
 
 fn digest(value: &str) -> bool {
@@ -246,12 +250,7 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
     Ok(records)
 }
 
-fn save(
-    mut txn: Txn,
-    records: &[Record],
-    key: Option<&NativeIntentKey>,
-    before_rename: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
+fn encode(records: &[Record]) -> io::Result<Vec<u8>> {
     let rows: Vec<_> = records
         .iter()
         .map(|r| {
@@ -270,7 +269,35 @@ fn save(
             })
         })
         .collect();
-    let bytes = serde_json::to_vec(&json!({"version": 5, "records": rows}))?;
+    Ok(serde_json::to_vec(&json!({"version": 5, "records": rows}))?)
+}
+
+fn fits_admission(records: &[Record], encoded_bytes: usize) -> bool {
+    records.len() <= MAX_RECORDS
+        && encoded_bytes.saturating_add(
+            records
+                .iter()
+                .filter(|r| r.phase.pending())
+                .count()
+                .saturating_mul(TRANSITION_HEADROOM),
+        ) <= MAX_BYTES
+}
+
+fn save(
+    txn: Txn,
+    records: &[Record],
+    key: Option<&NativeIntentKey>,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    save_encoded(txn, encode(records)?, key, before_rename)
+}
+
+fn save_encoded(
+    mut txn: Txn,
+    bytes: Vec<u8>,
+    key: Option<&NativeIntentKey>,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     if bytes.len() > MAX_BYTES {
         return Err(invalid("native intent ledger too large"));
     }
@@ -380,6 +407,10 @@ impl NativeIntentKey {
     /// Call inside the same transaction as the lease and ledger check. Missing
     /// history, missing anchor, invalid history, or a changed key is denial.
     pub fn verify(&self, txn: &Txn) -> io::Result<()> {
+        self.verified_records(txn).map(|_| ())
+    }
+
+    fn verified_records(&self, txn: &Txn) -> io::Result<Vec<Record>> {
         use hmac::Mac;
         let anchor = txn
             .get(NS, KEY_FILE)?
@@ -397,14 +428,15 @@ impl NativeIntentKey {
         mac.update(bytes);
         mac.verify_slice(tag)
             .map_err(|_| invalid("native intent history authentication failed"))?;
-        if load(txn)?.iter().any(|r| {
+        let records = load(txn)?;
+        if records.iter().any(|r| {
             r.owner_tag.is_none()
                 || r.lease_tag.is_none()
                 || (r.phase.pending() && r.recovery.is_none())
         }) {
             return Err(invalid("native intent recovery missing"));
         }
-        Ok(())
+        Ok(records)
     }
 
     fn digest_parts(&self, label: &[u8], parts: &Value) -> io::Result<String> {
@@ -544,10 +576,10 @@ impl NativeIntentKey {
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Vec<PendingIntent>> {
         let txn = store.begin()?;
-        self.verify(&txn)?;
         check(&txn)?;
+        let records = self.verified_records(&txn)?;
         let tag = self.owner_tag(owner)?;
-        Ok(load(&txn)?
+        Ok(records
             .iter()
             .filter(|r| r.phase.pending() && r.owner_tag.as_ref() == Some(&tag))
             .map(|r| PendingIntent {
@@ -568,10 +600,10 @@ impl NativeIntentKey {
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<TerminalReceipt>> {
         let txn = store.begin()?;
-        self.verify(&txn)?;
         check(&txn)?;
+        let records = self.verified_records(&txn)?;
         let tag = self.owner_tag(owner)?;
-        Ok(load(&txn)?
+        Ok(records
             .iter()
             .find(|r| r.intent.request == request && r.owner_tag.as_ref() == Some(&tag))
             .and_then(|r| match r.phase {
@@ -634,9 +666,8 @@ impl NativeIntentKey {
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<RecoveredIntent>> {
         let txn = store.begin()?;
-        self.verify(&txn)?;
         check(&txn)?;
-        let records = load(&txn)?;
+        let records = self.verified_records(&txn)?;
         let Some(record) = records
             .iter()
             .find(|r| r.intent.request == request && r.phase.pending())
@@ -724,10 +755,7 @@ impl NativeIntentKey {
                 owner_tag: self.owner_tag(owner)?,
                 lease_tag: self.lease_tag(owner, lease)?,
             }),
-            |txn| {
-                self.verify(txn)?;
-                check(txn)
-            },
+            check,
             || Ok(()),
         )
     }
@@ -739,17 +767,7 @@ impl NativeIntentKey {
         lease: &str,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<bool> {
-        dispatch_inner(
-            store,
-            permit,
-            lease,
-            Some(self),
-            |txn| {
-                self.verify(txn)?;
-                check(txn)
-            },
-            || Ok(()),
-        )
+        dispatch_inner(store, permit, lease, Some(self), check, || Ok(()))
     }
 
     /// Trusted caller must validate the private IPC completion and allocation.
@@ -765,9 +783,8 @@ impl NativeIntentKey {
         let bound = self.bind_owner(intent, owner)?;
         let tag = self.lease_tag(owner, lease)?;
         let txn = store.begin()?;
-        self.verify(&txn)?;
         check(&txn)?;
-        let mut records = load(&txn)?;
+        let mut records = self.verified_records(&txn)?;
         let Some(record) = records.iter_mut().find(|r| r.intent == bound) else {
             return Ok(false);
         };
@@ -801,8 +818,7 @@ impl NativeIntentKey {
         if txn.keys(NS)?.is_empty() {
             return Ok(0);
         }
-        self.verify(&txn)?;
-        let mut records = load(&txn)?;
+        let mut records = self.verified_records(&txn)?;
         let mut changed = 0;
         for record in records
             .iter_mut()
@@ -839,12 +855,11 @@ impl NativeIntentKey {
     ) -> io::Result<Cancellation> {
         let bound = self.bind_owner(intent, owner)?;
         let txn = store.begin()?;
-        self.verify(&txn)?;
+        let mut records = self.verified_records(&txn)?;
         let tags = current_leases(&txn)?
             .iter()
             .map(|id| self.lease_tag(owner, id))
             .collect::<io::Result<Vec<_>>>()?;
-        let mut records = load(&txn)?;
         let Some(record) = records
             .iter_mut()
             .find(|r| r.intent.request == bound.request)
@@ -880,16 +895,7 @@ impl NativeIntentKey {
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Cancellation> {
         let bound = self.bind_owner(intent, owner)?;
-        cancel_inner(
-            store,
-            &bound,
-            Some(self),
-            |txn| {
-                self.verify(txn)?;
-                check(txn)
-            },
-            || Ok(()),
-        )
+        cancel_inner(store, &bound, Some(self), check, || Ok(()))
     }
 
     /// Authenticate the already validated witness without persisting the
@@ -922,17 +928,7 @@ impl NativeIntentKey {
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Settlement> {
         let bound = self.bind_owner(intent, owner)?;
-        confirm_inner(
-            store,
-            &bound,
-            evidence,
-            Some(self),
-            |txn| {
-                self.verify(txn)?;
-                check(txn)
-            },
-            || Ok(()),
-        )
+        confirm_inner(store, &bound, evidence, Some(self), check, || Ok(()))
     }
 }
 
@@ -993,7 +989,10 @@ fn reserve_inner(
     }
     let txn = store.begin()?;
     check(&txn)?;
-    let mut records = load(&txn)?;
+    let mut records = match keyed_recovery.as_ref() {
+        Some(r) => r.key.verified_records(&txn)?,
+        None => load(&txn)?,
+    };
     if let Some(existing) = records.iter().find(|r| r.intent.request == intent.request) {
         return Ok(if existing.intent != *intent {
             Admission::Conflict
@@ -1034,7 +1033,13 @@ fn reserve_inner(
         lease_tag,
         quiesced: false,
     });
-    save(txn, &records, key, before_rename)?;
+    // Capacity is a normal admission refusal, not an ambiguous storage
+    // failure. Never consume the headroom owed to existing pending rows.
+    let bytes = encode(&records)?;
+    if !fits_admission(&records, bytes.len()) {
+        return Ok(Admission::Capacity);
+    }
+    save_encoded(txn, bytes, key, before_rename)?;
     Ok(Admission::Reserved(DispatchPermit {
         root: store.root.clone(),
         request: intent.request,
@@ -1090,7 +1095,10 @@ fn dispatch_inner(
     }
     let txn = store.begin()?;
     check(&txn)?;
-    let mut records = load(&txn)?;
+    let mut records = match key {
+        Some(key) => key.verified_records(&txn)?,
+        None => load(&txn)?,
+    };
     let Some(record) = records
         .iter_mut()
         .find(|r| r.intent.request == permit.request)
@@ -1142,7 +1150,10 @@ fn cancel_inner(
 ) -> io::Result<Cancellation> {
     let txn = store.begin()?;
     check(&txn)?;
-    let mut records = load(&txn)?;
+    let mut records = match key {
+        Some(key) => key.verified_records(&txn)?,
+        None => load(&txn)?,
+    };
     let Some(record) = records
         .iter_mut()
         .find(|r| r.intent.request == intent.request)
@@ -1204,7 +1215,10 @@ fn confirm_inner(
     }
     let txn = store.begin()?;
     check(&txn)?;
-    let mut records = load(&txn)?;
+    let mut records = match key {
+        Some(key) => key.verified_records(&txn)?,
+        None => load(&txn)?,
+    };
     let Some(record) = records
         .iter_mut()
         .find(|r| r.intent.request == intent.request)
@@ -1289,6 +1303,111 @@ mod tests {
             revisions,
             canonical_input: input,
         }
+    }
+
+    #[test]
+    fn byte_capacity_refuses_new_admission_without_losing_transition_space() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let owner = ("member-a", "site-a");
+        let original = key
+            .derive(
+                &store.begin().unwrap(),
+                Uuid::new_v4(),
+                &keyed_material("actor", &["build"], b"fixture-plan"),
+            )
+            .unwrap();
+        let permit = match key
+            .reserve(&store, &original, owner, "lease-a", |_| Ok(()))
+            .unwrap()
+        {
+            Admission::Reserved(permit) => permit,
+            other => panic!("{other:?}"),
+        };
+        let new = key
+            .derive(
+                &store.begin().unwrap(),
+                Uuid::new_v4(),
+                &IntentMaterial {
+                    resource_id: "watcher-2",
+                    ..keyed_material("actor", &["build"], b"new-plan")
+                },
+            )
+            .unwrap();
+        // Seed authenticated historical tombstones with unique IDs and real
+        // shape. Preserve the existing unresolved row and its original permit.
+        let txn = store.begin().unwrap();
+        let mut rows = load(&txn).unwrap();
+        let owner_tag = rows[0].owner_tag.clone();
+        let lease_tag = rows[0].lease_tag.clone();
+        let prototype = Record {
+            intent: NativeIntent::new(Uuid::new_v4(), &hash('a'), &hash('b'), &hash('c')).unwrap(),
+            nonce: Uuid::new_v4(),
+            phase: Phase::Verified,
+            proof: Some(hash('d')),
+            recovery: None,
+            owner_tag,
+            lease_tag,
+            quiesced: true,
+        };
+        let row_bytes = encode(std::slice::from_ref(&prototype)).unwrap().len()
+            - encode(&[]).unwrap().len()
+            + 1;
+        let count = (MAX_BYTES - encode(&rows).unwrap().len() - TRANSITION_HEADROOM) / row_bytes;
+        assert!(count + 1 < MAX_RECORDS);
+        for _ in 0..count {
+            rows.push(Record {
+                intent: NativeIntent::new(Uuid::new_v4(), &hash('a'), &hash('b'), &hash('c'))
+                    .unwrap(),
+                nonce: Uuid::new_v4(),
+                phase: Phase::Verified,
+                proof: Some(hash('d')),
+                recovery: None,
+                owner_tag: prototype.owner_tag.clone(),
+                lease_tag: prototype.lease_tag.clone(),
+                quiesced: true,
+            });
+        }
+        let bytes = encode(&rows).unwrap();
+        assert!(fits_admission(&rows, bytes.len()));
+        eprintln!(
+            "capacity fixture: {} terminal tombstones, one pending, {} encoded bytes",
+            count,
+            bytes.len()
+        );
+        save_encoded(txn, bytes, Some(&key), || Ok(())).unwrap();
+        let before = store
+            .begin()
+            .unwrap()
+            .get(NS, FILE)
+            .unwrap()
+            .unwrap()
+            .to_vec();
+        assert_eq!(
+            key.reserve(&store, &new, owner, "lease-a", |_| Ok(()))
+                .unwrap(),
+            Admission::Capacity
+        );
+        assert_eq!(
+            store.begin().unwrap().get(NS, FILE).unwrap().unwrap(),
+            before
+        );
+        assert!(key
+            .begin_dispatch(&store, permit, "lease-a", |_| Ok(()))
+            .unwrap());
+        assert!(key
+            .mark_quiesced(&store, &original, owner, "lease-a", |_| Ok(()))
+            .unwrap());
+        assert_eq!(
+            key.confirm(&store, &original, owner, &hash('e'), |_| Ok(()))
+                .unwrap(),
+            Settlement::Verified
+        );
+        let txn = store.begin().unwrap();
+        key.verify(&txn).unwrap();
+        assert_eq!(load(&txn).unwrap().len(), count + 1);
     }
 
     #[test]

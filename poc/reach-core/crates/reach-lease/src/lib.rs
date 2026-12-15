@@ -941,6 +941,75 @@ mod native_intent_tests {
     }
 
     #[test]
+    fn concurrent_positive_reconciliation_has_one_terminal_transition() {
+        use std::sync::Barrier;
+        let lab = Lab::new();
+        let manager = lab.manager();
+        let session = manager.open_session("member", "conn").unwrap();
+        let lease = manager.acquire_site(&session, "site").unwrap();
+        let request = intent(&manager);
+        let p = permit(&manager, &lease, &request);
+        assert!(manager.begin_native_dispatch(&key(), &lease, p).unwrap());
+        assert!(manager
+            .mark_native_quiesced(&key(), &lease, &request)
+            .unwrap());
+        manager.revoke("member").unwrap();
+        let session = manager.open_session("member", "replacement").unwrap();
+        let replacement = manager.acquire_site(&session, "site").unwrap();
+        let barrier = Barrier::new(8);
+        let results = std::thread::scope(|scope| {
+            let handles = (0..8)
+                .map(|_| {
+                    let barrier = &barrier;
+                    let manager = &manager;
+                    let replacement = &replacement;
+                    let request = &request;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        manager
+                            .confirm_native(&key(), replacement, request, &"d".repeat(64))
+                            .unwrap()
+                    })
+                })
+                .collect::<Vec<_>>();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| **r == native_intent::Settlement::Verified)
+                .count(),
+            1
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| **r == native_intent::Settlement::AlreadyVerified)
+                .count(),
+            7
+        );
+        assert_eq!(
+            manager
+                .confirm_native(&key(), &replacement, &request, &"e".repeat(64))
+                .unwrap(),
+            native_intent::Settlement::Conflict
+        );
+        assert!(manager
+            .discover_native(&key(), &replacement)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            manager
+                .reserve_native(&key(), &replacement, &request)
+                .unwrap(),
+            native_intent::Admission::Verified
+        );
+    }
+
+    #[test]
     fn retired_allocation_only_unblocks_its_own_requests() {
         let lab = Lab::new();
         let manager = lab.manager();
