@@ -8,7 +8,7 @@
 //! say (a frame that does not match what was asked, a file that is not the announced file, a refusal without a
 //! reason) ends the session; there is no recovery that keeps a session whose worker cannot be trusted.
 use super::control::{Actor, Controller, Input, Rejection};
-use super::frame::{self, Asked, Frame};
+use super::frame::{self, Asked, Frame, Rect};
 use super::*;
 use reach_artifact::{
     store::MAX_CAPTURE_BYTES, RdpEvidence, Reply as StoreReply, Spool, StoreConfig,
@@ -43,6 +43,28 @@ pub(crate) struct CaptureRequest {
     pub(crate) since: Option<u64>,
     /// Only the part of the picture that changed.
     pub(crate) damage_only: bool,
+    /// Only this part of the desktop, in desktop pixels.
+    pub(crate) region: Option<Rect>,
+    /// The picture is reduced so that its longest side is at most this many pixels (a preview).
+    pub(crate) max_edge: Option<u16>,
+    /// The picture is enlarged this many times (a closer look at a small region).
+    pub(crate) zoom: Option<u8>,
+}
+
+impl CaptureRequest {
+    /// Whether the request asks for what the worker can do: a region wholly on the largest desktop, one way of changing the
+    /// picture's size, and no second crop beside the region.
+    fn valid(&self) -> bool {
+        self.region.is_none_or(|region| {
+            region.width >= 1
+                && region.height >= 1
+                && region.x + region.width <= 3840
+                && region.y + region.height <= 2160
+                && !self.damage_only
+        }) && self.max_edge.is_none_or(|edge| (64..=3840).contains(&edge))
+            && self.zoom.is_none_or(|times| (2..=4).contains(&times))
+            && (self.max_edge.is_none() || self.zoom.is_none())
+    }
 }
 
 /// What became of one capture.
@@ -97,6 +119,16 @@ fn grab(
     if request.damage_only {
         args["damage_only"] = json!(true);
     }
+    if let Some(region) = request.region {
+        args["region"] =
+            json!({"x": region.x, "y": region.y, "width": region.width, "height": region.height});
+    }
+    if let Some(edge) = request.max_edge {
+        args["max_edge"] = json!(edge);
+    }
+    if let Some(times) = request.zoom {
+        args["zoom"] = json!(times);
+    }
     let reply = live.handle.request(
         "capture",
         args,
@@ -121,6 +153,8 @@ fn grab(
         revision: request.revision,
         since: request.since,
         cropped: request.damage_only,
+        region: request.region,
+        scaled: request.max_edge.is_some() || request.zoom.is_some(),
     };
     let parsed = match (&reply.result, &reply.spool) {
         (Some(result), Some(spool)) => frame::parse(result, spool, live.handle.generation(), asked),
@@ -357,13 +391,18 @@ impl Manager {
             .revision
             .is_none_or(|revision| (1..=MAX_REVISION).contains(&revision));
         let since_ok = request.since.is_none_or(|since| since <= MAX_REVISION);
-        if !revision_ok || !since_ok || (request.revision.is_some() && request.since.is_some()) {
+        if !revision_ok
+            || !since_ok
+            || !request.valid()
+            || (request.revision.is_some() && request.since.is_some())
+        {
             return Captured::Failed("BAD_CONTROL");
         }
         let Some((entry, live)) = self.active(member, row) else {
             return Captured::Failed("NOT_READY");
         };
         let (manager, now, row) = (self.clone(), (self.clock)(), row.clone());
+        let zoom = request.zoom;
         tokio::task::spawn_blocking(move || {
             let (frame, png) = match grab(&manager, &entry, &live, request, now) {
                 Grabbed::NotModified => return Captured::NotModified,
@@ -373,18 +412,28 @@ impl Manager {
             let Some(directory) = live.dir.as_ref() else {
                 return Captured::Failed("NOT_READY");
             };
-            let (width, height) = frame
-                .region
-                .map_or((frame.width, frame.height), |region| {
-                    (region.width as u32, region.height as u32)
-                });
+            let (width, height) = frame.picture();
+            // A picture that is not the whole desktop at its own size says which part of the desktop it shows, and by how much it
+            // was enlarged, so that a point in it can be taken back to the desktop.
+            let shown = frame.region.or_else(|| {
+                frame.image.map(|_| Rect {
+                    x: 0,
+                    y: 0,
+                    width: u64::from(frame.width),
+                    height: u64::from(frame.height),
+                })
+            });
             let evidence = RdpEvidence {
                 width,
                 height,
                 sha256: frame.spool.sha256.clone(),
                 captured_at: frame.captured_at.clone(),
-                region: frame.region.map(|region| {
-                    json!({"x": region.x, "y": region.y, "width": region.width, "height": region.height})
+                region: shown.map(|region| {
+                    let mut shown = json!({"x": region.x, "y": region.y, "width": region.width, "height": region.height});
+                    if let Some(times) = zoom {
+                        shown["zoom"] = json!(times);
+                    }
+                    shown
                 }),
                 desktop_width: frame.width,
                 desktop_height: frame.height,

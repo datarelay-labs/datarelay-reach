@@ -47,6 +47,10 @@ pub(crate) struct Asked {
     pub(crate) since: Option<u64>,
     /// Only the part of the desktop that changed.
     pub(crate) cropped: bool,
+    /// Only this part of the desktop.
+    pub(crate) region: Option<Rect>,
+    /// The picture may be reduced or enlarged, and says what it measures.
+    pub(crate) scaled: bool,
 }
 
 /// A described and spooled frame.
@@ -58,9 +62,23 @@ pub(crate) struct Frame {
     pub(crate) revision: u64,
     pub(crate) captured_at: String,
     pub(crate) damage: Rect,
-    /// The cropped region the picture holds, when the capture asked for the damage only.
+    /// The cropped region the picture holds, when the capture asked for the damage only or for a region.
     pub(crate) region: Option<Rect>,
+    /// What the picture itself measures when it was reduced or enlarged; the region's own size otherwise.
+    pub(crate) image: Option<(u32, u32)>,
     pub(crate) spool: Spool,
+}
+
+impl Frame {
+    /// The size of the picture in pixels.
+    pub(crate) fn picture(&self) -> (u32, u32) {
+        self.image
+            .or_else(|| {
+                self.region
+                    .map(|region| (region.width as u32, region.height as u32))
+            })
+            .unwrap_or((self.width, self.height))
+    }
 }
 
 fn exact(object: &serde_json::Map<String, Value>, names: &[&str]) -> bool {
@@ -181,8 +199,16 @@ pub(crate) fn parse(result: &Value, spool: &Value, generation: u64, asked: Asked
         "revision",
         "damage",
     ];
-    if asked.cropped {
+    if asked.cropped || asked.region.is_some() {
         names.push("region");
+    }
+    // The picture says what it measures only when it is not the region's own size, and only when it may have been scaled.
+    let has_image = fields.contains_key("image");
+    if has_image && !asked.scaled {
+        return None;
+    }
+    if has_image {
+        names.push("image");
     }
     if !exact(fields, &names) || fields.get("format")?.as_str()? != "png" {
         return None;
@@ -216,13 +242,42 @@ pub(crate) fn parse(result: &Value, spool: &Value, generation: u64, asked: Asked
     {
         return None;
     }
-    let region = if asked.cropped {
+    let region = if asked.cropped || asked.region.is_some() {
         let region = rect(fields.get("region")?)?;
-        // A cropped capture holds exactly the damaged part.
-        if region != damage {
-            return None;
+        match asked.region {
+            // A region capture holds exactly the region asked for, wholly on the desktop.
+            Some(wanted) => {
+                if region != wanted
+                    || region.width == 0
+                    || region.height == 0
+                    || region.x + region.width > width
+                    || region.y + region.height > height
+                {
+                    return None;
+                }
+            }
+            // A cropped capture holds exactly the damaged part.
+            None => {
+                if region != damage {
+                    return None;
+                }
+            }
         }
         Some(region)
+    } else {
+        None
+    };
+    let image = if has_image {
+        let size = fields.get("image")?.as_object()?;
+        if !exact(size, &["width", "height"]) {
+            return None;
+        }
+        let side =
+            |name: &str, most: u64| size.get(name)?.as_u64().filter(|n| (1..=most).contains(n));
+        Some((
+            side("width", MAX_WIDTH)? as u32,
+            side("height", MAX_HEIGHT)? as u32,
+        ))
     } else {
         None
     };
@@ -233,6 +288,7 @@ pub(crate) fn parse(result: &Value, spool: &Value, generation: u64, asked: Asked
         captured_at: captured_at.to_owned(),
         damage,
         region,
+        image,
         spool,
     })
 }
