@@ -71,6 +71,93 @@ fn failure_code(reply: &reach_supervisor::Reply) -> &'static str {
     }
 }
 
+/// What one request for a frame came to, before anything is done with the picture.
+enum Grabbed {
+    NotModified,
+    Frame(Box<Frame>, Vec<u8>),
+    Failed(&'static str),
+}
+
+/// Asks the worker for a frame and checks it against what was asked and against the file it wrote. A worker that
+/// answers with anything else ends the session. Blocking.
+fn grab(
+    manager: &Manager,
+    entry: &Arc<Entry>,
+    live: &Arc<Live>,
+    request: CaptureRequest,
+    now: u64,
+) -> Grabbed {
+    let mut args = json!({"format": "png"});
+    if let Some(revision) = request.revision {
+        args["revision"] = json!(revision);
+    }
+    if let Some(since) = request.since {
+        args["since_revision"] = json!(since);
+    }
+    if request.damage_only {
+        args["damage_only"] = json!(true);
+    }
+    let reply = live.handle.request(
+        "capture",
+        args,
+        RequestOptions {
+            deadline_ms: CAPTURE_DEADLINE_MS,
+            cancel: None,
+        },
+    );
+    match reply.status.as_str() {
+        "NOT_MODIFIED" if request.since.is_some() => {
+            entry.session().touched = now;
+            return Grabbed::NotModified;
+        }
+        "OK" => (),
+        "NOT_MODIFIED" => {
+            manager.breach(entry, "BAD_FRAME");
+            return Grabbed::Failed("BAD_FRAME");
+        }
+        _ => return Grabbed::Failed(failure_code(&reply)),
+    }
+    let asked = Asked {
+        revision: request.revision,
+        since: request.since,
+        cropped: request.damage_only,
+    };
+    let parsed = match (&reply.result, &reply.spool) {
+        (Some(result), Some(spool)) => frame::parse(result, spool, live.handle.generation(), asked),
+        _ => None,
+    };
+    let Some(frame) = parsed else {
+        manager.breach(entry, "BAD_FRAME");
+        return Grabbed::Failed("BAD_FRAME");
+    };
+    let Some(directory) = live.dir.as_ref() else {
+        return Grabbed::Failed("NOT_READY");
+    };
+    let Ok(png) = frame::read(&directory.join("frames"), &frame.spool) else {
+        manager.breach(entry, "BAD_FRAME");
+        return Grabbed::Failed("BAD_FRAME");
+    };
+    Grabbed::Frame(Box::new(frame), png)
+}
+
+/// One picture of the desktop for the person's viewer, and who controls the desktop when it was taken.
+#[derive(Debug)]
+pub(crate) struct Viewed {
+    pub(crate) png: Vec<u8>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) revision: u64,
+    pub(crate) controller: Option<Controller>,
+}
+
+/// What became of one request for the viewer's picture.
+#[derive(Debug)]
+pub(crate) enum View {
+    NotModified,
+    Frame(Viewed),
+    Failed(&'static str),
+}
+
 fn refused_before_dispatch(reply: &reach_supervisor::Reply) -> bool {
     reply.dispatched == Some(Dispatched::No)
 }
@@ -263,57 +350,13 @@ impl Manager {
         };
         let (manager, now, row) = (self.clone(), (self.clock)(), row.clone());
         tokio::task::spawn_blocking(move || {
-            let mut args = json!({"format": "png"});
-            if let Some(revision) = request.revision {
-                args["revision"] = json!(revision);
-            }
-            if let Some(since) = request.since {
-                args["since_revision"] = json!(since);
-            }
-            if request.damage_only {
-                args["damage_only"] = json!(true);
-            }
-            let reply = live.handle.request(
-                "capture",
-                args,
-                RequestOptions {
-                    deadline_ms: CAPTURE_DEADLINE_MS,
-                    cancel: None,
-                },
-            );
-            match reply.status.as_str() {
-                "NOT_MODIFIED" if request.since.is_some() => {
-                    entry.session().touched = now;
-                    return Captured::NotModified;
-                }
-                "OK" => (),
-                "NOT_MODIFIED" => {
-                    manager.breach(&entry, "BAD_FRAME");
-                    return Captured::Failed("BAD_FRAME");
-                }
-                _ => return Captured::Failed(failure_code(&reply)),
-            }
-            let asked = Asked {
-                revision: request.revision,
-                since: request.since,
-                cropped: request.damage_only,
-            };
-            let parsed = match (&reply.result, &reply.spool) {
-                (Some(result), Some(spool)) => {
-                    frame::parse(result, spool, live.handle.generation(), asked)
-                }
-                _ => None,
-            };
-            let Some(frame) = parsed else {
-                manager.breach(&entry, "BAD_FRAME");
-                return Captured::Failed("BAD_FRAME");
+            let (frame, png) = match grab(&manager, &entry, &live, request, now) {
+                Grabbed::NotModified => return Captured::NotModified,
+                Grabbed::Failed(code) => return Captured::Failed(code),
+                Grabbed::Frame(frame, png) => (frame, png),
             };
             let Some(directory) = live.dir.as_ref() else {
                 return Captured::Failed("NOT_READY");
-            };
-            let Ok(png) = frame::read(&directory.join("frames"), &frame.spool) else {
-                manager.breach(&entry, "BAD_FRAME");
-                return Captured::Failed("BAD_FRAME");
             };
             let (width, height) = frame
                 .region
@@ -378,13 +421,57 @@ impl Manager {
                 "file"
             };
             Captured::Stored {
-                frame: Box::new(frame),
+                frame,
                 stored,
                 delivery,
             }
         })
         .await
         .unwrap_or(Captured::Failed("NOT_READY"))
+    }
+
+    /// The whole picture of the desktop for the person's viewer; `since` is the revision the viewer already shows.
+    /// The picture is checked like any frame and is not kept as an artifact: it is for the person's eyes only.
+    pub(crate) async fn view(
+        self: &Arc<Self>,
+        member: &str,
+        row: &Arc<Row>,
+        since: Option<u64>,
+    ) -> View {
+        if since.is_some_and(|since| since > MAX_REVISION) {
+            return View::Failed("BAD_CONTROL");
+        }
+        let Some((entry, live)) = self.active(member, row) else {
+            return View::Failed("NOT_READY");
+        };
+        let (manager, now) = (self.clone(), (self.clock)());
+        tokio::task::spawn_blocking(move || {
+            let request = CaptureRequest {
+                since,
+                ..CaptureRequest::default()
+            };
+            let (frame, png) = match grab(&manager, &entry, &live, request, now) {
+                Grabbed::NotModified => return View::NotModified,
+                Grabbed::Failed(code) => return View::Failed(code),
+                Grabbed::Frame(frame, png) => (frame, png),
+            };
+            let mut session = entry.session();
+            session.touched = now;
+            if session.gate.is_ready() {
+                session.gate.set_size(frame.width, frame.height);
+            } else {
+                session.gate.mark_ready(frame.width, frame.height);
+            }
+            View::Frame(Viewed {
+                png,
+                width: frame.width,
+                height: frame.height,
+                revision: frame.revision,
+                controller: session.gate.controller(),
+            })
+        })
+        .await
+        .unwrap_or(View::Failed("NOT_READY"))
     }
 
     /// Asks for a desktop of another size. At most one resize a second; the gate learns the new size from the next

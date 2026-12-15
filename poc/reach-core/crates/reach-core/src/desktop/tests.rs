@@ -21,10 +21,6 @@ fn records(ids: &[&str]) -> Vec<MemberRecord> {
         .collect()
 }
 
-fn auth(ids: &[&str]) -> MemberAuth {
-    MemberAuth::new(member::Config::new(ORIGIN.to_owned()), &records(ids)).unwrap()
-}
-
 fn target(alias: &str, host: &str, members: &[&str]) -> Value {
     json!({"alias": alias, "host": host, "port": 3389, "certificateSha256": PIN, "members": members})
 }
@@ -608,6 +604,7 @@ struct Harness {
     manager: Arc<Manager>,
     desktop: Desktop,
     targets: Arc<Targets>,
+    auth: MemberAuth,
 }
 
 fn harness(capacity: usize, member_capacity: usize) -> Harness {
@@ -635,12 +632,22 @@ fn harness(capacity: usize, member_capacity: usize) -> Harness {
         member_capacity,
         clock,
     );
-    let desktop = Desktop::new(auth(&["rick", "tester2"]), targets.clone(), manager.clone());
+    // The members' sign-ins keep the same time as the sessions, so that a viewer that is left expires with them.
+    let auth = MemberAuth::new(
+        member::Config {
+            clock,
+            ..member::Config::new(ORIGIN.to_owned())
+        },
+        &records(&["rick", "tester2"]),
+    )
+    .unwrap();
+    let desktop = Desktop::new(auth.clone(), targets.clone(), manager.clone());
     Harness {
         fake,
         manager,
         desktop,
         targets,
+        auth,
     }
 }
 
@@ -2701,9 +2708,11 @@ async fn while_the_person_has_control_the_ai_may_look_but_not_act_and_old_revisi
     let h = harness(4, 2);
     let (row, revision, surface) = observed_desktop(&h).await;
     let probe = h.fake.probe(0);
+    let taken = drive(&h, "site_request_control", json!({"site_id": "Jump"})).await;
+    assert_eq!(taken["status"], "OK", "{taken}");
     assert_eq!(
-        h.manager.transfer("rick", &row, Actor::Human).await,
-        Ok(Controller {
+        h.manager.controller("rick", &row),
+        Some(Controller {
             owner: Actor::Human,
             epoch: 1
         })
@@ -2824,7 +2833,8 @@ async fn an_input_the_worker_may_not_have_taken_is_reported_unknown_and_a_held_b
 }
 
 #[tokio::test]
-async fn the_tools_a_desktop_has_no_use_for_say_so_and_taking_control_waits_for_the_viewer() {
+async fn the_tools_a_desktop_has_no_use_for_say_so_and_taking_control_hands_the_person_the_viewer()
+{
     let h = harness(4, 2);
     let _ = active(&h, "Jump").await;
     for name in [
@@ -2844,10 +2854,13 @@ async fn the_tools_a_desktop_has_no_use_for_say_so_and_taking_control_waits_for_
             "{name}"
         );
     }
-    assert_eq!(
-        drive(&h, "site_request_control", json!({"site_id": "Jump"})).await,
-        json!({"status": "VIEWER_UNAVAILABLE"})
-    );
+    let taken = drive(&h, "site_request_control", json!({"site_id": "Jump"})).await;
+    assert_eq!(taken["status"], "OK", "{taken}");
+    assert_eq!(taken["control"], "human");
+    assert!(taken["control_url"]
+        .as_str()
+        .unwrap()
+        .starts_with("https://reach.example/native-login/desktop-view/"));
     // A view the desktop cannot give is refused, not approximated.
     for view in ["text", "content", "rows", "region", "target"] {
         assert_eq!(
@@ -2957,4 +2970,480 @@ async fn the_statuses_a_desktop_gives_are_the_catalogues_own() {
         let status = body["status"].as_str().unwrap_or("");
         assert!(known(status), "{name} gave {status}: {body}");
     }
+}
+
+// ---- the person's viewer ------------------------------------------------------------------------
+
+use axum::{
+    body::{to_bytes, Body},
+    http::{header, HeaderMap, HeaderValue, Request, StatusCode},
+};
+use reach_gateway::member::SignIn;
+use tower::ServiceExt;
+
+fn sign_in(h: &Harness, member: &str) -> String {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::ORIGIN, HeaderValue::from_static(ORIGIN));
+    match h
+        .auth
+        .sign_in(&headers, member, &format!("{INVITATION}-{member}"))
+    {
+        SignIn::Accepted(cookie) => cookie
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned(),
+        _ => panic!("the member signs in"),
+    }
+}
+
+struct Seen {
+    code: StatusCode,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Ask<'a> {
+    cookie: Option<&'a str>,
+    proof: Option<&'a str>,
+    body: Option<Value>,
+    /// A request the page itself makes: from this origin, as fetch says so.
+    same_origin: bool,
+}
+
+async fn view(h: &Harness, method: &str, path: &str, ask: Ask<'_>) -> Seen {
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(cookie) = ask.cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+    if let Some(proof) = ask.proof {
+        request = request.header("x-viewer-proof", proof);
+    }
+    if ask.same_origin {
+        request = request
+            .header(header::ORIGIN, ORIGIN)
+            .header("sec-fetch-site", "same-origin");
+    }
+    let body = match ask.body {
+        Some(value) => {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    let response = h
+        .desktop
+        .view
+        .router()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
+    let (parts, body) = response.into_parts();
+    Seen {
+        code: parts.status,
+        headers: parts.headers,
+        body: to_bytes(body, 1 << 24).await.unwrap().to_vec(),
+    }
+}
+
+/// The path of the link the AI gave the person, and the proof of the page they opened with it.
+async fn opened(h: &Harness, cookie: &str) -> (String, String) {
+    let taken = drive(h, "site_request_control", json!({"site_id": "Jump"})).await;
+    assert_eq!(taken["status"], "OK", "{taken}");
+    let path = taken["control_url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix(ORIGIN)
+        .unwrap()
+        .to_owned();
+    let page = view(
+        h,
+        "GET",
+        &path,
+        Ask {
+            cookie: Some(cookie),
+            ..Ask::default()
+        },
+    )
+    .await;
+    assert_eq!(page.code, 200);
+    let text = String::from_utf8(page.body).unwrap();
+    let proof = text
+        .split("name=\"viewer-proof\" content=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    (path, proof)
+}
+
+fn asking<'a>(cookie: &'a str, proof: &'a str, body: Option<Value>) -> Ask<'a> {
+    Ask {
+        cookie: Some(cookie),
+        proof: Some(proof),
+        body,
+        same_origin: true,
+    }
+}
+
+#[tokio::test]
+async fn the_person_sees_and_drives_the_desktop_in_their_viewer_and_hands_it_back() {
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    let probe = h.fake.probe(0);
+    let cookie = sign_in(&h, "rick");
+    let (path, first) = opened(&h, &cookie).await;
+    assert_eq!(path.len(), "/native-login/desktop-view/".len() + 43);
+    assert!(h.desktop.view.holds("rick", &row.id));
+    // Opening the page again (a reload) gives it a fresh proof, and the old one is no longer good.
+    let page = view(
+        &h,
+        "GET",
+        &path,
+        Ask {
+            cookie: Some(&cookie),
+            ..Ask::default()
+        },
+    )
+    .await;
+    let policy = page.headers["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("script-src 'self'") && policy.contains("frame-ancestors 'none'"));
+    assert!(!policy.contains("unsafe-inline"));
+    assert_eq!(page.headers["cache-control"], "no-store");
+    let proof = proof_of(&page);
+    assert_ne!(proof, first);
+    let stale = view(
+        &h,
+        "GET",
+        &format!("{path}/frame"),
+        asking(&cookie, &first, None),
+    )
+    .await;
+    assert_eq!(stale.code, 400);
+    // The picture: whole, with what it shows and who controls the desktop.
+    let frame = view(
+        &h,
+        "GET",
+        &format!("{path}/frame"),
+        asking(&cookie, &proof, None),
+    )
+    .await;
+    assert_eq!(frame.code, 200, "{}", String::from_utf8_lossy(&frame.body));
+    assert_eq!(frame.headers["content-type"], "image/png");
+    assert!(!frame.body.is_empty());
+    for (name, value) in [
+        ("x-frame-revision", "7"),
+        ("x-frame-width", "1920"),
+        ("x-frame-height", "1080"),
+        ("x-controller-owner", "human"),
+        ("x-controller-epoch", "1"),
+    ] {
+        assert_eq!(frame.headers[name], value, "{name}");
+    }
+    let same = view(
+        &h,
+        "GET",
+        &format!("{path}/frame?since=7"),
+        asking(&cookie, &proof, None),
+    )
+    .await;
+    assert_eq!(same.code, 204);
+    // The person's input reaches the desktop as the human controller of the epoch the picture showed.
+    let typed = view(
+        &h,
+        "POST",
+        &format!("{path}/input"),
+        asking(
+            &cookie,
+            &proof,
+            Some(json!({"epoch": 1, "input": {"type": "input_text", "text": "a"}})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&typed.body).unwrap(),
+        json!({"status": "OK"})
+    );
+    assert_eq!(
+        requests_of(&probe, "input_text"),
+        vec![json!({"text": "a", "controller": controller_of("human", 1)})]
+    );
+    // A page that saw an older epoch, or an input the vocabulary does not have, reaches nothing.
+    for (message, said) in [
+        (
+            json!({"epoch": 0, "input": {"type": "input_text", "text": "b"}}),
+            "NOT_CONTROLLER",
+        ),
+        (
+            json!({"epoch": 1, "input": {"type": "input_text", "text": "b", "owner": "ai"}}),
+            "INVALID_INPUT",
+        ),
+        (
+            json!({"epoch": 1, "input": {"type": "input_pointer", "action": "move", "x": 5000, "y": 0}}),
+            "OUT_OF_BOUNDS",
+        ),
+    ] {
+        let refused = view(
+            &h,
+            "POST",
+            &format!("{path}/input"),
+            asking(&cookie, &proof, Some(message)),
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&refused.body).unwrap(),
+            json!({"status": said})
+        );
+    }
+    assert_eq!(requests_of(&probe, "input_text").len(), 1);
+    // While the person has the desktop the AI may not act.
+    assert_eq!(
+        drive(
+            &h,
+            "browser_scroll",
+            json!({"site_id": "Jump", "pixels": 50})
+        )
+        .await["status"],
+        "HUMAN_CONTROL"
+    );
+    // Handing it back ends the viewer and gives the desktop to the AI at the next epoch.
+    let back = view(
+        &h,
+        "POST",
+        &format!("{path}/return"),
+        asking(&cookie, &proof, None),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&back.body).unwrap(),
+        json!({"status": "OK"})
+    );
+    assert_eq!(
+        h.manager.controller("rick", &row),
+        Some(Controller {
+            owner: Actor::Ai,
+            epoch: 2
+        })
+    );
+    assert!(!h.desktop.view.holds("rick", &row.id));
+    let gone = view(
+        &h,
+        "GET",
+        &format!("{path}/frame"),
+        asking(&cookie, &proof, None),
+    )
+    .await;
+    assert_eq!(gone.code, 400);
+    assert_ne!(
+        drive(
+            &h,
+            "browser_scroll",
+            json!({"site_id": "Jump", "pixels": 50})
+        )
+        .await["status"],
+        "HUMAN_CONTROL"
+    );
+}
+
+fn proof_of(page: &Seen) -> String {
+    String::from_utf8(page.body.clone())
+        .unwrap()
+        .split("name=\"viewer-proof\" content=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn a_link_alone_opens_nothing_and_only_the_member_it_was_made_for_can_use_it() {
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    let probe = h.fake.probe(0);
+    let rick = sign_in(&h, "rick");
+    let other = sign_in(&h, "tester2");
+    let (path, proof) = opened(&h, &rick).await;
+    let frame = format!("{path}/frame");
+    let input = format!("{path}/input");
+    let message = json!({"epoch": 1, "input": {"type": "input_text", "text": "x"}});
+    // Without the member's session, the link opens nothing (not even the page).
+    for (method, target) in [("GET", path.as_str()), ("GET", frame.as_str())] {
+        let seen = view(&h, method, target, Ask::default()).await;
+        assert!(
+            seen.code == StatusCode::BAD_REQUEST || seen.code == StatusCode::OK,
+            "{target}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&seen.body).contains("viewer-proof"),
+            "{target}"
+        );
+    }
+    // Another member, with the link, gets nothing.
+    let page = view(
+        &h,
+        "GET",
+        &path,
+        Ask {
+            cookie: Some(&other),
+            ..Ask::default()
+        },
+    )
+    .await;
+    assert_eq!(page.code, 400);
+    for (method, target, body) in [
+        ("GET", frame.as_str(), None),
+        ("POST", input.as_str(), Some(message.clone())),
+    ] {
+        let seen = view(&h, method, target, asking(&other, &proof, body)).await;
+        assert_eq!(seen.code, 400, "{target}");
+    }
+    // The same member in another console session is not the console the page was opened in.
+    let second = sign_in(&h, "rick");
+    assert_ne!(second, rick);
+    let seen = view(&h, "GET", &frame, asking(&second, &proof, None)).await;
+    assert_eq!(seen.code, 400);
+    // The member, but without the proof the page was given, or with another, or from another site, or not as JSON.
+    let other_proof = "A".repeat(43);
+    let cases: Vec<(&str, String, Ask)> = vec![
+        (
+            "GET",
+            frame.clone(),
+            Ask {
+                cookie: Some(&rick),
+                same_origin: true,
+                ..Ask::default()
+            },
+        ),
+        ("GET", frame.clone(), asking(&rick, &other_proof, None)),
+        ("GET", frame.clone(), asking(&rick, "short", None)),
+        (
+            "POST",
+            input.clone(),
+            Ask {
+                cookie: Some(&rick),
+                proof: Some(&proof),
+                body: Some(message.clone()),
+                same_origin: false,
+            },
+        ),
+        (
+            "POST",
+            format!("{}/{}", path.rsplit_once('/').unwrap().0, "A".repeat(43)) + "/input",
+            asking(&rick, &proof, Some(message.clone())),
+        ),
+        ("POST", input.clone(), asking(&rick, &proof, None)),
+    ];
+    for (index, (method, target, ask)) in cases.into_iter().enumerate() {
+        let seen = view(&h, method, &target, ask).await;
+        assert_eq!(seen.code, 400, "case {index}");
+    }
+    assert!(requests_of(&probe, "input_text").is_empty());
+    // A request for a picture that names no revision properly is refused, not guessed at.
+    for query in ["?since=x", "?since=", "?since=1&since=2", "?other=1"] {
+        let seen = view(
+            &h,
+            "GET",
+            &format!("{frame}{query}"),
+            asking(&rick, &proof, None),
+        )
+        .await;
+        assert_eq!(seen.code, 400, "{query}");
+    }
+    // Asking for control again makes a new link; the old one is dead.
+    let (newer, _) = opened(&h, &rick).await;
+    assert_ne!(newer, path);
+    let seen = view(&h, "GET", &frame, asking(&rick, &proof, None)).await;
+    assert_eq!(seen.code, 400);
+    assert!(h.desktop.view.holds("rick", &row.id));
+    // Closing the desktop ends the viewer with it.
+    let _ = h
+        .desktop
+        .tool("rick", "desktop_close", &json!({"target": row.id}))
+        .await;
+    assert!(!h.desktop.view.holds("rick", &row.id));
+}
+
+#[tokio::test]
+async fn control_the_person_never_used_or_left_goes_back_to_the_ai() {
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    // Not signed in, or not yet active: there is nothing to take.
+    assert_eq!(
+        drive(
+            &h,
+            "site_request_control",
+            json!({"site_id": "Jump", "x": 1})
+        )
+        .await["status"],
+        "INVALID_INPUT"
+    );
+    // A link nobody opened: when it expires the AI has the desktop again, the next time it acts or looks.
+    let taken = drive(&h, "site_request_control", json!({"site_id": "Jump"})).await;
+    assert_eq!(taken["status"], "OK", "{taken}");
+    assert_eq!(taken["expires_in_s"], 600);
+    advance(599_000);
+    assert_eq!(
+        drive(
+            &h,
+            "browser_scroll",
+            json!({"site_id": "Jump", "pixels": 50})
+        )
+        .await["status"],
+        "HUMAN_CONTROL"
+    );
+    advance(2_000);
+    let listed = h.desktop.tool("rick", "desktop_list", &json!({})).await;
+    assert_eq!(listed["desktops"][0]["control"], "ai", "{listed}");
+    assert_eq!(
+        h.manager.controller("rick", &row),
+        Some(Controller {
+            owner: Actor::Ai,
+            epoch: 2
+        })
+    );
+    // A viewer that is being used does not expire: each request of the page keeps it.
+    let cookie = sign_in(&h, "rick");
+    let (path, proof) = opened(&h, &cookie).await;
+    for _ in 0..3 {
+        advance(400_000);
+        let seen = view(
+            &h,
+            "GET",
+            &format!("{path}/frame?since=7"),
+            asking(&cookie, &proof, None),
+        )
+        .await;
+        assert_eq!(seen.code, 204);
+    }
+    assert!(h.desktop.view.holds("rick", &row.id));
+    // The desktop ending while the person looks is said, once, and the viewer is not a way back to it.
+    h.manager.close("rick", &row).await;
+    let ended = view(
+        &h,
+        "GET",
+        &format!("{path}/frame"),
+        asking(&cookie, &proof, None),
+    )
+    .await;
+    assert_eq!(ended.code, 409);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&ended.body).unwrap()["status"],
+        "NOT_READY"
+    );
+}
+
+#[tokio::test]
+async fn a_desktop_that_is_not_active_has_nothing_to_hand_over() {
+    let h = harness(4, 2);
+    let shut = drive(&h, "site_request_control", json!({"site_id": "Jump"})).await;
+    assert_eq!(shut, json!({"status": "AUTH_REQUIRED"}));
+    assert!(!h.desktop.view.holds("rick", &h.row("rick", "Jump").id));
 }

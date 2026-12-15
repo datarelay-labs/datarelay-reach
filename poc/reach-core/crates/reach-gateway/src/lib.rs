@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod client_metadata;
 pub mod confirmation;
 pub mod desktop_login;
+pub mod desktop_viewer;
 pub mod mcp;
 pub mod member;
 pub mod oauth;
@@ -49,11 +50,30 @@ impl Gateway {
         config: GatewayConfig,
         desktop: &desktop_login::DesktopLogin,
     ) -> Router {
+        Self::router_with_desktop_view(config, desktop, None)
+    }
+
+    /// As `router_with_desktop`, with the person's view of a desktop served as well.
+    pub fn router_with_desktop_view(
+        config: GatewayConfig,
+        desktop: &desktop_login::DesktopLogin,
+        view: Option<&desktop_viewer::DesktopViewer>,
+    ) -> Router {
         let desktop_routes = desktop.router().layer(middleware::from_fn_with_state(
             config.mcp.clone(),
             desktop_host_origin,
         ));
-        Self::router(config).merge(desktop_routes)
+        let view_routes = view.map(|view| {
+            view.router().layer(middleware::from_fn_with_state(
+                config.mcp.clone(),
+                host_origin,
+            ))
+        });
+        let router = Self::router(config).merge(desktop_routes);
+        match view_routes {
+            Some(routes) => router.merge(routes),
+            None => router,
+        }
     }
 
     pub async fn serve_with_desktop(

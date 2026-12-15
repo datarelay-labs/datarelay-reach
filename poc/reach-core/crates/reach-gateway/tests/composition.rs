@@ -6,6 +6,10 @@ use axum::{
 use futures_util::future::BoxFuture;
 use reach_gateway::{
     desktop_login::{self as desktop, Backend, Credentials, DesktopLogin, Issue, Outcome},
+    desktop_viewer::{
+        self as view, Backend as ViewBackend, Controller as ViewController, DesktopViewer,
+        Frame as ViewFrame,
+    },
     member::{hash_invitation, Config, MemberAuth, MemberRecord, SignIn},
     owner::{self, OwnerChannel},
     site_ticket::{self as ticket, Begun, Failure, Open, SiteTickets, Ticket},
@@ -818,6 +822,96 @@ async fn gateway_limits_null_origin_exception_to_desktop_post() {
         .code,
         403
     );
+}
+
+/// A desktop view that has no desktop: enough to see which routes the gateway serves and under which rules.
+struct NoView;
+impl ViewBackend for NoView {
+    fn take<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a desktop::Target,
+    ) -> BoxFuture<'a, Result<ViewController, &'static str>> {
+        Box::pin(async { Err("NOT_READY") })
+    }
+    fn give_back<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a desktop::Target,
+    ) -> BoxFuture<'a, Result<ViewController, &'static str>> {
+        Box::pin(async { Err("NOT_READY") })
+    }
+    fn frame<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a desktop::Target,
+        _: Option<u64>,
+    ) -> BoxFuture<'a, ViewFrame> {
+        Box::pin(async { ViewFrame::Failed("NOT_READY") })
+    }
+    fn input<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a desktop::Target,
+        _: u64,
+        _: &'a Value,
+    ) -> BoxFuture<'a, &'static str> {
+        Box::pin(async { "NOT_READY" })
+    }
+}
+
+#[tokio::test]
+async fn gateway_serves_the_desktop_view_for_the_trusted_host_only_and_never_under_the_null_origin_exception(
+) {
+    let temp = Temp::new();
+    let auth = member_auth();
+    let login = DesktopLogin::new(auth.clone(), Arc::new(Desktop::default()));
+    let page = DesktopViewer::new(auth, Arc::new(NoView));
+    let listener = "127.0.0.1:1";
+    let config = || {
+        let owner = owner_channel(Arc::new(AtomicU64::new(1000)));
+        gateway(
+            &temp,
+            listener,
+            Viewer::for_owner_channel(owner, None, None).unwrap(),
+        )
+    };
+    let app = reach_gateway::Gateway::router_with_desktop_view(config(), &login, Some(&page));
+    let path = format!("{}/{}", view::PREFIX, "A".repeat(43));
+    let host = [("host", listener)];
+    // A link nobody holds, without a session, only leads to the sign-in.
+    let bounce = call(&app, &path, None, None, &host).await;
+    assert_eq!(bounce.code, 200);
+    assert!(bounce.text.contains("Opening the desktop"));
+    assert!(!bounce.text.contains("viewer-proof"));
+    // The page script is plain, typed, and the same for everyone.
+    let script = call(&app, &format!("{}/app.js", view::PREFIX), None, None, &host).await;
+    assert_eq!(script.code, 200);
+    assert!(script.headers["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/javascript"));
+    assert_eq!(script.headers["x-content-type-options"], "nosniff");
+    // Another host gets nothing, and the null-origin exception of the Native Login form does not reach the view.
+    assert_eq!(
+        call(&app, &path, None, None, &[("host", "other.example.test")])
+            .await
+            .code,
+        403
+    );
+    let null = [
+        ("host", listener),
+        ("origin", "null"),
+        ("sec-fetch-site", "same-origin"),
+        ("content-type", "application/json"),
+    ];
+    for action in ["input", "return"] {
+        let reply = call(&app, &format!("{path}/{action}"), None, Some("{}"), &null).await;
+        assert_eq!(reply.code, 403, "{action}");
+    }
+    // Without a view the gateway has no such routes.
+    let without = reach_gateway::Gateway::router_with_desktop(config(), &login);
+    assert_eq!(call(&without, &path, None, None, &host).await.code, 404);
 }
 
 #[tokio::test]

@@ -24,6 +24,7 @@ impl Actor {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn other(self) -> Self {
         match self {
             Self::Ai => Self::Human,
@@ -348,6 +349,7 @@ impl Gate {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn pending(&self) -> usize {
         self.pending.len()
     }

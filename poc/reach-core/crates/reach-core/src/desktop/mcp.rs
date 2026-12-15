@@ -14,10 +14,11 @@
 //! | `browser_scroll`                         | wheel input at the middle of the desktop                        |
 //! | `artifact_list`, `_fetch`, `_view`       | the frames the session kept                                     |
 //! | `auth_status`, `authenticate`, `site_login`, `site_close`, `logout` | state, the Native Login link, close          |
+//! | `site_request_control`                   | control to the person, and the link of the native viewer        |
 //!
-//! Everything else a browser can do has no meaning for a desktop and answers `ROUTE_UNAVAILABLE`. Control moves between
-//! the AI and the person (`site_request_control`) only together with the native viewer, so until then it answers
-//! `VIEWER_UNAVAILABLE`.
+//! Everything else a browser can do has no meaning for a desktop and answers `ROUTE_UNAVAILABLE`. Control moves to the
+//! person with `site_request_control`, which answers with the link of the native viewer; it comes back when the person
+//! hands it back there, or when the viewer was left (closed, expired, or the desktop ended).
 //!
 //! A revision is what the AI saw: the latest frame, the size of the desktop and who controlled it. It stays good for
 //! ten minutes, for the last eight observations, until the desktop changes size, or until control has moved.
@@ -157,6 +158,7 @@ fn public(code: &str) -> &'static str {
         "ARTIFACT_LIMIT" => "ARTIFACT_LIMIT",
         "AUTH_REQUIRED" => "AUTH_REQUIRED",
         "SESSION_LIMIT" => "SESSION_LIMIT",
+        "VIEWER_UNAVAILABLE" => "VIEWER_UNAVAILABLE",
         _ => "TARGET_UNAVAILABLE",
     }
 }
@@ -324,6 +326,7 @@ impl Desktop {
                 return Some(status("AMBIGUOUS_SITE"));
             }
         }
+        self.reclaim(member, &row).await;
         let rest: Map<String, Value> = map
             .iter()
             .filter(|(key, _)| key.as_str() != "site_id")
@@ -351,12 +354,53 @@ impl Desktop {
                     return Some(status("INVALID_INPUT"));
                 }
                 self.login.clear(member, Some(&row.id));
+                self.view.clear(member, Some(&row.id));
                 let result = self.manager.close(member, &row).await;
                 BindingReply::Status(json!({"status": result, "site_id": row.id}))
             }
-            "site_request_control" => status("VIEWER_UNAVAILABLE"),
+            "site_request_control" => self.control_tool(member, &row, &rest).await,
             _ => status("ROUTE_UNAVAILABLE"),
         })
+    }
+
+    /// A desktop the person controls without a viewer they have not left is one nobody is driving: it goes back to
+    /// the AI, so that a link that was never opened, or a page that was closed, cannot hold the desktop for good.
+    pub(crate) async fn reclaim(&self, member: &str, row: &Arc<Row>) {
+        let abandoned = self
+            .manager
+            .controller(member, row)
+            .is_some_and(|controller| controller.owner == Actor::Human)
+            && !self.view.holds(member, &row.id);
+        if abandoned {
+            let _ = self.manager.transfer(member, row, Actor::Ai).await;
+        }
+    }
+
+    /// Hands the desktop to the person and answers with the link where they have it.
+    async fn control_tool(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        rest: &Map<String, Value>,
+    ) -> BindingReply {
+        if !rest.is_empty() {
+            return status("INVALID_INPUT");
+        }
+        if let Err(refused) = self.active(member, row) {
+            return refused;
+        }
+        let target = reach_gateway::desktop_login::Target {
+            id: row.id.clone(),
+            alias: row.alias.clone(),
+            fingerprint_prefix: row.fingerprint_prefix().to_owned(),
+        };
+        match self.view.issue(member, target).await {
+            Ok(issued) => BindingReply::Status(json!({
+                "status": "OK", "site_id": row.id, "kind": "desktop", "control": "human",
+                "control_url": issued.url, "expires_in_s": issued.expires_in_s,
+            })),
+            Err(code) => BindingReply::Status(json!({"status": public(code), "site_id": row.id})),
+        }
     }
 
     /// The controller of an active desktop, or the status that says why there is none.

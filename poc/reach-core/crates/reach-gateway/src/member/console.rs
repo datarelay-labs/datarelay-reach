@@ -589,6 +589,13 @@ fn check_post(console: &Console, headers: &HeaderMap) -> Option<Response> {
     }
 }
 
+/// A page of the desktops' own that signing in may lead on to: the Native Login form and the person's view.
+fn desktop_next(value: &str) -> bool {
+    ["/native-login/desktop/", "/native-login/desktop-view/"]
+        .iter()
+        .any(|prefix| value.strip_prefix(prefix).is_some_and(opaque))
+}
+
 async fn sign_in(State(console): State<Console>, request: Request) -> Response {
     if let Some(reply) = check_post(&console, request.headers()) {
         return reply;
@@ -598,10 +605,9 @@ async fn sign_in(State(console): State<Console>, request: Request) -> Response {
         return status(StatusCode::BAD_REQUEST);
     };
     let resume = form.get("resume").filter(|v| opaque(v));
-    let next = form.get("next").filter(|v| {
-        site_next(v)
-            || (console.desktop && v.strip_prefix("/native-login/desktop/").is_some_and(opaque))
-    });
+    let next = form
+        .get("next")
+        .filter(|v| site_next(v) || (console.desktop && desktop_next(v)));
     let (Some(member), Some(code)) = (form.get("member"), form.get("code")) else {
         return status(StatusCode::FORBIDDEN);
     };
@@ -957,4 +963,31 @@ async fn site_action(State(console): State<Console>, request: Request) -> Respon
         Err(error) => html(StatusCode::CONFLICT, format!("<h1>Site action unavailable</h1><p>{error}</p><a href=\"{PREFIX}/\">Return to sites</a>"), false),
     };
     set_cookie(reply, cookie)
+}
+
+#[cfg(test)]
+mod desktop_next_tests {
+    use super::desktop_next;
+
+    #[test]
+    fn signing_in_leads_on_only_to_a_desktop_page_with_an_opaque_token() {
+        let token = "A".repeat(43);
+        for prefix in ["/native-login/desktop/", "/native-login/desktop-view/"] {
+            assert!(desktop_next(&format!("{prefix}{token}")), "{prefix}");
+            assert!(
+                !desktop_next(&format!("{prefix}{}", "A".repeat(42))),
+                "{prefix}"
+            );
+            assert!(!desktop_next(&format!("{prefix}{token}/frame")), "{prefix}");
+            assert!(!desktop_next(&format!("{prefix}{token}?b=1")), "{prefix}");
+        }
+        for other in [
+            "/native-login/desktop-viewer/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "https://evil.example/native-login/desktop-view/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "//evil.example",
+            "",
+        ] {
+            assert!(!desktop_next(other), "{other}");
+        }
+    }
 }

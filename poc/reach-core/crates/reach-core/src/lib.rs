@@ -309,6 +309,7 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
         || DesktopLogin::new(auth.clone(), Arc::new(Unavailable)),
         |service| service.login.clone(),
     );
+    let desktop_view = desktop_service.as_ref().map(|service| service.view.clone());
     let desktop_manager = desktop_service.map(|service| service.manager);
     let tickets = SiteTickets::new(auth.clone(), registry.clone(), workers.clone());
     let console = Console::new(auth.clone(), workers.clone(), 300_000, 4, 4)
@@ -340,13 +341,14 @@ fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Applicatio
         .merge(console.router())
         .merge(tickets.router())
         .merge(enrollment.router());
-    let router = Gateway::router_with_desktop(
+    let router = Gateway::router_with_desktop_view(
         GatewayConfig {
             mcp,
             viewer: viewer.clone(),
             authorization,
         },
         &desktop,
+        desktop_view.as_ref(),
     )
     .layer(middleware::from_fn(capture_member_request));
 

@@ -16,6 +16,7 @@ use crate::config::{invalid, private_dir, DesktopRoster, DesktopRuntime};
 use futures_util::future::BoxFuture;
 use reach_artifact::{ArtifactStore, Env, SharedUsage};
 use reach_gateway::desktop_login::{self, Credentials, DesktopLogin, Issue, Outcome};
+use reach_gateway::desktop_viewer::DesktopViewer;
 use reach_gateway::member::MemberRecord;
 use reach_netproxy::ip::{any_contains, Cidr, Ip};
 use reach_scheduler::{Limits, LinuxUsageReader, Scheduler};
@@ -1332,6 +1333,8 @@ pub(crate) struct Desktop {
     pub(crate) targets: Arc<Targets>,
     pub(crate) manager: Arc<Manager>,
     pub(crate) login: DesktopLogin,
+    /// The person's own view of a desktop, which the AI asks for with `site_request_control`.
+    pub(crate) view: DesktopViewer,
 }
 
 struct Backend {
@@ -1397,10 +1400,15 @@ impl Desktop {
             targets: targets.clone(),
             manager: manager.clone(),
         });
+        let view = DesktopViewer::new(
+            auth.clone(),
+            Arc::new(view::ViewBackend::new(targets.clone(), manager.clone())),
+        );
         Self {
             targets,
             manager,
             login: DesktopLogin::new(auth, backend),
+            view,
         }
     }
 
@@ -1415,20 +1423,19 @@ impl Desktop {
             if !empty {
                 return invalid_input();
             }
-            let rows: Vec<Value> = self
-                .targets
-                .for_member(member)
-                .iter()
-                .map(|row| {
-                    let (state, last_result) = self.manager.state(member, row);
-                    let control = self
-                        .manager
-                        .controller(member, row)
-                        .map_or("none", |controller| controller.owner.name());
+            let mut rows: Vec<Value> = Vec::new();
+            for row in self.targets.for_member(member) {
+                self.reclaim(member, row).await;
+                let (state, last_result) = self.manager.state(member, row);
+                let control = self
+                    .manager
+                    .controller(member, row)
+                    .map_or("none", |controller| controller.owner.name());
+                rows.push(
                     json!({"target_id": row.id, "alias": row.alias, "state": state,
-                           "last_result": last_result, "control": control})
-                })
-                .collect();
+                                 "last_result": last_result, "control": control}),
+                );
+            }
             return json!({"status": "OK", "desktops": rows});
         }
         let selector = arguments
@@ -1460,19 +1467,18 @@ impl Desktop {
             };
         }
         self.login.clear(member, Some(&row.id));
+        self.view.clear(member, Some(&row.id));
         json!({"status": self.manager.close(member, &row).await})
     }
 }
 
 mod budget;
-/// What the AI may do on a desktop is the public tool catalogue's own tools, routed by `mcp`; the native viewer API
-/// (M-NATIVE) will call the rest (the person's input and the hand-over back), which is why some of it is unused until then.
-#[allow(dead_code)]
+/// What a desktop does for the AI is the public tool catalogue's own tools, routed by `mcp`; what it does for the
+/// person is the native viewer's, in `view`. Both are driven through `drive`, under the one gate in `control`.
 mod control;
-#[allow(dead_code)]
 mod drive;
-#[allow(dead_code)]
 mod frame;
 mod mcp;
 #[cfg(test)]
 mod tests;
+mod view;
