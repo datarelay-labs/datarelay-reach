@@ -15,6 +15,7 @@ const {createAthReadEngine,createQueryReadEngine}=composeReadEngines(Ajv);
 const allowed=new Set(["query.saved.test","ath.query.preview"]);
 const planOperation="internal.ath.schedule.plan",recoveryOperation="internal.ath.schedule.reconcile";
 const manualPlanOperation="internal.ath.manual.plan",manualOperation="ath.run.manual";
+const renameOperation="query.saved.rename",renamePlan="internal.query.rename.plan",renameReconcile="internal.query.rename.reconcile";
 const creationOperations=Object.freeze({"internal.ath.create.plan":"ath.definition.create","internal.query.create.plan":"query.saved.create"});
 const creationReconciliations=Object.freeze({"internal.ath.create.reconcile":"ath.definition.create","internal.query.create.reconcile":"query.saved.create"});
 const creationPath=id=>id==="ath.definition.create"?"/api/alert_watchers":id==="query.saved.create"?"/api/queries":null;
@@ -50,6 +51,10 @@ const plain=value=>value!==null&&typeof value==="object"&&Object.getPrototypeOf(
 const nativeScope=value=>hex(value?.build_revision)&&identifier(value?.tenant_id)&&
  typeof value?.organization_id==="string"&&value.organization_id.length>0&&value.organization_id.length<=256&&
  !/[\x00-\x1f\x7f-\x9f]/u.test(value.organization_id);
+function renameInput(p){
+ const name=s=>typeof s==="string"&&/^[A-Za-z0-9_. -]{1,256}$/u.test(s)&&s.trim()===s&&s.length>0;
+ return plain(p)&&Reflect.ownKeys(p).length===4&&identifier(p.id)&&name(p.expected)&&name(p.name)&&p.name!==p.expected&&hex(p.definition_revision)?Object.freeze(structuredClone(p)):null;
+}
 function manualInput(m){
  return plain(m)&&Reflect.ownKeys(m).length===3&&identifier(m.id)&&hex(m.definition_revision)&&typeof m.expected_name==="string"&&m.expected_name.trim()&&m.expected_name===m.expected_name.trim()&&Buffer.byteLength(m.expected_name)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(m.expected_name)?Object.freeze(structuredClone(m)):null;
 }
@@ -167,6 +172,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(args?.op?.id==="ath.definition.schedule"&&
        (args.nativeEffect||Boolean(args.nativePlan)===Boolean(args.nativeAthReconcile)||phase()!=="AI"))
      throw Error("Native write unavailable");
+    if(args?.op?.id===renameOperation&&(!["plan","reconcile"].includes(args.nativeQueryRename?.mode)||args.nativeEffect||phase()!=="AI"))throw Error("Native rename unavailable");
     if(args?.op?.id==="ath.run.manual"&&(args.nativeManualInspection!==true||args.nativePlan!==true||args.nativeEffect||phase()!=="AI"))throw Error("Native manual run unavailable");
     if(["ath.definition.create","query.saved.create"].includes(args?.op?.id)&&
        (args.nativeCreationInspection!==true||args.nativePlan!==true||args.nativeEffect||phase()!=="AI"))
@@ -239,20 +245,51 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   if(creation&&!creationParameters)return fail("INVALID_INPUT");
   const internal=input.operation===planOperation||input.operation===recoveryOperation;
   const athRead=athReadRegistry.operation(input.operation,athReadRegistry.revision)!==undefined;
+  const rename=input.operation===renamePlan||input.operation===renameReconcile;
+  const renameRecovery=input.operation===renameReconcile;
+  let renameParameters=null,renameScope=null;
+  if(rename){
+    if(!plain(input.parameters))return fail("INVALID_INPUT");
+    if(renameRecovery){
+      const {desired_revision,build_revision,tenant_id,organization_id,identity_binding,registry_revision,...parameters}=input.parameters;
+      renameScope={desired_revision,build_revision,tenant_id,organization_id,identity_binding,registry_revision};
+      renameParameters=renameInput(parameters);
+      if(!nativeScope(renameScope)||![desired_revision,identity_binding,registry_revision].every(hex))return fail("INVALID_INPUT");
+    }else renameParameters=renameInput(input.parameters);
+    if(!renameParameters)return fail("INVALID_INPUT");
+  }
   const manual=input.operation===manualPlanOperation;
   const m=input.parameters;
   if(manual&&!manualInput(m))return fail("INVALID_INPUT");
-  if(!creation&&!reconcile&&!internal&&!athRead&&!manual&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  if(!creation&&!reconcile&&!internal&&!athRead&&!manual&&!rename&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
   if(!active||active.page!==page||!active.live()||phase()!=="AI")return fail("AUTH_REQUIRED");
   if(busy)return fail("BROWSER_BUSY");
   busy=true;
-  if(input.operation===planOperation||creation||manual)active.plan=null;
+  if(input.operation===planOperation||creation||manual||rename&&!renameRecovery)active.plan=null;
   try{
    let result;
    if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
+   else if(rename){
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    if(renameRecovery&&(renameScope.identity_binding!==active.pin||renameScope.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
+    const scope=renameRecovery?{mode:"reconcile",desired_revision:renameScope.desired_revision,build_revision:renameScope.build_revision,tenant_id:renameScope.tenant_id,organization_id:renameScope.organization_id}:{mode:"plan"};
+    const value=await active.raw.inspectQueryRename(account,active.pin,renameParameters,scope);
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const d=value?.data;
+    if(renameRecovery){
+      if(value?.status!=="OK")return readFailure(value);
+      const {identity_binding,registry_revision,...expected}=renameScope;
+      if(!isDeepStrictEqual(d,{id:renameParameters.id,name:renameParameters.name,...expected}))return fail("UPSTREAM_ERROR");
+      result={status:"OK",data:{...d,identity_binding,registry_revision}};
+    }else{
+      if(value?.status!=="NATIVE_PLAN")return readFailure(value);
+      if(!plain(d)||Reflect.ownKeys(d).length!==6||!nativeScope(d)||d.definition_revision!==renameParameters.definition_revision||!hex(d.desired_revision)||d.desired_revision===d.definition_revision||!isDeepStrictEqual(d.body,{name:renameParameters.name}))return fail("UPSTREAM_ERROR");
+      result={status:"NATIVE_PLAN",data:{...d,body_json:JSON.stringify(d.body),identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
+    }
+   }
    else if(manual){
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await active.raw.planAthManual(account,active.pin,structuredClone(m));
@@ -338,6 +375,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     // supersedes it; recovery and public previews never create a grant.
     active.plan={operation:scheduleOperation,parameters:structuredClone(inspection.parameters),data:structuredClone(result.data)};
    }
+   if(rename&&!renameRecovery&&result.status==="NATIVE_PLAN")active.plan={operation:renameOperation,parameters:structuredClone(renameParameters),data:structuredClone(result.data)};
    if(manual&&result.status==="NATIVE_PLAN")active.plan={operation:manualOperation,parameters:structuredClone(m),data:structuredClone(result.data)};
    if(creation&&result.status==="NATIVE_PLAN")
     active.plan={operation:creation,parameters:structuredClone(creationParameters),data:structuredClone(result.data)};
@@ -347,11 +385,12 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
  }
  // Private Core IPC only; never reachable from execute()/native_read.
  async function executeEffect(page,input,signal){
-  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||input.operation===manualOperation||creationPath(input.operation))||
+  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||input.operation===manualOperation||input.operation===renameOperation||creationPath(input.operation))||
      !Object.hasOwn(input,"parameters")||!Object.hasOwn(input,"plan"))return fail("INVALID_INPUT");
   const creation=creationPath(input.operation);
   const manual=input.operation===manualOperation;
-  const parametersInput=manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
+  const rename=input.operation===renameOperation;
+  const parametersInput=rename?renameInput(input.parameters):manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
   if(!parametersInput||!plain(input.plan))return fail("INVALID_INPUT");
   const active=current;
   const live=()=>current===active&&active?.page===page&&active.live()&&phase()==="AI";
@@ -364,6 +403,15 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   try{
    if((await active.bound.status()).authenticated!==true||!live()||signal?.aborted)return fail("AUTH_REQUIRED");
    const data=planned.data,parameters=planned.parameters;
+   if(rename){
+    const {desired_revision,build_revision,tenant_id,organization_id}=data;
+    return await runExactEffect(page,{
+      url:origin+"/api/queries/"+encodeURIComponent(parameters.id),bodyJson:data.body_json,live,signal,
+      run:marker=>page.evaluate(browserRead,{origin,op:{id:renameOperation,path:"/api/queries",method:"PUT"},
+        field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,nativeEffect:marker,
+        nativeQueryRename:{mode:"effect",desired_revision,build_revision,tenant_id,organization_id}})
+    });
+   }
    if(manual){
     const {definition_revision,query_revision,build_revision,tenant_id,organization_id,previous_start}=data;
     return await runExactEffect(page,{

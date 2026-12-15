@@ -178,6 +178,14 @@ async fn private_native_manual_plan_is_read_only() {
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_query_rename() {
+    for mode in 0..=2 {
+        run_fixture(Fault::QueryRename(mode)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_query_replacement() {
     run_fixture(Fault::QueryReplacement).await;
 }
@@ -312,6 +320,7 @@ enum Fault {
     QueryReplacement,
     ManualPlan,
     ManualDispatch(bool),
+    QueryRename(u8),
 }
 
 async fn run_fixture(mode: Fault) {
@@ -319,10 +328,11 @@ async fn run_fixture(mode: Fault) {
     let replace = mode == Fault::QueryReplacement;
     let edit = mode == Fault::DefinitionEdit || replace;
     let clone = mode == Fault::DefinitionClone;
+    let rename = matches!(mode, Fault::QueryRename(_));
     let manual_dispatch = matches!(mode, Fault::ManualDispatch(_));
     let manual_lost = mode == Fault::ManualDispatch(true);
     let manual = mode == Fault::ManualPlan || manual_dispatch;
-    let fault = mode != Fault::None && !compound && !edit && !clone && !manual;
+    let fault = mode != Fault::None && !compound && !edit && !clone && !manual && !rename;
     let creation = match mode {
         Fault::CreationResponseLost(ath)
         | Fault::CreationReadbackLost(ath)
@@ -363,7 +373,13 @@ async fn run_fixture(mode: Fault) {
     let mut fixture = Fixture(
         Command::new("node")
             .arg(project.join("tests/support/native_dp.mjs"))
-            .args(if manual {
+            .args(if rename {
+                Some(match mode {
+                    Fault::QueryRename(1) => "--rename-lost",
+                    Fault::QueryRename(2) => "--rename-drift",
+                    _ => "--rename-ok",
+                })
+            } else if manual {
                 Some(if manual_lost {
                     "--manual-lost"
                 } else if manual_dispatch {
@@ -747,6 +763,143 @@ async fn run_fixture(mode: Fault) {
             _ => panic!("fixture worker activation refused"),
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
+        if rename {
+            use crate::native::AthRead;
+            let before = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::SavedDefinition("query-1"),
+                    bounds(),
+                )
+                .await;
+            let watcher = workers
+                .read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::WatcherDefinition("watcher-1"),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(before["status"], "OK", "{before}");
+            assert_eq!(watcher["status"], "OK", "{watcher}");
+            let rev = before["data"]["definition_revision"].as_str().unwrap();
+            let params = json!({"id":"query-1","expected":"Fixture query","name":"Renamed fixture query","definition_revision":rev});
+            let mut stale = params.clone();
+            stale["definition_revision"] = json!("0".repeat(64));
+            assert_eq!(
+                workers
+                    .execute_native_query_rename(
+                        member,
+                        &id,
+                        &page,
+                        Uuid::new_v4(),
+                        stale,
+                        bounds()
+                    )
+                    .await["status"],
+                "REVISION_CHANGED"
+            );
+            let result = workers
+                .execute_native_query_rename(member, &id, &page, request, params.clone(), bounds())
+                .await;
+            assert_eq!(
+                result["status"],
+                if mode == Fault::QueryRename(0) {
+                    "VERIFIED"
+                } else {
+                    "PENDING"
+                },
+                "{result}"
+            );
+            let repeat = workers
+                .execute_native_query_rename(member, &id, &page, request, params.clone(), bounds())
+                .await;
+            assert_eq!(
+                repeat["status"],
+                if mode == Fault::QueryRename(0) {
+                    "REQUEST_ID_IN_USE"
+                } else {
+                    "PENDING"
+                },
+                "{repeat}"
+            );
+            if mode == Fault::QueryRename(1) {
+                fixture
+                    .0
+                    .stdin
+                    .as_mut()
+                    .unwrap()
+                    .write_all(b"rename-healthy\n")
+                    .unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                let recovered = workers
+                    .reconcile_native_schedule(member, &id, &page, request, bounds())
+                    .await;
+                assert_eq!(recovered["status"], "VERIFIED", "{recovered}");
+            }
+            if mode == Fault::QueryRename(2) {
+                assert_eq!(
+                    workers
+                        .reconcile_native_schedule(member, &id, &page, request, bounds())
+                        .await["status"],
+                    "PENDING"
+                );
+                assert_eq!(
+                    workers.native_schedule_receipt(member, &id, request).await,
+                    None
+                );
+            } else {
+                let after = workers
+                    .read_native_ath(
+                        member,
+                        &id,
+                        &page,
+                        AthRead::SavedDefinition("query-1"),
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(after["data"]["name"], "Renamed fixture query");
+                assert_eq!(before["data"]["conditions"], after["data"]["conditions"]);
+                assert_ne!(
+                    before["data"]["definition_revision"],
+                    after["data"]["definition_revision"]
+                );
+                assert_eq!(
+                    workers.native_schedule_receipt(member, &id, request).await,
+                    Some(reach_state::native_intent::TerminalReceipt::Verified)
+                );
+            }
+            assert_eq!(
+                workers
+                    .read_native_ath(
+                        member,
+                        &id,
+                        &page,
+                        AthRead::WatcherDefinition("watcher-1"),
+                        bounds()
+                    )
+                    .await,
+                watcher
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"rename-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"renameWrites":1,"validRenames":1,"writes":0,"creationWrites":0,"manualWrites":0})
+            );
+            return;
+        }
         if manual {
             use crate::native::AthRead;
             let before = workers

@@ -18,6 +18,7 @@ function definition(minutes,name="Fixture ATH",queryId="query-1",hits=2){
 }
 let minutes=5,writes=0,validWrites=0,creationWrites=0,validCreations=0;
 const edit=process.argv.includes("--definition-edit"),replace=process.argv.includes("--query-replacement"),manualDispatch=process.argv.includes("--manual-dispatch")||process.argv.includes("--manual-lost"),manualLost=process.argv.includes("--manual-lost"),manual=process.argv.includes("--manual-plan")||manualDispatch;
+let renameWrites=0,validRenames=0,queryName="Fixture query",renameFault=process.argv.includes("--rename-lost"),renameDrift=process.argv.includes("--rename-drift");
 let manualWrites=0,validManualWrites=0,previewRequests=0,validPreviews=0,previewDrift=false,queryDrift=false,previewWrongHit=false;
 let watcherName="Fixture ATH",minimumHits=2,watcherQuery="query-1";
 const created=new Map();
@@ -51,11 +52,14 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/auth/build_hash"&&req.method==="GET")return json({data:build});
  if(!authenticated)return json({},401);
  if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
- const query={id:"query-1",name:queryDrift?"Changed fixture query":"Fixture query",type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions};
+ const query={id:"query-1",name:queryDrift?"Changed fixture query":queryName,type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions};
  const watcher={id:"watcher-1",name:watcherName,cust_id:identity.cust_id,org_id:identity.org_id,
      tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes,watcherName,watcherQuery,minimumHits)),...(manual?{query_ids:[watcherQuery]}:{})};
  if(req.url==="/api/queries?cust_id="+identity.cust_id&&req.method==="GET")return json({data:await raceInventory("/api/queries",identity,[query,...[...created.values()].filter(x=>x.type==="query")])});
- if(req.url==="/api/queries/query-1"&&req.method==="GET")return json({data:query});
+ if(req.url==="/api/queries/query-1"&&req.method==="GET"){
+   if(renameFault&&validRenames)return json({},503);
+   return json({data:query});
+ }
  const compoundConditions={modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]},{field:"score",type:"number",op:">=",value:[70]}]},
    {modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["http"]},{field:"score",type:"number",op:">=",value:[80]}]}]};
  if(req.url==="/api/queries/query-compound"&&req.method==="GET")return json({data:{...query,id:"query-compound",name:"Compound fixture",conditions:compoundConditions}});
@@ -125,6 +129,14 @@ const server=https.createServer({key,cert},async(req,res)=>{
    if(holdCreation)return; // fixture-owned committed POST with deliberately held response
    return creationResponseLost||competing?json({},503):json({data:{id}},201);
  }
+ if(req.url==="/api/queries/query-1"&&req.method==="PUT"){
+   renameWrites++;
+   const chunks=[];for await(const chunk of req)chunks.push(chunk);
+   if(req.headers["x-isoc-native-effect"]!==undefined||req.headers["content-type"]!=="application/json"||Buffer.concat(chunks).toString()!==JSON.stringify({name:"Renamed fixture query"})||queryName!=="Fixture query")return json({},400);
+   validRenames++;queryName="Renamed fixture query";
+   if(renameDrift)conditions.conditions[0].conditions[0].value=["changed-event"];
+   return renameFault?json({},503):json({data:{id:"query-1"}});
+ }
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="PUT"){
    writes++;
    const chunks=[];for await(const chunk of req)chunks.push(chunk);
@@ -147,6 +159,8 @@ commands.on("line",line=>{
    process.stdout.write(JSON.stringify({armed:true})+"\n");
  }
  if(line==="race-proof")process.stdout.write(JSON.stringify({accounts:[...raceAccounts].sort(),creationWrites,validCreations})+"\n");
+ if(line==="rename-count")process.stdout.write(JSON.stringify({renameWrites,validRenames,writes,creationWrites,manualWrites})+"\n");
+ if(line==="rename-healthy"){renameFault=false;process.stdout.write(JSON.stringify({healthy:true})+"\n");}
  if(line==="preview-count")process.stdout.write(JSON.stringify({previewRequests,validPreviews,manualWrites,writes,creationWrites})+"\n");
  if(line==="preview-wrong-hit"){previewWrongHit=true;process.stdout.write(JSON.stringify({wrongHit:true})+"\n");}
  if(line==="preview-drift"){previewDrift=true;process.stdout.write(JSON.stringify({drift:true})+"\n");}

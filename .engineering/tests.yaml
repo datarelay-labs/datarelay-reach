@@ -485,6 +485,7 @@ scenarios:
       - "Native history rollback boundary: pre-ack backup refused after v7 acknowledgement; identical-history restore allowed; exact binary authenticates without provisioning; mocked deployment refuses incompatible downgrade or Node fallback without discarding ledger"
       - "Private revision-pinned historical test/ATH preview verifies exact original query and watcher revisions, rejects stale inputs before querying and drift during testing, and independently counts read-only test requests separately from all mutations"
       - "Compound historical query and ATH preview reuse build-bound profile decoder, reject missing/wrong profile and nonmatching samples, and count only exact read-only query bodies before any creation effect"
+      - "Saved-query name-only durable PUT binds original and desired complete definition revisions; exact one effect; normal settlement, response-loss recovery, extra predicate drift remains pending, and linked watcher unchanged"
     release_gate: false
 
   - id: POC-WORKER-BENCH-001

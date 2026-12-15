@@ -397,6 +397,7 @@ enum WriteKind {
     AthCreate,
     QueryCreate,
     Manual,
+    QueryRename,
 }
 impl WriteKind {
     fn from_effect(op: &str) -> Option<Self> {
@@ -405,6 +406,7 @@ impl WriteKind {
             "ath.definition.create" => Some(Self::AthCreate),
             "query.saved.create" => Some(Self::QueryCreate),
             "ath.run.manual" => Some(Self::Manual),
+            "query.saved.rename" => Some(Self::QueryRename),
             _ => None,
         }
     }
@@ -414,6 +416,7 @@ impl WriteKind {
             Self::AthCreate => CREATE_ATH_PLAN,
             Self::QueryCreate => CREATE_QUERY_PLAN,
             Self::Manual => "internal.ath.manual.plan",
+            Self::QueryRename => "internal.query.rename.plan",
         }
     }
     fn valid(self, parameters: &Value) -> bool {
@@ -421,6 +424,7 @@ impl WriteKind {
             Self::Schedule => serde_json::from_value::<Schedule>(parameters.clone())
                 .is_ok_and(|p| p.valid() && p.changed()),
             Self::Manual => valid_manual_input(parameters),
+            Self::QueryRename => valid_rename_input(parameters),
             _ => valid_creation_input(self.plan(), parameters),
         }
     }
@@ -428,13 +432,19 @@ impl WriteKind {
 enum WritePlan {
     Schedule(AthPlan),
     Creation(CreationPlan),
-    Manual(ManualPlan),
+    Manual(PinnedDefinitionPlan),
+    QueryRename(PinnedDefinitionPlan),
 }
 impl WritePlan {
     fn parse(kind: WriteKind, site: &Site, parameters: &Value, body: &Value) -> io::Result<Self> {
         match kind {
             WriteKind::Schedule => AthPlan::parse(site, parameters, body).map(Self::Schedule),
-            WriteKind::Manual => ManualPlan::parse(site, parameters, body).map(Self::Manual),
+            WriteKind::Manual => {
+                PinnedDefinitionPlan::parse(kind, site, parameters, body).map(Self::Manual)
+            }
+            WriteKind::QueryRename => {
+                PinnedDefinitionPlan::parse(kind, site, parameters, body).map(Self::QueryRename)
+            }
             _ => CreationPlan::parse(site, kind.plan(), parameters, body).map(Self::Creation),
         }
     }
@@ -447,8 +457,11 @@ impl WritePlan {
             Some(WriteKind::Schedule) => {
                 AthPlan::restore(site, lease, recovered).map(Self::Schedule)
             }
-            Some(WriteKind::Manual) => {
-                ManualPlan::restore(site, lease, recovered).map(Self::Manual)
+            Some(kind @ WriteKind::Manual) => {
+                PinnedDefinitionPlan::restore(kind, site, lease, recovered).map(Self::Manual)
+            }
+            Some(kind @ WriteKind::QueryRename) => {
+                PinnedDefinitionPlan::restore(kind, site, lease, recovered).map(Self::QueryRename)
             }
             Some(_) => CreationPlan::restore(site, lease, recovered).map(Self::Creation),
             None => Err(denied()),
@@ -464,13 +477,14 @@ impl WritePlan {
                 WriteKind::from_effect(p.operation) == Some(kind) && &p.parameters == parameters
             }
             Self::Manual(p) => kind == WriteKind::Manual && &p.parameters == parameters,
+            Self::QueryRename(p) => kind == WriteKind::QueryRename && &p.parameters == parameters,
         }
     }
     fn reserve(&self, e: &ScheduleExecution<'_>) -> io::Result<(KeyedNativeIntent, Admission)> {
         match self {
             Self::Schedule(p) => p.reserve(e.store, e.leases, e.lease, e.key, e.request),
             Self::Creation(p) => p.reserve(e.store, e.leases, e.lease, e.key, e.request),
-            Self::Manual(p) => p.reserve(e),
+            Self::Manual(p) | Self::QueryRename(p) => p.reserve(e),
         }
     }
     fn effect(&self) -> Value {
@@ -481,13 +495,21 @@ impl WritePlan {
             Self::Creation(p) => {
                 json!({"operation":p.operation,"parameters":p.parameters,"plan":p.evidence})
             }
-            Self::Manual(p) => {
-                json!({"operation":"ath.run.manual","parameters":p.parameters,"plan":p.evidence})
+            Self::Manual(p) | Self::QueryRename(p) => {
+                json!({"operation":p.operation,"parameters":p.parameters,"plan":p.evidence})
             }
         }
     }
     fn readback(&self, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::QueryRename(p) if assigned_id.is_none() => {
+                let mut parameters = p.parameters.clone();
+                parameters
+                    .as_object_mut()
+                    .ok_or_else(denied)?
+                    .extend(p.rename_scope()?);
+                Ok(json!({"operation":"internal.query.rename.reconcile","parameters":parameters}))
+            }
             Self::Schedule(p) if assigned_id.is_none() => {
                 let mut parameters = serde_json::to_value(&p.parameters)?;
                 parameters["query_revision"] = json!(p.evidence.query_revision);
@@ -515,6 +537,15 @@ impl WritePlan {
     }
     fn witness(&self, result: &Value, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::QueryRename(p) if assigned_id.is_none() => {
+                let mut expected = p.rename_scope()?;
+                expected.insert("id".into(), p.parameters["id"].clone());
+                expected.insert("name".into(), p.parameters["name"].clone());
+                if *result != json!({"status":"OK","data":expected}) {
+                    return Err(denied());
+                }
+                Ok(result["data"].clone())
+            }
             Self::Schedule(p) if assigned_id.is_none() => {
                 Ok(serde_json::to_value(p.matching_witness(result)?)?)
             }
@@ -632,6 +663,9 @@ impl ScheduleExecution<'_> {
         }
     }
 
+    pub(crate) async fn run_query_rename(self, transport: &dyn NativeScheduleTransport) -> Value {
+        self.run_kind(transport, WriteKind::QueryRename).await
+    }
     pub(crate) async fn run_manual(self, transport: &dyn NativeScheduleTransport) -> Value {
         self.run_kind(transport, WriteKind::Manual).await
     }
@@ -774,7 +808,7 @@ impl ScheduleExecution<'_> {
             return status("PENDING");
         }
         let assigned_id = match &plan {
-            WritePlan::Schedule(_)
+            WritePlan::Schedule(_) | WritePlan::QueryRename(_)
                 if data.as_object().is_some_and(|o| o.len() == 2)
                     && matches!(
                         data["evaluator_status"].as_str(),
@@ -1366,23 +1400,50 @@ fn manual_ack_status(code: Option<u16>) -> Value {
     }
 }
 
-struct ManualPlan {
+struct PinnedDefinitionPlan {
     site_id: Uuid,
     origin: String,
+    operation: &'static str,
+    resource_kind: &'static str,
     parameters: Value,
     evidence: Value,
 }
-impl ManualPlan {
-    fn parse(site: &Site, parameters: &Value, result: &Value) -> io::Result<Self> {
-        if result["status"] != "NATIVE_PLAN" || !valid_manual_plan(site, parameters, result) {
+impl PinnedDefinitionPlan {
+    fn parse(kind: WriteKind, site: &Site, parameters: &Value, result: &Value) -> io::Result<Self> {
+        let (operation, resource_kind, valid) = match kind {
+            WriteKind::Manual => (
+                "ath.run.manual",
+                "ath.definition",
+                valid_manual_plan(site, parameters, result),
+            ),
+            WriteKind::QueryRename => (
+                "query.saved.rename",
+                "query.definition",
+                valid_rename_plan(site, parameters, result),
+            ),
+            _ => return Err(denied()),
+        };
+        if result["status"] != "NATIVE_PLAN" || !valid {
             return Err(denied());
         }
         Ok(Self {
             site_id: site.site_id,
             origin: reach_netproxy::canonical_site_origin(&site.origin).map_err(|_| denied())?,
+            operation,
+            resource_kind,
             parameters: parameters.clone(),
             evidence: result["data"].clone(),
         })
+    }
+    fn rename_scope(&self) -> io::Result<serde_json::Map<String, Value>> {
+        if self.operation != "query.saved.rename" {
+            return Err(denied());
+        }
+        let mut map = self.evidence.as_object().ok_or_else(denied)?.clone();
+        for k in ["body", "body_json", "definition_revision"] {
+            map.remove(k);
+        }
+        Ok(map)
     }
     fn with_material<T>(
         &self,
@@ -1396,13 +1457,17 @@ impl ManualPlan {
             origin: &self.origin,
             actor: field("identity_binding")?,
             partition: &[field("tenant_id")?],
-            resource_kind: "ath.definition",
+            resource_kind: self.resource_kind,
             resource_id: self.parameters["id"].as_str().ok_or_else(denied)?,
-            operation: "ath.run.manual",
+            operation: self.operation,
             revisions: &[
                 field("build_revision")?,
                 field("registry_revision")?,
-                field("query_revision")?,
+                field(if self.operation == "ath.run.manual" {
+                    "query_revision"
+                } else {
+                    "desired_revision"
+                })?,
                 field("definition_revision")?,
             ],
             canonical_input: &canonical,
@@ -1419,7 +1484,12 @@ impl ManualPlan {
             .map_err(io::Error::other)?;
         Ok((intent, admission))
     }
-    fn restore(site: &Site, lease: &Lease, recovered: &RecoveredIntent) -> io::Result<Self> {
+    fn restore(
+        kind: WriteKind,
+        site: &Site,
+        lease: &Lease,
+        recovered: &RecoveredIntent,
+    ) -> io::Result<Self> {
         if lease.site != site.site_id.to_string() || recovered.assigned_id.is_some() {
             return Err(denied());
         }
@@ -1428,6 +1498,7 @@ impl ManualPlan {
             serde_json::from_value(material["canonical_input"].clone()).map_err(|_| denied())?;
         let saved: Value = serde_json::from_slice(&input).map_err(|_| denied())?;
         let plan = Self::parse(
+            kind,
             site,
             &saved["parameters"],
             &json!({"status":"NATIVE_PLAN","data":saved["evidence"]}),
@@ -1439,6 +1510,48 @@ impl ManualPlan {
         })?;
         Ok(plan)
     }
+}
+
+fn valid_rename_input(p: &Value) -> bool {
+    let name = |v: &Value| {
+        v.as_str().is_some_and(|s| {
+            valid_name(s)
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_. -".contains(&b))
+        })
+    };
+    p.as_object().is_some_and(|o| o.len() == 4)
+        && p["id"].as_str().is_some_and(valid_id)
+        && name(&p["expected"])
+        && name(&p["name"])
+        && p["expected"] != p["name"]
+        && p["definition_revision"].as_str().is_some_and(revision)
+}
+fn valid_rename_plan(site: &Site, p: &Value, result: &Value) -> bool {
+    let d = &result["data"];
+    let body = json!({"name":p["name"]});
+    let exact_wire = body.to_string();
+    eligible(site)
+        && valid_rename_input(p)
+        && result["status"] == "NATIVE_PLAN"
+        && result.as_object().is_some_and(|o| o.len() == 2)
+        && d.as_object().is_some_and(|o| o.len() == 9)
+        && d["body"] == body
+        && d["body_json"].as_str().is_some_and(|s| s == exact_wire)
+        && d["definition_revision"] == p["definition_revision"]
+        && d["desired_revision"] != d["definition_revision"]
+        && [
+            "desired_revision",
+            "build_revision",
+            "registry_revision",
+            "identity_binding",
+        ]
+        .iter()
+        .all(|k| d[*k].as_str().is_some_and(revision))
+        && d["tenant_id"].as_str().is_some_and(valid_id)
+        && d["organization_id"]
+            .as_str()
+            .is_some_and(|v| bounded(v, 256))
 }
 
 // Manual execution is not a desired-state mutation. This evidence is only
@@ -1666,6 +1779,10 @@ pub(crate) fn validate_inspection(
         (Some("internal.query.saved.test" | "internal.ath.query.preview"), Some("UNCHANGED")) => {
             false
         }
+        (Some("internal.query.rename.plan"), Some("NATIVE_PLAN")) => {
+            exact_page() && valid_rename_plan(site, &input["parameters"], body)
+        }
+        (Some("internal.query.rename.plan"), Some("OK" | "UNCHANGED")) => false,
         (_, Some("NATIVE_PLAN")) => false,
         (Some(PLAN), Some("OK")) => false,
         _ => true,
