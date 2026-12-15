@@ -56,6 +56,14 @@ pub(crate) trait Plane: Send + Sync {
                 .find(|state| state.site == id)
         })
     }
+    /// The locale and time zone of the member's open browser for the site or of its public context.
+    fn browser_settings<'a>(
+        &'a self,
+        _member: &'a str,
+        _id: &'a str,
+    ) -> BoxFuture<'a, Option<Value>> {
+        Box::pin(async { None })
+    }
     /// Whether the site was closed to make room for another, and kept its sign-in; `None` when it was not.
     fn closed_for_room(&self, _member: &str, _id: &str) -> Option<bool> {
         None
@@ -265,8 +273,25 @@ pub(crate) fn sign_in_state(plane: &dyn Plane, mut record: Value) -> Value {
 }
 
 pub(crate) async fn current_status(plane: &dyn Plane, member: &str, site: &Site) -> Value {
-    let live = plane.live_site(member, &site.site_id.to_string()).await;
-    site_status(plane, member, site, live.as_ref())
+    let id = site.site_id.to_string();
+    let live = plane.live_site(member, &id).await;
+    let mut record = site_status(plane, member, site, live.as_ref());
+    if live.as_ref().is_some_and(|state| state.ready) {
+        with_browser_settings(plane, member, &id, &mut record).await;
+    }
+    record
+}
+
+/// Adds the browser's own locale and time zone to a status record, as the Node gateway's status carries them.
+async fn with_browser_settings(plane: &dyn Plane, member: &str, id: &str, record: &mut Value) {
+    if let (Some(Value::Object(settings)), Some(record)) = (
+        plane.browser_settings(member, id).await,
+        record.as_object_mut(),
+    ) {
+        for (key, value) in settings {
+            record.entry(key).or_insert(value);
+        }
+    }
 }
 
 /// Picks a registered site: by identifier, by alias (case-insensitive, when unique), or the only one there is.
@@ -506,6 +531,9 @@ async fn list(plane: &dyn Plane, member: &str, args: &Map<String, Value>) -> Val
         if record["active"] == true {
             let pages = plane.pages(member, &site.site_id.to_string()).await;
             record["page_ids"] = json!(pages.unwrap_or_default());
+            if record["auth_state"] == "ready" {
+                with_browser_settings(plane, member, &site.site_id.to_string(), &mut record).await;
+            }
         }
         records.push(if record.get("login_url").is_some() {
             sign_in_state(plane, record)
@@ -520,11 +548,15 @@ async fn list(plane: &dyn Plane, member: &str, args: &Map<String, Value>) -> Val
         None => Vec::new(),
     };
     let public = match &context {
-        Some(context) => json!({
-            "context_id": context,
-            "state": if public_pages.is_empty() { "unavailable" } else { "ready" },
-            "page_ids": public_pages,
-        }),
+        Some(context) => {
+            let mut record = json!({
+                "context_id": context,
+                "state": if public_pages.is_empty() { "unavailable" } else { "ready" },
+                "page_ids": public_pages,
+            });
+            with_browser_settings(plane, member, context, &mut record).await;
+            record
+        }
         None => json!({"state": "idle", "page_ids": []}),
     };
     let mut pages: Vec<Value> = Vec::new();
@@ -828,6 +860,14 @@ impl Plane for CorePlane {
         self.workers.evicted(member, id)
     }
 
+    fn browser_settings<'a>(
+        &'a self,
+        member: &'a str,
+        id: &'a str,
+    ) -> BoxFuture<'a, Option<Value>> {
+        Box::pin(self.workers.settings_of(member, id))
+    }
+
     fn take_made_room(&self, member: &str) -> Vec<(String, bool)> {
         self.workers.take_made_room(member)
     }
@@ -1023,6 +1063,8 @@ pub(crate) mod tests {
         pub(crate) also_live: Vec<LiveState>,
         /// Sites closed to make room, with whether their sign-in was saved.
         pub(crate) room_closed: HashMap<String, bool>,
+        /// The locale and time zone the open browsers report.
+        pub(crate) settings: Option<Value>,
         /// What the latest opening closed to make room, until it is reported.
         pub(crate) made_room: Vec<(String, bool)>,
         pub(crate) opened: Vec<(String, bool)>,
@@ -1288,6 +1330,9 @@ pub(crate) mod tests {
         }
         fn closed_for_room(&self, _: &str, id: &str) -> Option<bool> {
             self.world.lock().unwrap().room_closed.get(id).copied()
+        }
+        fn browser_settings<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Option<Value>> {
+            Box::pin(async { self.world.lock().unwrap().settings.clone() })
         }
         fn take_made_room(&self, _: &str) -> Vec<(String, bool)> {
             std::mem::take(&mut self.world.lock().unwrap().made_room)
@@ -1928,6 +1973,28 @@ pub(crate) mod tests {
         assert_eq!(closed["saved_sign_in"], true);
         assert!(by("Docs").get("closed_reason").is_none());
         assert!(by("Crm").get("saved_sign_in").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_signed_in_site_and_the_public_context_carry_the_browsers_locale_and_time_zone() {
+        let docs = site("Docs", "https://docs.example", Kind::Generic, None);
+        let plane = Fake::new(vec![docs.clone()]).with_live(true, false, &docs);
+        plane.world.lock().unwrap().settings =
+            Some(json!({"locale": "ko-KR", "timezone_id": "Asia/Seoul"}));
+        plane.world.lock().unwrap().pages = Some(vec!["p1".into()]);
+        let listed = call(&plane, "site_list", json!({})).await;
+        let record = &listed["sites"][0];
+        assert_eq!(
+            (record["locale"].clone(), record["timezone_id"].clone()),
+            (json!("ko-KR"), json!("Asia/Seoul"))
+        );
+        let closed = Fake::new(vec![docs.clone()]);
+        closed.world.lock().unwrap().settings = Some(json!({"locale": "ko-KR"}));
+        let listed = call(&closed, "site_list", json!({})).await;
+        assert!(
+            listed["sites"][0].get("locale").is_none(),
+            "a site with no browser has no settings to show"
+        );
     }
 
     #[tokio::test]

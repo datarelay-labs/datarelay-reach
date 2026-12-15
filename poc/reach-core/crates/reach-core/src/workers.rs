@@ -90,6 +90,19 @@ pub(crate) struct Settings {
 
 /// The browser to close for room, from (key, ended, the AI has it, last used): one that has already ended first, else the
 /// one idle longest. A browser the person holds (a sign-in or a hand-over) is never chosen.
+/// The browser's own settings a status may show: its locale and time zone, text of a sane length.
+fn browser_settings(value: &Value) -> Option<Value> {
+    let object = value.as_object()?;
+    let kept: serde_json::Map<String, Value> = ["locale", "timezone_id"]
+        .into_iter()
+        .filter_map(|key| {
+            let text = object.get(key)?.as_str()?;
+            (!text.is_empty() && text.len() <= 64).then(|| (key.to_owned(), json!(text)))
+        })
+        .collect();
+    (!kept.is_empty()).then_some(Value::Object(kept))
+}
+
 fn eviction_victim<K>(candidates: impl IntoIterator<Item = (K, bool, bool, Instant)>) -> Option<K> {
     candidates
         .into_iter()
@@ -170,6 +183,8 @@ struct Control {
     /// proves no new sign-in, so a restored session stays unconfirmed.
     handoff: AtomicBool,
     last_activity: Mutex<Instant>,
+    /// The browser's own locale and time zone, as the worker last reported them.
+    settings: Mutex<Option<Value>>,
     return_attempt: Mutex<Option<HeaderMap>>,
     /// Held while the session's state is captured and written, so a periodic save never lands after the final one.
     save_lock: Mutex<()>,
@@ -185,6 +200,7 @@ impl Control {
             closed: AtomicBool::new(false),
             handoff: AtomicBool::new(false),
             last_activity: Mutex::new(Instant::now()),
+            settings: Mutex::new(None),
             return_attempt: Mutex::new(None),
             save_lock: Mutex::new(()),
             last_save: Mutex::new(Instant::now()),
@@ -756,7 +772,7 @@ impl Workers {
 
     /// The pages the member's open browser for the site has now.
     pub(crate) async fn pages(&self, member: &str, site: &str) -> Option<Vec<String>> {
-        let (worker, _) = self.route(member, site).await?;
+        let (worker, control) = self.route(member, site).await?;
         tokio::task::spawn_blocking(move || {
             let reply = request(&worker, "pages", json!({}), 10_000);
             let result = reply
@@ -765,6 +781,9 @@ impl Workers {
                 .flatten()?;
             (result["status"] == "OK")
                 .then(|| {
+                    if let Some(settings) = browser_settings(&result["browserSettings"]) {
+                        *control.settings.lock().unwrap() = Some(settings);
+                    }
                     result["pageIds"].as_array().map(|ids| {
                         ids.iter()
                             .filter_map(|id| id.as_str().map(str::to_owned))
@@ -776,6 +795,17 @@ impl Workers {
         .await
         .ok()
         .flatten()
+    }
+
+    /// The locale and time zone of the member's open browser for the site (or of the public context), asked of the
+    /// worker the first time.
+    pub(crate) async fn settings_of(&self, member: &str, site: &str) -> Option<Value> {
+        let (_, control) = self.route(member, site).await?;
+        if control.settings.lock().unwrap().is_none() {
+            self.pages(member, site).await?;
+        }
+        let settings = control.settings.lock().unwrap().clone();
+        settings
     }
 
     /// Runs one page operation in the member's open browser for the site. The operation keeps the browser awake;
@@ -1619,6 +1649,22 @@ mod tests {
 
     fn live_cookie() -> Value {
         json!({"name":"s","value":"v"})
+    }
+
+    #[test]
+    fn only_the_locale_and_time_zone_of_a_sane_length_are_taken_from_the_worker() {
+        assert_eq!(
+            browser_settings(
+                &json!({"locale": "ko-KR", "timezone_id": "Asia/Seoul", "cookies": "x"})
+            ),
+            Some(json!({"locale": "ko-KR", "timezone_id": "Asia/Seoul"}))
+        );
+        assert_eq!(
+            browser_settings(&json!({"locale": 5, "timezone_id": ""})),
+            None
+        );
+        assert_eq!(browser_settings(&json!({"locale": "x".repeat(65)})), None);
+        assert_eq!(browser_settings(&json!("ko-KR")), None);
     }
 
     #[test]
