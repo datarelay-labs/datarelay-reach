@@ -555,18 +555,33 @@ impl Session for Desktop {
             "active_read"
         };
         if let Some(sequence) = &self.reactivation {
-            let hint = sequence
-                .next_pdu_hint()
-                .ok_or_else(|| classify(Failure::Protocol))?;
+            let finalizing = matches!(
+                sequence.connection_activation_state(),
+                ConnectionActivationState::ConnectionFinalization { .. }
+            );
+            let Some(hint) = sequence.next_pdu_hint() else {
+                self.mark = "reactivation_no_hint";
+                return Err(classify(Failure::Protocol));
+            };
             let read = self.wire.read_by_hint(hint);
-            let bytes = tokio::time::timeout_at(
-                self.reactivation_deadline
-                    .ok_or_else(|| classify(Failure::Protocol))?,
-                read,
-            )
-            .await
-            .map_err(|_| classify(Failure::Timeout))?
-            .map_err(active_read_failure)?;
+            let Some(deadline) = self.reactivation_deadline else {
+                self.mark = "reactivation_no_deadline";
+                return Err(classify(Failure::Protocol));
+            };
+            let bytes = match tokio::time::timeout_at(deadline, read).await {
+                Err(_) => return Err(classify(Failure::Timeout)),
+                Ok(Ok(bytes)) => bytes,
+                Ok(Err(error)) => {
+                    // Where the read failed, in fixed words: which part of the sequence, what kind of failure, and what
+                    // kind of frame was next on the wire (its first byte says only which framing it uses).
+                    self.mark = reactivation_read_stage(
+                        finalizing,
+                        &error,
+                        self.wire.peek().first().copied(),
+                    );
+                    return Err(active_read_failure(error));
+                }
+            };
             return Ok(Packet::Reactivation(bytes));
         }
         self.wire
@@ -714,6 +729,54 @@ impl Session for Desktop {
     }
 }
 
+/// The words that say where a read of the reactivation sequence failed (see `Session::failure_stage`).
+fn reactivation_read_stage(finalizing: bool, error: &io::Error, first: Option<u8>) -> &'static str {
+    let source = error.get_ref();
+    let decode = source.is_some_and(|source| source.is::<ironrdp::core::DecodeError>());
+    let pdu = source.is_some_and(|source| source.is::<pdu::PduError>());
+    // The framing of the next frame: an X.224 frame starts with 3, a fast-path frame with a zero action.
+    let frame = match first {
+        Some(3) => 0,
+        Some(byte) if byte & 3 == 0 => 1,
+        Some(_) => 2,
+        None => 3,
+    };
+    const STAGES: [[&str; 8]; 2] = [
+        [
+            "reactivation_read_caps_decode_x224",
+            "reactivation_read_caps_decode_fastpath",
+            "reactivation_read_caps_decode_other",
+            "reactivation_read_caps_decode_empty",
+            "reactivation_read_caps_pdu",
+            "reactivation_read_caps_invalid_data",
+            "reactivation_read_caps_eof",
+            "reactivation_read_caps_io",
+        ],
+        [
+            "reactivation_read_final_decode_x224",
+            "reactivation_read_final_decode_fastpath",
+            "reactivation_read_final_decode_other",
+            "reactivation_read_final_decode_empty",
+            "reactivation_read_final_pdu",
+            "reactivation_read_final_invalid_data",
+            "reactivation_read_final_eof",
+            "reactivation_read_final_io",
+        ],
+    ];
+    let column = if decode {
+        frame
+    } else if pdu {
+        4
+    } else {
+        match error.kind() {
+            io::ErrorKind::InvalidData => 5,
+            io::ErrorKind::UnexpectedEof => 6,
+            _ => 7,
+        }
+    };
+    STAGES[usize::from(finalizing)][column]
+}
+
 fn active_read_failure(error: io::Error) -> ErrorCode {
     if error
         .get_ref()
@@ -733,6 +796,52 @@ fn active_read_failure(error: io::Error) -> ErrorCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_reactivation_read_says_where_in_the_sequence_and_what_framing_was_next() {
+        let decode = |kind| {
+            io::Error::other(ironrdp::core::DecodeError::new(
+                "x",
+                ironrdp::core::DecodeErrorKind::Other { description: kind },
+            ))
+        };
+        assert_eq!(
+            reactivation_read_stage(false, &decode("d"), Some(3)),
+            "reactivation_read_caps_decode_x224"
+        );
+        assert_eq!(
+            reactivation_read_stage(true, &decode("d"), Some(0x01)),
+            "reactivation_read_final_decode_other"
+        );
+        assert_eq!(
+            reactivation_read_stage(true, &decode("d"), Some(0x00)),
+            "reactivation_read_final_decode_fastpath"
+        );
+        assert_eq!(
+            reactivation_read_stage(true, &decode("d"), None),
+            "reactivation_read_final_decode_empty"
+        );
+        let pdu = io::Error::other(pdu::PduError::new(
+            "x",
+            pdu::PduErrorKind::Other { description: "d" },
+        ));
+        assert_eq!(
+            reactivation_read_stage(false, &pdu, Some(3)),
+            "reactivation_read_caps_pdu"
+        );
+        assert_eq!(
+            reactivation_read_stage(false, &io::ErrorKind::InvalidData.into(), Some(3)),
+            "reactivation_read_caps_invalid_data"
+        );
+        assert_eq!(
+            reactivation_read_stage(false, &io::ErrorKind::UnexpectedEof.into(), None),
+            "reactivation_read_caps_eof"
+        );
+        assert_eq!(
+            reactivation_read_stage(false, &io::ErrorKind::BrokenPipe.into(), Some(3)),
+            "reactivation_read_caps_io"
+        );
+    }
 
     #[test]
     fn credential_bearing_connector_guard_has_no_formatter() {
