@@ -206,7 +206,8 @@ pub(crate) fn assert_node_ciphertext(key: &[u8; 32], aad: &[u8], bytes: &[u8]) {
 }
 
 pub(crate) fn private_file(path: &Path) -> bool {
-    path.starts_with("registered-sites")
+    path.starts_with("native-intents")
+        || path.starts_with("registered-sites")
         || path.starts_with("session-state")
         || path
             .file_name()

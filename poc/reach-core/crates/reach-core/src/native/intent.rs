@@ -972,6 +972,9 @@ impl ScheduleExecution<'_> {
                 .bind_native_workflow(self.key, self.lease, self.request, &input)
             {
                 Ok(c) => c,
+                Err(reach_lease::Error::State(e)) if e.kind() == io::ErrorKind::StorageFull => {
+                    return status("CAPACITY")
+                }
                 Err(_) => return status("OUTCOME_UNKNOWN"),
             }
         };

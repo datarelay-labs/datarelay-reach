@@ -52,3 +52,5 @@ Read exact build, authorized tenant and supported index/field/operator combinati
 
 ## Follow-up 2026-12-16 KST
 Owner Native Login was authenticated again (signed_in_by_user). Normal UI navigation re-established the AIO Automation page and the visible Automated Threat Hunting Playbooks table with an inactive row and Actions column. A transient navigation to Cases was also observed before returning to Automation; the Cases screen displayed All Open Cases. These are UI-only witnesses; no Run Now, activation, creation, or configuration changes were executed, and neither private endpoint contracts nor an attributable run receipt were observed. No real build profile is promoted from this observation.
+
+Follow-up during v9 development: the existing connector listed AIO closed with UPSTREAM_EXPIRED; a normal registered-site navigation retry returned AUTH_REQUIRED with the stable Native Login URL. No forced sign-in or write was attempted. Earlier UI witness is retained but cannot qualify the v9 candidate.

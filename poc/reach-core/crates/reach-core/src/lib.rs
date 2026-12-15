@@ -794,14 +794,14 @@ mod tests {
             &store,
             uuid::Uuid::new_v4(),
             ("fixture-member", "fixture-site"),
-            &serde_json::json!({"name":"v8 compatibility"}),
+            &serde_json::json!({"name":"v9 compatibility"}),
             |_| Ok(()),
         )
         .unwrap();
         let before = fs::read(metadata.join("native-intents/ledger.json")).unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&before).unwrap()["version"],
-            8
+            9
         );
         super::check_native_history(&config).unwrap();
         assert_eq!(

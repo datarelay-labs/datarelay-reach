@@ -11,7 +11,16 @@ use uuid::Uuid;
 const NS: &str = "native-intents";
 const FILE: &str = "ledger.json";
 const MAX_RECORDS: usize = 4096;
-const MAX_BYTES: usize = 2 * 1024 * 1024;
+const LEGACY_MAX_BYTES: usize = 2 * 1024 * 1024;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_HISTORY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_HISTORY_RECORDS: usize = 100_000;
+const MAX_HISTORY_WORKFLOWS: usize = 32_768;
+// Maximum encoded recovery: 65,536 canonical u8 values (four bytes each),
+// 21 bounded metadata strings (at most two bytes per input byte), AEAD,
+// hex expansion, record envelope, and the terminal transition margin.
+const CHILD_HEADROOM: usize = 640 * 1024;
+const ARCHIVE_PREFIX: &str = "archive-";
 // A terminal proof replaces JSON null with a quoted 64-digit digest (+62).
 // Phase names can grow by at most two bytes. Reserve this space for every
 // unresolved row, plus an encrypted assigned-ID receipt (128 bytes + AEAD overhead, hex encoded).
@@ -34,7 +43,7 @@ fn workflow_rows(data: &Value) -> io::Result<Vec<Value>> {
     }
     let rows = data["workflows"]
         .as_array()
-        .filter(|r| !r.is_empty() && r.len() <= MAX_WORKFLOWS)
+        .filter(|r| !r.is_empty() && r.len() <= MAX_HISTORY_WORKFLOWS)
         .ok_or_else(|| invalid("invalid native workflow history"))?;
     let mut ids = std::collections::HashSet::new();
     for row in rows {
@@ -64,10 +73,7 @@ fn workflow_rows(data: &Value) -> io::Result<Vec<Value>> {
     Ok(rows.clone())
 }
 fn stored_workflows(txn: &Txn) -> io::Result<Vec<Value>> {
-    match txn.get(NS, FILE)? {
-        Some(bytes) => workflow_rows(&serde_json::from_slice(bytes)?),
-        None => Ok(vec![]),
-    }
+    workflow_rows(&history_data(txn)?)
 }
 fn with_workflows(bytes: Vec<u8>, rows: &[Value]) -> io::Result<Vec<u8>> {
     if rows.is_empty() {
@@ -85,6 +91,202 @@ fn workflow_headroom(rows: &[Value]) -> usize {
         .count()
         .saturating_mul(WORKFLOW_HEADROOM)
 }
+
+// Terminal parents and their children move together. An abandoned create
+// permanently consumes the parent and both child IDs; a pending/manual-ack
+// record never becomes cold. Retain exact encrypted inputs and receipts so
+// recovery still performs current readback rather than trusting stale success.
+fn archive_partition(
+    data: &Value,
+) -> io::Result<(Value, std::collections::BTreeMap<String, Value>)> {
+    use std::collections::{BTreeMap, HashMap};
+    let rows = data["records"]
+        .as_array()
+        .ok_or_else(|| invalid("invalid history rows"))?;
+    let workflows = workflow_rows(data)?;
+    let by_id: HashMap<_, _> = rows
+        .iter()
+        .map(|r| (r["request"].as_str().unwrap_or(""), r))
+        .collect();
+    let mut groups = HashMap::new();
+    let mut hot_workflows = vec![];
+    let mut cold: BTreeMap<String, Value> = BTreeMap::new();
+    let bucket = |id: &str| -> io::Result<String> {
+        use sha2::Digest;
+        let id = Uuid::parse_str(id).map_err(|_| invalid("invalid archive id"))?;
+        Ok(format!(
+            "{ARCHIVE_PREFIX}{:02x}.json",
+            Sha256::digest(id.as_bytes())[0]
+        ))
+    };
+    let entry = |cold: &mut BTreeMap<String, Value>, name: String| {
+        cold.entry(name)
+            .or_insert_with(|| json!({"records":[],"workflows":[]}));
+    };
+    for row in workflows {
+        let create = field(&row, "create")?;
+        let replace = field(&row, "replace")?;
+        let c = by_id.get(create).map(|r| &r["phase"]);
+        let r = by_id.get(replace).map(|r| &r["phase"]);
+        let terminal = (c == Some(&json!("cancelled")) && r.is_none())
+            || (c == Some(&json!("verified"))
+                && matches!(r.and_then(Value::as_str), Some("verified" | "cancelled")));
+        if terminal {
+            let name = bucket(field(&row, "request")?)?;
+            groups.insert(create.to_owned(), Some(name.clone()));
+            groups.insert(replace.to_owned(), Some(name.clone()));
+            entry(&mut cold, name.clone());
+            cold.get_mut(&name).unwrap()["workflows"]
+                .as_array_mut()
+                .unwrap()
+                .push(row);
+        } else {
+            groups.insert(create.to_owned(), None);
+            groups.insert(replace.to_owned(), None);
+            hot_workflows.push(row);
+        }
+    }
+    let mut hot_records = vec![];
+    for row in rows {
+        let id = field(row, "request")?;
+        let dest = match groups.get(id) {
+            Some(name) => name.clone(),
+            None if matches!(row["phase"].as_str(), Some("verified" | "cancelled")) => {
+                Some(bucket(id)?)
+            }
+            _ => None,
+        };
+        if let Some(name) = dest {
+            entry(&mut cold, name.clone());
+            cold.get_mut(&name).unwrap()["records"]
+                .as_array_mut()
+                .unwrap()
+                .push(row.clone());
+        } else {
+            hot_records.push(row.clone());
+        }
+    }
+    Ok((
+        json!({"version":9,"records":hot_records,"workflows":hot_workflows,"archive":{}}),
+        cold,
+    ))
+}
+
+fn history_data(txn: &Txn) -> io::Result<Value> {
+    use sha2::Digest;
+    let Some(bytes) = txn.get(NS, FILE)? else {
+        return Ok(json!({"version":5,"records":[]}));
+    };
+    let mut root: Value = serde_json::from_slice(bytes)?;
+    let archive_files: Vec<_> = txn
+        .keys(NS)?
+        .into_iter()
+        .filter(|k| k.starts_with(ARCHIVE_PREFIX))
+        .collect();
+    if root["version"] != 9 {
+        if bytes.len() > LEGACY_MAX_BYTES || !archive_files.is_empty() {
+            return Err(invalid(
+                "unexpected native archive or legacy history too large",
+            ));
+        }
+        // v5-v8 have their original parser limits.
+        if root["records"]
+            .as_array()
+            .is_none_or(|r| r.len() > MAX_RECORDS)
+            || root
+                .get("workflows")
+                .is_some_and(|w| w.as_array().is_none_or(|r| r.len() > MAX_WORKFLOWS))
+        {
+            return Err(invalid("invalid legacy history capacity"));
+        }
+        return Ok(root);
+    }
+    if bytes.len() > MAX_BYTES
+        || root.as_object().is_none_or(|o| o.len() != 4)
+        || root["records"]
+            .as_array()
+            .is_none_or(|r| r.len() > MAX_RECORDS)
+        || root["workflows"]
+            .as_array()
+            .is_none_or(|r| r.len() > MAX_WORKFLOWS)
+    {
+        return Err(invalid("invalid native active history"));
+    }
+    let original_hot = root.clone();
+    let mut original_cold = std::collections::BTreeMap::new();
+    let manifest = root["archive"]
+        .as_object()
+        .ok_or_else(|| invalid("invalid native archive manifest"))?
+        .clone();
+    if manifest.len() > 256
+        || archive_files.len() != manifest.len()
+        || !archive_files.iter().all(|k| manifest.contains_key(k))
+    {
+        return Err(invalid("native archive inventory mismatch"));
+    }
+    let mut total = bytes.len();
+    for (name, hash) in &manifest {
+        if name.len() != 15
+            || !name.starts_with(ARCHIVE_PREFIX)
+            || !name.ends_with(".json")
+            || !name.as_bytes()[8..10]
+                .iter()
+                .copied()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(invalid("invalid native archive name"));
+        }
+        let part = txn
+            .get(NS, name)?
+            .ok_or_else(|| invalid("native archive missing"))?;
+        total = total.saturating_add(part.len());
+        if total > MAX_HISTORY_BYTES
+            || hash.as_str() != Some(&format!("{:x}", Sha256::digest(part)))
+        {
+            return Err(invalid("native archive authentication failed"));
+        }
+        let segment: Value = serde_json::from_slice(part)?;
+        if segment.as_object().is_none_or(|o| o.len() != 2) {
+            return Err(invalid("invalid native archive segment"));
+        }
+        original_cold.insert(name.clone(), segment.clone());
+        for field in ["records", "workflows"] {
+            let rows = segment[field]
+                .as_array()
+                .ok_or_else(|| invalid("invalid native archive rows"))?;
+            if field == "records"
+                && rows
+                    .iter()
+                    .any(|r| !matches!(r["phase"].as_str(), Some("verified" | "cancelled")))
+            {
+                return Err(invalid("unresolved native archive record"));
+            }
+            root[field]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.iter().cloned());
+        }
+    }
+    if root["records"].as_array().unwrap().len() > MAX_HISTORY_RECORDS
+        || root["workflows"].as_array().unwrap().len() > MAX_HISTORY_WORKFLOWS
+    {
+        return Err(invalid("native retained history capacity"));
+    }
+    root.as_object_mut().unwrap().remove("archive");
+    if root["workflows"].as_array().unwrap().is_empty() {
+        root.as_object_mut().unwrap().remove("workflows");
+        root["version"] = json!(7);
+    } else {
+        root["version"] = json!(8);
+    }
+    let (mut expected_hot, expected_cold) = archive_partition(&root)?;
+    expected_hot["archive"] = original_hot["archive"].clone();
+    if expected_hot != original_hot || expected_cold != original_cold {
+        return Err(invalid("invalid native history partition"));
+    }
+    Ok(root)
+}
+
 fn workflow_child(row: &Value, request: Uuid) -> Option<&'static str> {
     let id = request.to_string();
     if row["create"] == id {
@@ -231,13 +433,7 @@ fn field<'a>(value: &'a Value, key: &str) -> io::Result<&'a str> {
 }
 
 fn load(txn: &Txn) -> io::Result<Vec<Record>> {
-    let Some(bytes) = txn.get(NS, FILE)? else {
-        return Ok(Vec::new());
-    };
-    if bytes.len() > MAX_BYTES {
-        return Err(invalid("native intent ledger too large"));
-    }
-    let data: Value = serde_json::from_slice(bytes)?;
+    let data = history_data(txn)?;
     let version = data["version"].as_u64();
     if data
         .as_object()
@@ -247,9 +443,18 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
         return Err(invalid("invalid native intent ledger version"));
     }
     let workflows = workflow_rows(&data)?;
+    let mut workflow_ids = std::collections::HashMap::new();
+    for row in &workflows {
+        for name in ["request", "create", "replace"] {
+            workflow_ids.insert(
+                Uuid::parse_str(field(row, name)?).map_err(|_| invalid("invalid workflow id"))?,
+                (name == "request", field(row, "owner")?),
+            );
+        }
+    }
     let rows = data["records"]
         .as_array()
-        .filter(|rows| rows.len() <= MAX_RECORDS)
+        .filter(|rows| rows.len() <= MAX_HISTORY_RECORDS)
         .ok_or_else(|| invalid("invalid native intent ledger rows"))?;
     let mut requests = std::collections::HashSet::new();
     let mut pending_targets = std::collections::HashSet::new();
@@ -358,13 +563,11 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
         {
             return Err(invalid("duplicate native intent ledger reservation"));
         }
-        for workflow in &workflows {
-            if workflow["request"] == request.to_string()
-                || (workflow_child(workflow, request).is_some()
-                    && owner_tag.as_deref() != workflow["owner"].as_str())
-            {
-                return Err(invalid("native workflow child ownership mismatch"));
-            }
+        if workflow_ids
+            .get(&request)
+            .is_some_and(|(parent, owner)| *parent || owner_tag.as_deref() != Some(*owner))
+        {
+            return Err(invalid("native workflow child ownership mismatch"));
         }
         records.push(Record {
             intent,
@@ -420,15 +623,98 @@ fn encode(records: &[Record]) -> io::Result<Vec<u8>> {
     )?)
 }
 
-fn fits_admission(records: &[Record], encoded_bytes: usize) -> bool {
-    records.len() <= MAX_RECORDS
-        && encoded_bytes.saturating_add(
-            records
+#[derive(Debug, Clone, Copy)]
+struct HistoryUsage {
+    // Actual bytes plus the transition/preview margin; this must fit even
+    // for legacy parents with more unadmitted children than v9 permits.
+    committed_active_bytes: usize,
+    committed_total_bytes: usize,
+    active_bytes: usize,
+    active_records: usize,
+    active_workflows: usize,
+    total_bytes: usize,
+    total_records: usize,
+    total_workflows: usize,
+}
+impl HistoryUsage {
+    fn fits(self) -> bool {
+        self.active_bytes <= MAX_BYTES
+            && self.active_records <= MAX_RECORDS
+            && self.active_workflows <= MAX_WORKFLOWS
+            && self.total_bytes <= MAX_HISTORY_BYTES
+            && self.total_records <= MAX_HISTORY_RECORDS
+            && self.total_workflows <= MAX_HISTORY_WORKFLOWS
+    }
+    // A legacy v8 state might already owe more reservations than the new
+    // budget permits. Existing children can consume (not increase) that debt.
+    // Actual serialized bytes remain bounded by write_history.
+    fn no_growth(self, before: Self) -> bool {
+        self.committed_active_bytes <= MAX_BYTES
+            && self.committed_total_bytes <= MAX_HISTORY_BYTES
+            && self.active_bytes <= before.active_bytes
+            && self.active_records <= before.active_records
+            && self.active_workflows <= before.active_workflows
+            && self.total_bytes <= before.total_bytes
+            && self.total_records <= before.total_records
+            && self.total_workflows <= before.total_workflows
+    }
+}
+fn history_usage(bytes: &[u8]) -> io::Result<HistoryUsage> {
+    let data: Value = serde_json::from_slice(bytes)?;
+    let (hot, cold) = archive_partition(&data)?;
+    let records = hot["records"].as_array().unwrap();
+    let workflows = hot["workflows"].as_array().unwrap();
+    let ids: std::collections::HashSet<_> = records
+        .iter()
+        .filter_map(|r| r["request"].as_str())
+        .collect();
+    let missing = workflows
+        .iter()
+        .map(|r| {
+            ["create", "replace"]
                 .iter()
-                .filter(|r| r.phase.pending())
+                .filter(|k| !ids.contains(r[**k].as_str().unwrap_or("")))
                 .count()
-                .saturating_mul(TRANSITION_HEADROOM),
-        ) <= MAX_BYTES
+        })
+        .sum::<usize>();
+    let pending = records
+        .iter()
+        .filter(|r| matches!(r["phase"].as_str(), Some("reserved" | "dispatched")))
+        .count();
+    let committed_extra = pending
+        .saturating_mul(TRANSITION_HEADROOM)
+        .saturating_add(workflow_headroom(workflows));
+    let future_extra = missing.saturating_mul(CHILD_HEADROOM);
+    // Manifest overhead is bounded by 256 short name/hash entries. Reserve
+    // that fixed overhead once, not once per historical request.
+    let committed_active_bytes = serde_json::to_vec(&hot)?
+        .len()
+        .saturating_add(32 * 1024)
+        .saturating_add(committed_extra);
+    let mut committed_total_bytes = committed_active_bytes;
+    for part in cold.values() {
+        committed_total_bytes =
+            committed_total_bytes.saturating_add(serde_json::to_vec(part)?.len());
+    }
+    let active_bytes = committed_active_bytes.saturating_add(future_extra);
+    let total_bytes = committed_total_bytes.saturating_add(future_extra);
+    Ok(HistoryUsage {
+        committed_active_bytes,
+        committed_total_bytes,
+        active_bytes,
+        active_records: records.len().saturating_add(missing),
+        active_workflows: workflows.len(),
+        total_bytes,
+        total_records: data["records"]
+            .as_array()
+            .unwrap()
+            .len()
+            .saturating_add(missing),
+        total_workflows: workflow_rows(&data)?.len(),
+    })
+}
+fn fits_admission(bytes: &[u8]) -> io::Result<bool> {
+    Ok(history_usage(bytes)?.fits())
 }
 
 fn save(
@@ -456,9 +742,58 @@ fn write_history(
     key: Option<&NativeIntentKey>,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    if bytes.len() > MAX_BYTES {
-        return Err(invalid("native intent ledger too large"));
-    }
+    let bytes = if key.is_some() {
+        use sha2::Digest;
+        let data: Value = serde_json::from_slice(&bytes)?;
+        let (mut hot, cold) = archive_partition(&data)?;
+        let mut manifest = serde_json::Map::new();
+        let mut total = 0usize;
+        for (name, part) in cold {
+            let encoded = serde_json::to_vec(&part)?;
+            total = total.saturating_add(encoded.len());
+            manifest.insert(
+                name.clone(),
+                json!(format!("{:x}", Sha256::digest(&encoded))),
+            );
+            if let Some(previous) = txn.get(NS, &name)? {
+                if previous == encoded.as_slice() {
+                    continue;
+                }
+                let previous: Value = serde_json::from_slice(previous)?;
+                for field in ["records", "workflows"] {
+                    let rows = part[field].as_array().unwrap();
+                    let retained: std::collections::HashMap<_, _> =
+                        rows.iter().map(|r| (r["request"].as_str(), r)).collect();
+                    if previous[field].as_array().is_none_or(|rows| {
+                        rows.iter()
+                            .any(|r| retained.get(&r["request"].as_str()).copied() != Some(r))
+                    }) {
+                        return Err(invalid("native archive would alter retained history"));
+                    }
+                }
+            }
+            txn.put(NS, &name, encoded)?;
+        }
+        // No archive file may disappear. Terminal rows are never forgotten.
+        if txn
+            .keys(NS)?
+            .iter()
+            .any(|k| k.starts_with(ARCHIVE_PREFIX) && !manifest.contains_key(k))
+        {
+            return Err(invalid("native archive would lose retained history"));
+        }
+        hot["archive"] = manifest.into();
+        let encoded = serde_json::to_vec(&hot)?;
+        if encoded.len() > MAX_BYTES || total.saturating_add(encoded.len()) > MAX_HISTORY_BYTES {
+            return Err(invalid("native intent history too large"));
+        }
+        encoded
+    } else {
+        if bytes.len() > LEGACY_MAX_BYTES {
+            return Err(invalid("native intent ledger too large"));
+        }
+        bytes
+    };
     if let Some(key) = key {
         use hmac::Mac;
         let mut mac = key.mac(b"reach/native-intent/history/v1");
@@ -868,7 +1203,7 @@ impl NativeIntentKey {
                         .any(|k| r[*k] == id.to_string())
                 })
         };
-        if used(request) || workflows.len() >= MAX_WORKFLOWS {
+        if used(request) {
             return Err(invalid("native workflow capacity or request conflict"));
         }
         let create = Uuid::new_v4();
@@ -890,11 +1225,11 @@ impl NativeIntentKey {
         };
         workflows.push(self.seal_workflow(request, owner, &checkpoint)?);
         let bytes = with_workflows(encode(&records)?, &workflows)?;
-        if !fits_admission(
-            &records,
-            bytes.len().saturating_add(workflow_headroom(&workflows)),
-        ) {
-            return Err(invalid("native workflow capacity"));
+        if !fits_admission(&bytes)? {
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "native workflow capacity",
+            ));
         }
         write_history(txn, bytes, Some(self), || Ok(()))?;
         Ok(checkpoint)
@@ -933,6 +1268,7 @@ impl NativeIntentKey {
         check(&txn)?;
         let records = self.verified_records(&txn)?;
         let mut workflows = stored_workflows(&txn)?;
+        let before = history_usage(&with_workflows(encode(&records)?, &workflows)?)?;
         let row = workflows
             .iter_mut()
             .find(|r| r["request"] == request.to_string())
@@ -963,10 +1299,8 @@ impl NativeIntentKey {
         };
         *row = self.seal_workflow(request, owner, &next)?;
         let bytes = with_workflows(encode(&records)?, &workflows)?;
-        if !fits_admission(
-            &records,
-            bytes.len().saturating_add(workflow_headroom(&workflows)),
-        ) {
+        let after = history_usage(&bytes)?;
+        if !after.fits() && !after.no_growth(before) {
             return Err(invalid("native workflow capacity"));
         }
         write_history(txn, bytes, Some(self), || Ok(()))?;
@@ -1177,6 +1511,11 @@ impl NativeIntentKey {
     ) -> io::Result<Admission> {
         let bound = self.bind_owner(intent, owner)?;
         let recovery = self.seal_recovery(intent, &bound, owner)?;
+        if parent.is_some()
+            && recovery.len().saturating_add(2048 + TRANSITION_HEADROOM) > CHILD_HEADROOM
+        {
+            return Ok(Admission::Capacity);
+        }
         reserve_inner(
             store,
             &bound,
@@ -1647,9 +1986,7 @@ fn reserve_inner(
     {
         return Ok(Admission::TargetBusy);
     }
-    if records.len() >= MAX_RECORDS {
-        return Ok(Admission::Capacity);
-    }
+    let before = history_usage(&with_workflows(encode(&records)?, &workflows)?)?;
     let nonce = Uuid::new_v4();
     let (key, recovery, owner_tag, lease_tag) = match keyed_recovery {
         Some(r) => (
@@ -1675,10 +2012,8 @@ fn reserve_inner(
     // Capacity is a normal admission refusal, not an ambiguous storage
     // failure. Never consume the headroom owed to existing pending rows.
     let bytes = with_workflows(encode(&records)?, &workflows)?;
-    if !fits_admission(
-        &records,
-        bytes.len().saturating_add(workflow_headroom(&workflows)),
-    ) {
+    let after = history_usage(&bytes)?;
+    if !after.fits() && !(parent_found && after.no_growth(before)) {
         return Ok(Admission::Capacity);
     }
     write_history(txn, bytes, key, before_rename)?;
@@ -1973,7 +2308,7 @@ mod tests {
             .to_vec();
         assert_eq!(
             serde_json::from_slice::<Value>(&bytes).unwrap()["version"],
-            8
+            9
         );
         assert!(!String::from_utf8(bytes).unwrap().contains("fixture"));
         assert_eq!(checkpoint.input, input);
@@ -2088,7 +2423,7 @@ mod tests {
     }
 
     #[test]
-    fn workflow_capacity_preserves_existing_parent_and_preview_headroom() {
+    fn workflow_capacity_reserves_children_and_preview_before_any_effect() {
         let lab = Lab::new();
         let store = lab.store();
         let key = NativeIntentKey::from_state_key(&[42; 32]);
@@ -2099,44 +2434,80 @@ mod tests {
         let first = key
             .bind_workflow(&store, request, owner, &input, |_| Ok(()))
             .unwrap();
-        // Seed exact authenticated records in a single transaction.
-        let txn = store.begin().unwrap();
-        let mut rows = stored_workflows(&txn).unwrap();
-        for _ in 1..MAX_WORKFLOWS {
-            let checkpoint = WorkflowCheckpoint {
-                create: Uuid::new_v4(),
-                replace: Uuid::new_v4(),
-                sequence: 0,
-                input: input.clone(),
-                preview: None,
-            };
-            rows.push(
-                key.seal_workflow(Uuid::new_v4(), owner, &checkpoint)
-                    .unwrap(),
-            );
+        let mut count = 1;
+        loop {
+            let id = Uuid::new_v4();
+            if let Err(error) = key.bind_workflow(&store, id, owner, &input, |_| Ok(())) {
+                assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+                break;
+            }
+            count += 1;
+            assert!(count <= MAX_WORKFLOWS);
         }
-        let bytes = with_workflows(encode(&[]).unwrap(), &rows).unwrap();
-        assert!(fits_admission(&[], bytes.len() + workflow_headroom(&rows)));
-        write_history(txn, bytes.clone(), Some(&key), || Ok(())).unwrap();
-        assert!(key
-            .bind_workflow(&store, Uuid::new_v4(), owner, &input, |_| Ok(()))
-            .is_err());
+        eprintln!("v9 admitted {count} complete workflow reservations before capacity");
+        assert!(
+            count >= 10,
+            "expected at least ten concurrent workflow reservations, got {count}"
+        );
+        let txn = store.begin().unwrap();
+        let rows = stored_workflows(&txn).unwrap();
+        let bytes = with_workflows(encode(&load(&txn).unwrap()).unwrap(), &rows).unwrap();
+        let before = history_usage(&bytes).unwrap();
+        assert!(before.fits());
+        assert_eq!(before.active_records, count * 2);
+        assert!(before.active_bytes > MAX_BYTES - 2 * CHILD_HEADROOM - WORKFLOW_HEADROOM - 1024);
+        let raw = txn.get(NS, FILE).unwrap().unwrap().to_vec();
+        drop(txn);
         assert_eq!(
             key.bind_workflow(&store, request, owner, &input, |_| Ok(()))
                 .unwrap(),
             first
         );
-        assert_eq!(
-            store.begin().unwrap().get(NS, FILE).unwrap().unwrap(),
-            bytes
-        );
+        assert_eq!(store.begin().unwrap().get(NS, FILE).unwrap().unwrap(), raw);
+        // A competing operation cannot spend the reserved workflow headroom.
+        let spare = vec![255; 65536];
+        let mut competing = 0;
+        loop {
+            let target = format!("competing-{competing}");
+            let other = key
+                .derive(
+                    &store.begin().unwrap(),
+                    Uuid::new_v4(),
+                    &IntentMaterial {
+                        resource_id: &target,
+                        ..keyed_material("actor", &["build"], &spare)
+                    },
+                )
+                .unwrap();
+            match key
+                .reserve(&store, &other, owner, "lease-a", |_| Ok(()))
+                .unwrap()
+            {
+                Admission::Capacity => break,
+                Admission::Reserved(_) => {
+                    competing += 1;
+                    assert!(competing < 4);
+                }
+                result => panic!("{result:?}"),
+            }
+        }
+        // Maximal valid material consumes the pre-reserved child budget.
+        let max = vec![255; 65536];
+        let actor = "\"".repeat(1024);
+        let scope = [actor.as_str(); 8];
         let child = key
             .derive(
                 &store.begin().unwrap(),
                 first.create,
                 &IntentMaterial {
+                    origin: &actor,
+                    actor: &actor,
+                    partition: &scope,
+                    resource_kind: &actor,
+                    resource_id: &actor,
                     operation: "query.saved.create",
-                    ..keyed_material("actor", &["build"], b"fixture")
+                    revisions: &scope,
+                    canonical_input: &max,
                 },
             )
             .unwrap();
@@ -2170,137 +2541,315 @@ mod tests {
             .checkpoint_workflow_preview(&store, request, owner, &first, &preview, |_| Ok(()))
             .unwrap();
         assert_eq!(next.sequence, 1);
+        let replace = key
+            .derive(
+                &store.begin().unwrap(),
+                first.replace,
+                &IntentMaterial {
+                    operation: "ath.definition.schedule",
+                    ..keyed_material("actor", &["build"], &max)
+                },
+            )
+            .unwrap();
+        let permit = match key
+            .reserve_workflow_child(&store, &replace, owner, "lease-a", request, |_| Ok(()))
+            .unwrap()
+        {
+            Admission::Reserved(p) => p,
+            other => panic!("{other:?}"),
+        };
+        assert!(key
+            .begin_dispatch(&store, permit, "lease-a", |_| Ok(()))
+            .unwrap());
+        assert!(key
+            .mark_quiesced(&store, &replace, owner, "lease-a", |_| Ok(()))
+            .unwrap());
         assert_eq!(
-            key.recover_workflow(&store, request, owner, |_| Ok(()))
+            key.confirm(&store, &replace, owner, &hash('b'), |_| Ok(()))
+                .unwrap(),
+            Settlement::Verified
+        );
+        let reopened = lab.store();
+        assert_eq!(
+            key.recover_workflow(&reopened, request, owner, |_| Ok(()))
                 .unwrap(),
             Some(next)
         );
-        assert!(key
-            .bind_workflow(&store, Uuid::new_v4(), owner, &input, |_| Ok(()))
-            .is_err());
         assert_eq!(
-            stored_workflows(&store.begin().unwrap()).unwrap().len(),
-            MAX_WORKFLOWS
+            key.creation_receipt(&reopened, first.create, owner, |_| Ok(()))
+                .unwrap()
+                .as_deref(),
+            Some("query-created")
         );
+        assert_eq!(
+            key.reserve_workflow_child(&reopened, &replace, owner, "lease-b", request, |_| Ok(()))
+                .unwrap(),
+            Admission::Verified
+        );
+        let txn = reopened.begin().unwrap();
+        let hot: Value = serde_json::from_slice(txn.get(NS, FILE).unwrap().unwrap()).unwrap();
+        assert_eq!(hot["workflows"].as_array().unwrap().len(), count - 1);
+        assert_eq!(hot["archive"].as_object().unwrap().len(), 1);
+        drop(txn);
+        assert!(key
+            .bind_workflow(&reopened, Uuid::new_v4(), owner, &input, |_| Ok(()))
+            .is_ok());
+    }
+
+    fn seed_terminal_record(request: Uuid, owner_tag: String, phase: Phase) -> Record {
+        Record {
+            intent: NativeIntent::new(request, &hash('a'), &hash('b'), &hash('c')).unwrap(),
+            nonce: Uuid::new_v4(),
+            phase,
+            proof: (phase == Phase::Verified).then(|| hash('d')),
+            recovery: None,
+            owner_tag: Some(owner_tag),
+            lease_tag: Some(hash('e')),
+            quiesced: phase == Phase::Verified,
+            assigned_id: None,
+            manual_ack: None,
+        }
     }
 
     #[test]
-    fn byte_capacity_refuses_new_admission_without_losing_transition_space() {
+    fn archive_retains_beyond_legacy_lifetime_limits_and_denies_tampering() {
         let lab = Lab::new();
         let store = lab.store();
         let key = NativeIntentKey::from_state_key(&[42; 32]);
         key.provision_new(&store).unwrap();
         let owner = ("member-a", "site-a");
-        let original = key
+        let tag = key.owner_tag(owner).unwrap();
+        let input = json!({"name":"original"});
+        let mut records = vec![];
+        let mut workflows = vec![];
+        let mut first = None;
+        for _ in 0..MAX_WORKFLOWS + 2 {
+            let request = Uuid::new_v4();
+            let c = WorkflowCheckpoint {
+                create: Uuid::new_v4(),
+                replace: Uuid::new_v4(),
+                sequence: 0,
+                input: input.clone(),
+                preview: None,
+            };
+            records.push(seed_terminal_record(
+                c.create,
+                tag.clone(),
+                Phase::Cancelled,
+            ));
+            workflows.push(key.seal_workflow(request, owner, &c).unwrap());
+            if first.is_none() {
+                first = Some((request, c));
+            }
+        }
+        for _ in 0..MAX_RECORDS + 1 {
+            records.push(seed_terminal_record(
+                Uuid::new_v4(),
+                tag.clone(),
+                Phase::Verified,
+            ));
+        }
+        let bytes = with_workflows(encode(&records).unwrap(), &workflows).unwrap();
+        assert!(bytes.len() > LEGACY_MAX_BYTES);
+        assert!(fits_admission(&bytes).unwrap());
+        write_history(store.begin().unwrap(), bytes, Some(&key), || Ok(())).unwrap();
+        let before = lab.0.join("archive");
+        store.snapshot_backup(&before).unwrap();
+        let (request, c) = first.unwrap();
+        let reopened = lab.store();
+        assert_eq!(
+            key.bind_workflow(&reopened, request, owner, &input, |_| Ok(()))
+                .unwrap(),
+            c
+        );
+        assert!(key
+            .bind_workflow(
+                &reopened,
+                request,
+                owner,
+                &json!({"name":"changed"}),
+                |_| Ok(())
+            )
+            .is_err());
+        assert_eq!(
+            key.terminal_receipt(&reopened, c.create, owner, |_| Ok(()))
+                .unwrap(),
+            Some(TerminalReceipt::Cancelled)
+        );
+        assert!(key
+            .bind_workflow(&reopened, c.replace, owner, &input, |_| Ok(()))
+            .is_err());
+        let fresh = Uuid::new_v4();
+        assert!(key
+            .bind_workflow(&reopened, fresh, owner, &input, |_| Ok(()))
+            .is_ok());
+        assert!(reopened.restore_backup(&before).is_err());
+        let txn = reopened.begin().unwrap();
+        let hot: Value = serde_json::from_slice(txn.get(NS, FILE).unwrap().unwrap()).unwrap();
+        assert_eq!(hot["workflows"].as_array().unwrap().len(), 1);
+        assert!(hot["records"].as_array().unwrap().is_empty());
+        assert_eq!(load(&txn).unwrap().len(), records.len());
+        assert_eq!(stored_workflows(&txn).unwrap().len(), workflows.len() + 1);
+        let name = hot["archive"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
+        let original = txn.get(NS, &name).unwrap().unwrap().to_vec();
+        drop(txn);
+        // Authenticated archive updates are append-only in identity and content.
+        let txn = reopened.begin().unwrap();
+        let mut retained = load(&txn).unwrap();
+        let parents = stored_workflows(&txn).unwrap();
+        retained.retain(|r| r.intent.request != c.create);
+        let invalid_update = with_workflows(encode(&retained).unwrap(), &parents).unwrap();
+        assert!(write_history(txn, invalid_update, Some(&key), || Ok(())).is_err());
+        assert_eq!(
+            key.terminal_receipt(&reopened, c.create, owner, |_| Ok(()))
+                .unwrap(),
+            Some(TerminalReceipt::Cancelled)
+        );
+        let txn = reopened.begin().unwrap();
+        let mut retained = load(&txn).unwrap();
+        let parents = stored_workflows(&txn).unwrap();
+        let extra_id = Uuid::new_v4();
+        retained.push(seed_terminal_record(extra_id, tag.clone(), Phase::Verified));
+        let addition = with_workflows(encode(&retained).unwrap(), &parents).unwrap();
+        assert!(
+            write_history(txn, addition, Some(&key), || Err(io::Error::other(
+                "fixture before commit"
+            )))
+            .is_err()
+        );
+        assert!(key
+            .terminal_receipt(&reopened, extra_id, owner, |_| Ok(()))
+            .unwrap()
+            .is_none());
+        for mode in 0..3 {
+            let mut txn = reopened.begin().unwrap();
+            match mode {
+                0 => {
+                    txn.delete(NS, &name).unwrap();
+                }
+                1 => {
+                    txn.put(NS, &name, br#"{"records":[],"workflows":[]}"#.to_vec())
+                        .unwrap();
+                }
+                _ => {
+                    txn.put(NS, "archive-extra.json", original.clone()).unwrap();
+                }
+            }
+            txn.commit().unwrap();
+            assert!(key.verify(&reopened.begin().unwrap()).is_err());
+            assert!(key
+                .bind_workflow(&reopened, Uuid::new_v4(), owner, &input, |_| Ok(()))
+                .is_err());
+            let mut txn = reopened.begin().unwrap();
+            if mode == 2 {
+                txn.delete(NS, "archive-extra.json").unwrap();
+            } else {
+                txn.put(NS, &name, original.clone()).unwrap();
+            }
+            txn.commit().unwrap();
+            key.verify(&reopened.begin().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn legacy_v8_overcommitted_parents_migrate_without_losing_child_reservations() {
+        use hmac::Mac;
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let owner = ("member-a", "site-a");
+        let request = Uuid::new_v4();
+        let input = json!({"name":"original"});
+        let c = WorkflowCheckpoint {
+            create: Uuid::new_v4(),
+            replace: Uuid::new_v4(),
+            sequence: 0,
+            input: input.clone(),
+            preview: None,
+        };
+        let mut rows = vec![key.seal_workflow(request, owner, &c).unwrap()];
+        for _ in 1..MAX_WORKFLOWS {
+            let other = WorkflowCheckpoint {
+                create: Uuid::new_v4(),
+                replace: Uuid::new_v4(),
+                sequence: 0,
+                input: input.clone(),
+                preview: None,
+            };
+            rows.push(key.seal_workflow(Uuid::new_v4(), owner, &other).unwrap());
+        }
+        let bytes = with_workflows(encode(&[]).unwrap(), &rows).unwrap();
+        assert!(bytes.len() < LEGACY_MAX_BYTES && !fits_admission(&bytes).unwrap());
+        let mut txn = store.begin().unwrap();
+        let mut mac = key.mac(b"reach/native-intent/history/v1");
+        mac.update(&bytes);
+        txn.put(NS, HISTORY_MAC, mac.finalize().into_bytes().to_vec())
+            .unwrap();
+        txn.put(NS, FILE, bytes.clone()).unwrap();
+        txn.commit().unwrap();
+        key.verify(&store.begin().unwrap()).unwrap();
+        assert_eq!(
+            key.recover_workflow(&store, request, owner, |_| Ok(()))
+                .unwrap(),
+            Some(c.clone())
+        );
+        assert_eq!(
+            store.begin().unwrap().get(NS, FILE).unwrap().unwrap(),
+            bytes
+        );
+        assert!(key
+            .bind_workflow(&store, Uuid::new_v4(), owner, &input, |_| Ok(()))
+            .is_err());
+        let child = key
             .derive(
                 &store.begin().unwrap(),
-                Uuid::new_v4(),
+                c.create,
                 &IntentMaterial {
-                    operation: "ath.definition.create",
-                    ..keyed_material("actor", &["build"], b"fixture-plan")
+                    operation: "query.saved.create",
+                    ..keyed_material("actor", &["build"], b"fixture")
                 },
             )
             .unwrap();
         let permit = match key
-            .reserve(&store, &original, owner, "lease-a", |_| Ok(()))
+            .reserve_workflow_child(&store, &child, owner, "lease", request, |_| Ok(()))
             .unwrap()
         {
-            Admission::Reserved(permit) => permit,
+            Admission::Reserved(p) => p,
             other => panic!("{other:?}"),
         };
-        let new = key
-            .derive(
-                &store.begin().unwrap(),
-                Uuid::new_v4(),
-                &IntentMaterial {
-                    resource_id: "watcher-2",
-                    ..keyed_material("actor", &["build"], b"new-plan")
-                },
-            )
-            .unwrap();
-        // Seed authenticated historical tombstones with unique IDs and real
-        // shape. Preserve the existing unresolved row and its original permit.
-        let txn = store.begin().unwrap();
-        let mut rows = load(&txn).unwrap();
-        let owner_tag = rows[0].owner_tag.clone();
-        let lease_tag = rows[0].lease_tag.clone();
-        let prototype = Record {
-            intent: NativeIntent::new(Uuid::new_v4(), &hash('a'), &hash('b'), &hash('c')).unwrap(),
-            nonce: Uuid::new_v4(),
-            phase: Phase::Verified,
-            proof: Some(hash('d')),
-            recovery: None,
-            owner_tag,
-            lease_tag,
-            quiesced: true,
-            assigned_id: None,
-            manual_ack: None,
-        };
-        let row_bytes = encode(std::slice::from_ref(&prototype)).unwrap().len()
-            - encode(&[]).unwrap().len()
-            + 1;
-        let count = (MAX_BYTES - encode(&rows).unwrap().len() - TRANSITION_HEADROOM) / row_bytes;
-        assert!(count + 1 < MAX_RECORDS);
-        for _ in 0..count {
-            rows.push(Record {
-                intent: NativeIntent::new(Uuid::new_v4(), &hash('a'), &hash('b'), &hash('c'))
-                    .unwrap(),
-                nonce: Uuid::new_v4(),
-                phase: Phase::Verified,
-                proof: Some(hash('d')),
-                recovery: None,
-                owner_tag: prototype.owner_tag.clone(),
-                lease_tag: prototype.lease_tag.clone(),
-                quiesced: true,
-                assigned_id: None,
-                manual_ack: None,
-            });
-        }
-        let bytes = encode(&rows).unwrap();
-        assert!(fits_admission(&rows, bytes.len()));
-        eprintln!(
-            "capacity fixture: {} terminal tombstones, one pending, {} encoded bytes",
-            count,
-            bytes.len()
-        );
-        save_encoded(txn, bytes, Some(&key), || Ok(())).unwrap();
-        let before = store
-            .begin()
-            .unwrap()
-            .get(NS, FILE)
-            .unwrap()
-            .unwrap()
-            .to_vec();
-        assert_eq!(
-            key.reserve(&store, &new, owner, "lease-a", |_| Ok(()))
-                .unwrap(),
-            Admission::Capacity
-        );
-        assert_eq!(
-            store.begin().unwrap().get(NS, FILE).unwrap().unwrap(),
-            before
-        );
         assert!(key
-            .begin_dispatch(&store, permit, "lease-a", |_| Ok(()))
+            .begin_dispatch(&store, permit, "lease", |_| Ok(()))
             .unwrap());
         assert!(key
-            .mark_creation_receipt(
-                &store,
-                &original,
-                owner,
-                "lease-a",
-                &"x".repeat(128),
-                |_| Ok(())
-            )
+            .mark_creation_receipt(&store, &child, owner, "lease", "query-id", |_| Ok(()))
             .unwrap());
         assert_eq!(
-            key.confirm(&store, &original, owner, &hash('e'), |_| Ok(()))
+            key.confirm(&store, &child, owner, &hash('a'), |_| Ok(()))
                 .unwrap(),
             Settlement::Verified
         );
+        let preview = json!({"id":"query-id"});
+        assert_eq!(
+            key.checkpoint_workflow_preview(&store, request, owner, &c, &preview, |_| Ok(()))
+                .unwrap()
+                .sequence,
+            1
+        );
         let txn = store.begin().unwrap();
-        key.verify(&txn).unwrap();
-        assert_eq!(load(&txn).unwrap().len(), count + 1);
+        assert_eq!(
+            serde_json::from_slice::<Value>(txn.get(NS, FILE).unwrap().unwrap()).unwrap()
+                ["version"],
+            9
+        );
+        assert_eq!(stored_workflows(&txn).unwrap().len(), MAX_WORKFLOWS);
+        assert!(key.verify(&txn).is_ok());
     }
 
     #[test]
