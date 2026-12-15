@@ -556,12 +556,18 @@ mod tests {
 
     #[test]
     fn native_read_plugin_is_opt_in_and_accepts_only_boolean() {
-        assert!(!serde_json::from_value::<Config>(base()).unwrap().native_reads);
+        assert!(
+            !serde_json::from_value::<Config>(base())
+                .unwrap()
+                .native_reads
+        );
         let mut config = base();
         config["native_reads"] = json!(true);
-        assert!(serde_json::from_value::<Config>(config.clone())
-            .unwrap()
-            .native_reads);
+        assert!(
+            serde_json::from_value::<Config>(config.clone())
+                .unwrap()
+                .native_reads
+        );
         config["native_reads"] = json!("true");
         assert!(serde_json::from_value::<Config>(config).is_err());
     }

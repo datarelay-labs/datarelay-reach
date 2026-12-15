@@ -502,14 +502,13 @@ mod tests {
             (vec![dp.clone()], false, PROFILE),
             (vec![web], true, PROFILE),
             (vec![], true, PROFILE),
-            (
-                vec![dp],
-                true,
-                "registered_workspace_with_native_preview",
-            ),
+            (vec![dp], true, "registered_workspace_with_native_preview"),
         ] {
             assert_eq!(
-                runtime(sites, enabled).capabilities(&known).unwrap().profile,
+                runtime(sites, enabled)
+                    .capabilities(&known)
+                    .unwrap()
+                    .profile,
                 expected
             );
         }
