@@ -1050,6 +1050,84 @@ test("ATH schedule plan fences query revision and reconciles a lost response wit
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 
+test("ATH schedule transport fault matrix: 5 classes x 200 distinct intents, no evaluator replay",async()=>{
+ const origin="https://fixture.invalid",path="/api/alert_watchers";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const query={id:"q1",type:"query",cust_id:"tenant-a",conditions:{fixture:"stable"}};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ const definition=(name,minutes)=>{
+   const interval=minutes+"m",scheduled="{{ctx.trigger.scheduled_time}}";
+   return {input:{search:{indices:["aella-ser-*"],reference:"q1",aggs:{},
+     time_range:{range:{write_time:{gte:scheduled+"||-"+interval,lte:scheduled}}}}},
+     trigger:{schedule:{interval}},condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},
+     actions:{},metadata:{name,query_id:"q1",interval:{type:"m",value:minutes},actions:{}}};
+ };
+ const classes=["lost","abort","post-commit-503","readback-html","readback-schema"];
+ let run=null;
+ const totals=Object.fromEntries(classes.map(key=>[key,0]));
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return json({data:identity});
+   if(url==="/api/queries/q1")return json({data:query});
+   assert.equal(url,path+"/"+run.id);
+   if(options.method==="GET"){
+     if(run.committed&&run.fault==="readback-html")return new Response("<html>changed gateway response</html>",{
+       status:200,headers:{"content-type":"text/html"}});
+     if(run.committed&&run.fault==="readback-schema")return json({data:{...run.saved,active:"false"}});
+     return json({data:run.saved});
+   }
+   assert.equal(options.method,"PUT");
+   run.writes++;
+   assert.equal(run.writes,1,"unexpected repeat dispatch");
+   const changed=JSON.parse(options.body);
+   assert.deepEqual(changed,{name:run.name,conf:JSON.stringify(definition(run.name,8)),cust_id:"tenant-a",
+     tenants:["tenant-a"],tenant_grps:[],per_tenant:false,active:false});
+   // All five inject faults AFTER recording an upstream state change.
+   run.saved={id:run.id,...changed};
+   run.committed=true;
+   if(run.fault==="lost")throw Error("injected lost response");
+   // Inject the same error type delivered by an aborted fetch, without
+   // making the regression suite wait 200 real eight-second deadlines.
+   if(run.fault==="abort")throw new DOMException("injected fetch abort","AbortError");
+   if(run.fault==="post-commit-503")return json({},503);
+   return json({});
+ };
+ try{
+   for(const fault of classes){
+     for(let sequence=0;sequence<200;sequence++){
+       const id=fault+"-"+sequence,name="Fixture "+id;
+       run={id,name,fault,writes:0,committed:false,saved:{id,name,conf:JSON.stringify(definition(name,5)),
+         cust_id:"tenant-a",tenants:["tenant-a"],tenant_grps:[],per_tenant:false,active:false}};
+       const parameters={id,name,query_id:"q1",expected_minutes:5,interval_minutes:8,minimum_hits:2};
+       const args={origin,op:{id:"ath.definition.schedule",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
+         buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
+       const plan=await browserRead({...args,nativePlan:true});
+       assert.equal(plan.status,"NATIVE_PLAN",id);
+       assert.equal(run.writes,0,id);
+       const revision=plan.data.query_revision;
+       assert.deepEqual(await browserRead({...args,nativeEffect:"fixture-permit",nativeAthQueryRevision:revision}),
+         {status:"OUTCOME_UNKNOWN"},id);
+       assert.equal(run.writes,1,id);
+       run.fault=null;
+       // Recovery uses a GET-only observation. No write permit is provided.
+       const witness=await browserRead({...args,nativeAthQueryRevision:revision,nativeAthReconcile:true});
+       assert.deepEqual(witness,{status:"OK",data:{id,name,active:false,interval_minutes:8,query_revision:revision}},id);
+       assert.equal(run.writes,1,id);
+       // Even a stale old-state preflight must refuse a new attempt.
+       const stale=await browserRead({...args,nativePlan:true});
+       assert.deepEqual(stale,{status:"CONFLICT"},id);
+       assert.equal(run.writes,1,id);
+       totals[fault]++;
+     }
+   }
+   assert.deepEqual(totals,Object.fromEntries(classes.map(key=>[key,200])));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
+
 test("native sensor assignment writes one scoped device and verifies saved policy",async()=>{
  const origin="https://fixture.invalid",path="/api/devices/_assign_policy_to_engine";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
