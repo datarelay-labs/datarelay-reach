@@ -64,24 +64,41 @@ impl Schedule {
     }
 
     fn expected_body(&self, tenant: &str, conf: &str) -> Option<Value> {
-        let scheduled = "{{ctx.trigger.scheduled_time}}";
-        let interval = format!("{}m", self.interval_minutes);
-        let expected = json!({
-            "input":{"search":{"indices":["aella-ser-*"],"reference":self.query_id,"aggs":{},
-                "time_range":{"range":{"write_time":{"gte":format!("{scheduled}||-{interval}"),"lte":scheduled}}}}},
-            "trigger":{"schedule":{"interval":interval}},
-            "condition":{"compare":{"ctx.payload.hits.total.value":{"gte":self.minimum_hits}}},
-            "actions":{},
-            "metadata":{"name":self.name,"query_id":self.query_id,"interval":{"type":"m","value":self.interval_minutes},"actions":{}}
-        });
-        if serde_json::from_str::<Value>(conf).ok()? != expected {
-            return None;
-        }
-        Some(
-            json!({"name":self.name,"conf":conf,"cust_id":tenant,"tenants":[tenant],
-            "tenant_grps":[],"per_tenant":false,"active":false}),
+        inactive_ath_body(
+            &self.name,
+            &self.query_id,
+            self.interval_minutes,
+            self.minimum_hits,
+            tenant,
+            conf,
         )
     }
+}
+fn inactive_ath_body(
+    name: &str,
+    query_id: &str,
+    interval_minutes: u64,
+    minimum_hits: u64,
+    tenant: &str,
+    conf: &str,
+) -> Option<Value> {
+    let scheduled = "{{ctx.trigger.scheduled_time}}";
+    let interval = format!("{}m", interval_minutes);
+    let expected = json!({
+        "input":{"search":{"indices":["aella-ser-*"],"reference":query_id,"aggs":{},
+            "time_range":{"range":{"write_time":{"gte":format!("{scheduled}||-{interval}"),"lte":scheduled}}}}},
+        "trigger":{"schedule":{"interval":interval}},
+        "condition":{"compare":{"ctx.payload.hits.total.value":{"gte":minimum_hits}}},
+        "actions":{},
+        "metadata":{"name":name,"query_id":query_id,"interval":{"type":"m","value":interval_minutes},"actions":{}}
+    });
+    if serde_json::from_str::<Value>(conf).ok()? != expected {
+        return None;
+    }
+    Some(
+        json!({"name":name,"conf":conf,"cust_id":tenant,"tenants":[tenant],
+            "tenant_grps":[],"per_tenant":false,"active":false}),
+    )
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -659,6 +676,130 @@ fn recovery_parameters(input: &Value) -> io::Result<(Schedule, String)> {
     Ok((parameters, revision))
 }
 
+// Creation is deliberately plan-only until an identity-safe settlement
+// contract exists for server-assigned IDs. No reservation or dispatch here.
+const CREATE_ATH_PLAN: &str = "internal.ath.create.plan";
+const CREATE_QUERY_PLAN: &str = "internal.query.create.plan";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateAth {
+    name: String,
+    query_id: String,
+    interval_minutes: u64,
+    minimum_hits: u64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateQuery {
+    name: String,
+    event_type: String,
+}
+fn valid_name(value: &str) -> bool {
+    bounded(value, 256) && value.trim() == value
+}
+pub(super) fn valid_creation_input(operation: &str, value: &Value) -> bool {
+    match operation {
+        CREATE_ATH_PLAN => serde_json::from_value::<CreateAth>(value.clone()).is_ok_and(|p| {
+            valid_name(&p.name)
+                && valid_id(&p.query_id)
+                && (1..=MAX_SAFE).contains(&p.interval_minutes)
+                && (1..=MAX_SAFE).contains(&p.minimum_hits)
+        }),
+        CREATE_QUERY_PLAN => serde_json::from_value::<CreateQuery>(value.clone()).is_ok_and(|p| {
+            valid_name(&p.name)
+                && p.name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_. -".contains(&b))
+                && bounded(&p.event_type, 256)
+                && !p.event_type.trim().is_empty()
+        }),
+        _ => false,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreationEvidence {
+    body: Value,
+    body_json: String,
+    query_revision: Option<String>,
+    build_revision: String,
+    registry_revision: String,
+    identity_binding: String,
+    tenant_id: String,
+    organization_id: String,
+}
+fn validate_creation_plan(
+    site: &Site,
+    operation: &str,
+    parameters: &Value,
+    result: &Value,
+) -> bool {
+    if !eligible(site)
+        || !valid_creation_input(operation, parameters)
+        || result.as_object().is_none_or(|o| o.len() != 2)
+        || reach_netproxy::canonical_site_origin(&site.origin).is_err()
+    {
+        return false;
+    }
+    let Ok(e) = serde_json::from_value::<CreationEvidence>(result["data"].clone()) else {
+        return false;
+    };
+    if ![&e.build_revision, &e.registry_revision, &e.identity_binding]
+        .into_iter()
+        .all(|r| revision(r))
+        || !valid_id(&e.tenant_id)
+        || !bounded(&e.organization_id, 256)
+        || e.body_json.len() > 32768
+        || serde_json::from_str::<Value>(&e.body_json).ok().as_ref() != Some(&e.body)
+    {
+        return false;
+    }
+    match operation {
+        CREATE_ATH_PLAN => {
+            let Ok(p) = serde_json::from_value::<CreateAth>(parameters.clone()) else {
+                return false;
+            };
+            let Some(owner) = site.account.as_ref() else {
+                return false;
+            };
+            if !e.query_revision.as_deref().is_some_and(revision) {
+                return false;
+            }
+            let Some(conf) = e.body["conf"].as_str() else {
+                return false;
+            };
+            // Reuse the schedule's exact actionless body constructor, not a second definition.
+            let Some(mut expected) = inactive_ath_body(
+                &p.name,
+                &p.query_id,
+                p.interval_minutes,
+                p.minimum_hits,
+                &e.tenant_id,
+                conf,
+            ) else {
+                return false;
+            };
+            expected["created_user"] = json!(owner);
+            e.body == expected
+        }
+        CREATE_QUERY_PLAN => {
+            let Ok(p) = serde_json::from_value::<CreateQuery>(parameters.clone()) else {
+                return false;
+            };
+            !result["data"]
+                .as_object()
+                .is_some_and(|o| o.contains_key("query_revision"))
+                && e.body
+                    == json!({"name":p.name,"cust_id":e.tenant_id,"conditions":{"modifier":"or",
+                "conditions":[{"modifier":"and","conditions":[{"field":"event_type","type":"string",
+                "op":"==","value":[p.event_type]}]}]}})
+        }
+        _ => false,
+    }
+}
+
 /// Keep the private plan evidence behind the same Worker/lease/site/page
 /// fence as native reads. Public preview remains unchanged.
 pub(crate) fn validate_inspection(
@@ -697,6 +838,10 @@ pub(crate) fn validate_inspection(
                 && recovery_parameters(&input["parameters"])
                     .is_ok_and(|(p, rev)| WitnessData::parse(&p, &rev, body).is_ok())
         }
+        (Some(op @ (CREATE_ATH_PLAN | CREATE_QUERY_PLAN)), Some("NATIVE_PLAN")) => {
+            exact_page() && validate_creation_plan(site, op, &input["parameters"], body)
+        }
+        (Some(CREATE_ATH_PLAN | CREATE_QUERY_PLAN), Some("OK" | "UNCHANGED")) => false,
         (_, Some("NATIVE_PLAN")) => false,
         (Some(PLAN), Some("OK")) => false,
         _ => true,
@@ -730,6 +875,51 @@ mod tests {
             "query_revision":"a".repeat(64),"build_revision":"b".repeat(64),
             "registry_revision":"c".repeat(64),"identity_binding":"d".repeat(64),
             "tenant_id":"tenant-1","organization_id":"org-1"}})
+    }
+
+    #[test]
+    fn creation_plans_reject_wrong_scope_body_and_unqualified_effects() {
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let mut ath = plan();
+        let mut p = params();
+        p.as_object_mut().unwrap().remove("id");
+        p.as_object_mut().unwrap().remove("expected_minutes");
+        ath["data"]["body"]["created_user"] = json!("fixture");
+        ath["data"]["body_json"] = json!(ath["data"]["body"].to_string());
+        assert!(validate_creation_plan(&dp, CREATE_ATH_PLAN, &p, &ath));
+        let mut bad = ath.clone();
+        bad["data"]["body"]["active"] = json!(true);
+        bad["data"]["body_json"] = json!(bad["data"]["body"].to_string());
+        assert!(!validate_creation_plan(&dp, CREATE_ATH_PLAN, &p, &bad));
+        let mut bad = ath.clone();
+        bad["data"]["body"]["created_user"] = json!("foreign");
+        bad["data"]["body_json"] = json!(bad["data"]["body"].to_string());
+        assert!(!validate_creation_plan(&dp, CREATE_ATH_PLAN, &p, &bad));
+        let input = json!({"operation":CREATE_ATH_PLAN,"parameters":p});
+        assert!(matches!(
+            validate_inspection(
+                &dp,
+                "p1",
+                &input,
+                PageOutcome::Done {
+                    body: ath,
+                    pages: vec!["p2".into()]
+                }
+            ),
+            PageOutcome::Bare(_)
+        ));
+        let p = json!({"name":"Fixture query","event_type":"dns"});
+        let mut q = plan();
+        q["data"].as_object_mut().unwrap().remove("query_revision");
+        q["data"]["body"] = json!({"name":"Fixture query","cust_id":"tenant-1","conditions":{"modifier":"or","conditions":[{"modifier":"and","conditions":[{"field":"event_type","type":"string","op":"==","value":["dns"]}]}]}});
+        q["data"]["body_json"] = json!(q["data"]["body"].to_string());
+        assert!(validate_creation_plan(&dp, CREATE_QUERY_PLAN, &p, &q));
+        q["data"]["tenant_id"] = json!("other");
+        assert!(!validate_creation_plan(&dp, CREATE_QUERY_PLAN, &p, &q));
+        assert!(!valid_creation_input(
+            CREATE_QUERY_PLAN,
+            &json!({"name":"Fixture query","event_type":"dns","cust_id":"tenant-1"})
+        ));
     }
 
     #[test]

@@ -641,6 +641,14 @@ test("saved-query create posts one structured condition and verifies native read
  try{
    assert.deepEqual(await browserRead({...args,parameters:{...args.parameters,cust_id:"other"}}),{status:"INVALID_INPUT"});
    assert.deepEqual(await browserRead(args),{status:"CONFLICT"});assert.equal(writes,0);
+   mode="ok";
+   const planned=await browserRead({...args,nativePlan:true,nativeCreationInspection:true});
+   assert.equal(planned.status,"NATIVE_PLAN");assert.equal(planned.data.tenant_id,"tenant-a");
+   assert.equal(planned.data.organization_id,"default-organization");assert.equal(planned.data.build_revision,args.buildDigest);
+   assert.equal(planned.data.body.name,"Fixture query");assert.equal(writes,0);
+   assert.deepEqual(await browserRead({...args,nativeCreationInspection:true}),{status:"INVALID_INPUT"});
+   assert.deepEqual(await browserRead({...args,nativePlan:true,nativeCreationInspection:true,nativeEffect:"marker"}),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
    mode="denied";assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
    mode="mismatch";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
    mode="ok";assert.deepEqual(await browserRead(args),{status:"OK",data:{id:"q1",name:"Fixture query"}});
@@ -963,6 +971,15 @@ test("native ATH creation verifies an inactive definition without actions",async
    assert.deepEqual(await browserRead({...args,parameters:{...parameters,actions:{}}}),{status:"INVALID_INPUT"});
    assert.deepEqual(await browserRead(args),{status:"UPSTREAM_ERROR"});
    mode="duplicate";assert.deepEqual(await browserRead(args),{status:"CONFLICT"});assert.equal(writes,0);
+   assert.equal((await browserRead({...args,nativePlan:true,nativeCreationInspection:true})).status,"NOT_OBSERVED");
+   mode="ok";
+   const planned=await browserRead({...args,nativePlan:true,nativeCreationInspection:true});
+   assert.equal(planned.status,"NATIVE_PLAN");assert.equal(planned.data.tenant_id,"tenant-a");
+   assert.equal(planned.data.organization_id,"default-organization");assert.match(planned.data.query_revision,/^[a-f0-9]{64}$/);
+   assert.equal(planned.data.body.active,false);assert.deepEqual(JSON.parse(planned.data.body.conf).actions,{});
+   assert.equal(writes,0);
+   assert.deepEqual(await browserRead({...args,nativeCreationInspection:true}),{status:"INVALID_INPUT"});
+   assert.equal(writes,0);
    mode="denied";assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
    mode="active";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
    mode="ok";assert.deepEqual(await browserRead(args),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false}});

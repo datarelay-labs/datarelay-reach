@@ -39,18 +39,50 @@ fn valid_id(id: &str) -> bool {
 #[allow(dead_code)]
 pub(crate) enum AthRead<'a> {
     SavedQueries,
+    PlanSavedQuery {
+        name: &'a str,
+        event_type: &'a str,
+    },
+    PlanInactiveWatcher {
+        name: &'a str,
+        query_id: &'a str,
+        interval_minutes: u64,
+        minimum_hits: u64,
+    },
     SavedQuery(&'a str),
     SavedDefinition(&'a str),
     Watchers,
     Watcher(&'a str),
     WatcherDefinition(&'a str),
-    RunHistory { id: &'a str, manual: bool },
+    RunHistory {
+        id: &'a str,
+        manual: bool,
+    },
 }
 impl AthRead<'_> {
     #[allow(dead_code)]
     pub(crate) fn input(self) -> Option<Value> {
         let (operation, parameters) = match self {
             Self::SavedQueries => ("query.saved.list", json!({})),
+            Self::PlanSavedQuery { name, event_type } => {
+                let p = json!({"name":name,"event_type":event_type});
+                if !intent::valid_creation_input("internal.query.create.plan", &p) {
+                    return None;
+                }
+                ("internal.query.create.plan", p)
+            }
+            Self::PlanInactiveWatcher {
+                name,
+                query_id,
+                interval_minutes,
+                minimum_hits,
+            } => {
+                let p = json!({"name":name,"query_id":query_id,"interval_minutes":interval_minutes,"minimum_hits":minimum_hits});
+                if !intent::valid_creation_input("internal.ath.create.plan", &p) {
+                    return None;
+                }
+                ("internal.ath.create.plan", p)
+            }
             Self::SavedQuery(id) if valid_id(id) => ("query.saved.detail", json!({"id":id})),
             Self::SavedDefinition(id) if valid_id(id) => {
                 ("query.saved.definition", json!({"id":id}))

@@ -7,12 +7,25 @@ import {createPublicNativeDispatcher,nativeOperationRegistry} from "../mcp/publi
 import Ajv from "ajv";
 import {composeReadEngines} from "../native-api/read_engines.mjs";
 import {athReadRegistry} from "../native-api/ath_reads.mjs";
-import {inactiveAthBody} from "./planned_body_permit.mjs";
+import {inactiveAthBody,savedQueryCreateBody} from "./planned_body_permit.mjs";
 
 const {createAthReadEngine,createQueryReadEngine}=composeReadEngines(Ajv);
 
 const allowed=new Set(["query.saved.test","ath.query.preview"]);
 const planOperation="internal.ath.schedule.plan",recoveryOperation="internal.ath.schedule.reconcile";
+const creationOperations=Object.freeze({"internal.ath.create.plan":"ath.definition.create","internal.query.create.plan":"query.saved.create"});
+function creationInput(id,value){
+ const ath=id==="ath.definition.create";
+ const keys=ath?["name","query_id","interval_minutes","minimum_hits"]:["name","event_type"];
+ if(!plain(value)||Reflect.ownKeys(value).length!==keys.length||!keys.every(k=>Object.hasOwn(value,k))||
+    typeof value.name!=="string"||!value.name.trim()||value.name!==value.name.trim()||
+    Buffer.byteLength(value.name)>256||/[\x00-\x1f\x7f-\x9f]/u.test(value.name))return null;
+ if(ath){
+  if(!identifier(value.query_id)||![value.interval_minutes,value.minimum_hits].every(n=>Number.isSafeInteger(n)&&n>0))return null;
+ }else if(!/^[A-Za-z0-9_. -]+$/u.test(value.name)||typeof value.event_type!=="string"||
+    !value.event_type.trim()||Buffer.byteLength(value.event_type)>256||/[\x00-\x1f\x7f-\x9f]/u.test(value.event_type))return null;
+ return Object.freeze({...value});
+}
 const hex=value=>typeof value==="string"&&/^[a-f0-9]{64}$/u.test(value);
 const identifier=value=>typeof value==="string"&&/^[A-Za-z0-9_-]{1,128}$/u.test(value);
 const plain=value=>value!==null&&typeof value==="object"&&Object.getPrototypeOf(value)===Object.prototype;
@@ -121,6 +134,9 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(args?.op?.id==="ath.definition.schedule"&&
        (args.nativeEffect||Boolean(args.nativePlan)===Boolean(args.nativeAthReconcile)||phase()!=="AI"))
      throw Error("Native write unavailable");
+    if(["ath.definition.create","query.saved.create"].includes(args?.op?.id)&&
+       (args.nativeCreationInspection!==true||args.nativePlan!==true||args.nativeEffect||phase()!=="AI"))
+     throw Error("Native creation unavailable");
     const result=await page.evaluate(fn,args);
     if(!live()||!["VERIFYING","AI"].includes(phase()))throw Error("Native page unavailable");
     return result;
@@ -128,7 +144,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   };
   try{
    // Read-only inspection does not enable a native write method.
-   const raw=makeProof(fixedPage,origin,{allowAthInspection:true,strictAthInventory:true});
+   const raw=makeProof(fixedPage,origin,{allowAthInspection:true,allowCreationInspection:true,strictAthInventory:true});
    const pin=fingerprint(await raw.identityBinding(account,null));
    if(!pin||!live()||phase()!=="VERIFYING")return false;
    const bound=bindIdentity({...raw,identityBinding:async(expected,prior)=>{
@@ -151,9 +167,12 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
  async function execute(page,input){
   if(!input||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).length!==2||
      !Object.hasOwn(input,"operation")||!Object.hasOwn(input,"parameters"))return fail("INVALID_INPUT");
+  const creation=Object.hasOwn(creationOperations,input.operation)?creationOperations[input.operation]:null;
+  const creationParameters=creation?creationInput(creation,input.parameters):null;
+  if(creation&&!creationParameters)return fail("INVALID_INPUT");
   const internal=input.operation===planOperation||input.operation===recoveryOperation;
   const athRead=athReadRegistry.operation(input.operation,athReadRegistry.revision)!==undefined;
-  if(!internal&&!athRead&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  if(!creation&&!internal&&!athRead&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
@@ -164,6 +183,20 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   try{
    let result;
    if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
+   else if(creation){
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const value=await active.raw.planCreation(creation,account,active.pin,creationParameters);
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    if(value?.status!=="NATIVE_PLAN")return readFailure(value);
+    const data=value.data,ath=creation==="ath.definition.create";
+    if(!plain(data)||Reflect.ownKeys(data).length!==(ath?5:4)||!nativeScope(data)||!plain(data.body)||
+       data.tenant_id!==data.body.cust_id||
+       !(ath?hex(data.query_revision)&&inactiveAthBody(data.body,creationParameters,account):
+        savedQueryCreateBody(data.body,creationParameters)))return fail("UPSTREAM_ERROR");
+    // No saved effect grant: a creation plan cannot authorize executeEffect.
+    result={status:"NATIVE_PLAN",data:{...data,body_json:JSON.stringify(data.body),
+      identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
+   }
    else if(!internal)result=await active.dispatch(input.operation,input.parameters);
    else{
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");

@@ -476,6 +476,40 @@ async fn run_fixture(mode: Fault) {
                 assert_eq!(actual, json!({"status":"OK","data":expected}));
             }
             let read = |op| workers.read_native_ath(member, &id, &page, op, bounds());
+            let query_plan = read(AthRead::PlanSavedQuery {
+                name: "New fixture query",
+                event_type: "dns",
+            })
+            .await;
+            assert_eq!(query_plan["status"], "NATIVE_PLAN", "{query_plan}");
+            assert_eq!(query_plan["data"]["body"]["name"], "New fixture query");
+            let ath_plan = read(AthRead::PlanInactiveWatcher {
+                name: "New fixture ATH",
+                query_id: "query-1",
+                interval_minutes: 5,
+                minimum_hits: 2,
+            })
+            .await;
+            assert_eq!(ath_plan["status"], "NATIVE_PLAN", "{ath_plan}");
+            assert_eq!(ath_plan["data"]["body"]["active"], false);
+            assert_eq!(
+                read(AthRead::PlanSavedQuery {
+                    name: "Fixture query",
+                    event_type: "dns"
+                })
+                .await["status"],
+                "CONFLICT"
+            );
+            assert_eq!(
+                read(AthRead::PlanInactiveWatcher {
+                    name: "Fixture ATH",
+                    query_id: "query-1",
+                    interval_minutes: 5,
+                    minimum_hits: 2
+                })
+                .await["status"],
+                "CONFLICT"
+            );
             let definition = read(AthRead::WatcherDefinition("watcher-1")).await;
             assert_eq!(definition["status"], "OK", "{definition}");
             assert_eq!(definition["data"]["interval_minutes"], 5);

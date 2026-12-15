@@ -40,7 +40,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
    const conf=definition(minutes);conf.actions={custom:{unknown:true}};
    return json({data:{...watcher,id:"watcher-unsupported",conf:JSON.stringify(conf)}});
  }
- if(req.url==="/api/alert_watchers"&&req.method==="GET")return json({data:[watcher]});
+ if((req.url==="/api/alert_watchers"||req.url==="/api/alert_watchers?cust_id="+identity.cust_id)&&req.method==="GET")return json({data:[watcher]});
  if(req.url==="/api/watch_status?cust_id="+identity.cust_id&&req.method==="GET"){
    const run={track_rule_id:watcher.id,track_rule_name:watcher.name,org_id:identity.org_id,
      start_ts:1000,end_ts:2000,stages:{input:{summary:{status:"success"}},action:{summary:{status:"skipped"}}}};
@@ -50,6 +50,10 @@ const server=https.createServer({key,cert},async(req,res)=>{
    if(fault&&validWrites>0)return json({},503);
    return json({data:{id:"watcher-1",name:"Fixture ATH",cust_id:identity.cust_id,org_id:identity.org_id,
      tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(minutes))}});
+ }
+ // Count unexpected creation effects independently of the evaluator response.
+ if(req.method==="POST"&&["/api/queries","/api/alert_watchers"].includes(req.url.split("?")[0])){
+   writes++;return json({},405);
  }
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="PUT"){
    writes++;
