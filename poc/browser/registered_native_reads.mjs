@@ -287,6 +287,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
       return value;
     }
+    if(id==="internal.query.selected_inventory")return bound.inspectInventoryCandidate("query.saved.list",args);
     if(!["query.saved.definition","ath.definition.read"].includes(id))return bound.inspectInventoryCandidate(id,args);
     if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await raw.inspectAthDefinition(id,account,pin,args);

@@ -492,6 +492,28 @@ scenarios:
       - "Private query dependency analysis classifies known references, other observed references and unresolved definitions; original query and watcher revisions rechecked; no completeness assertion or effect"
     release_gate: false
 
+  - id: POC-NATIVE-SELECTED-QUERY-001
+    cost: medium
+    estimated_seconds: 30
+    timeout_seconds: 180
+    agent_default: false
+    scope: integration
+    name: Private root selected Saved Query inventory
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_selected_query_inventory -- --ignored --test-threads=1"
+    invariants:
+      - "Root same-login registered Core/Worker with exact per-call selected roster ID; two tenants sequentially, no global tenant switch"
+      - "Selected and same-organization shared definitions classified separately; foreign rows, absent/sentinel selection refused; exact request sequence and zero native effects"
+      - "Independent Core validates returned selection and unique row identities, completeness and execution_authority remain unverified; no new public operation"
+    release_gate: false
+
   - id: POC-NATIVE-ATH-LIFECYCLE-001
     cost: medium
     estimated_seconds: 75

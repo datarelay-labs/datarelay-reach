@@ -37,6 +37,11 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+fn valid_selected_tenant(id: &str) -> bool {
+    valid_id(id)
+        && !["all", "all-tenants", "all_tenants", "root"]
+            .contains(&id.to_ascii_lowercase().as_str())
+}
 fn valid_revision(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
@@ -50,6 +55,7 @@ fn valid_preview_window(start: u64, end: u64) -> bool {
 #[allow(dead_code)]
 pub(crate) enum AthRead<'a> {
     SavedQueries,
+    SelectedQueries(&'a str),
     PlanSavedQuery {
         name: &'a str,
         event_type: &'a str,
@@ -98,6 +104,10 @@ impl AthRead<'_> {
     pub(crate) fn input(self) -> Option<Value> {
         let (operation, parameters) = match self {
             Self::SavedQueries => ("query.saved.list", json!({})),
+            Self::SelectedQueries(id) if valid_selected_tenant(id) => (
+                "internal.query.selected_inventory",
+                json!({"selected_tenant_id":id}),
+            ),
             Self::PlanSavedQuery { name, event_type } => {
                 let p = json!({"name":name,"event_type":event_type});
                 if !intent::valid_creation_input("internal.query.create.plan", &p) {

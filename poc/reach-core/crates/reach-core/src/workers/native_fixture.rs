@@ -192,6 +192,12 @@ async fn private_native_query_replacement() {
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_selected_query_inventory() {
+    run_fixture(Fault::SelectedQueries).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_ath_lifecycle() {
     run_fixture(Fault::AthLifecycle).await;
 }
@@ -392,6 +398,7 @@ enum Fault {
     ManualPlan,
     SocRead,
     AthLifecycle,
+    SelectedQueries,
     ManualDispatch(bool),
     QueryRename(u8),
 }
@@ -413,9 +420,11 @@ async fn run_fixture(mode: Fault) {
     let manual = mode == Fault::ManualPlan || manual_dispatch;
     let soc = mode == Fault::SocRead;
     let lifecycle = mode == Fault::AthLifecycle;
+    let selected = mode == Fault::SelectedQueries;
     let fault = mode != Fault::None
         && !soc
         && !lifecycle
+        && !selected
         && !compound
         && !edit
         && !clone
@@ -477,6 +486,8 @@ async fn run_fixture(mode: Fault) {
             }))
             .args(if soc {
                 Some("--soc-read")
+            } else if selected {
+                Some("--selected-query-read")
             } else if workflow {
                 Some("--condition-workflow")
             } else if rename {
@@ -946,6 +957,57 @@ async fn run_fixture(mode: Fault) {
             _ => panic!("fixture worker activation refused"),
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
+        if selected {
+            use crate::native::AthRead;
+            let run = |tenant| {
+                workers.read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::SelectedQueries(tenant),
+                    bounds(),
+                )
+            };
+            for tenant in ["tenant-a", "tenant-b"] {
+                let result = run(tenant).await;
+                assert_eq!(result["status"], "OK", "{result}");
+                assert_eq!(result["data"]["selected_tenant_id"], tenant);
+                assert_eq!(
+                    result["data"]["items"],
+                    json!([{"id":format!("q-{tenant}"),"name":"Own","scope":"selected"},{"id":"q-shared","name":"Shared","scope":"shared"}])
+                );
+                assert_eq!(result["data"]["execution_authority"], "unverified");
+            }
+            assert_eq!(run("all-tenants").await["status"], "INVALID_INPUT");
+            assert_eq!(run("missing").await["status"], "NOT_OBSERVED");
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"selected-foreign\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
+            assert_eq!(run("tenant-a").await["status"], "FORBIDDEN");
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"selected-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let counts: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(
+                counts["requests"],
+                json!(["tenant-a", "tenant-b", "tenant-a"])
+            );
+            assert_eq!(counts["effects"], 0);
+            return;
+        }
         if lifecycle {
             use crate::native::AthRead;
             let initial = workers

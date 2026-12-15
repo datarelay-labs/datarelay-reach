@@ -5,7 +5,10 @@ import {createInterface} from "node:readline";
 import {createRelayCertificate} from "../../../../../browser/pinned_browser_proxy.mjs";
 const {key,cert,pin}=await createRelayCertificate();
 const build="reach-private-native-process-fixture-v1";
-const primaryIdentity={name:"fixture",user_id:"fixture-user",user_role:"tenant",cust_id:"tenant-fixture",org_id:"org-fixture"};
+const selectedMode=process.argv.includes("--selected-query-read");
+const primaryIdentity={name:"fixture",user_id:"fixture-user",user_role:selectedMode?"root":"tenant",
+ ...(selectedMode?{}:{cust_id:"tenant-fixture"}),org_id:"org-fixture"};
+let selectedForeign=false,selectedRequests=[],selectedEffects=0;
 const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
 ]}]};
@@ -58,6 +61,18 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/auth/build_hash"&&req.method==="GET")return json({data:build});
  if(!authenticated)return json({},401);
  if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
+ if(selectedMode){
+   if(req.method!=="GET"){selectedEffects++;return json({},403);}
+   if(req.url==="/api/tenants?fields=cust_name,cust_id")
+     return json({data:["tenant-a","tenant-b"].map(id=>({cust_id:id,cust_name:id}))});
+   const id=new URL(req.url,"https://fixture.invalid").searchParams.get("cust_id");
+   if(["tenant-a","tenant-b"].includes(id)&&req.url==="/api/queries?cust_id="+id){
+     selectedRequests.push(id);
+     return json({data:[{id:"q-"+id,name:"Own",type:"query",cust_id:selectedForeign?"foreign":id,org_id:identity.org_id},
+       {id:"q-shared",name:"Shared",type:"query",cust_id:"all-tenants",org_id:identity.org_id}]});
+   }
+   return json({},404);
+ }
  if(process.argv.includes("--soc-read")){
    const row={_id:"case-1",name:"Fixture case",status:"New",severity:"High",score:85,created_at:1000,size:1,cust_id:identity.cust_id,org_id:identity.org_id};
    const ref={_id:"alert-1",_index:"aella-ser-fixture"};
@@ -223,6 +238,8 @@ const server=https.createServer({key,cert},async(req,res)=>{
 server.listen(0,"127.0.0.1",()=>process.stdout.write(JSON.stringify({port:server.address().port,pin:"sha256//"+pin,build})+"\n"));
 const commands=createInterface({input:process.stdin});
 commands.on("line",line=>{
+ if(line==="selected-foreign"){selectedForeign=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
+ if(line==="selected-count")process.stdout.write(JSON.stringify({requests:selectedRequests,effects:selectedEffects})+"\n");
  if(["soc-full","soc-foreign","soc-report","soc-report-foreign"].includes(line)){socMode=line.slice(4);socOffsets=[];process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="soc-offsets")process.stdout.write(JSON.stringify({offsets:socOffsets})+"\n");
 

@@ -127,6 +127,13 @@ export function bindNativeIdentity(proof,expected){
         !Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||p.start<0||p.end<=p.start||
         p.end-p.start>3600000||p.end>Date.now())return {status:"INVALID_INPUT"};
      search=Object.freeze({id:p.id,start:p.start,end:p.end});
+   }else if(id==="query.saved.list"&&parameters!==null){
+     const p=parameters;
+     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||
+        !Object.hasOwn(p,"selected_tenant_id")||typeof p.selected_tenant_id!=="string"||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
+        ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase()))return {status:"INVALID_INPUT"};
+     search=Object.freeze({selected_tenant_id:p.selected_tenant_id});
    }else if(id==="tenant.rbac.inventory"){
      const p=parameters;
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||
@@ -213,6 +220,22 @@ export function bindNativeIdentity(proof,expected){
      if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
      if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
+     if(id==="query.saved.list"&&search?.selected_tenant_id){
+       if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
+       const d=v?.data;
+       if(v?.status!=="OK"||!d||Reflect.ownKeys(d).length!==4||d.selected_tenant_id!==search.selected_tenant_id||
+          d.completeness!=="unverified"||d.execution_authority!=="unverified"||!Array.isArray(d.items)||d.items.length>1000)
+         return {status:"UPSTREAM_ERROR"};
+       const seen=new Set(),items=[];
+       for(const row of d.items){
+         if(!row||Reflect.ownKeys(row).length!==3||typeof row.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(row.id)||
+            seen.has(row.id)||typeof row.name!=="string"||!row.name.trim()||Buffer.byteLength(row.name)>256||
+            /[\x00-\x1f\x7f-\x9f]/u.test(row.name)||!["selected","shared"].includes(row.scope))
+           return {status:"UPSTREAM_ERROR"};
+         seen.add(row.id);items.push({id:row.id,name:row.name,scope:row.scope});
+       }
+       return {status:"OK",data:{selected_tenant_id:d.selected_tenant_id,items,completeness:"unverified",execution_authority:"unverified"}};
+     }
      if(id==="case.detail"){
        if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
        const row=v?.data;

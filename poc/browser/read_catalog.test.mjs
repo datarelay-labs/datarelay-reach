@@ -6356,3 +6356,55 @@ test("strict SOC case inventory and detail refuse missing or foreign tenant scop
   assert.equal((await list()).status,"FORBIDDEN");assert.equal(calls,before);
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("root selected query inventory classifies shared and selected rows, refuses drift and other scopes",async()=>{
+ const origin="https://fixture.invalid",path="/api/queries",roster="/api/tenants?fields=cust_name,cust_id";
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ let identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"},mode="ok",calls=[],rosters=0;
+ const args=(id)=>({origin,op:{id:"query.saved.list",path,method:"GET"},field:"trusted_binding",
+  expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+  binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id??null,identity.cust_id??null])),
+  strictAthInventory:true,parameters:{selected_tenant_id:id}});
+ const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;globalThis.location={origin};
+ globalThis.fetch=async(url,opts)=>{
+  assert.equal(opts.method,"GET");calls.push(url);
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  if(url===roster){
+   rosters++;if(mode==="roster-denied")return reply({},403);
+   return reply({data:(mode==="removed"&&rosters===2?["tenant-b"]:["tenant-a","tenant-b"]).map(id=>({cust_id:id,cust_name:id}))});
+  }
+  const id=new URL(url,origin).searchParams.get("cust_id");
+  assert.equal(url,path+"?cust_id="+id);
+  if(mode==="denied")return reply({},403);
+  if(mode==="identity-drift")identity={...identity,org_id:"changed"};
+  const own={id:"q1",name:"Own",type:"query",org_id:"org-a",cust_id:id};
+  const shared={id:"q2",name:"Shared",type:"query",org_id:"org-a",cust_id:"all-tenants"};
+  if(mode==="foreign")own.cust_id=id==="tenant-a"?"tenant-b":"tenant-a";
+  if(mode==="wrong-org")shared.org_id="org-b";
+  if(mode==="duplicate")shared.id=own.id;
+  if(mode==="missing-org")delete shared.org_id;
+  return reply({data:[own,shared]});
+ };
+ try{
+  for(const id of ["tenant-a","tenant-b"]){
+   calls=[];rosters=0;
+   assert.deepEqual(await browserRead(args(id)),{status:"OK",data:{selected_tenant_id:id,
+    items:[{id:"q1",name:"Own",scope:"selected"},{id:"q2",name:"Shared",scope:"shared"}],completeness:"unverified",execution_authority:"unverified"}});
+   assert.deepEqual(calls.filter(x=>x.startsWith("/api/")),[roster,path+"?cust_id="+id,roster]);
+  }
+  for(const [m,status] of [["foreign","FORBIDDEN"],["wrong-org","FORBIDDEN"],["missing-org","FORBIDDEN"],["duplicate","UPSTREAM_ERROR"],["removed","NOT_OBSERVED"],["denied","FORBIDDEN"],["roster-denied","FORBIDDEN"]]){
+   mode=m;rosters=0;assert.deepEqual(await browserRead(args("tenant-a")),{status});
+  }
+  mode="ok";calls=[];
+  assert.deepEqual(await browserRead(args("missing")),{status:"NOT_OBSERVED"});
+  assert.ok(!calls.some(x=>x.startsWith(path)));
+  assert.deepEqual(await browserRead(args("all-tenants")),{status:"INVALID_INPUT"});
+  assert.deepEqual(await browserRead({...args("tenant-a"),strictAthInventory:false}),{status:"INVALID_INPUT"});
+  identity={...identity,user_role:"partner"};assert.deepEqual(await browserRead(args("tenant-a")),{status:"FORBIDDEN"});
+  identity={...identity,user_role:"root"};mode="identity-drift";
+  assert.deepEqual(await browserRead(args("tenant-a")),{status:"AUTH_REQUIRED"});
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

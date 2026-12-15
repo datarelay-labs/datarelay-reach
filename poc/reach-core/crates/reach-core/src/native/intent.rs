@@ -2320,6 +2320,35 @@ fn valid_ath_lifecycle(p: &Value, body: &Value) -> bool {
     })
 }
 
+fn valid_selected_inventory(p: &Value, body: &Value) -> bool {
+    let d = &body["data"];
+    let mut seen = std::collections::HashSet::new();
+    body.as_object().is_some_and(|o| o.len() == 2)
+        && p.as_object().is_some_and(|o| o.len() == 1)
+        && p["selected_tenant_id"]
+            .as_str()
+            .is_some_and(super::valid_selected_tenant)
+        && d.as_object().is_some_and(|o| o.len() == 4)
+        && d["selected_tenant_id"] == p["selected_tenant_id"]
+        && d["completeness"] == "unverified"
+        && d["execution_authority"] == "unverified"
+        && d["items"].as_array().is_some_and(|rows| {
+            rows.len() <= 1000
+                && rows.iter().all(|row| {
+                    row.as_object().is_some_and(|o| o.len() == 3)
+                        && row["id"]
+                            .as_str()
+                            .is_some_and(|id| valid_id(id) && seen.insert(id))
+                        && row["name"].as_str().is_some_and(|name| {
+                            !name.trim().is_empty()
+                                && name.len() <= 256
+                                && !name.chars().any(char::is_control)
+                        })
+                        && matches!(row["scope"].as_str(), Some("selected" | "shared"))
+                })
+        })
+}
+
 pub(crate) fn validate_inspection(
     site: &Site,
     page: &str,
@@ -2415,6 +2444,10 @@ pub(crate) fn validate_inspection(
             exact_page() && eligible(site) && valid_ath_lifecycle(&input["parameters"], body)
         }
         (Some("internal.ath.lifecycle"), Some("UNCHANGED")) => false,
+        (Some("internal.query.selected_inventory"), Some("OK")) => {
+            exact_page() && eligible(site) && valid_selected_inventory(&input["parameters"], body)
+        }
+        (Some("internal.query.selected_inventory"), Some("UNCHANGED")) => false,
         (Some("internal.query.dependencies"), Some("OK")) => {
             exact_page() && eligible(site) && valid_query_dependencies(&input["parameters"], body)
         }
@@ -2442,6 +2475,28 @@ mod tests {
     use crate::tools::tests::site;
     use reach_gateway::sites::Kind;
     use reach_state::{native_intent::Admission, StateStore};
+
+    #[test]
+    fn selected_inventory_rejects_foreign_scope_and_unverified_grant() {
+        let input = super::super::AthRead::SelectedQueries("tenant-a")
+            .input()
+            .unwrap();
+        assert!(super::super::AthRead::SelectedQueries("ALL-TENANTS")
+            .input()
+            .is_none());
+        let p = &input["parameters"];
+        let mut body = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a",
+            "items":[{"id":"q","name":"Shared","scope":"shared"}],"completeness":"unverified","execution_authority":"unverified"}});
+        assert!(valid_selected_inventory(p, &body));
+        body["data"]["selected_tenant_id"] = json!("tenant-b");
+        assert!(!valid_selected_inventory(p, &body));
+        body["data"]["selected_tenant_id"] = json!("tenant-a");
+        body["data"]["execution_authority"] = json!("granted");
+        assert!(!valid_selected_inventory(p, &body));
+        body["data"]["execution_authority"] = json!("unverified");
+        body["data"]["items"][0]["scope"] = json!("foreign");
+        assert!(!valid_selected_inventory(p, &body));
+    }
 
     #[test]
     fn workflow_conditions_ignore_only_boolean_order() {

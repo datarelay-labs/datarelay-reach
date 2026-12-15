@@ -206,3 +206,20 @@ test("SOC report partitions exact minute-aligned windows and recomputes bounded 
  mode="duplicate";assert.deepEqual(await run(),{status:"REVISION_CHANGED"});
  mode="denied";assert.deepEqual(await run(),{status:"FORBIDDEN"});
 });
+
+test("private selected query inventory pins per-call tenant and rejects substituted evidence",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="ok",calls=[];
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({inspectInventoryCandidate:async(op,args)=>{
+   assert.equal(op,"query.saved.list");calls.push(args.selected_tenant_id);
+   return {status:"OK",data:{selected_tenant_id:mode==="foreign"?"other":args.selected_tenant_id,
+    items:[{id:"q",name:"Shared",scope:"shared"}],completeness:"unverified",execution_authority:mode==="grant"?"granted":"unverified"}};
+  }})});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const run=id=>carrier.execute(page,{operation:"internal.query.selected_inventory",parameters:{selected_tenant_id:id}});
+ assert.equal((await run("tenant-a")).status,"OK");assert.equal((await run("tenant-b")).status,"OK");
+ assert.equal((await run("all-tenants")).status,"INVALID_INPUT");assert.deepEqual(calls,["tenant-a","tenant-b"]);
+ mode="foreign";assert.equal((await run("tenant-a")).status,"NOT_OBSERVED");
+ mode="grant";assert.equal((await run("tenant-a")).status,"UPSTREAM_ERROR");
+});

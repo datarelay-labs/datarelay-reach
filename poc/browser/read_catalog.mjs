@@ -1572,7 +1572,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !Object.hasOwn(p,"expected")||!Object.hasOwn(p,"value")||!Number.isFinite(p.expected)||!Number.isFinite(p.value))
           return {status:"INVALID_INPUT"};
         leaseUpdate={expected:p.expected,value:p.value};
-      }else if(op.id==="tenant.list"&&parameters!==null){
+      }else if((op.id==="tenant.list"||op.id==="query.saved.list"&&strictAthInventory)&&parameters!==null){
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||
            !Object.hasOwn(parameters,"selected_tenant_id")||typeof parameters.selected_tenant_id!=="string"||
            !/^[A-Za-z0-9_-]{1,128}$/.test(parameters.selected_tenant_id)||
@@ -1679,6 +1679,36 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return true;
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+        // Invocation-local selection; never change the account-bound scope.
+        const selectedQuery=op.id==="query.saved.list"&&strictAthInventory&&parameters!==null;
+        const selected=selectedQuery?parameters.selected_tenant_id:null;
+        const parseRoster=r=>{
+          if(r.status===401)return {status:"AUTH_REQUIRED"};
+          if(r.status===403)return {status:"FORBIDDEN"};
+          const d=r.body?.data;
+          if(r.status!==200||!Array.isArray(d))return {status:"UPSTREAM_ERROR"};
+          if(d.length>100)return {status:"LIMIT_EXCEEDED"};
+          const rows=[],seen=new Set();
+          for(const row of d){
+            if(!row||typeof row.cust_id!=="string"||! /^[A-Za-z0-9_-]{1,128}$/.test(row.cust_id)||
+              typeof row.cust_name!=="string"||!row.cust_name||new TextEncoder().encode(row.cust_name).length>256||
+              /[\x00-\x1f\x7f-\x9f]/u.test(row.cust_name)||seen.has(row.cust_id))return {status:"UPSTREAM_ERROR"};
+            seen.add(row.cust_id);rows.push({cust_id:row.cust_id,cust_name:row.cust_name});
+          }
+          return {status:"OK",rows,seen};
+        };
+        const selectedRoster=async()=>{
+          const roster=parseRoster(await read("/api/tenants?fields=cust_name,cust_id",262144));
+          if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+          if(roster.status!=="OK")return {status:roster.status};
+          return {status:roster.seen.has(selected)?"OK":"NOT_OBSERVED"};
+        };
+        if(selectedQuery){
+          // Root wire contract witnessed. Other roles retain existing strict paths.
+          if(nativeRole!=="root"||!explicitOrganization)return {status:"FORBIDDEN"};
+          const membership=await selectedRoster();
+          if(membership.status!=="OK")return membership;
+        }
         if(op.id==="tenant.list"&&parameters!==null&&
            (nativeRole==="tenant"?scopedTenant!==parameters.selected_tenant_id:!explicitOrganization))
           return {status:"FORBIDDEN"};
@@ -4981,11 +5011,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         const strictInventory=strictAthInventory&&["query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail"].includes(op.id);
         if(nativeDefinitionRead&&(!strictInventory||!["query.saved.detail","alert.watcher.detail"].includes(op.id)||!detailId))
           return {status:"INVALID_INPUT"};
-        if(strictInventory&&!scopedTenant)return {status:"FORBIDDEN"};
+        if(strictInventory&&!scopedTenant&&!selectedQuery)return {status:"FORBIDDEN"};
         // Use the already reviewed list scoping and detail routes. Watcher
         // list may contain other scopes; verify every returned row rather
         // than assume a new query parameter is supported.
-        const requestTenant=tenantScopedRead?scopedTenant:null;
+        const requestTenant=selectedQuery?selected:tenantScopedRead?scopedTenant:null;
         if(["system.dhcp_lease_period","ingestion.port.list"].includes(op.id)&&!requestTenant)return {status:"FORBIDDEN"};
         if(op.id==="watchlist.detail"&&nativeRole==="tenant"&&!scopedTenant)return {status:"FORBIDDEN"};
         if(tenantScopedRead&&nativeRole==="tenant"&&!requestTenant)return {status:"FORBIDDEN"};
@@ -4999,6 +5029,25 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(r.status===401)return {status:"AUTH_REQUIRED"};
         if(r.status===403)return {status:"FORBIDDEN"};
         const d=r.body?.data;
+        if(selectedQuery){
+          const membership=await selectedRoster();
+          if(membership.status!=="OK")return membership;
+          if(r.status!==200||!Array.isArray(d))return {status:"UPSTREAM_ERROR"};
+          if(d.length>1000)return {status:"LIMIT_EXCEEDED"};
+          const items=[],seen=new Set();
+          for(const row of d){
+            if(!row||row.org_id!==scopedOrganization||
+               ![selected,"all-tenants"].includes(row.cust_id))return {status:"FORBIDDEN"};
+            if(row.type!=="query"||typeof row.id!=="string"||! /^[A-Za-z0-9_-]{1,128}$/.test(row.id)||
+               seen.has(row.id)||typeof row.name!=="string"||!row.name.trim()||
+               new TextEncoder().encode(row.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(row.name))
+              return {status:"UPSTREAM_ERROR"};
+            seen.add(row.id);
+            items.push({id:row.id,name:row.name,scope:row.cust_id===selected?"selected":"shared"});
+          }
+          return {status:"OK",data:{selected_tenant_id:selected,items,completeness:"unverified",
+            execution_authority:"unverified"}};
+        }
         if(["watchlist.list","watchlist.detail"].includes(op.id)){
           if(detailId&&r.status===404)return {status:"NOT_OBSERVED"};
           if(r.status!==200||(detailId?d?._id!==detailId:!Array.isArray(d)))return {status:"UPSTREAM_ERROR"};
@@ -5049,15 +5098,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return {status:"OK",data:{id:detailId,name:d.name,chart_count:view.charts.length,layout:view.version==="v2"?"v2":"classic"}};
         }
         if(op.id==="tenant.list"){
-          if(r.status!==200||!Array.isArray(d))return {status:"UPSTREAM_ERROR"};
-          if(d.length>100)return {status:"LIMIT_EXCEEDED"};
-          const rows=[],seen=new Set();
-          for(const row of d){
-            if(!row||typeof row.cust_id!=="string"||! /^[A-Za-z0-9_-]{1,128}$/.test(row.cust_id)||
-              typeof row.cust_name!=="string"||!row.cust_name||new TextEncoder().encode(row.cust_name).length>256||
-              /[\x00-\x1f\x7f-\x9f]/u.test(row.cust_name)||seen.has(row.cust_id))return {status:"UPSTREAM_ERROR"};
-            seen.add(row.cust_id);rows.push({cust_id:row.cust_id,cust_name:row.cust_name});
-          }
+          const roster=parseRoster(r);
+          if(roster.status!=="OK")return {status:roster.status};
+          const {rows,seen}=roster;
           // No observed pagination contract: do not assert a complete inventory.
           if(parameters!==null){
             if(!seen.has(parameters.selected_tenant_id))return {status:"NOT_OBSERVED"};

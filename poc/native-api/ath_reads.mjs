@@ -38,6 +38,9 @@ export const athReadRegistry=createNativeRegistry([
  spec("internal.query.dependencies","Inspect observed ATH dependencies of a revision-pinned saved query",object({id,query_revision:revision}),impactData),
  spec("internal.query.saved.test","Test a revision-pinned saved query over a bounded historical window",object({...windowArgs,profile_revision:revision},Object.keys(windowArgs)),object({...previewData,profile_revision:revision},Object.keys(previewData))),
  spec("internal.ath.query.preview","Preview a revision-pinned actionless ATH and saved query",object({...windowArgs,definition_revision:revision,profile_revision:revision},[...Object.keys(windowArgs),"definition_revision"]),object({...previewData,definition_revision:revision,query_id:id,minimum_hits:time,threshold_met:{type:"boolean"},profile_revision:revision},[...Object.keys(previewData),"definition_revision","query_id","minimum_hits","threshold_met"])),
+ spec("internal.query.selected_inventory","Read selected root tenant inventory, separating shared definitions",
+  object({selected_tenant_id:id}),object({selected_tenant_id:id,items:{type:"array",maxItems:1000,
+    items:object({id,name,scope:{enum:["selected","shared"]}})},completeness:{const:"unverified"},execution_authority:{const:"unverified"}})),
  spec("query.saved.list","List scoped saved query summaries",object({}),inventory(false)),
  spec("query.saved.detail","Read scoped saved query summary",object({id}),summary(false)),
  spec("alert.watcher.list","List scoped ATH summaries",object({}),inventory(true)),
@@ -73,6 +76,10 @@ export const athReadHandlers=Object.freeze({
  }),
  "internal.query.saved.test":Object.freeze({checkInput:validWindow,checkResult:pinnedResult}),
  "internal.ath.query.preview":Object.freeze({checkInput:validWindow,checkResult:(a,d)=>pinnedResult(a,d)&&d.definition_revision===a.definition_revision&&d.threshold_met===(d.reported_total>=d.minimum_hits)}),
+ "internal.query.selected_inventory":Object.freeze({
+   checkInput:a=>!["all","all-tenants","all_tenants","root"].includes(a.selected_tenant_id.toLowerCase()),
+   checkResult:(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&list(a,d)
+ }),
  "query.saved.list":rule(list),
  "query.saved.detail":rule(detail),
  "alert.watcher.list":rule(list),
