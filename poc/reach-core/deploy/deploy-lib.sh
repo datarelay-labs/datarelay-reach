@@ -26,6 +26,7 @@ INSTALL_OWNER=${INSTALL_OWNER--o aella -g aella}
 READY_TIMEOUT=${READY_TIMEOUT:-40}
 STABLE_SECONDS=${STABLE_SECONDS:-15}
 STOP_TIMEOUT=${STOP_TIMEOUT:-60}
+SWITCH_QUIET_WAIT=${SWITCH_QUIET_WAIT:-90}
 STAMP=${STAMP:-$(date -u +%Y%m%dT%H%M%SZ)}
 
 log() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*"; }

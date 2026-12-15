@@ -228,7 +228,22 @@ fi
 
 # ---- 5. Switch -----------------------------------------------------------------------------------------------------
 # Nothing may have connected or started an E2E while the build and the backup ran.
-[[ $(port_connections) -eq 0 && ! -e $E2E_MARKER ]] || die "refusing: a client connected or an E2E started during preparation" 3
+# A client's HTTP connection to the Core is short but not instant, so the switch waits (bounded) for the port to be quiet instead of
+# refusing on the first connection it sees; the guards themselves are unchanged: connections 0, no E2E, and no sign-in a restart
+# would lose (the count is read again here, because a person can sign in while the build runs).
+quiet_waited=0
+until [[ $(port_connections) -eq 0 && ! -e $E2E_MARKER ]]; do
+  [[ -e $E2E_MARKER ]] && die "refusing: an E2E started during preparation" 3
+  ((quiet_waited >= SWITCH_QUIET_WAIT)) && die "refusing: a client stayed connected during preparation" 3
+  sleep 1
+  quiet_waited=$((quiet_waited + 1))
+done
+if [[ $MODE == upgrade && -z ${ALLOW_SESSION_LOSS:-} ]]; then
+  health=$(probe_body "$BASE/health")
+  health=${health#*$'\n'}
+  at_risk=$(jq -r '(.sessions.with_person // 0) + ((.sessions.signed_in // 0) - (.sessions.saved // 0))' <<<"$health" 2>/dev/null || echo 0)
+  [[ ${at_risk:-0} -le 0 ]] || die "refusing: a sign-in began during preparation; a restart would end $at_risk ($(jq -c .sessions <<<"$health"))" 3
+fi
 PHASE=switching
 if [[ $MODE == initial ]]; then
   "$SYSTEMCTL" stop "$NODE_UNIT"
