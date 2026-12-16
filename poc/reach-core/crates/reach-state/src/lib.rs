@@ -288,10 +288,38 @@ impl StateStore {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(&self.lock)?;
+        // An OFD byte-range lock on the existing lock inode serializes
+        // admission, independently of the whole-file flock on Linux local
+        // filesystems. Once a writer owns this gate, new readers cannot
+        // acquire flock ahead of it. Existing readers keep their snapshots.
+        // Both locks are descriptor-owned and released on process death.
+        Self::admission_lock(&file, libc::F_WRLCK as _)?;
         loop {
             // SAFETY: The descriptor is open and owned by this File until the lock is dropped.
             if unsafe { libc::flock(file.as_raw_fd(), mode) } == 0 {
-                return Ok(file);
+                break;
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        // Release only admission, not the transaction's flock. If release
+        // fails, dropping the descriptor releases both locks and fails closed.
+        Self::admission_lock(&file, libc::F_UNLCK as _)?;
+        Ok(file)
+    }
+
+    fn admission_lock(file: &File, kind: libc::c_short) -> io::Result<()> {
+        // SAFETY: flock contains only integer fields. OFD locks require pid 0.
+        let mut range: libc::flock = unsafe { std::mem::zeroed() };
+        range.l_type = kind;
+        range.l_whence = libc::SEEK_SET as _;
+        range.l_len = 1;
+        loop {
+            // SAFETY: Live descriptor and initialized byte-range descriptor.
+            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLKW, &range) } == 0 {
+                return Ok(());
             }
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::Interrupted {
@@ -1109,6 +1137,61 @@ mod tests {
         let after = store.begin_read().unwrap();
         assert_eq!(after.get("", "one.json").unwrap(), Some(b"2".as_slice()));
         assert_eq!(after.get("", "two.json").unwrap(), Some(b"2".as_slice()));
+    }
+
+    #[test]
+    fn queued_writer_prevents_new_reader_bypass() {
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"1");
+        let first = store.begin_read().unwrap();
+        let probe = OpenOptions::new().write(true).open(&store.lock).unwrap();
+        let writer_store = store.clone();
+        thread::scope(|scope| {
+            let writer = scope.spawn(move || put(&writer_store, b"2"));
+            // The admission gate must be owned by the queued writer before
+            // later readers arrive, while the original reader still holds flock.
+            let until = Instant::now() + Duration::from_secs(3);
+            let gated = loop {
+                let mut range: libc::flock = unsafe { std::mem::zeroed() };
+                range.l_type = libc::F_WRLCK as _;
+                range.l_whence = libc::SEEK_SET as _;
+                range.l_len = 1;
+                // SAFETY: live fd and initialized OFD range.
+                if unsafe { libc::fcntl(probe.as_raw_fd(), libc::F_OFD_SETLK, &range) } != 0 {
+                    let error = io::Error::last_os_error();
+                    assert!(matches!(
+                        error.raw_os_error(),
+                        Some(libc::EACCES | libc::EAGAIN)
+                    ));
+                    break true;
+                }
+                range.l_type = libc::F_UNLCK as _;
+                assert_eq!(
+                    unsafe { libc::fcntl(probe.as_raw_fd(), libc::F_OFD_SETLK, &range) },
+                    0
+                );
+                if Instant::now() >= until {
+                    break false;
+                }
+                thread::sleep(Duration::from_millis(5));
+            };
+            if !gated {
+                drop(first);
+                writer.join().unwrap();
+                panic!("queued writer did not hold the admission gate");
+            }
+            let reader_store = store.clone();
+            let late = scope.spawn(move || {
+                let view = reader_store.begin_read().unwrap();
+                assert_eq!(view.get("", "one.json").unwrap(), Some(b"2".as_slice()));
+                assert_eq!(view.get("", "two.json").unwrap(), Some(b"2".as_slice()));
+            });
+            assert_eq!(first.get("", "one.json").unwrap(), Some(b"1".as_slice()));
+            drop(first);
+            writer.join().unwrap();
+            late.join().unwrap();
+        });
     }
 
     #[test]

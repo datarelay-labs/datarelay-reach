@@ -2803,6 +2803,165 @@ mod tests {
         }
     }
 
+    /// Explicit record-cap sizing and writer progress with distinct synthetic owners.
+    /// No external DP, production state or real lease is used.
+    #[test]
+    #[ignore = "full retained record capacity; run explicitly in release profile"]
+    fn retained_history_capacity_and_writer_progress() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let owners: Vec<_> = (0..10).map(|i| format!("member-{i}")).collect();
+        let tags: Vec<_> = owners
+            .iter()
+            .map(|o| key.owner_tag((o, "site-a")).unwrap())
+            .collect();
+        let records: Vec<_> = (0..MAX_HISTORY_RECORDS)
+            .map(|i| seed_terminal_record(Uuid::new_v4(), tags[i % 10].clone(), Phase::Verified))
+            .collect();
+        let requests: Vec<_> = records.iter().take(10).map(|r| r.intent.request).collect();
+        let bytes = encode(&records).unwrap();
+        drop(records);
+        let usage = history_usage(&bytes).unwrap();
+        assert_eq!(usage.total_records, MAX_HISTORY_RECORDS);
+        assert!(usage.fits());
+        write_history(store.begin().unwrap(), bytes, Some(&key), || Ok(())).unwrap();
+        let first_start = Barrier::new(11);
+        let (reader_wall, mut latencies) = thread::scope(|scope| {
+            let start = &first_start;
+            let mut handles = Vec::new();
+            for (request, owner) in requests.iter().zip(&owners) {
+                let store = store.clone();
+                let key = &key;
+                handles.push(scope.spawn(move || {
+                    start.wait();
+                    let before = Instant::now();
+                    assert_eq!(
+                        key.terminal_receipt(&store, *request, (owner, "site-a"), |_| Ok(()))
+                            .unwrap(),
+                        Some(TerminalReceipt::Verified)
+                    );
+                    before.elapsed().as_secs_f64() * 1000.0
+                }));
+            }
+            let before = Instant::now();
+            start.wait();
+            let latencies = handles
+                .into_iter()
+                .map(|h| h.join().unwrap())
+                .collect::<Vec<_>>();
+            (before.elapsed().as_secs_f64() * 1000.0, latencies)
+        });
+        latencies.sort_by(f64::total_cmp);
+        eprintln!(
+            "CAPACITY_READ {}",
+            json!({"records":usage.total_records,"budget_bytes":usage.total_bytes,"reader_wall_ms":reader_wall,"reader_ms":latencies})
+        );
+        // Keep all ten readers issuing real authenticated reads while a
+        // separate transaction tries to publish a synthetic state marker.
+        let start = Barrier::new(11);
+        let active = AtomicUsize::new(0);
+        let completed = AtomicUsize::new(0);
+        let (writer_wait, writer_total, reads_before_writer, reads_total) =
+            thread::scope(|scope| {
+                for (request, owner) in requests.iter().zip(&owners) {
+                    let store = store.clone();
+                    let key = &key;
+                    let start = &start;
+                    let active = &active;
+                    let completed = &completed;
+                    scope.spawn(move || {
+                        start.wait();
+                        for round in 0..3 {
+                            assert_eq!(
+                                key.terminal_receipt(&store, *request, (owner, "site-a"), |_| {
+                                    if round == 0 {
+                                        active.fetch_add(1, Ordering::SeqCst);
+                                        // Ensure all first readers hold the shared lock together.
+                                        let ready = Instant::now();
+                                        while active.load(Ordering::SeqCst) < 10 {
+                                            assert!(ready.elapsed() < Duration::from_secs(60));
+                                            thread::sleep(Duration::from_millis(1));
+                                        }
+                                    }
+                                    Ok(())
+                                })
+                                .unwrap(),
+                                Some(TerminalReceipt::Verified)
+                            );
+                            completed.fetch_add(1, Ordering::SeqCst);
+                        }
+                    });
+                }
+                start.wait();
+                let ready = Instant::now();
+                while active.load(Ordering::SeqCst) < 10 {
+                    assert!(ready.elapsed() < Duration::from_secs(60));
+                    thread::sleep(Duration::from_millis(1));
+                }
+                crate::sizing_profile::start();
+                let before = Instant::now();
+                let mut writer = store.begin().unwrap();
+                let acquired = before.elapsed().as_secs_f64() * 1000.0;
+                let reads = completed.load(Ordering::SeqCst);
+                writer
+                    .put("", "capacity-probe.json", b"1".to_vec())
+                    .unwrap();
+                writer.commit().unwrap();
+                let elapsed = before.elapsed().as_secs_f64() * 1000.0;
+                let profile = crate::sizing_profile::finish();
+                eprintln!(
+                    "CAPACITY_WRITER_PROFILE {}",
+                    json!({"phases":profile,"begin_ms":acquired})
+                );
+                (profile["lock_wait"], elapsed, reads, 30)
+            });
+        assert_eq!(completed.load(Ordering::SeqCst), reads_total);
+        eprintln!(
+            "CAPACITY_WRITER {}",
+            json!({"writer_wait_ms":writer_wait,"writer_total_ms":writer_total,"reads_completed_at_acquire":reads_before_writer,"reads_total":reads_total})
+        );
+        let reopened = lab.store();
+        let txn = reopened.begin().unwrap();
+        assert_eq!(
+            txn.get("", "capacity-probe.json").unwrap(),
+            Some(b"1".as_slice())
+        );
+        assert_eq!(
+            key.verified_records(&txn).unwrap().len(),
+            MAX_HISTORY_RECORDS
+        );
+        drop(txn);
+        assert_eq!(
+            key.terminal_receipt(&reopened, requests[0], (&owners[1], "site-a"), |_| Ok(()))
+                .unwrap(),
+            None
+        );
+        let material = keyed_material("actor-one", &["build-1", "registry-1"], b"input-1");
+        let intent = key
+            .derive_from_store(&reopened, Uuid::new_v4(), &material)
+            .unwrap();
+        assert!(matches!(
+            key.reserve(
+                &reopened,
+                &intent,
+                (&owners[0], "site-a"),
+                "lease-a",
+                |_| Ok(())
+            )
+            .unwrap(),
+            Admission::Capacity
+        ));
+        let txn = reopened.begin().unwrap();
+        assert_eq!(
+            key.verified_records(&txn).unwrap().len(),
+            MAX_HISTORY_RECORDS
+        );
+    }
+
     /// Opt-in release-profile sizing. Real authenticated v9 StateStore files,
     /// synthetic terminal receipts, no external targets or service state.
     #[test]
