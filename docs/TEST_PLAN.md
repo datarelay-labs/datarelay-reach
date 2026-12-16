@@ -635,3 +635,28 @@ PAGE-STALL-01 (`poc/browser/page_stall_after_click.fixture.test.mjs`, real Chrom
 its main thread is busy for 9.5 s. Before the change the answer was `BROWSER_UNAVAILABLE reason=page_unresponsive`
 (reproduced); after it, `OUTCOME_UNVERIFIED reason=page_unresponsive effect=dispatched`. The same session reads again once
 the page answers and the click was received once.
+
+### Live checks on the dev service at cfb776d (2026-12-16)
+
+The dev service was upgraded from 72eb542 to cfb776d after the deploy guard passed (no desktop session, no person at a screen, every sign-in saved). The restart ended every browser session and the in-memory Evidence vault, so saved sign-ins came back as `restored_unverified` (AIO, Gmail) or as login required (POC APAC, Docs, RDP). No mail was sent.
+
+| Check | Result |
+|---|---|
+| Running binary | `reach-core.cfb776d6...` serves on 18548; `/health` shows the new keys `evidence`, `preserved_bytes`, `browser_capture_bytes` and every session count 0 |
+| Gmail dense interactive observe | 483 items of a 5471-node page, truncated with `next_cursor`, render READY (`no_loading_signal`), snapshot 1.5 s |
+| Gmail viewport capture then fetch | OK, 1280x720, 158784 bytes |
+| `artifact_retain` through the real MCP | `retained:true`, `preserved:"member"`, 24 h from retain |
+| After `site_close` | `artifact_list` still lists the capture and `artifact_fetch` returns the whole file; local `sha256sum` and size equal the capture metadata |
+| `/health` against holdings | evidence 1 item 158784 B equals `held_bytes` and `preserved_bytes` |
+| CI on cfb776d | `affected-tests / affected` success, `enforcement-reconcile` success, `adoption-compliance` success, `governance-floor` skipped. It had failed on de3d7ca, 12a5469, 1c389be and 8497624; the C51 boundary-inventory row fixed in cfb776d is the likely cause (the earlier logs need authentication, so the cause is not verified) |
+
+Observation, not a defect: the capture's `uri` carries the site id while the fetch resource uri omits it; both read the same artifact.
+
+NOT RUN (login by the Owner is still pending, not re-requested): the POC APAC Case, Alert, Alert JSON, Find Original Records, capture, retain, site close and re-fetch run; multi-tab and READY accuracy on AIO and POC APAC; live BROWSER_BUSY diagnostics; RDP read-only checks; Word and PPT from preserved images; multi-user isolation. They stay unverified and are not counted as passed.
+
+Classification of the remainder:
+
+- Blocking defects: none known.
+- Operable, needs improvement: the O(N) dominance walk keeps a page-stall window of several seconds before the answer (the answer is now truthful, `OUTCOME_UNVERIFIED page_unresponsive`); the Core restart ends the Evidence vault and every saved sign-in becomes `restored_unverified`.
+- Optional optimisation: skipping the dominance walk when a page has 0 credential fields needs a design that keeps the two C29 invariants; the first attempt was rejected.
+- Unverified for lack of an external environment: prod-atlas sizing, real RDP concurrency, 24 h run, PR checks that need authentication.
