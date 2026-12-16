@@ -900,3 +900,7 @@ AD interval and ordered filter assignment: verify scope, active state, unique na
 ### WP-C Direct JSON Receiver configuration candidate
 
 Verify explicit tenant and organization selection, existing Root/non-SaaS gate, preservation of receiver configuration except endpoint/transport, full projection revision drift, exact PUT, positive digest readback after lost acknowledgement and no replay. Managed Analyzer and packet routes are not admitted by this candidate. No actual receiver mutation or delivery qualification.
+
+### WP-C Managed JSON Receiver extension
+
+Preserve the direct receiver projection and accept a distinct managed destination with explicit analyzer name and address; require a unique same-org native analyzer and pinned address at planning, dispatch and readback. Reject duplicate or changed inventory and inconsistent saved receiver address. Verify existing direct and managed evaluator contracts plus lost acknowledgement recovery. No actual DP mutation or packet receiver approval.

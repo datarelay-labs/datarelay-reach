@@ -107,8 +107,10 @@ const profileKinds=Object.freeze({ids_networks:["sensor.ids.networks.update","ne
  log_forwarder:["sensor.profile.log_forwarder.update","settings"],traffic_filter:["sensor.profile.traffic_filter.update","settings"],
  network_tuning:["sensor.profile.network_tuning.update","settings"],log_filters:["sensor.profile.log_filters.update","filter_ids"]});
 const receiverTenant=v=>identifier(v)&&!["all","all-tenants","all_tenants","root"].includes(v.toLowerCase());
-const receiverEndpoint=v=>plain(v)&&Reflect.ownKeys(v).length===3&&typeof v.host==="string"&&v.host.length<=253&&
- /^[A-Za-z0-9.:%_-]+$/.test(v.host)&&parserPort(v.port)&&["http","https"].includes(v.transport);
+const receiverAddress=v=>typeof v==="string"&&v.length<=253&&/^[A-Za-z0-9.:%_-]+$/.test(v);
+const receiverEndpoint=v=>plain(v)&&Reflect.ownKeys(v).length===3&&["http","https"].includes(v.transport)&&
+ (Object.hasOwn(v,"data_analyzer")?routeName(v.data_analyzer)&&v.data_analyzer.trim()===v.data_analyzer&&receiverAddress(v.analyzer_address):
+ receiverAddress(v.host)&&parserPort(v.port));
 function receiverInput(p){
  return plain(p)&&Reflect.ownKeys(p).length===4&&identifier(p.id)&&receiverTenant(p.selected_tenant_id)&&receiverEndpoint(p.expected)&&
   receiverEndpoint(p.endpoint)&&!isDeepStrictEqual(p.expected,p.endpoint)?Object.freeze(structuredClone(p)):null;
@@ -117,12 +119,14 @@ function receiverPlanValid(p,d){
  if(!plain(d)||Reflect.ownKeys(d).length!==7||!nativeScope(d)||d.tenant_id!==p.selected_tenant_id||
    ![d.definition_revision,d.desired_revision].every(hex)||d.definition_revision===d.desired_revision||!plain(d.before)||!plain(d.body))return false;
  const b=d.before;
- if(!isDeepStrictEqual(b,{id:p.id,tenant_id:d.tenant_id,organization_id:d.organization_id,name:b.name,host:p.expected.host,
-  port:p.expected.port,receiver_conf:b.receiver_conf})||!routeName(b.name)||!plain(b.receiver_conf)||
-  b.receiver_conf.transport!==p.expected.transport||Buffer.byteLength(JSON.stringify(b))>8192)return false;
- const desired={...b,host:p.endpoint.host,port:p.endpoint.port,receiver_conf:{...b.receiver_conf,transport:p.endpoint.transport}};
+ const {transport:oldTransport,...old}=p.expected,{transport:newTransport,...next}=p.endpoint;
+ const common={id:p.id,tenant_id:d.tenant_id,organization_id:d.organization_id,name:b.name};
+ if(!isDeepStrictEqual(b,{...common,...old,receiver_conf:b.receiver_conf})||!routeName(b.name)||!plain(b.receiver_conf)||
+  b.receiver_conf.transport!==oldTransport||Buffer.byteLength(JSON.stringify(b))>8192)return false;
+ const desired={...common,...next,receiver_conf:{...b.receiver_conf,transport:newTransport}};
+ const dest=p.endpoint.data_analyzer?{dr_name:p.endpoint.data_analyzer}:{dr_name:"",ip:p.endpoint.host,port:p.endpoint.port};
  return inventoryDigest(b)===d.definition_revision&&inventoryDigest(desired)===d.desired_revision&&
-  isDeepStrictEqual(d.body,{cust_id:d.tenant_id,type:"json",dr_name:"",ip:p.endpoint.host,port:p.endpoint.port,receiver_conf:JSON.stringify(desired.receiver_conf)});
+  isDeepStrictEqual(d.body,{cust_id:d.tenant_id,type:"json",...dest,receiver_conf:JSON.stringify(desired.receiver_conf)});
 }
 function receiverEvaluator(p,mode,scope={}){
  return {op:{id:"receiver.endpoint.update",path:"/api/receivers",method:"PUT"},parameters:p,nativeReceiverConfig:{mode,...scope}};

@@ -6922,6 +6922,7 @@ test("private receiver configuration requires explicit root tenant and pins dire
   if(url==="/auth/build_hash")return reply({data:"fixture-build"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
+  if(url==="/api/data_refinery")return reply({data:[]});
   assert.equal(url,path+"/r1");
   if(options.method==="GET")return reply({data:saved});
   assert.equal(options.method,"PUT");const b=JSON.parse(options.body);
@@ -6945,5 +6946,46 @@ test("private receiver configuration requires explicit root tenant and pins dire
   assert.equal((await inspect()).data.definition_revision,scope.desired_revision);
   assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,1);
   saved.dr_name="managed";assert.equal((await inspect()).status,"NOT_OBSERVED");
+ }finally{for(const [key,value] of Object.entries(prev)){if(value===undefined)delete globalThis[key];else globalThis[key]=value;}}
+});
+
+test("private managed receiver pins analyzer association and rejects destination address drift",async()=>{
+ const origin="https://fixture.invalid",path="/api/receivers",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,op:{id:"receiver.endpoint.update",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
+  buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null]))};
+ const expected={data_analyzer:"DA A",analyzer_address:"192.0.2.1",transport:"http"};
+ const endpoint={data_analyzer:"DA B",analyzer_address:"192.0.2.2",transport:"https"};
+ let saved={id:"r1",name:"Lab",cust_id:"tenant-a",org_id:"org-a",type:"json",dr_name:"DA A",ip:"192.0.2.1",receiver_conf:JSON.stringify({transport:"http",retained_option:1})};
+ let analyzers=[{dr_name:"DA A",ip_address:"192.0.2.1",org_id:"org-a"},{dr_name:"DA B",ip_address:"192.0.2.2",org_id:"org-a"}],writes=0;
+ const prev={fetch:globalThis.fetch,location:globalThis.location,document:globalThis.document};
+ const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};globalThis.document={querySelector:()=>({getAttribute:()=>"false"})};
+ globalThis.fetch=async(url,options)=>{
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  if(url==="/api/data_refinery")return reply({data:analyzers});
+  assert.equal(url,path+"/r1");
+  if(options.method==="GET")return reply({data:saved});
+  const b=JSON.parse(options.body);
+  assert.deepEqual(b,{cust_id:"tenant-a",type:"json",dr_name:"DA B",receiver_conf:JSON.stringify({transport:"https",retained_option:1})});
+  writes++;saved={...saved,...b,ip:"192.0.2.2"};throw Error("lost response");
+ };
+ const inspect=()=>browserRead({...args,parameters:{id:"r1",selected_tenant_id:"tenant-a"},nativeReceiverConfig:{mode:"inspect"}});
+ try{
+  const prior=await inspect();assert.equal(prior.status,"OK",JSON.stringify(prior));
+  const call={...args,parameters:{id:"r1",selected_tenant_id:"tenant-a",expected,endpoint}};
+  const plan=await browserRead({...call,nativeReceiverConfig:{mode:"plan"}});assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+  assert.equal(plan.data.definition_revision,prior.data.definition_revision);
+  const {body,before,...scope}=plan.data;
+  const effect={...call,nativeEffect:"fixture-permit",nativeReceiverConfig:{mode:"effect",...scope}};
+  analyzers[1].ip_address="192.0.2.3";
+  assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,0);
+  analyzers[1].ip_address="192.0.2.2";
+  assert.equal((await browserRead(effect)).status,"OUTCOME_UNKNOWN");
+  assert.equal((await inspect()).data.definition_revision,scope.desired_revision);
+  assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,1);
+  analyzers.push({...analyzers[1]});assert.equal((await inspect()).status,"NOT_OBSERVED");
  }finally{for(const [key,value] of Object.entries(prev)){if(value===undefined)delete globalThis[key];else globalThis[key]=value;}}
 });

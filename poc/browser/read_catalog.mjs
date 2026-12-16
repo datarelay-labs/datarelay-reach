@@ -1454,8 +1454,10 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         assetTags=updating?{id:p.id,expected:[...p.expected],tags:[...p.tags]}:{id:p.id,...(selectedAsset?{selected_tenant_id:p.selected_tenant_id}:{})};
       }else if(op.id==="receiver.endpoint.update"&&nativeReceiverConfig!==null){
         const p=parameters,plain=v=>v&&Object.getPrototypeOf(v)===Object.prototype;
-        const endpoint=v=>plain(v)&&Reflect.ownKeys(v).length===3&&typeof v.host==="string"&&v.host.length<=253&&
-          /^[A-Za-z0-9.:%_-]+$/.test(v.host)&&Number.isInteger(v.port)&&v.port>=1&&v.port<=65535&&["http","https"].includes(v.transport);
+        const address=v=>typeof v==="string"&&v.length<=253&&/^[A-Za-z0-9.:%_-]+$/.test(v);
+        const endpoint=v=>plain(v)&&Reflect.ownKeys(v).length===3&&["http","https"].includes(v.transport)&&
+          (Object.hasOwn(v,"data_analyzer")?typeof v.data_analyzer==="string"&&v.data_analyzer.trim()===v.data_analyzer&&v.data_analyzer.length>0&&v.data_analyzer.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v.data_analyzer)&&address(v.analyzer_address):
+          address(v.host)&&Number.isInteger(v.port)&&v.port>=1&&v.port<=65535);
         if(!plain(p)||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
           typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
           ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())||
@@ -4156,15 +4158,30 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(!explicitOrganization||row.org_id!==scopedOrganization||row.cust_id!==tenant)return {status:"FORBIDDEN"};
             const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
             const digest=async v=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical(v)))))).map(x=>x.toString(16).padStart(2,"0")).join("");
-            const project=(entry,cfg)=>{
+            const address=v=>typeof v==="string"&&v.length<=253&&/^[A-Za-z0-9.:%_-]+$/.test(v);
+            const analyzerName=v=>typeof v==="string"&&v.trim()===v&&v.length>0&&v.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+            const managed=async name=>{
+              const result=await read("/api/data_refinery",1048576);
+              if(!await sameIdentity()||result.status!==200||!Array.isArray(result.body?.data))return null;
+              const rows=result.body.data.filter(x=>x?.dr_name===name);
+              if(rows.length!==1||rows[0].org_id!==scopedOrganization||!address(rows[0].ip_address))return null;
+              return rows[0].ip_address;
+            };
+            const project=async(entry,cfg)=>{
               const host=entry.ip??entry.recv_ip;
               if(entry.id!==id||entry.cust_id!==tenant||entry.org_id!==scopedOrganization||entry.type!=="json"||
-                typeof entry.name!=="string"||!entry.name.trim()||entry.dr_name||
-                typeof host!=="string"||host.length>253||!/^[A-Za-z0-9.:%_-]+$/.test(host)||
-                !Number.isInteger(entry.port)||entry.port<1||entry.port>65535||!["http","https"].includes(cfg?.transport))return null;
-              return {id,tenant_id:tenant,organization_id:scopedOrganization,name:entry.name,host,port:entry.port,receiver_conf:cfg};
+                typeof entry.name!=="string"||!entry.name.trim()||!["http","https"].includes(cfg?.transport))return null;
+              const common={id,tenant_id:tenant,organization_id:scopedOrganization,name:entry.name,receiver_conf:cfg};
+              if(entry.dr_name){
+                if(!analyzerName(entry.dr_name))return null;
+                const analyzer_address=await managed(entry.dr_name);
+                if(!analyzer_address||(host&&host!==analyzer_address))return null;
+                return {...common,data_analyzer:entry.dr_name,analyzer_address};
+              }
+              if(!address(host)||!Number.isInteger(entry.port)||entry.port<1||entry.port>65535)return null;
+              return {...common,host,port:entry.port};
             };
-            const prior=project(row,conf);
+            const prior=await project(row,conf);
             if(!prior)return {status:"NOT_OBSERVED"};
             if(new TextEncoder().encode(JSON.stringify(prior)).length>8192)return {status:"LIMIT_EXCEEDED"};
             const definition_revision=await digest(prior),scope={definition_revision,build_revision:hash,tenant_id:tenant,organization_id:scopedOrganization};
@@ -4172,14 +4189,25 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(auth.status!==200||auth.body?.isAuthenticated!==true||!await sameIdentity())return {status:"AUTH_REQUIRED"};
             if(configMode.mode==="inspect")return {status:"OK",data:{id,...scope,propagation:"NOT_VERIFIED"}};
             if(configMode.mode==="effect"&&Object.keys(scope).some(k=>scope[k]!==configMode[k]))return {status:"REVISION_CHANGED"};
-            if(prior.host!==baseline.host||prior.port!==baseline.port||conf.transport!==baseline.transport)return {status:"CONFLICT"};
-            const desired={...prior,host:endpoint.host,port:endpoint.port,receiver_conf:{...conf,transport:endpoint.transport}};
+            const observed=prior.data_analyzer?{data_analyzer:prior.data_analyzer,analyzer_address:prior.analyzer_address,transport:conf.transport}:
+              {host:prior.host,port:prior.port,transport:conf.transport};
+            if(await digest(observed)!==await digest(baseline))return {status:"CONFLICT"};
+            const desired={id,tenant_id:tenant,organization_id:scopedOrganization,name:prior.name,receiver_conf:{...conf,transport:endpoint.transport}};
+            let destination;
+            if(endpoint.data_analyzer){
+              if(await managed(endpoint.data_analyzer)!==endpoint.analyzer_address)return {status:"REVISION_CHANGED"};
+              desired.data_analyzer=endpoint.data_analyzer;desired.analyzer_address=endpoint.analyzer_address;
+              destination={dr_name:endpoint.data_analyzer};
+            }else{
+              desired.host=endpoint.host;desired.port=endpoint.port;destination={dr_name:"",ip:endpoint.host,port:endpoint.port};
+            }
             const desired_revision=await digest(desired);
             if(desired_revision===definition_revision)return {status:"CONFLICT"};
-            const body={cust_id:tenant,type:"json",dr_name:"",ip:endpoint.host,port:endpoint.port,receiver_conf:JSON.stringify(desired.receiver_conf)};
+            const body={cust_id:tenant,type:"json",...destination,receiver_conf:JSON.stringify(desired.receiver_conf)};
             const latest=await read(target,262144),current=latest.body?.data;
             if(!await sameIdentity()||latest.status===401)return {status:"AUTH_REQUIRED"};
-            if(latest.status!==200||await digest(project(current??{},receiverConf(current)))!==definition_revision)return {status:"REVISION_CHANGED"};
+            if(latest.status!==200||await digest(await project(current??{},receiverConf(current)))!==definition_revision)return {status:"REVISION_CHANGED"};
+            if(endpoint.data_analyzer&&await managed(endpoint.data_analyzer)!==endpoint.analyzer_address)return {status:"REVISION_CHANGED"};
             if(configMode.mode==="plan")return {status:"NATIVE_PLAN",data:{body,before:prior,...scope,desired_revision}};
             if(configMode.desired_revision!==desired_revision)return {status:"REVISION_CHANGED"};
             try{
@@ -4188,7 +4216,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               await response.body?.cancel();
               if(response.status!==200)return {status:"OUTCOME_UNKNOWN"};
               const verified=await read(target,262144),saved=verified.body?.data;
-              if(!await sameIdentity()||verified.status!==200||await digest(project(saved??{},receiverConf(saved)))!==desired_revision)return {status:"OUTCOME_UNKNOWN"};
+              if(!await sameIdentity()||verified.status!==200||await digest(await project(saved??{},receiverConf(saved)))!==desired_revision)return {status:"OUTCOME_UNKNOWN"};
               return {status:"OK",data:{id,endpoint,propagation:"NOT_VERIFIED"}};
             }catch{return {status:"OUTCOME_UNKNOWN"};}
           }
