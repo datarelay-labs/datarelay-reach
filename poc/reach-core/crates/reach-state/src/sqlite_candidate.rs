@@ -109,6 +109,7 @@ impl StateStore {
         let store = Self {
             root: parent.join(name),
             lock: parent.join(lock_name),
+            head_witness: None,
             sqlite_candidate: true,
         };
         let _lock = store.lock()?;
@@ -365,6 +366,7 @@ impl StateStore {
         let mut store = Self {
             root: parent.join(name),
             lock: parent.join(lock_name),
+            head_witness: None,
             sqlite_candidate: false,
         };
         let lock = store.lock()?;
@@ -400,6 +402,9 @@ impl StateStore {
             return Err(invalid("candidate parent is not private"));
         }
         let source = verify_locked_tree(self, &_lock, self.read_snapshot()?, key)?;
+        if self.head_witness.is_some() || crate::head_witness_candidate::has_marker(&source) {
+            return Err(invalid("witness candidate format conversion not qualified"));
+        }
         // Persist and independently re-read the exact current logical backup.
         self.backup(backup, &source)?;
         let verified = verified_backup(backup)?;

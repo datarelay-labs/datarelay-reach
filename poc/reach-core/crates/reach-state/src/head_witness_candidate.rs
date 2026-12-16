@@ -1,0 +1,929 @@
+//! Test-only monotonic head protocol. The witness is a CAS of commitments,
+//! never an execution ledger. No production provider, activation or fallback.
+use crate::{
+    invalid, manifest, native_intent::NativeIntentKey, validate, verified_backup, StateStore, Tree,
+    Txn,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use uuid::Uuid;
+
+const NS: &str = "continuity-candidate";
+const MARKER: &str = "head.json";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Head {
+    store: Uuid,
+    seq: u64,
+    digest: [u8; 32],
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Transition {
+    token: Uuid,
+    prior: Head,
+    next: Head,
+}
+impl Transition {
+    fn valid(&self) -> bool {
+        !self.token.is_nil()
+            && self.prior.store == self.next.store
+            && self.prior.seq.checked_add(1) == Some(self.next.seq)
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Snapshot {
+    current: Head,
+    pending: Option<Transition>,
+}
+
+impl Snapshot {
+    fn prepare(&mut self, step: &Transition) -> io::Result<()> {
+        if !step.valid() || self.current != step.prior {
+            return Err(invalid("witness prepare conflict"));
+        }
+        match &self.pending {
+            None => self.pending = Some(step.clone()),
+            Some(p) if p == step => (),
+            _ => return Err(invalid("witness prepare conflict")),
+        }
+        Ok(())
+    }
+    fn finalize(&mut self, step: &Transition) -> io::Result<()> {
+        if !step.valid() {
+            return Err(invalid("invalid witness transition"));
+        }
+        if self.pending.as_ref() == Some(step) && self.current == step.prior {
+            self.current = step.next.clone();
+            self.pending = None;
+        } else if self.pending.is_some() || self.current != step.next {
+            return Err(invalid("witness finalize conflict"));
+        }
+        Ok(())
+    }
+}
+
+// Provider contract: authenticated, linearizable, durably monotonic and
+// independent of local rollback. Failure/timeout does not imply no effect.
+// Neither a reset nor a cancel of a prepared successor is supported.
+trait Witness: Send + Sync {
+    fn read(&self, store: Uuid) -> io::Result<Snapshot>;
+    fn prepare(&self, step: &Transition) -> io::Result<()>;
+    fn finalize(&self, step: &Transition) -> io::Result<()>;
+}
+
+fn marker(id: Uuid, seq: u64) -> Vec<u8> {
+    serde_json::to_vec(&json!({"store":id.to_string(),"sequence":seq})).unwrap()
+}
+
+pub(super) fn has_marker(tree: &Tree) -> bool {
+    tree.keys().any(|p| p.starts_with(NS))
+}
+
+fn snapshot_txn(store: &StateStore, lock: &File, tree: Tree) -> io::Result<Txn> {
+    validate(&tree)?;
+    Ok(Txn {
+        store: store.clone(),
+        _lock: lock.try_clone()?,
+        tree,
+        changed: BTreeSet::new(),
+        native_json: Mutex::new(BTreeMap::new()),
+    })
+}
+
+fn commitment(txn: &Txn, key: &NativeIntentKey, id: Uuid) -> io::Result<Head> {
+    // The witness binds all files/modes (including current lease state), not
+    // only the ledger MAC. The digest is not an authorization credential.
+    key.verify(txn)?;
+    let raw = txn
+        .get(NS, MARKER)?
+        .ok_or_else(|| invalid("missing continuity marker"))?;
+    let data: Value = serde_json::from_slice(raw)?;
+    let seq = data["sequence"]
+        .as_u64()
+        .ok_or_else(|| invalid("invalid continuity sequence"))?;
+    if id.is_nil() || raw != marker(id, seq) {
+        return Err(invalid("invalid continuity identity or marker"));
+    }
+    let mut hash = Sha256::new();
+    hash.update(b"reach/head-witness-candidate/v1\0");
+    hash.update(id.as_bytes());
+    hash.update(seq.to_be_bytes());
+    hash.update(serde_json::to_vec(&manifest(&txn.tree)?)?);
+    Ok(Head {
+        store: id,
+        seq,
+        digest: hash.finalize().into(),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LocalFault {
+    BeforePublish,
+    AfterPublish,
+}
+
+// Only attached to a freshly provisioned synthetic store by the fixture.
+// A durable provider, independent enrollment configuration and privileged
+// startup integration are intentionally absent from production.
+pub(super) struct Guard {
+    id: Uuid,
+    key: Arc<NativeIntentKey>,
+    witness: Arc<dyn Witness>,
+    stages: PathBuf,
+    fault: Mutex<Option<LocalFault>>,
+}
+
+impl Guard {
+    fn step_path(&self, step: &Transition) -> PathBuf {
+        self.stages.join(step.token.to_string())
+    }
+
+    fn get(&self) -> io::Result<Snapshot> {
+        let s = self.witness.read(self.id)?;
+        if s.current.store != self.id
+            || s.pending
+                .as_ref()
+                .is_some_and(|p| !p.valid() || p.prior != s.current)
+        {
+            return Err(invalid("invalid witness response"));
+        }
+        Ok(s)
+    }
+
+    fn require_current(&self, txn: &Txn) -> io::Result<Head> {
+        let local = commitment(txn, &self.key, self.id)?;
+        let remote = self.get()?;
+        if remote.pending.is_some() || remote.current != local {
+            return Err(invalid("continuity pending or divergent"));
+        }
+        Ok(local)
+    }
+
+    fn fault_at(&self, point: LocalFault) -> io::Result<()> {
+        let mut f = self
+            .fault
+            .lock()
+            .map_err(|_| invalid("fault lock poisoned"))?;
+        if *f == Some(point) {
+            *f = None;
+            return Err(io::Error::other("injected local publication interruption"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn commit(
+        &self,
+        mut txn: Txn,
+        before_publish: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        // Same exclusive StateStore lock from read through remote finalize.
+        // Recheck against actual durable predecessor, not mutated txn bytes.
+        let original = snapshot_txn(&txn.store, &txn._lock, txn.store.read_snapshot()?)?;
+        let prior = self.require_current(&original)?;
+        if txn.get(NS, MARKER)? != original.get(NS, MARKER)? {
+            return Err(invalid("continuity marker is coordinator-owned"));
+        }
+        drop(original);
+        if txn.changed.is_empty() {
+            return Ok(());
+        }
+        let seq = prior
+            .seq
+            .checked_add(1)
+            .ok_or_else(|| invalid("continuity exhausted"))?;
+        txn.put(NS, MARKER, marker(self.id, seq))?;
+        validate(&txn.tree)?;
+        let next = commitment(&txn, &self.key, self.id)?;
+        let step = Transition {
+            token: Uuid::new_v4(),
+            prior,
+            next,
+        };
+        let stage = self.step_path(&step);
+        // Durable exact successor before prepare: randomness/nonce/ciphertext
+        // must never be reconstructed from a request after an uncertain ack.
+        txn.store.backup(&stage, &txn.tree)?;
+        let staged = verified_backup(&stage)?;
+        if staged != txn.tree {
+            return Err(invalid("continuity stage readback differs"));
+        }
+        self.witness.prepare(&step)?;
+        txn.store.publish(&txn.tree, Some(&txn.changed), || {
+            self.fault_at(LocalFault::BeforePublish)?;
+            before_publish()
+        })?;
+        self.fault_at(LocalFault::AfterPublish)?;
+        let observed = snapshot_txn(&txn.store, &txn._lock, txn.store.read_snapshot()?)?;
+        if commitment(&observed, &self.key, self.id)? != step.next {
+            return Err(invalid("continuity successor readback differs"));
+        }
+        self.witness.finalize(&step)?;
+        // A successful acknowledgement alone is not the final gate.
+        let confirmed = self.get()?;
+        if confirmed.pending.is_some() || confirmed.current != step.next {
+            return Err(invalid("continuity finalization not confirmed"));
+        }
+        // No permit can be returned by reserve_inner/dispatch_inner until
+        // this returns success. Recovery never returns a permit.
+        Ok(())
+    }
+
+    fn recover(&self, store: &StateStore) -> io::Result<()> {
+        let lock = store.lock()?;
+        let current = snapshot_txn(store, &lock, store.read_snapshot()?)?;
+        let local = commitment(&current, &self.key, self.id)?;
+        let remote = self.get()?;
+        let Some(step) = remote.pending else {
+            return if local == remote.current {
+                Ok(())
+            } else {
+                Err(invalid("stale or divergent canonical state"))
+            };
+        };
+        let tree = if local == step.prior {
+            // No stage => deny. Never pick a previous backup or recreate a
+            // request with a new random nonce/receipt.
+            let candidate = snapshot_txn(store, &lock, verified_backup(&self.step_path(&step))?)?;
+            if commitment(&candidate, &self.key, self.id)? != step.next {
+                return Err(invalid(
+                    "continuity stage does not match prepared successor",
+                ));
+            }
+            candidate.tree
+        } else if local == step.next {
+            // Re-publish exact successor to establish local durability even
+            // when prior exchange/sync result was uncertain.
+            current.tree
+        } else {
+            return Err(invalid("continuity recovery divergent"));
+        };
+        store.publish(&tree, None, || Ok(()))?;
+        let observed = snapshot_txn(store, &lock, store.read_snapshot()?)?;
+        if commitment(&observed, &self.key, self.id)? != step.next {
+            return Err(invalid("continuity recovery readback differs"));
+        }
+        self.witness.finalize(&step)?;
+        self.require_current(&observed)?;
+        Ok(())
+    }
+}
+
+pub(super) fn check_open(txn: &Txn) -> io::Result<()> {
+    if let Some(guard) = &txn.store.head_witness {
+        guard.require_current(txn)?;
+    } else if has_marker(&txn.tree) {
+        return Err(invalid("witness candidate requires its guard"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        native_intent::{
+            Admission, IntentMaterial, KeyedNativeIntent, Settlement, TerminalReceipt,
+        },
+        private_dir,
+    };
+    use std::{
+        fs,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Barrier,
+        },
+        thread,
+    };
+
+    // In-memory linearizable authority deliberately lives outside the local
+    // snapshot. It is NOT a durable remote service; fault tests model
+    // acknowledgement loss and client restart, not host/provider power loss.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum AckFault {
+        PrepareBefore,
+        PrepareAfter,
+        FinalizeBefore,
+        FinalizeAfter,
+    }
+    struct Authority {
+        state: Mutex<Snapshot>,
+        unavailable: AtomicBool,
+        fault: Mutex<Option<AckFault>>,
+    }
+    impl Authority {
+        fn fail(&self, point: AckFault) -> io::Result<()> {
+            let mut f = self.fault.lock().unwrap();
+            if *f == Some(point) {
+                *f = None;
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "injected witness ack loss",
+                ));
+            }
+            Ok(())
+        }
+        fn available(&self) -> io::Result<()> {
+            if self.unavailable.load(Ordering::SeqCst) {
+                Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "witness unavailable",
+                ))
+            } else {
+                Ok(())
+            }
+        }
+    }
+    impl Witness for Authority {
+        fn read(&self, store: Uuid) -> io::Result<Snapshot> {
+            self.available()?;
+            let s = self.state.lock().unwrap();
+            if s.current.store != store {
+                return Err(invalid("witness identity mismatch"));
+            }
+            Ok(s.clone())
+        }
+        fn prepare(&self, step: &Transition) -> io::Result<()> {
+            self.available()?;
+            self.fail(AckFault::PrepareBefore)?;
+            let mut s = self.state.lock().unwrap();
+            s.prepare(step)?;
+            drop(s);
+            self.fail(AckFault::PrepareAfter)
+        }
+        fn finalize(&self, step: &Transition) -> io::Result<()> {
+            self.available()?;
+            self.fail(AckFault::FinalizeBefore)?;
+            let mut s = self.state.lock().unwrap();
+            s.finalize(step)?;
+            drop(s);
+            self.fail(AckFault::FinalizeAfter)
+        }
+    }
+
+    fn derive_fixture(key: &NativeIntentKey, store: &StateStore, id: Uuid) -> KeyedNativeIntent {
+        key.derive_from_store(
+            store,
+            id,
+            &IntentMaterial {
+                origin: "https://dp.example",
+                actor: "synthetic",
+                partition: &["tenant"],
+                resource_kind: "ath-definition",
+                resource_id: "watcher",
+                operation: "ath.definition.schedule",
+                revisions: &["fixture"],
+                canonical_input: b"fixture",
+            },
+        )
+        .unwrap()
+    }
+
+    const OWNER: (&str, &str) = ("member-a", "site-a");
+    const LEASE: &str = "lease-a";
+    struct Lab {
+        dir: PathBuf,
+        store: StateStore,
+        key: Arc<NativeIntentKey>,
+        authority: Arc<Authority>,
+        guard: Arc<Guard>,
+        genesis: Tree,
+    }
+    impl Lab {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("reach-head-witness-{}", Uuid::new_v4()));
+            private_dir(&dir).unwrap();
+            let mut store = StateStore::open(dir.join("state")).unwrap();
+            let key = Arc::new(NativeIntentKey::from_state_key(&[42; 32]));
+            key.provision_new(&store).unwrap();
+            let id = Uuid::new_v4();
+            // Explicit test-only enrollment. No auto-provisioning from local
+            // absence, and no production route can execute this.
+            let mut txn = store.begin().unwrap();
+            txn.put(NS, MARKER, marker(id, 0)).unwrap();
+            let initial = commitment(&txn, &key, id).unwrap();
+            store
+                .publish(&txn.tree, Some(&txn.changed), || Ok(()))
+                .unwrap();
+            let genesis = txn.tree;
+            let authority = Arc::new(Authority {
+                state: Mutex::new(Snapshot {
+                    current: initial,
+                    pending: None,
+                }),
+                unavailable: AtomicBool::new(false),
+                fault: Mutex::new(None),
+            });
+            let stages = dir.join("stages");
+            private_dir(&stages).unwrap();
+            let guard = Arc::new(Guard {
+                id,
+                key: key.clone(),
+                witness: authority.clone(),
+                stages,
+                fault: Mutex::new(None),
+            });
+            store.head_witness = Some(guard.clone());
+            Self {
+                dir,
+                store,
+                key,
+                authority,
+                guard,
+                genesis,
+            }
+        }
+        fn reopen(&self) -> StateStore {
+            let mut s = StateStore::open(&self.store.root).unwrap();
+            s.head_witness = Some(self.guard.clone());
+            s
+        }
+        fn intent(&self, id: Uuid) -> KeyedNativeIntent {
+            derive_fixture(&self.key, &self.store, id)
+        }
+        fn state(&self) -> Snapshot {
+            self.authority.read(self.guard.id).unwrap()
+        }
+        fn reserve(&self, store: &StateStore, intent: &KeyedNativeIntent) -> io::Result<Admission> {
+            self.key.reserve(store, intent, OWNER, LEASE, |_| Ok(()))
+        }
+        fn rollback_fixture(&self, tree: &Tree) {
+            let _lock = self.store.lock().unwrap();
+            // Direct synthetic snapshot replacement, bypassing ordinary
+            // restore solely to model rollback of the whole local authority.
+            self.store.publish(tree, None, || Ok(())).unwrap();
+        }
+    }
+    impl Drop for Lab {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn head_witness_stale_store_and_missing_guard_refuse_replay() {
+        let lab = Lab::new();
+        let id = Uuid::new_v4();
+        let intent = lab.intent(id);
+        let permit = match lab.reserve(&lab.store, &intent).unwrap() {
+            Admission::Reserved(p) => p,
+            a => panic!("{a:?}"),
+        };
+        assert_eq!(lab.state().current.seq, 1);
+        assert!(lab
+            .key
+            .begin_dispatch(&lab.store, permit, LEASE, |_| Ok(()))
+            .unwrap());
+        assert_eq!(lab.state().current.seq, 2);
+        assert!(lab
+            .key
+            .mark_quiesced(&lab.store, &intent, OWNER, LEASE, |_| Ok(()))
+            .unwrap());
+        let proof = lab
+            .key
+            .evidence_digest(&intent, OWNER, &json!({"synthetic_readback":true}))
+            .unwrap();
+        assert_eq!(
+            lab.key
+                .confirm(&lab.store, &intent, OWNER, &proof, |_| Ok(()))
+                .unwrap(),
+            Settlement::Verified
+        );
+        assert_eq!(lab.state().current.seq, 4);
+        assert_eq!(
+            lab.key
+                .terminal_receipt(&lab.store, id, OWNER, |_| Ok(()))
+                .unwrap(),
+            Some(TerminalReceipt::Verified)
+        );
+        let latest = lab.store.read_snapshot().unwrap();
+        lab.rollback_fixture(&lab.genesis);
+        // Old anchor/MAC is still genuinely valid; witness independently denies.
+        let lock = lab.store.lock().unwrap();
+        lab.key
+            .verify(&snapshot_txn(&lab.store, &lock, lab.store.read_snapshot().unwrap()).unwrap())
+            .unwrap();
+        drop(lock);
+        assert!(lab.reserve(&lab.reopen(), &intent).is_err());
+        assert!(lab.guard.recover(&lab.reopen()).is_err());
+        assert_eq!(lab.state().current.seq, 4);
+        let plain = StateStore::open(&lab.store.root).unwrap();
+        assert!(plain.begin().is_err());
+        assert!(plain.begin_read().is_err());
+        lab.rollback_fixture(&latest);
+        lab.guard.recover(&lab.reopen()).unwrap();
+        assert_eq!(
+            lab.reserve(&lab.reopen(), &intent).unwrap(),
+            Admission::Verified
+        );
+    }
+
+    #[test]
+    fn head_witness_ack_and_publication_faults_never_issue_permit() {
+        for (ack, local, advanced, pending) in [
+            (Some(AckFault::PrepareBefore), None, false, false),
+            (Some(AckFault::PrepareAfter), None, false, true),
+            (None, Some(LocalFault::BeforePublish), false, true),
+            (None, Some(LocalFault::AfterPublish), true, true),
+            (Some(AckFault::FinalizeBefore), None, true, true),
+            (Some(AckFault::FinalizeAfter), None, true, false),
+        ] {
+            let lab = Lab::new();
+            let id = Uuid::new_v4();
+            let intent = lab.intent(id);
+            *lab.authority.fault.lock().unwrap() = ack;
+            *lab.guard.fault.lock().unwrap() = local;
+            assert!(
+                lab.reserve(&lab.store, &intent).is_err(),
+                "must not return permit after {ack:?}/{local:?}"
+            );
+            let actual = lab.store.read_snapshot().unwrap();
+            assert_eq!(actual != lab.genesis, advanced);
+            assert_eq!(lab.state().pending.is_some(), pending);
+            if pending {
+                assert!(lab.reserve(&lab.reopen(), &intent).is_err());
+            }
+            // Replacement caller has no old in-process dispatch permit.
+            lab.guard.recover(&lab.reopen()).unwrap();
+            let expected = if advanced || pending { 1 } else { 0 };
+            assert_eq!(lab.state().current.seq, expected);
+            assert!(lab.state().pending.is_none());
+            if expected == 1 {
+                assert_eq!(
+                    lab.reserve(&lab.reopen(), &intent).unwrap(),
+                    Admission::Pending
+                );
+                let recovered = lab
+                    .key
+                    .recover(&lab.reopen(), id, OWNER, |_| Ok(()))
+                    .unwrap()
+                    .unwrap();
+                assert!(!recovered.dispatched);
+            } else {
+                assert!(matches!(
+                    lab.reserve(&lab.reopen(), &intent).unwrap(),
+                    Admission::Reserved(_)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn head_witness_pending_missing_tampered_and_unavailable_deny() {
+        let lab = Lab::new();
+        let intent = lab.intent(Uuid::new_v4());
+        lab.authority.unavailable.store(true, Ordering::SeqCst);
+        assert!(lab.reserve(&lab.store, &intent).is_err());
+        assert!(lab.guard.recover(&lab.reopen()).is_err());
+        lab.authority.unavailable.store(false, Ordering::SeqCst);
+        *lab.authority.fault.lock().unwrap() = Some(AckFault::PrepareAfter);
+        assert!(lab.reserve(&lab.store, &intent).is_err());
+        let step = lab.state().pending.unwrap();
+        let stage = lab.guard.step_path(&step);
+        let saved = lab.dir.join("held-stage");
+        fs::rename(&stage, &saved).unwrap();
+        assert!(lab.guard.recover(&lab.reopen()).is_err());
+        // A separately valid backup of the PREDECESSOR cannot stand in for
+        // prepared successor material, even with a correct manifest.
+        lab.store.backup(&stage, &lab.genesis).unwrap();
+        assert!(lab.guard.recover(&lab.reopen()).is_err());
+        assert_eq!(lab.state().pending, Some(step));
+        fs::remove_dir_all(&stage).unwrap();
+        fs::rename(&saved, &stage).unwrap();
+        lab.guard.recover(&lab.reopen()).unwrap();
+        assert_eq!(
+            lab.reserve(&lab.reopen(), &intent).unwrap(),
+            Admission::Pending
+        );
+    }
+
+    #[test]
+    fn head_witness_two_local_copies_cas_one_winner() {
+        let lab = Lab::new();
+        let mut clone = StateStore::open(lab.dir.join("clone")).unwrap();
+        {
+            let _lock = clone.lock().unwrap();
+            clone.publish(&lab.genesis, None, || Ok(())).unwrap();
+        }
+        clone.head_witness = Some(lab.guard.clone());
+        let a = lab.intent(Uuid::new_v4());
+        let b = lab.intent(Uuid::new_v4());
+        let barrier = Barrier::new(2);
+        let (x, y) = thread::scope(|s| {
+            let one = s.spawn(|| {
+                lab.key.reserve(&lab.store, &a, OWNER, LEASE, |_| {
+                    barrier.wait();
+                    Ok(())
+                })
+            });
+            let two = s.spawn(|| {
+                lab.key.reserve(&clone, &b, OWNER, LEASE, |_| {
+                    barrier.wait();
+                    Ok(())
+                })
+            });
+            (one.join().unwrap(), two.join().unwrap())
+        });
+        let wins = usize::from(matches!(x, Ok(Admission::Reserved(_))))
+            + usize::from(matches!(y, Ok(Admission::Reserved(_))));
+        assert_eq!(wins, 1);
+        assert!(x.is_err() || y.is_err());
+        assert_eq!(lab.state().current.seq, 1);
+        assert!(lab.state().pending.is_none());
+        assert_ne!(lab.store.begin_read().is_ok(), clone.begin_read().is_ok());
+    }
+
+    // Disk-backed witness TEST DOUBLE: only commitments live in this other
+    // fixture root. It survives the client's SIGKILL, but is on the same
+    // development filesystem and is NOT an independent production domain.
+    struct DiskAuthority {
+        store: StateStore,
+        stop: Option<(String, PathBuf)>,
+    }
+
+    fn head_value(h: &Head) -> Value {
+        json!({"id":h.store.to_string(),"seq":h.seq,"digest":h.digest})
+    }
+    fn parse_id(v: &Value) -> io::Result<Uuid> {
+        let id = Uuid::parse_str(v.as_str().ok_or_else(|| invalid("fixture witness id"))?)
+            .map_err(|_| invalid("fixture witness id"))?;
+        if id.is_nil() {
+            return Err(invalid("fixture witness nil id"));
+        }
+        Ok(id)
+    }
+    fn parse_head(v: &Value) -> io::Result<Head> {
+        Ok(Head {
+            store: parse_id(&v["id"])?,
+            seq: v["seq"]
+                .as_u64()
+                .ok_or_else(|| invalid("fixture witness sequence"))?,
+            digest: serde_json::from_value(v["digest"].clone())?,
+        })
+    }
+    fn snapshot_value(s: &Snapshot) -> Value {
+        json!({"current":head_value(&s.current),"pending":s.pending.as_ref().map(|p|
+            json!({"token":p.token.to_string(),"prior":head_value(&p.prior),"next":head_value(&p.next)}))})
+    }
+    impl DiskAuthority {
+        fn decode(t: &Txn) -> io::Result<Snapshot> {
+            let raw = t
+                .get("", "witness.json")?
+                .ok_or_else(|| invalid("fixture witness missing"))?;
+            let v: Value = serde_json::from_slice(raw)?;
+            let current = parse_head(&v["current"])?;
+            let pending = if v["pending"].is_null() {
+                None
+            } else {
+                let p = &v["pending"];
+                Some(Transition {
+                    token: parse_id(&p["token"])?,
+                    prior: parse_head(&p["prior"])?,
+                    next: parse_head(&p["next"])?,
+                })
+            };
+            let s = Snapshot { current, pending };
+            if v != snapshot_value(&s)
+                || s.pending
+                    .as_ref()
+                    .is_some_and(|p| !p.valid() || p.prior != s.current)
+            {
+                return Err(invalid("invalid fixture witness snapshot"));
+            }
+            Ok(s)
+        }
+        fn open(dir: &std::path::Path, stop: Option<(String, PathBuf)>) -> io::Result<Self> {
+            let path = dir.join("witness");
+            if !fs::symlink_metadata(&path)?.is_dir() {
+                return Err(invalid("fixture witness root missing"));
+            }
+            let store = StateStore::open(path)?;
+            Ok(Self { store, stop })
+        }
+        fn stop_at(&self, phase: &str) -> io::Result<()> {
+            if let Some((wanted, ready)) = &self.stop {
+                if wanted == phase {
+                    crate::write_file(ready, 0o600, phase.as_bytes())?;
+                    loop {
+                        thread::park();
+                    }
+                }
+            }
+            Ok(())
+        }
+        fn update(&self, change: impl FnOnce(&mut Snapshot) -> io::Result<()>) -> io::Result<()> {
+            let mut t = self.store.begin()?;
+            let mut state = Self::decode(&t)?;
+            change(&mut state)?;
+            t.put(
+                "",
+                "witness.json",
+                serde_json::to_vec(&snapshot_value(&state))?,
+            )?;
+            t.commit()
+        }
+    }
+    impl Witness for DiskAuthority {
+        fn read(&self, store: Uuid) -> io::Result<Snapshot> {
+            let txn = self.store.begin_read()?;
+            let state = Self::decode(&txn)?;
+            if state.current.store != store {
+                return Err(invalid("witness identity mismatch"));
+            }
+            Ok(state)
+        }
+        fn prepare(&self, step: &Transition) -> io::Result<()> {
+            self.stop_at("before-prepare")?;
+            self.update(|s| s.prepare(step))?;
+            self.stop_at("prepared")
+        }
+        fn finalize(&self, step: &Transition) -> io::Result<()> {
+            self.stop_at("published")?;
+            self.update(|s| s.finalize(step))?;
+            self.stop_at("finalized")
+        }
+    }
+
+    fn disk_guard(
+        dir: &std::path::Path,
+        id: Uuid,
+        key: Arc<NativeIntentKey>,
+        stop: Option<(String, PathBuf)>,
+    ) -> (StateStore, Arc<Guard>) {
+        let guard = Arc::new(Guard {
+            id,
+            key,
+            witness: Arc::new(DiskAuthority::open(dir, stop).unwrap()),
+            stages: dir.join("stages"),
+            fault: Mutex::new(None),
+        });
+        let mut store = StateStore::open(dir.join("state")).unwrap();
+        store.head_witness = Some(guard.clone());
+        (store, guard)
+    }
+
+    #[test]
+    fn head_witness_process_child() {
+        let Some(dir) = std::env::var_os("REACH_HEAD_WITNESS_FIXTURE_ROOT") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let id = Uuid::parse_str(&std::env::var("REACH_HEAD_WITNESS_FIXTURE_ID").unwrap()).unwrap();
+        let request =
+            Uuid::parse_str(&std::env::var("REACH_HEAD_WITNESS_FIXTURE_REQUEST").unwrap()).unwrap();
+        let phase = std::env::var("REACH_HEAD_WITNESS_FIXTURE_PHASE").unwrap();
+        let key = Arc::new(NativeIntentKey::from_state_key(&[42; 32]));
+        let (store, _guard) = disk_guard(&dir, id, key.clone(), Some((phase, dir.join("ready"))));
+        let intent = derive_fixture(&key, &store, request);
+        key.reserve(&store, &intent, OWNER, LEASE, |_| Ok(()))
+            .unwrap();
+        panic!("fixture failed to stop before returning permit");
+    }
+
+    #[test]
+    fn head_witness_actual_client_process_death() {
+        use std::{
+            process::{Command, Stdio},
+            time::{Duration, Instant},
+        };
+        for phase in ["before-prepare", "prepared", "published", "finalized"] {
+            let lab = Lab::new();
+            let witness = StateStore::open(lab.dir.join("witness")).unwrap();
+            let mut t = witness.begin().unwrap();
+            t.put(
+                "",
+                "witness.json",
+                serde_json::to_vec(&snapshot_value(&lab.state())).unwrap(),
+            )
+            .unwrap();
+            t.commit().unwrap();
+            let (store, guard) = disk_guard(&lab.dir, lab.guard.id, lab.key.clone(), None);
+            let request = Uuid::new_v4();
+            let intent = derive_fixture(&lab.key, &store, request);
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "head_witness_candidate::tests::head_witness_process_child",
+                ])
+                .env("REACH_HEAD_WITNESS_FIXTURE_ROOT", &lab.dir)
+                .env("REACH_HEAD_WITNESS_FIXTURE_ID", guard.id.to_string())
+                .env("REACH_HEAD_WITNESS_FIXTURE_REQUEST", request.to_string())
+                .env("REACH_HEAD_WITNESS_FIXTURE_PHASE", phase)
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let ready = lab.dir.join("ready");
+            let start = Instant::now();
+            while !ready.exists() && start.elapsed() < Duration::from_secs(15) {
+                if child.try_wait().unwrap().is_some() {
+                    panic!("child exited before {phase}");
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            let witnessed = ready.exists();
+            child.kill().unwrap();
+            assert!(!child.wait().unwrap().success());
+            assert!(witnessed, "child did not reach {phase}");
+            let (reopened, guard) = disk_guard(&lab.dir, guard.id, lab.key.clone(), None);
+            let remote = guard.get().unwrap();
+            assert_eq!(
+                remote.pending.is_some(),
+                matches!(phase, "prepared" | "published")
+            );
+            assert_eq!(remote.current.seq, if phase == "finalized" { 1 } else { 0 });
+            assert_eq!(
+                reopened.read_snapshot().unwrap() != lab.genesis,
+                matches!(phase, "published" | "finalized")
+            );
+            guard.recover(&reopened).unwrap();
+            if phase == "before-prepare" {
+                assert!(matches!(
+                    lab.reserve(&reopened, &intent).unwrap(),
+                    Admission::Reserved(_)
+                ));
+            } else {
+                assert_eq!(lab.reserve(&reopened, &intent).unwrap(), Admission::Pending);
+                let r = lab
+                    .key
+                    .recover(&reopened, request, OWNER, |_| Ok(()))
+                    .unwrap()
+                    .unwrap();
+                assert!(!r.dispatched);
+            }
+            assert_eq!(guard.get().unwrap().current.seq, 1);
+            assert!(guard.get().unwrap().pending.is_none());
+        }
+    }
+
+    #[test]
+    fn head_witness_same_sequence_different_lease_and_missing_identity_deny() {
+        let lab = Lab::new();
+        let intent = lab.intent(Uuid::new_v4());
+        let mut t = lab.store.begin().unwrap();
+        t.put("lease", "fixture.json", b"1".to_vec()).unwrap();
+        t.commit().unwrap();
+        let latest = lab.store.read_snapshot().unwrap();
+        let mut changed = latest.clone();
+        changed
+            .get_mut(std::path::Path::new("lease/fixture.json"))
+            .unwrap()
+            .bytes = Some(b"2".to_vec());
+        lab.rollback_fixture(&changed);
+        assert!(lab.reserve(&lab.reopen(), &intent).is_err());
+        assert!(lab.guard.recover(&lab.reopen()).is_err());
+        let mut missing = latest.clone();
+        missing.retain(|p, _| !p.starts_with(NS));
+        lab.rollback_fixture(&missing);
+        assert!(lab.reserve(&lab.reopen(), &intent).is_err());
+        assert!(lab.guard.recover(&lab.reopen()).is_err());
+        lab.rollback_fixture(&latest);
+        lab.guard.recover(&lab.reopen()).unwrap();
+        assert_eq!(lab.state().current.seq, 1);
+        assert!(matches!(
+            lab.reserve(&lab.reopen(), &intent).unwrap(),
+            Admission::Reserved(_)
+        ));
+    }
+
+    #[test]
+    fn head_witness_dispatch_ack_loss_never_reissues_permit() {
+        let lab = Lab::new();
+        let id = Uuid::new_v4();
+        let intent = lab.intent(id);
+        let permit = match lab.reserve(&lab.store, &intent).unwrap() {
+            Admission::Reserved(p) => p,
+            a => panic!("{a:?}"),
+        };
+        *lab.authority.fault.lock().unwrap() = Some(AckFault::FinalizeAfter);
+        assert!(lab
+            .key
+            .begin_dispatch(&lab.store, permit, LEASE, |_| Ok(()))
+            .is_err());
+        lab.guard.recover(&lab.reopen()).unwrap();
+        let recovered = lab
+            .key
+            .recover(&lab.reopen(), id, OWNER, |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert!(recovered.dispatched);
+        assert!(!recovered.quiesced);
+        assert_eq!(
+            lab.reserve(&lab.reopen(), &intent).unwrap(),
+            Admission::Pending
+        );
+        // No manufactured quiescence or upstream effect proof is returned.
+        assert_eq!(
+            lab.key
+                .terminal_receipt(&lab.reopen(), id, OWNER, |_| Ok(()))
+                .unwrap(),
+            None
+        );
+        assert_eq!(lab.state().current.seq, 2);
+    }
+}

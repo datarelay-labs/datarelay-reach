@@ -57,6 +57,8 @@ macro_rules! sizing_phase {
     }};
 }
 
+#[cfg(test)]
+mod head_witness_candidate;
 pub mod native_intent;
 #[cfg(all(test, feature = "sqlite-candidate"))]
 mod sqlite_candidate;
@@ -74,6 +76,8 @@ struct Entry {
 pub struct StateStore {
     root: PathBuf,
     lock: PathBuf,
+    #[cfg(test)]
+    head_witness: Option<std::sync::Arc<head_witness_candidate::Guard>>,
     #[cfg(all(test, feature = "sqlite-candidate"))]
     sqlite_candidate: bool,
 }
@@ -277,6 +281,8 @@ impl StateStore {
         let store = Self {
             root: parent.join(name),
             lock: parent.join(lock_name),
+            #[cfg(test)]
+            head_witness: None,
             #[cfg(all(test, feature = "sqlite-candidate"))]
             sqlite_candidate: false,
         };
@@ -379,13 +385,16 @@ impl StateStore {
                 json_mode == NativeJsonMode::Deferred
             )
         )?;
-        Ok(Txn {
+        let txn = Txn {
             store: self.clone(),
             _lock: lock,
             tree,
             changed: BTreeSet::new(),
             native_json: std::sync::Mutex::new(native_json),
-        })
+        };
+        #[cfg(test)]
+        head_witness_candidate::check_open(&txn)?;
+        Ok(txn)
     }
 
     fn read_snapshot(&self) -> io::Result<Tree> {
@@ -497,6 +506,15 @@ impl StateStore {
         }
         let restored = verified_backup(&backup)?;
         let current = self.read_snapshot()?;
+        #[cfg(test)]
+        if self.head_witness.is_some()
+            || head_witness_candidate::has_marker(&current)
+            || head_witness_candidate::has_marker(&restored)
+        {
+            return Err(invalid(
+                "witness candidate requires its exact recovery protocol",
+            ));
+        }
         // A valid backup can still predate an external native effect. Restoring
         // its ledger would erase dispatch markers or request tombstones and
         // allow an already dispatched intent to obtain a fresh permit.
@@ -759,6 +777,14 @@ impl Txn {
     }
 
     fn commit_with(self, before_rename: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(guard) = self.store.head_witness.clone() {
+            return guard.commit(self, before_rename);
+        }
+        #[cfg(test)]
+        if head_witness_candidate::has_marker(&self.tree) {
+            return Err(invalid("witness candidate requires its guard"));
+        }
         if !self.changed.is_empty() {
             self.store
                 .publish(&self.tree, Some(&self.changed), before_rename)?;
