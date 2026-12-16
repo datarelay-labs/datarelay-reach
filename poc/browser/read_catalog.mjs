@@ -2092,9 +2092,42 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                 ident(query_id)&&[interval_minutes,minimum_hits].every(v=>Number.isSafeInteger(v)&&v>0)&&
                 row.query_ids.length===1&&row.query_ids[0]===query_id&&
                 JSON.stringify(canonical(conf))===JSON.stringify(canonical(athDefinition(row.name,query_id,interval_minutes,minimum_hits)));
+              // The actual DP default playbook has a top-level always condition
+              // and separate action-local predicates. Preserve that distinction
+              // as read-only structural evidence, never as a write template.
+              const actionShape=()=>{
+                const plain=v=>v!==null&&typeof v==="object"&&Object.getPrototypeOf(v)===Object.prototype;
+                const exact=(v,keys)=>plain(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+                const interval=conf?.trigger?.schedule?.interval;
+                if(typeof row.default!=="boolean"||!exact(conf.condition,["always"])||!exact(conf.condition.always,[])||
+                  typeof interval!=="string"||!/^[1-9][0-9]{0,14}m$/.test(interval)||
+                  !plain(conf.actions)||!plain(conf.metadata)||typeof conf.metadata.conditions!=="string"||
+                  typeof conf.metadata.aggs!=="string")return null;
+                let conditions,aggs;
+                try{conditions=JSON.parse(conf.metadata.conditions);aggs=JSON.parse(conf.metadata.aggs);}catch{return null;}
+                const actions=Object.values(conf.actions);
+                if(!plain(conditions)||!Array.isArray(aggs)||actions.length<1||actions.length>64||
+                  Object.keys(conditions).length>64||aggs.length>64||!actions.every(plain))return null;
+                const thresholds=[];
+                for(const action of actions){
+                  const c=action.condition;
+                  if(exact(c,["compare"])&&exact(c.compare,["ctx.payload.hits.total.value"])&&
+                    exact(c.compare["ctx.payload.hits.total.value"],["gte"])){
+                    const n=c.compare["ctx.payload.hits.total.value"].gte;
+                    if(Number.isSafeInteger(n)&&n>0)thresholds.push(n);
+                  }
+                }
+                return {layout:"action_local_conditions",default_definition:row.default,
+                  interval_minutes:Number(interval.slice(0,-1)),calculation_count:aggs.length,
+                  condition_count:Object.keys(conditions).length,action_count:actions.length,
+                  email_action_count:actions.filter(a=>plain(a.email)).length,
+                  action_condition_count:actions.filter(a=>plain(a.condition)).length,
+                  total_hits_gte:thresholds.sort((a,b)=>a-b),semantics:"unverified"};
+              };
+              const configuration_evidence=simple?null:actionShape();
               const definition={...item,definition_revision,
                 definition_kind:simple?"single_query_threshold_actionless":"unrecognized",query_ids:[...row.query_ids],
-                ...(simple?{interval_minutes,minimum_hits}:{})};
+                ...(simple?{interval_minutes,minimum_hits}:configuration_evidence?{configuration_evidence}:{})};
               // Dependency-only inspection needs no history or query execution.
               if(!Object.hasOwn(parameters,"desired_active")){
                 const last=await read("/api/alert_watchers/"+encodeURIComponent(witness.logical_id),262144),lastCheck=await check(last);

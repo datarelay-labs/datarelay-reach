@@ -253,6 +253,11 @@ impl WitnessData {
                     .and_then(|p| p.query_id.as_ref())
                     .map(|_| parameters.query_id.as_str())
             || data.query_revision != query_revision
+            || parameters
+                .expected_definition
+                .as_ref()
+                .and_then(|p| p.activation.as_ref())
+                .is_some_and(|a| a.query_revision != query_revision)
             || ![
                 &data.query_revision,
                 &data.build_revision,
@@ -1885,7 +1890,14 @@ fn recovery_parameters(input: &Value) -> io::Result<(Schedule, String)> {
         .filter(|v| revision(v))
         .ok_or_else(denied)?;
     let parameters: Schedule = serde_json::from_value(input).map_err(|_| denied())?;
-    if !parameters.valid() || !parameters.changed() {
+    if !parameters.valid()
+        || !parameters.changed()
+        || parameters
+            .expected_definition
+            .as_ref()
+            .and_then(|p| p.activation.as_ref())
+            .is_some_and(|a| a.query_revision != revision)
+    {
         return Err(denied());
     }
     Ok((parameters, revision))
@@ -3410,6 +3422,40 @@ fn valid_selected_history(h: &Value, w: &Value) -> bool {
     manual <= 1 && scheduled <= 32
 }
 
+// Independent bounds and cross-field checks for optional read-only shape
+// evidence. It cannot change definition_kind or qualify a write.
+fn valid_action_configuration(w: &Value) -> bool {
+    let Some(v) = w.get("configuration_evidence") else {
+        return true;
+    };
+    let count = |key: &str| v[key].as_u64().filter(|n| *n <= 64);
+    let Some(actions) = count("action_count").filter(|n| *n > 0) else {
+        return false;
+    };
+    let Some(conditions) = count("action_condition_count").filter(|n| *n <= actions) else {
+        return false;
+    };
+    w["definition_kind"] == "unrecognized"
+        && v.as_object().is_some_and(|o| o.len() == 10)
+        && v["layout"] == "action_local_conditions"
+        && v["default_definition"].is_boolean()
+        && v["interval_minutes"]
+            .as_u64()
+            .is_some_and(|n| (1..=999_999_999_999_999).contains(&n))
+        && count("calculation_count").is_some()
+        && count("condition_count").is_some()
+        && count("email_action_count").is_some_and(|n| n <= actions)
+        && v["total_hits_gte"].as_array().is_some_and(|rows| {
+            rows.len() <= conditions as usize
+                && rows
+                    .iter()
+                    .all(|r| r.as_u64().is_some_and(|n| (1..=MAX_SAFE).contains(&n)))
+                && rows
+                    .windows(2)
+                    .all(|pair| pair[0].as_u64() <= pair[1].as_u64())
+        })
+        && v["semantics"] == "unverified"
+}
 fn valid_selected_lifecycle(p: &Value, body: &Value) -> bool {
     let d = &body["data"];
     let w = &d["definition"];
@@ -3441,8 +3487,15 @@ fn valid_selected_lifecycle(p: &Value, body: &Value) -> bool {
         && d["execution_authority"] == "unverified"
         && d["snapshot"] == "non_atomic"
         && d["completeness"] == "unverified"
-        && w.as_object()
-            .is_some_and(|o| o.len() == if simple { 11 } else { 9 })
+        && valid_action_configuration(w)
+        && w.as_object().is_some_and(|o| {
+            o.len()
+                == if simple {
+                    11
+                } else {
+                    9 + usize::from(w.get("configuration_evidence").is_some())
+                }
+        })
         && w["id"] == p["id"]
         && w["active"].is_boolean()
         && w["definition_revision"].as_str().is_some_and(revision)
@@ -3684,9 +3737,15 @@ fn valid_selected_query_review(p: &Value, body: &Value) -> bool {
                 };
                 let mut seen = std::collections::HashSet::new();
                 let simple = w["definition_kind"] == "single_query_threshold_actionless";
-                if !w
-                    .as_object()
-                    .is_some_and(|o| o.len() == if simple { 11 } else { 9 })
+                if !valid_action_configuration(w)
+                    || !w.as_object().is_some_and(|o| {
+                        o.len()
+                            == if simple {
+                                11
+                            } else {
+                                9 + usize::from(w.get("configuration_evidence").is_some())
+                            }
+                    })
                     || !w["definition_revision"].as_str().is_some_and(revision)
                     || ids.len() > 16
                     || !ids
@@ -4436,6 +4495,19 @@ mod tests {
         body["data"]["history"]["attribution"] = json!("unverified");
         body["data"]["wire_contract"] = json!("qualified");
         assert!(!valid_selected_lifecycle(&p, &body));
+    }
+    #[test]
+    fn observed_action_structure_never_qualifies_an_executable_definition() {
+        let mut w = json!({"definition_kind":"unrecognized","configuration_evidence":{
+            "layout":"action_local_conditions","default_definition":true,"interval_minutes":5,
+            "calculation_count":0,"condition_count":1,"action_count":1,"email_action_count":1,
+            "action_condition_count":1,"total_hits_gte":[2],"semantics":"unverified"}});
+        assert!(valid_action_configuration(&w));
+        w["configuration_evidence"]["email_action_count"] = json!(2);
+        assert!(!valid_action_configuration(&w));
+        w["configuration_evidence"]["email_action_count"] = json!(1);
+        w["definition_kind"] = json!("single_query_threshold_actionless");
+        assert!(!valid_action_configuration(&w));
     }
     #[test]
     fn selected_watcher_checks_storage_handle_and_logical_identity() {

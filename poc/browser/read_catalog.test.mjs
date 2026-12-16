@@ -7255,3 +7255,42 @@ test("private Traffic application and group edits bind exact unassigned tenant o
   }
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("selected actionful ATH exposes bounded structure without treating it as an executable definition",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const id="aaaaaaaaaaaaaaaaaaaaaaaa",logical="Shared Playbook";
+ const conf={trigger:{schedule:{interval:"5m"}},condition:{always:{}},
+  actions:{a:{email:{body:"not returned"},condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},transform:{script:{source:"not returned"}}}},
+  metadata:{conditions:JSON.stringify({default:{fixture:true}}),aggs:"[]"}};
+ let row={_id:id,id:logical,name:logical,cust_id:"all-tenants",default:true,active:false,tenants:["all-tenants"],
+  tenant_grps:[],per_tenant:false,query_ids:["q1"],conf:JSON.stringify(conf)},detailReads=0,drift=false;
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  assert.equal(options.method,"GET");
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[{cust_id:"tenant-a",cust_name:"Test A"}]});
+  if(url==="/api/alert_watchers")return reply({data:[row]});
+  assert.equal(url,"/api/alert_watchers/"+encodeURIComponent(logical));detailReads++;
+  return reply({data:drift&&detailReads===2?{...row,active:true}:row});
+ };
+ const run=()=>browserRead({origin,op:{id:"alert.watcher.detail",path:"/api/alert_watchers",method:"GET"},
+  field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+  binding:sha(JSON.stringify(["u1","fixture","root","org-a",null])),strictAthInventory:true,nativeDefinitionRead:true,
+  parameters:{id,selected_tenant_id:"tenant-a"}});
+ try{
+  const result=await run();assert.equal(result.status,"OK",JSON.stringify(result));
+  assert.equal(result.data.definition.definition_kind,"unrecognized");
+  assert.equal(result.data.execution_authority,"unverified");
+  assert.deepEqual(result.data.definition.configuration_evidence,{layout:"action_local_conditions",default_definition:true,
+   interval_minutes:5,calculation_count:0,condition_count:1,action_count:1,email_action_count:1,action_condition_count:1,total_hits_gte:[2],semantics:"unverified"});
+  assert.equal(JSON.stringify(result).includes("not returned"),false);
+  detailReads=0;drift=true;assert.equal((await run()).status,"REVISION_CHANGED");
+  drift=false;detailReads=0;row.conf=JSON.stringify({...conf,metadata:{conditions:"invalid",aggs:"[]"}});
+  const unknown=await run();assert.equal(unknown.status,"OK");assert.equal(unknown.data.definition.configuration_evidence,undefined);
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

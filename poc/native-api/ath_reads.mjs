@@ -36,9 +36,15 @@ const definitionData=object({id,name,active:{type:"boolean"},query_id:id,interva
 const selectedLifecycleArgs=object({selected_tenant_id:id,id:watcherHandle,desired_active:{type:"boolean"},expected_revision:revision},
  ["selected_tenant_id","id","desired_active"]);
 const selectedDefinitionBase={...selectedWatcherRow.properties,definition_revision:revision,query_ids:{type:"array",maxItems:16,uniqueItems:true,items:id}};
+const shapeCount={type:"integer",minimum:0,maximum:64};
+const actionConfiguration=object({layout:{const:"action_local_conditions"},default_definition:{type:"boolean"},
+ interval_minutes:time,calculation_count:shapeCount,condition_count:shapeCount,action_count:{type:"integer",minimum:1,maximum:64},
+ email_action_count:shapeCount,action_condition_count:shapeCount,total_hits_gte:{type:"array",maxItems:64,items:time},
+ semantics:{const:"unverified"}});
 const selectedDefinition={oneOf:[
  object({...selectedDefinitionBase,definition_kind:{const:"single_query_threshold_actionless"},interval_minutes:time,minimum_hits:time}),
- object({...selectedDefinitionBase,definition_kind:{const:"unrecognized"}})]};
+ object({...selectedDefinitionBase,definition_kind:{const:"unrecognized"},configuration_evidence:actionConfiguration},
+ [...Object.keys(selectedDefinitionBase),"definition_kind"])]};
 const selectedScope={selected_tenant_id:id,execution_authority:{const:"unverified"}};
 const selectedSnapshot={...selectedScope,snapshot:{const:"non_atomic"},completeness:{const:"unverified"}};
 const selectedLeaf=object({...leaf.properties,caseSensitive:{type:"boolean"}},Object.keys(leaf.properties));
@@ -112,8 +118,10 @@ const validWindow=args=>args.end>args.start&&args.end-args.start<=3600000&&args.
 const validSelection=a=>!["all","all-tenants","all_tenants","root"].includes(a.selected_tenant_id.toLowerCase());
 const conditionEvidence=data=>data.conditions.conditions.reduce((n,b)=>n+b.conditions.length,0)<=1024&&
   data.conditions.conditions.every(b=>b.conditions.every(l=>text(l.field)&&text(l.type)&&text(l.op)&&l.value.every(v=>typeof v!=="string"||text(v))));
+const actionEvidence=v=>!v||(v.email_action_count<=v.action_count&&v.action_condition_count<=v.action_count&&
+ v.total_hits_gte.length<=v.action_condition_count&&v.total_hits_gte.every((n,i)=>i===0||v.total_hits_gte[i-1]<=n));
 const watcherEvidence=w=>row(w)&&w.name.trim().length>0&&w.logical_id===w.logical_id.trim()&&
- (w.definition_kind!=="single_query_threshold_actionless"||w.query_ids.length===1);
+ (w.definition_kind!=="single_query_threshold_actionless"||w.query_ids.length===1)&&actionEvidence(w.configuration_evidence);
 const selectedQueryEvidence=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&detail(a,d)&&conditionEvidence(d)&&
   (d.execution_shape!=="bare_conditions"||d.conditions.conditions.every(b=>b.conditions.every(l=>!Object.hasOwn(l,"caseSensitive"))));
 const pinnedResult=(a,d)=>d.id===a.id&&d.window_start===a.start&&d.window_end===a.end&&d.query_revision===a.query_revision&&d.profile_revision===a.profile_revision&&d.match_observed===(d.reported_total>0);
@@ -140,7 +148,7 @@ export const athReadHandlers=Object.freeze({
      return d.selected_tenant_id===a.selected_tenant_id&&w.id===a.id&&row(w)&&w.name.trim().length>0&&
       w.logical_id===w.logical_id.trim()&&(!a.expected_revision||w.definition_revision===a.expected_revision)&&
       d.desired_active===a.desired_active&&d.change_required===(w.active!==a.desired_active)&&
-      (w.definition_kind!=="single_query_threshold_actionless"||w.query_ids.length===1)&&
+      watcherEvidence(w)&&
       d.queries.length===w.query_ids.length&&d.queries.every((q,i)=>q.id===w.query_ids[i]&&(q.state==="not_observed"||row(q)))&&
       (d.history.state!=="observed"||d.history.scope===w.scope)&&
       new Set(d.history.runs.map(r=>r.run_id_sha256)).size===d.history.runs.length&&
