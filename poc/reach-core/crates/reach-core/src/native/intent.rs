@@ -1005,7 +1005,9 @@ fn same_query_conditions(expected: &Value, observed: &Value) -> bool {
             }
             let mut branch = Vec::with_capacity(leaves.len());
             for leaf in leaves {
-                if leaf.as_object()?.len() != 4
+                let case = leaf.get("caseSensitive");
+                if leaf.as_object()?.len() != 4 + usize::from(case.is_some())
+                    || case.is_some_and(|v| !v.is_boolean())
                     || !["field", "type", "op"].iter().all(|k| leaf[*k].is_string())
                     || !leaf["value"].is_array()
                 {
@@ -2017,9 +2019,15 @@ fn compound_query(parameters: &Value, build: Option<&str>) -> Option<Value> {
             }) {
                 return None;
             }
-            return Some(vec![vec![
-                json!({"field":name,"type":field["nativeType"],"op":op["native"],"value":values}),
-            ]]);
+            let mut leaf =
+                json!({"field":name,"type":field["nativeType"],"op":op["native"],"value":values});
+            if let Some(case) = field.get("caseSensitive") {
+                if kind != "string" || !case.is_boolean() {
+                    return None;
+                }
+                leaf["caseSensitive"] = case.clone();
+            }
+            return Some(vec![vec![leaf]]);
         }
         if obj.len() != 1 {
             return None;
@@ -4663,6 +4671,34 @@ mod tests {
         wrong["data"]["definition_revision"] = json!("f".repeat(64));
         assert!(!valid_manual_plan(&dp, &params, &wrong));
         assert!(WriteKind::Manual.valid(&params));
+    }
+
+    #[test]
+    fn compound_case_flag_is_pinned_and_preserved() {
+        let profiles: Value = serde_json::from_str(include_str!(
+            "../../tests/support/query_creation_profiles.json"
+        ))
+        .unwrap();
+        let profile = &profiles[1];
+        let build = profile["profile"]["build"].as_str().unwrap();
+        let p = json!({"name":"Case fixture","expression":{"field":"event_type","operator":"eq","values":["DNS"]},"profile_revision":profile["revision"]});
+        let compiled = compound_query(&p, Some(build)).unwrap();
+        assert_eq!(
+            compiled["conditions"][0]["conditions"][0]["caseSensitive"],
+            false
+        );
+        let mut different = compiled.clone();
+        different["conditions"][0]["conditions"][0]["caseSensitive"] = json!(true);
+        assert!(!same_query_conditions(&compiled, &different));
+        different["conditions"][0]["conditions"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("caseSensitive");
+        assert!(!same_query_conditions(&compiled, &different));
+        assert!(same_query_conditions(&compiled, &compiled));
+        let mut invalid = p.clone();
+        invalid["expression"]["caseSensitive"] = json!(true);
+        assert!(compound_query(&invalid, Some(build)).is_none());
     }
 
     #[test]

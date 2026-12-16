@@ -41,7 +41,7 @@ export function compileHistoricalQuery(observed,build,revision){
   if(Buffer.byteLength(JSON.stringify(observed))>16384)return null;
   const expression=compiler.decode(observed,revision);
   if(!expression||compiler.verifyReadback(expression,observed,revision).status!=="match")return null;
-  if(!observed.conditions.every(b=>b.conditions.every(l=>l.value.length===1&&
+  if(!observed.conditions.every(b=>b.conditions.every(l=>!Object.hasOwn(l,'caseSensitive')&&l.value.length===1&&
     ((l.field==="event_type"&&l.type==="string"&&l.op==="=="&&typeof l.value[0]==="string"&&!!l.value[0].trim())||
      (l.field==="score"&&l.type==="number"&&l.op===">="&&Number.isFinite(l.value[0]))))))return null;
   return {revision,conditions:structuredClone(observed)};

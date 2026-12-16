@@ -127,3 +127,19 @@ test('production compound admission is closed; synthetic profile is separately r
   assert.equal(fixture.verifyCreationQuery(params,profile.build,observed),false);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+test('reviewed explicit case sensitivity is part of the profile revision and exact query readback',()=>{
+ const f={...event,caseSensitive:false};
+ const c=createQueryCompiler(profile([f],{branches:4,leaves:4})),expr=any(p('event_type','eq','DNS'),p('event_type','eq','HTTP'));
+ const observed=structuredClone(compile(c,expr));
+ assert.equal(observed.conditions[0].conditions[0].caseSensitive,false);
+ assert.deepEqual(compile(c,c.decode(observed,c.revision)),observed);
+ assert.notEqual(c.revision,createQueryCompiler(profile([event],{branches:4,leaves:4})).revision);
+ assert.notEqual(c.revision,createQueryCompiler(profile([{...event,caseSensitive:true}],{branches:4,leaves:4})).revision);
+ for(const change of [l=>delete l.caseSensitive,l=>l.caseSensitive=true,l=>l.caseSensitive='false']){
+   const changed=structuredClone(observed);change(changed.conditions[0].conditions[0]);
+   assert.equal(c.verifyReadback(expr,changed,c.revision).status,'unverified');
+ }
+ assert.throws(()=>createQueryCompiler(profile([{...score,caseSensitive:false}])));
+ assert.throws(()=>compile(c,{...p('event_type','eq','DNS'),caseSensitive:true}));
+});

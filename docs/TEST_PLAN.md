@@ -942,3 +942,5 @@ Selected ATH references, lifecycle and query-review must preserve revision, tena
 G1 embedded query consistency: verify exact explicit reference, both condition-tree hashes, case-sensitive mismatch, query change between reads, and omission for unknown shape. No execution or semantic equality grant. Independent Core rejects contradictory comparison and actionless classification.
 
 G2 associated Alert receipt admission: verify selected alert/detail and selected investigation receipts against original Case membership, exact timestamp, Case count/status/severity and historical window. Reject different Case, foreign or unassociated Alert, duplicate source and drift. Preserve receipt digests and unverified completeness; retained SER rows are supporting evidence, not new Case associations.
+
+G1 compound case sensitivity: verify explicit reviewed field flag in profile revision, exact compile/decode/readback, omission or changed flag refusal, legacy profile compatibility and no caller override. No historical execution with explicit case flag before separate qualification; no production profile added.
