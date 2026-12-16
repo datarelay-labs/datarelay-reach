@@ -104,8 +104,7 @@ fn keep(
 ) -> &'static str {
     match live.preserve(id) {
         Err(status) => status,
-        Ok(None) => "SESSION_ONLY",
-        Ok(Some(item)) => {
+        Ok(item) => {
             let reply = evidence.accept_evidence(item, "site-a");
             if reply.status == "OK" {
                 live.release_preserved(id);
@@ -208,10 +207,10 @@ fn keeping_the_same_evidence_twice_holds_it_once() {
     let mut live = store(&session, &shared, "member-1");
     let mut evidence = store(&member, &shared, "member-1");
     let id = capture(&mut live, 12_000, 5);
-    let item = live.preserve(&id).unwrap().unwrap();
+    let item = live.preserve(&id).unwrap();
     assert_eq!(evidence.accept_evidence(item, "site-a").status, "OK");
     // The session still holds its own copy until it was released; a second keep of it changes nothing.
-    let again = live.preserve(&id).unwrap().unwrap();
+    let again = live.preserve(&id).unwrap();
     assert_eq!(evidence.accept_evidence(again, "site-a").status, "OK");
     assert_eq!(listed(&mut evidence).len(), 1);
     assert_eq!(shared.pinned_bytes(), 12_000);

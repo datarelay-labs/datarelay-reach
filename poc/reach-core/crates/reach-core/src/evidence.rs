@@ -5,18 +5,37 @@
 //! this vault when the request is answered, so that it no longer depends on any session. The vault holds one ordinary
 //! artifact store per member: the same lifetimes, reads and counters as every other store, and nobody else's evidence is
 //! reachable through a member's store.
+//!
+//! What is kept outlives the process too, when the vault is given a place on disk (`Durable`): every kept artifact (a
+//! picture as much as the file of a large frame) is written there sealed, never plain, under a directory of the member and
+//! one of its own, and is committed by a sealed record that is written last. A start of the Core takes back what is
+//! complete and intact (`restore`), and removes what is not: a file without its record (a save that did not end), a
+//! record without its file, bytes that no longer open or no longer have the SHA-256 they were kept with, what is not under
+//! its own member, and what has outlived its lifetime. What is kept goes when its lifetime ends, or when the member signs
+//! out (`forget`); a restart, a reboot or an upgrade of the Core is none of these.
 use crate::{
-    now,
+    now, observe,
     tools::{ArtifactAnswer, ArtifactOp},
 };
-use reach_artifact::{ArtifactStore, Env, Reply, SharedUsage, StoreConfig, StoreUsage};
+use reach_artifact::{
+    seal_aad, storage_status, ArtifactStore, Env, Reply, Sealer, SharedUsage, Spool, StoreConfig,
+    StoreUsage,
+};
+use reach_seal::ChunkSealer;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 use uuid::Uuid;
+
+/// How much sealed evidence the Core keeps on disk for all members together.
+pub(crate) const VAULT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// The sealed record that commits a kept artifact: it is the last thing written for it.
+const RECORD: &str = "record.rcev";
 
 pub(crate) struct VaultEnv;
 
@@ -38,17 +57,61 @@ impl Env for VaultEnv {
 
 pub(crate) type MemberEvidence = Arc<Mutex<ArtifactStore<VaultEnv>>>;
 
+/// Where kept evidence is put on disk, and what seals it.
+pub(crate) struct Durable {
+    root: PathBuf,
+    sealer: Arc<ChunkSealer>,
+    cap: u64,
+}
+
+impl Durable {
+    pub(crate) fn new(root: PathBuf, state_key: &[u8; 32]) -> Durable {
+        Durable {
+            root,
+            sealer: Arc::new(ChunkSealer::new(state_key)),
+            cap: VAULT_BYTES,
+        }
+    }
+
+    /// Less room than the default (for a test of what happens when it is full).
+    #[cfg(test)]
+    pub(crate) fn with_cap(mut self, cap: u64) -> Durable {
+        self.cap = cap;
+        self
+    }
+}
+
+/// What a start found on disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Restored {
+    pub kept: usize,
+    pub discarded: usize,
+}
+
 pub(crate) struct EvidenceVault {
     usage: Arc<SharedUsage>,
+    /// Where kept evidence is put on disk; without it only what fits in memory can be kept, and nothing outlives the process.
+    durable: Option<Durable>,
     members: Mutex<HashMap<String, MemberEvidence>>,
+    /// One artifact at a time is taken in, so that the room left on disk is judged against what is really there.
+    gate: Mutex<()>,
 }
 
 impl EvidenceVault {
-    pub(crate) fn new(usage: Arc<SharedUsage>) -> Arc<EvidenceVault> {
+    pub(crate) fn new(usage: Arc<SharedUsage>, durable: Option<Durable>) -> Arc<EvidenceVault> {
         Arc::new(EvidenceVault {
             usage,
+            durable,
             members: Default::default(),
+            gate: Default::default(),
         })
+    }
+
+    /// The directory that holds a member's kept artifacts.
+    fn directory(&self, member: &str) -> Option<PathBuf> {
+        self.durable
+            .as_ref()
+            .map(|durable| durable.root.join(member_dir(member)))
     }
 
     /// The member's evidence store, made on first use.
@@ -58,19 +121,26 @@ impl EvidenceVault {
             .unwrap()
             .entry(member.to_owned())
             .or_insert_with(|| {
-                Arc::new(Mutex::new(
-                    ArtifactStore::new(
-                        VaultEnv,
-                        StoreConfig {
-                            origin: "evidence".to_owned(),
-                            evict_delivered: false,
-                            spool: None,
-                            limits: Default::default(),
-                            shared: self.usage.clone(),
-                        },
-                    )
-                    .with_owner(member),
-                ))
+                let spool = self.directory(member).and_then(|directory| {
+                    crate::config::private_dir(directory.parent()?).ok()?;
+                    crate::config::private_dir(&directory).ok()?;
+                    Some(Spool::new(directory, self.usage.clone()))
+                });
+                let mut store = ArtifactStore::new(
+                    VaultEnv,
+                    StoreConfig {
+                        origin: "evidence".to_owned(),
+                        evict_delivered: false,
+                        spool,
+                        limits: Default::default(),
+                        shared: self.usage.clone(),
+                    },
+                )
+                .with_owner(member);
+                if let Some(durable) = &self.durable {
+                    store = store.with_sealer(durable.sealer.clone());
+                }
+                Arc::new(Mutex::new(store))
             })
             .clone()
     }
@@ -95,9 +165,43 @@ impl EvidenceVault {
             .collect()
     }
 
-    /// Keeps a picture of a session's store for the member beyond that session. The session's own copy is given up only
-    /// once the vault holds the picture, so a refusal loses nothing. A file on disk cannot leave its session: it is kept
-    /// for the session only, and the answer says so.
+    /// How much sealed evidence is on disk for all members.
+    fn held_bytes(&self) -> u64 {
+        let stores: Vec<MemberEvidence> = self.members.lock().unwrap().values().cloned().collect();
+        stores
+            .iter()
+            .map(|store| store.lock().unwrap().capture_usage().file_bytes)
+            .sum()
+    }
+
+    /// Writes the sealed record that commits a kept artifact. Until it is there the artifact is not kept: a start of the Core
+    /// does not take it back.
+    fn commit(
+        &self,
+        vault: &ArtifactStore<VaultEnv>,
+        member: &str,
+        id: &str,
+    ) -> Result<(), &'static str> {
+        let Some(durable) = &self.durable else {
+            return Ok(());
+        };
+        let record = vault.evidence_record(id).ok_or("NOT_OBSERVED")?;
+        let bytes = serde_json::to_vec(&record).map_err(|_| "DOWNLOAD_FAILED")?;
+        let directory = member_dir(member);
+        durable
+            .sealer
+            .seal_bytes(
+                &bytes,
+                &durable.root.join(&directory).join(id).join(RECORD),
+                &record_aad(&directory, id),
+            )
+            .map_err(|error| storage_status(&error, "DOWNLOAD_FAILED"))
+    }
+
+    /// Keeps an artifact of a session's store (a picture, or the file of a large frame) for the member beyond that session.
+    /// The session's own copy is given up only once the vault holds it (on disk, sealed and committed, when the vault is
+    /// durable), so a refusal loses nothing and is answered as a refusal: a kept artifact is never reported kept unless it
+    /// outlives the session.
     pub(crate) fn keep<E: Env>(
         &self,
         live: &mut ArtifactStore<E>,
@@ -107,18 +211,21 @@ impl EvidenceVault {
     ) -> Reply {
         match live.preserve(id) {
             Err(status) => Reply::refused(status),
-            Ok(None) => {
-                let mut reply = live.retain(id);
-                if let Some(Value::Object(data)) = reply.data.as_mut() {
-                    data.insert("preserved".into(), json!("session"));
+            Ok(picture) => {
+                let _one_at_a_time = self.gate.lock().unwrap();
+                if let Some(durable) = &self.durable {
+                    if self.held_bytes() + picture.size() > durable.cap {
+                        return Reply::refused("FILE_QUOTA");
+                    }
                 }
-                reply
-            }
-            Ok(Some(picture)) => {
                 let store = self.store(member);
                 let mut vault = store.lock().unwrap();
                 let mut reply = vault.accept_evidence(picture, site);
                 if reply.status == "OK" {
+                    if let Err(status) = self.commit(&vault, member, id) {
+                        vault.discard(id);
+                        return Reply::refused(status);
+                    }
                     live.release_preserved(id);
                     if let Some(Value::Object(data)) = reply.data.as_mut() {
                         data.insert("preserved".into(), json!("member"));
@@ -127,6 +234,108 @@ impl EvidenceVault {
                 reply
             }
         }
+    }
+
+    /// Takes back what a previous run of the Core kept (see the top of this file), and removes the rest. Nothing is served
+    /// before it has run.
+    pub(crate) fn restore(&self) -> Restored {
+        self.restore_at(now() as i64)
+    }
+
+    pub(crate) fn restore_at(&self, now_ms: i64) -> Restored {
+        let mut restored = Restored::default();
+        let Some(durable) = &self.durable else {
+            return restored;
+        };
+        let Ok(members) = fs::read_dir(&durable.root) else {
+            return restored;
+        };
+        for member in members.flatten() {
+            let path = member.path();
+            let name = member.file_name().to_string_lossy().into_owned();
+            let short: String = name.chars().take(8).collect();
+            if !is_member_dir(&name) || !path.is_dir() {
+                remove_any(&path);
+                restored.discarded += 1;
+                observe::event(
+                    "evidence_discarded",
+                    &[("reason", &"not a member"), ("member", &short)],
+                );
+                continue;
+            }
+            for item in fs::read_dir(&path).into_iter().flatten().flatten() {
+                match self.restore_item(durable, &name, &item.path(), now_ms) {
+                    Ok(()) => restored.kept += 1,
+                    Err(reason) => {
+                        remove_any(&item.path());
+                        restored.discarded += 1;
+                        observe::event(
+                            "evidence_discarded",
+                            &[("reason", &reason), ("member", &short)],
+                        );
+                    }
+                }
+            }
+            // Only when nothing is left in it.
+            let _ = fs::remove_dir(&path);
+        }
+        if restored.kept + restored.discarded > 0 {
+            observe::event(
+                "evidence_restored",
+                &[("kept", &restored.kept), ("discarded", &restored.discarded)],
+            );
+        }
+        restored
+    }
+
+    fn restore_item(
+        &self,
+        durable: &Durable,
+        member_hex: &str,
+        item: &Path,
+        now_ms: i64,
+    ) -> Result<(), &'static str> {
+        let id = item
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("not an item")?;
+        if !item.is_dir() {
+            return Err("not an item");
+        }
+        // No record: the save did not end (or the record was lost); a record that does not open was not sealed for this.
+        let bytes = durable
+            .sealer
+            .open_record(&item.join(RECORD), &record_aad(member_hex, id))
+            .map_err(|_| "no record")?;
+        let record: Value = serde_json::from_slice(&bytes).map_err(|_| "record unreadable")?;
+        let member = record["member"].as_str().ok_or("record unreadable")?;
+        let expires_at = record["expires_at"].as_i64().ok_or("record unreadable")?;
+        if member_dir(member) != member_hex || record["id"] != id {
+            return Err("not its own");
+        }
+        if expires_at <= now_ms {
+            return Err("expired");
+        }
+        let store = self.store(member);
+        let mut store = store.lock().unwrap();
+        store
+            .adopt_sealed(&record, item)
+            .map_err(|_| "file missing")?;
+        let site = record["site"].as_str().unwrap_or_default();
+        let intact = record["leaf"].as_str().is_some_and(|leaf| {
+            durable
+                .sealer
+                .verify(&item.join(leaf), &seal_aad(Some(member), site, id))
+                .is_ok_and(|(size, sha)| {
+                    record["size"].as_u64() == Some(size)
+                        && record["metadata"]["sha256"].as_str() == Some(sha.as_str())
+                })
+        });
+        if !intact {
+            store.discard(id);
+            return Err("does not open");
+        }
+        Ok(())
     }
 
     /// One artifact operation for a member with the evidence they kept in mind. `live` is the store of the site's open session,
@@ -203,20 +412,40 @@ impl EvidenceVault {
         }
     }
 
+    /// Removes a member's evidence directory once it is empty.
+    fn remove_directory(&self, member: &str) {
+        if let Some(directory) = self.directory(member) {
+            let _ = fs::remove_dir(directory);
+        }
+    }
+
     /// Ends what has outlived its lifetime, and forgets members who hold nothing.
     pub(crate) fn tick(&self) {
         let mut members = self.members.lock().unwrap();
-        members.retain(|_, store| {
+        let mut gone = Vec::new();
+        members.retain(|member, store| {
             let mut store = store.lock().unwrap();
             store.tick();
-            store.capture_usage().items > 0
+            // A member holds something while a picture is in memory or a file is on disk.
+            let held = store.capture_usage();
+            let keep = held.items > 0 || held.file_items > 0;
+            if !keep {
+                gone.push(member.clone());
+            }
+            keep
         });
+        for member in gone {
+            self.remove_directory(&member);
+        }
     }
 
     /// The member signed out: nothing of theirs is kept.
     pub(crate) fn forget(&self, member: &str) {
         if let Some(store) = self.members.lock().unwrap().remove(member) {
             store.lock().unwrap().close();
+        }
+        if let Some(directory) = self.directory(member) {
+            remove_any(&directory);
         }
     }
 
@@ -231,6 +460,31 @@ impl EvidenceVault {
     }
 }
 
+/// Where a member's kept artifacts are: the whole SHA-256 of who they are, so that no two members share a directory.
+fn member_dir(member: &str) -> String {
+    format!("{:x}", Sha256::digest(member.as_bytes()))
+}
+
+fn is_member_dir(name: &str) -> bool {
+    name.len() == 64
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// What a sealed record is bound to: the directory it is in and the artifact it is for.
+fn record_aad(member_hex: &str, id: &str) -> Vec<u8> {
+    format!("reach-evidence-record-v1\0{member_hex}\0{id}").into_bytes()
+}
+
+fn remove_any(path: &Path) {
+    if fs::symlink_metadata(path).is_ok_and(|found| found.is_dir()) {
+        let _ = fs::remove_dir_all(path);
+    } else {
+        let _ = fs::remove_file(path);
+    }
+}
+
 /// A member as an operator may see them: enough to tell members apart, not to tell who they are.
 pub(crate) fn digest(member: &str) -> String {
     Sha256::digest(member.as_bytes())
@@ -239,6 +493,9 @@ pub(crate) fn digest(member: &str) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
+
+#[cfg(test)]
+mod durable_tests;
 
 #[cfg(test)]
 mod tests {
@@ -282,7 +539,7 @@ mod tests {
     #[test]
     fn what_a_member_kept_is_theirs_alone_and_outlives_the_session() {
         let usage = Arc::new(SharedUsage::default());
-        let vault = EvidenceVault::new(usage.clone());
+        let vault = EvidenceVault::new(usage.clone(), None);
         let mut mine = session(&usage, "alice");
         let kept = take(&mut mine, 1);
         let looked_at = take(&mut mine, 2);
@@ -325,7 +582,7 @@ mod tests {
     #[test]
     fn a_closed_site_still_answers_for_what_was_kept_of_it() {
         let usage = Arc::new(SharedUsage::default());
-        let vault = EvidenceVault::new(usage.clone());
+        let vault = EvidenceVault::new(usage.clone(), None);
         let mut open = session(&usage, "alice");
         let kept = take(&mut open, 1);
         let other = take(&mut open, 2);
@@ -395,7 +652,7 @@ mod tests {
     #[test]
     fn a_transfer_is_not_about_evidence_and_goes_back_to_the_session() {
         let usage = Arc::new(SharedUsage::default());
-        let vault = EvidenceVault::new(usage);
+        let vault = EvidenceVault::new(usage, None);
         let put =
             vault.serve::<VaultEnv>(None, "alice", "docs", ArtifactOp::Put { input: json!({}) });
         assert!(matches!(put, Err(ArtifactOp::Put { .. })));
@@ -404,7 +661,7 @@ mod tests {
     #[test]
     fn a_member_who_holds_nothing_is_forgotten_at_the_next_tick() {
         let usage = Arc::new(SharedUsage::default());
-        let vault = EvidenceVault::new(usage);
+        let vault = EvidenceVault::new(usage, None);
         let _ = vault.store("carol");
         assert!(vault.peek("carol").is_some());
         vault.tick();
@@ -414,7 +671,7 @@ mod tests {
     #[test]
     fn two_members_keep_their_own_and_are_counted_apart() {
         let usage = Arc::new(SharedUsage::default());
-        let vault = EvidenceVault::new(usage.clone());
+        let vault = EvidenceVault::new(usage.clone(), None);
         let mut a = session(&usage, "alice");
         let mut b = session(&usage, "bob");
         let (ia, ib) = (take(&mut a, 3), take(&mut b, 4));

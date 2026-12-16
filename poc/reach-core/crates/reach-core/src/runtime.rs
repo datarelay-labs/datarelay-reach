@@ -649,6 +649,19 @@ mod tests {
         let listed = call("alice", "desktop_list", json!({})).await;
         assert_eq!(listed["desktops"].as_array().unwrap().len(), 1);
         assert_eq!(listed["desktops"][0]["alias"], "Jump");
+        // The artifact tools reach the desktop they name from the MCP entry point, not the browser's store:
+        // with no session there is nothing kept, which the browser's store would have called an unknown site.
+        for name in ["artifact_retain", "artifact_fetch", "artifact_view"] {
+            let none = call(
+                "alice",
+                name,
+                json!({"site_id": "Jump", "id": "aaaaaaaa-0000-4000-8000-000000000001"}),
+            )
+            .await;
+            assert_eq!(none["status"], "ARTIFACT_UNAVAILABLE", "{name}: {none}");
+        }
+        let kept = call("alice", "artifact_list", json!({"site_id": "Jump"})).await;
+        assert_ne!(kept["status"], "SITE_UNAVAILABLE", "{kept}");
         // Another member sees no desktop and cannot open this one by name.
         let other = call("bob", "desktop_list", json!({})).await;
         assert_eq!(other["desktops"].as_array().unwrap().len(), 0);
@@ -656,11 +669,16 @@ mod tests {
             call("bob", "desktop_login", json!({"target": "Jump"})).await,
             json!({"status": "TARGET_UNAVAILABLE"})
         );
-        // A worker that cannot start is reported with a fixed result.
-        assert_eq!(
-            call("alice", "desktop_login", json!({"target": "Jump"})).await,
-            json!({"status": "CONNECT_FAILED"})
-        );
+        // The link is issued without starting a worker: a worker that cannot
+        // start is only found out when the person submits the form (the
+        // `spawn_failed` end is covered in `desktop::tests`).
+        let issued = call("alice", "desktop_login", json!({"target": "Jump"})).await;
+        assert_eq!(issued["status"], "AUTH_REQUIRED");
+        assert_eq!(issued["expires_in_s"], 1800);
+        assert!(issued["login_url"]
+            .as_str()
+            .unwrap()
+            .contains("/native-login/desktop/"));
         // A member who is no longer on the roster gets nothing.
         assert_eq!(
             call("mallory", "desktop_list", json!({})).await,

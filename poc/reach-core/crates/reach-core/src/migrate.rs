@@ -399,6 +399,7 @@ mod tests {
         backup_state(&fixture.config, &backup).unwrap();
         private_dir(&metadata.join("continuity-candidate")).unwrap();
         assert!(!state.join("artifacts").exists());
+        assert!(!state.join("evidence").exists());
         for mode in [StateStartup::Legacy, StateStartup::ExistingNative] {
             let mut config = Config::load(&fixture.path).unwrap();
             config.state_startup = mode;
@@ -407,6 +408,7 @@ mod tests {
             assert!(restore_state(&config, &backup).is_err());
             assert!(crate::assemble(config, "127.0.0.1:4000".parse().unwrap()).is_err());
             assert!(!state.join("artifacts").exists());
+            assert!(!state.join("evidence").exists());
             assert!(!fixture.root.path().join("denied").exists());
             assert_eq!(fs::read(&ledger).unwrap(), before);
         }

@@ -792,6 +792,7 @@ dependencies = [
  "reach-lease",
  "reach-netproxy",
  "reach-scheduler",
+ "reach-seal",
  "reach-state",
  "reach-supervisor",
  "serde",
@@ -854,6 +855,18 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "serde_json",
+]
+
+[[package]]
+name = "reach-seal"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "reach-artifact",
+ "sha2",
+ "tempfile",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

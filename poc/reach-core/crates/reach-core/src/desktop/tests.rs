@@ -2015,9 +2015,13 @@ async fn the_tools_list_log_in_and_close_a_members_desktops() {
         url.len(),
         "https://reach.example/native-login/desktop/".len() + 43
     );
-    assert_eq!(h.state("rick", "Jump").0, "auth_required");
+    // A link starts nothing: no session exists until the person submits, and the list says how far the link has come.
+    assert_eq!(h.state("rick", "Jump").0, "none");
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 0);
     let listed = h.desktop.tool("rick", "desktop_list", &json!({})).await;
-    assert_eq!(listed["desktops"][0]["state"], "auth_required");
+    assert_eq!(listed["desktops"][0]["state"], "none");
+    assert_eq!(listed["desktops"][0]["login"], "link_pending");
+    assert_eq!(listed["desktops"][1]["login"], Value::Null);
 
     assert_eq!(
         h.desktop
@@ -2025,8 +2029,10 @@ async fn the_tools_list_log_in_and_close_a_members_desktops() {
             .await,
         json!({"status": "OK"})
     );
-    assert_eq!(h.state("rick", "Jump").0, "disconnected");
-    // The closed session's login link is gone with it.
+    assert_eq!(h.state("rick", "Jump").0, "none");
+    let listed = h.desktop.tool("rick", "desktop_list", &json!({})).await;
+    assert_eq!(listed["desktops"][0]["login"], Value::Null);
+    // The closed desktop's login link is gone with it.
     assert_eq!(
         h.desktop
             .tool(
@@ -2111,9 +2117,16 @@ async fn the_gateway_backend_acts_only_on_the_members_own_desktops() {
         backend.begin("tester2", &shown).await.status,
         "CONNECT_FAILED"
     );
-    assert!(!backend.awaiting_credentials("tester2", &shown));
+    assert_eq!(
+        backend.check("tester2", &shown).await.status,
+        "CONNECT_FAILED"
+    );
+    // A check starts nothing: no worker, no slot, no state.
+    assert_eq!(backend.check("rick", &shown).await.status, "AUTH_REQUIRED");
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 0);
+    assert_eq!(h.state("rick", "Jump").0, "none");
     assert_eq!(backend.begin("rick", &shown).await.status, "AUTH_REQUIRED");
-    assert!(backend.awaiting_credentials("rick", &shown));
+    assert_eq!(h.state("rick", "Jump").0, "auth_required");
     assert_eq!(
         backend
             .submit("tester2", &shown, credentials(b"a", b"b"))
@@ -2123,7 +2136,7 @@ async fn the_gateway_backend_acts_only_on_the_members_own_desktops() {
     );
     assert_eq!(h.fake.probe(0).secret_count(), 0);
     assert!(backend.close_member("rick").await);
-    assert!(!backend.awaiting_credentials("rick", &shown));
+    assert_eq!(h.state("rick", "Jump").0, "disconnected");
 }
 
 // ---- real worker processes --------------------------------------------------------------------
@@ -2581,7 +2594,9 @@ async fn a_desktop_that_is_not_signed_in_asks_for_sign_in_and_nothing_reaches_a_
         .as_str()
         .unwrap()
         .starts_with("https://reach.example/native-login/desktop/"));
-    assert_eq!(h.state("rick", "Jump").0, "auth_required");
+    // The link holds no worker: the sign-in starts when the person submits it.
+    assert_eq!(h.state("rick", "Jump").0, "none");
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -2916,6 +2931,20 @@ async fn a_capture_is_a_frame_kept_as_an_artifact_the_artifact_tools_read() {
     .await
     .unwrap();
     assert_eq!(viewed["content"][0]["type"], "image");
+    // Keeping a frame is routed to the desktop it names, not to the browser's artifact store
+    // (a real session answered SITE_UNAVAILABLE for it): it lasts as long as the session.
+    let kept = drive(&h, "artifact_retain", json!({"site_id": "Jump", "id": id})).await;
+    assert_eq!(kept["status"], "OK", "{kept}");
+    assert_eq!(kept["data"]["preserved"], "session", "{kept}");
+    assert_eq!(
+        drive(
+            &h,
+            "artifact_retain",
+            json!({"site_id": "Jump", "id": id, "x": 1})
+        )
+        .await["status"],
+        "INVALID_INPUT"
+    );
     // A desktop's frames are that desktop's: the same ID asked of another site reads nothing.
     assert_eq!(
         routed(
@@ -2949,6 +2978,303 @@ async fn a_capture_is_a_frame_kept_as_an_artifact_the_artifact_tools_read() {
     }
     assert_eq!(requests_of(&probe, "capture").len(), 1);
     assert_eq!(requests_of(&probe, "resize").len(), 0);
+}
+
+#[tokio::test]
+async fn a_frame_kept_on_request_outlives_the_desktop_session_in_the_members_evidence() {
+    let h = harness(4, 2);
+    h.manager
+        .share_evidence(crate::evidence::EvidenceVault::new(
+            h.manager.artifact_usage(),
+            None,
+        ));
+    let row = active(&h, "Jump").await;
+    let kept_id = {
+        let capture = drive(
+            &h,
+            "browser_capture",
+            json!({"site_id": "Jump", "kind": "viewport"}),
+        )
+        .await;
+        capture["data"]["id"].as_str().unwrap().to_owned()
+    };
+    advance(1);
+    let other_id = {
+        let capture = drive(
+            &h,
+            "browser_capture",
+            json!({"site_id": "Jump", "kind": "viewport"}),
+        )
+        .await;
+        capture["data"]["id"].as_str().unwrap().to_owned()
+    };
+    let kept = drive(
+        &h,
+        "artifact_retain",
+        json!({"site_id": "Jump", "id": kept_id}),
+    )
+    .await;
+    assert_eq!(kept["status"], "OK", "{kept}");
+    // A frame that fits in memory moves into the member's evidence: it no longer depends on this session.
+    assert_eq!(kept["data"]["preserved"], "member", "{kept}");
+    let listed = drive(&h, "artifact_list", json!({"site_id": "Jump"})).await;
+    assert_eq!(
+        listed["data"]["artifacts"].as_array().unwrap().len(),
+        2,
+        "{listed}"
+    );
+    // The session ends.
+    let _ = h
+        .desktop
+        .tool("rick", "desktop_close", &json!({"target": row.id}))
+        .await;
+    // What was kept is still listed and read in full; what was not kept is gone with the session.
+    let after = drive(&h, "artifact_list", json!({"site_id": "Jump"})).await;
+    let items = after["data"]["artifacts"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{after}");
+    assert_eq!(items[0]["id"], json!(kept_id));
+    assert_eq!(items[0]["retained"], true);
+    assert_eq!(items[0]["site_id"], json!(row.id));
+    let fetched = drive(
+        &h,
+        "artifact_fetch",
+        json!({"site_id": "Jump", "id": kept_id}),
+    )
+    .await;
+    assert_eq!(fetched["isError"], false, "{fetched}");
+    assert_eq!(fetched["structuredContent"]["status"], "OK");
+    assert_eq!(
+        drive(
+            &h,
+            "artifact_fetch",
+            json!({"site_id": "Jump", "id": other_id})
+        )
+        .await["status"],
+        "ARTIFACT_UNAVAILABLE"
+    );
+    // Keeping it again changes nothing, and it is the member's alone.
+    let again = drive(
+        &h,
+        "artifact_retain",
+        json!({"site_id": "Jump", "id": kept_id}),
+    )
+    .await;
+    assert_eq!(again["status"], "OK", "{again}");
+    assert_eq!(again["data"]["preserved"], "member");
+    assert_eq!(
+        routed(&h, "tester2", "artifact_list", json!({"site_id": "Lab"}))
+            .await
+            .map(|reply| reply["data"]["artifacts"].as_array().map_or(0, Vec::len)),
+        Some(0)
+    );
+}
+
+#[tokio::test]
+async fn a_frame_over_the_capture_limit_kept_on_request_outlives_the_desktop_session() {
+    let h = harness(4, 2);
+    let root = tempfile::tempdir().unwrap();
+    let vault_root = root.path().join("evidence");
+    h.manager
+        .share_evidence(crate::evidence::EvidenceVault::new(
+            h.manager.artifact_usage(),
+            Some(crate::evidence::Durable::new(vault_root.clone(), &[7; 32])),
+        ));
+    h.fake
+        .script(Script::standard().handling(|probe, operation, args, id| {
+            if operation == "capture" {
+                let mut big = png_bytes(1920, 1080);
+                big.resize(9 * 1024 * 1024, 5);
+                return Some(probe.frame(id, args, 1920, 1080, &big));
+            }
+            well_behaved(probe, operation, args, id)
+        }));
+    let row = active(&h, "Jump").await;
+    let Captured::Stored {
+        stored, delivery, ..
+    } = h
+        .manager
+        .capture("rick", &row, CaptureRequest::default())
+        .await
+    else {
+        panic!("kept");
+    };
+    assert_eq!((stored.status, delivery), ("OK", "file"));
+    let id = stored.data.as_ref().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let sha = stored.data.as_ref().unwrap()["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Keeping a frame that is a file in the session's spool moves it to the member's evidence: it is not a promise that
+    // lasts only as long as the session.
+    let kept = drive(&h, "artifact_retain", json!({"site_id": "Jump", "id": id})).await;
+    assert_eq!(kept["status"], "OK", "{kept}");
+    assert_eq!(kept["data"]["preserved"], "member", "{kept}");
+    // The periodic upkeep of the evidence store runs while the session is still open (a file is something a member holds,
+    // not an empty store to be forgotten): what was kept is listed and readable at once, and still after the session.
+    h.manager.evidence().unwrap().tick();
+    let during = drive(&h, "artifact_list", json!({"site_id": "Jump"})).await;
+    assert_eq!(
+        during["data"]["artifacts"].as_array().unwrap().len(),
+        1,
+        "{during}"
+    );
+    assert_eq!(
+        drive(&h, "artifact_fetch", json!({"site_id": "Jump", "id": id})).await["isError"],
+        false
+    );
+    assert_eq!(h.manager.close("rick", &row).await, "OK");
+    h.manager.evidence().unwrap().tick();
+    let after = drive(&h, "artifact_list", json!({"site_id": "Jump"})).await;
+    let items = after["data"]["artifacts"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{after}");
+    assert_eq!(items[0]["id"], json!(id));
+    assert_eq!(items[0]["retained"], true);
+    assert_eq!(items[0]["sha256"], json!(sha));
+    assert_eq!(items[0]["bytes"], json!(9 * 1024 * 1024));
+    let fetched = drive(&h, "artifact_fetch", json!({"site_id": "Jump", "id": id})).await;
+    assert_eq!(fetched["isError"], false, "{fetched}");
+    assert_eq!(fetched["structuredContent"]["sha256"], json!(sha));
+}
+
+/// A desktop worker that answers every capture with a frame over the capture limit (so that it is a file in the session).
+fn big_frames() -> Script {
+    Script::standard().handling(|probe, operation, args, id| {
+        if operation == "capture" {
+            let mut big = png_bytes(1920, 1080);
+            big.resize(9 * 1024 * 1024, 5);
+            return Some(probe.frame(id, args, 1920, 1080, &big));
+        }
+        well_behaved(probe, operation, args, id)
+    })
+}
+
+fn files_under(directory: &std::path::Path) -> usize {
+    std::fs::read_dir(directory).map_or(0, |entries| {
+        entries
+            .flatten()
+            .map(|entry| {
+                let path = entry.path();
+                if path.is_dir() {
+                    files_under(&path)
+                } else {
+                    1
+                }
+            })
+            .sum()
+    })
+}
+
+#[tokio::test]
+async fn a_kept_frame_stays_whole_when_the_worker_dies_and_it_is_the_members_alone() {
+    let h = harness(4, 2);
+    let root = tempfile::tempdir().unwrap();
+    let vault_root = root.path().join("evidence");
+    h.manager
+        .share_evidence(crate::evidence::EvidenceVault::new(
+            h.manager.artifact_usage(),
+            Some(crate::evidence::Durable::new(vault_root.clone(), &[7; 32])),
+        ));
+    h.fake.script(big_frames());
+    let row = active(&h, "Jump").await;
+    let probe = h.fake.probe(0);
+    let mut taken = Vec::new();
+    for _ in 0..2 {
+        let Captured::Stored { stored, .. } = h
+            .manager
+            .capture("rick", &row, CaptureRequest::default())
+            .await
+        else {
+            panic!("kept");
+        };
+        let data = stored.data.unwrap();
+        taken.push((
+            data["id"].as_str().unwrap().to_owned(),
+            data["sha256"].as_str().unwrap().to_owned(),
+        ));
+        advance(1);
+    }
+    let (kept, sha) = taken[0].clone();
+    let other = taken[1].0.clone();
+    let reply = drive(
+        &h,
+        "artifact_retain",
+        json!({"site_id": "Jump", "id": kept}),
+    )
+    .await;
+    assert_eq!(reply["data"]["preserved"], "member", "{reply}");
+
+    // The worker dies without a word: the session ends, its spool goes, and what was kept is still there, whole.
+    probe.die();
+    eventually(|| h.state("rick", "Jump").0 == "disconnected").await;
+    eventually(|| !probe.dir.exists()).await;
+    let after = drive(&h, "artifact_list", json!({"site_id": "Jump"})).await;
+    let items = after["data"]["artifacts"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{after}");
+    assert_eq!(items[0]["id"], json!(kept));
+    assert_eq!(items[0]["sha256"], json!(sha));
+    assert_eq!(
+        files_under(&vault_root),
+        2,
+        "a sealed file and its sealed record"
+    );
+    let fetched = drive(&h, "artifact_fetch", json!({"site_id": "Jump", "id": kept})).await;
+    assert_eq!(fetched["isError"], false, "{fetched}");
+    assert_eq!(fetched["structuredContent"]["sha256"], json!(sha));
+    // What was only looked at went with the session, and is said to be gone rather than missing a promise.
+    assert_eq!(
+        drive(
+            &h,
+            "artifact_fetch",
+            json!({"site_id": "Jump", "id": other})
+        )
+        .await["status"],
+        "ARTIFACT_UNAVAILABLE"
+    );
+    // Another member reaches none of it, by the id or by the desktop.
+    let theirs = routed(
+        &h,
+        "tester2",
+        "artifact_fetch",
+        json!({"site_id": "Lab", "id": kept}),
+    )
+    .await;
+    assert!(
+        theirs.as_ref().is_none_or(
+            |reply| reply["status"] != "OK" && reply["structuredContent"]["status"] != "OK"
+        ),
+        "{theirs:?}"
+    );
+}
+
+#[tokio::test]
+async fn sessions_that_come_and_go_leave_no_directory_worker_or_byte_behind() {
+    let h = harness(4, 2);
+    h.fake.script(big_frames());
+    for round in 0..12 {
+        let row = active(&h, "Jump").await;
+        let probe = h.fake.probe(round);
+        let Captured::Stored { delivery, .. } = h
+            .manager
+            .capture("rick", &row, CaptureRequest::default())
+            .await
+        else {
+            panic!("kept in round {round}");
+        };
+        assert_eq!(delivery, "file");
+        assert_eq!(h.manager.live_count(), 1);
+        assert_eq!(h.manager.close("rick", &row).await, "OK");
+        eventually(|| probe.gone.load(Ordering::SeqCst) && !probe.dir.exists()).await;
+        assert_eq!(h.manager.live_count(), 0, "round {round}");
+        assert_eq!(
+            h.manager.artifact_usage().held_bytes(),
+            0,
+            "bytes held after round {round}"
+        );
+        advance(1);
+    }
 }
 
 #[tokio::test]
@@ -3576,6 +3902,57 @@ async fn the_statuses_a_desktop_gives_are_the_catalogues_own() {
     }
 }
 
+#[tokio::test]
+async fn a_desktop_claims_every_tool_the_catalogue_binds_to_a_site_and_no_other() {
+    // The catalogue is the one list of tools. A tool that takes a `site_id` and is missing from the desktop's routed
+    // names goes to the browser's store with a desktop's name and answers SITE_UNAVAILABLE (`artifact_retain` did, in
+    // a real session). A routed name no tool takes would be a stale entry.
+    let catalog: Value =
+        serde_json::from_str(include_str!("../../../../contract/gateway_catalog.json")).unwrap();
+    let mut bound = std::collections::BTreeSet::new();
+    let mut unbound = std::collections::BTreeSet::new();
+    for tools in catalog["profiles"].as_object().unwrap().values() {
+        for tool in tools.as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap().to_owned();
+            // A schema may give `site_id` under `anyOf`, as `site_login` does (a site or an origin).
+            let takes_site = tool["inputSchema"].to_string().contains("\"site_id\"");
+            if takes_site {
+                bound.insert(name);
+            } else {
+                unbound.insert(name);
+            }
+        }
+    }
+    assert!(
+        bound.contains("artifact_retain"),
+        "the catalogue still binds it to a site"
+    );
+    let h = harness(4, 2);
+    for name in &bound {
+        let claimed = routed(&h, "rick", name, json!({"site_id": "Jump"})).await;
+        assert!(
+            claimed.is_some(),
+            "{name} takes a site_id but a desktop does not claim it"
+        );
+    }
+    for name in super::mcp::ROUTED {
+        assert!(
+            bound.contains(name),
+            "{name} is routed to a desktop but no catalogue tool takes a site_id by that name"
+        );
+    }
+    // Tools that take no site in any profile are never a desktop's (a profile with one site only has no `site_id`).
+    unbound.retain(|name| !bound.contains(name));
+    for name in unbound {
+        assert!(
+            routed(&h, "rick", &name, json!({"site_id": "Jump"}))
+                .await
+                .is_none(),
+            "{name} has no site_id in the catalogue but a desktop claims it"
+        );
+    }
+}
+
 // ---- the person's viewer ------------------------------------------------------------------------
 
 use axum::{
@@ -4165,4 +4542,361 @@ async fn concurrent_attempts_on_one_account_cannot_overspend_its_budget() {
         sent += h.fake.probe(n).secret_count();
     }
     assert_eq!(sent, 2, "and only two credential records left Core");
+}
+
+// ---- the life of a sign-in, line by line -------------------------------------------------------------
+
+/// The lines of one kind that one desktop left in `events`.
+fn lines_of(events: &Arc<Mutex<Vec<String>>>, kind: &str, target: &str) -> Vec<String> {
+    events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| {
+            line.contains(&format!("event {kind} ")) && line.contains(&format!(" target={target} "))
+        })
+        .cloned()
+        .collect()
+}
+
+/// A session that ended left exactly one line, in the phase and for the reason that are named, and nothing is left to say
+/// `unspecified`.
+fn ended_once(events: &Arc<Mutex<Vec<String>>>, target: &str, phase: &str, reason: &str) -> String {
+    let ended = lines_of(events, "desktop_ended", target);
+    assert_eq!(ended.len(), 1, "one line for {target}: {ended:?}");
+    assert!(
+        ended[0].contains(&format!(" phase={phase} reason={reason} ")),
+        "{phase}/{reason}: {}",
+        ended[0]
+    );
+    assert!(
+        !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("reason=unspecified")),
+        "every way out names its reason"
+    );
+    ended[0].clone()
+}
+
+#[tokio::test]
+async fn every_way_a_session_ends_leaves_exactly_one_line_and_says_why() {
+    // Nobody came for a worker that waited for credentials; the tick (and later closes) add no second line.
+    {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        h.login("rick", "Jump").await;
+        advance(IDLE);
+        h.manager.tick().await;
+        h.manager.tick().await;
+        h.manager.close("rick", &h.row("rick", "Jump")).await;
+        ended_once(&events, "Jump", "auth_required", "prepared_idle");
+        assert_eq!(lines_of(&events, "desktop_reclaimed", "Jump").len(), 1);
+    }
+    // A signed-in desktop that was left alone, and one that lived out its lifetime.
+    for (wait, reason) in [(IDLE, "idle"), (60 * MINUTE, "lifetime")] {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        let _ = active(&h, "Jump").await;
+        advance(wait);
+        h.manager.tick().await;
+        h.manager.tick().await;
+        ended_once(&events, "Jump", "active", reason);
+        let reclaimed = lines_of(&events, "desktop_reclaimed", "Jump");
+        assert_eq!(reclaimed.len(), 1, "{reclaimed:?}");
+        assert!(reclaimed[0].contains(" clean=true"), "{}", reclaimed[0]);
+    }
+    // The person (or the AI) closes it, and closes it again.
+    {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        let row = active(&h, "Jump").await;
+        assert_eq!(h.manager.close("rick", &row).await, "OK");
+        assert_eq!(h.manager.close("rick", &row).await, "OK");
+        ended_once(&events, "Jump", "active", "closed");
+        assert_eq!(lines_of(&events, "desktop_reclaimed", "Jump").len(), 1);
+    }
+    // The Core stops.
+    {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        let _ = active(&h, "Jump").await;
+        h.login("rick", "Lab").await;
+        assert!(h.manager.shutdown().await);
+        ended_once(&events, "Jump", "active", "core_shutdown");
+        ended_once(&events, "Lab", "auth_required", "core_shutdown");
+    }
+    // The desktop hangs up on an active session, and the worker's word is the one the line keeps.
+    {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        h.login("rick", "Jump").await;
+        h.submit("rick", "Jump", b"a", b"b").await;
+        h.fake
+            .probe(0)
+            .event("error", json!({"code": "DISCONNECTED_BY_SERVER"}));
+        eventually(|| lines_of(&events, "desktop_reclaimed", "Jump").len() == 1).await;
+        let line = ended_once(&events, "Jump", "active", "worker_error");
+        assert!(line.contains(" how=DISCONNECTED_BY_SERVER "), "{line}");
+        assert!(
+            line.contains(" last=error:DISCONNECTED_BY_SERVER "),
+            "{line}"
+        );
+    }
+    // The worker dies without a word.
+    {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        let _ = active(&h, "Jump").await;
+        h.fake.probe(0).die();
+        eventually(|| h.state("rick", "Jump").0 == "disconnected").await;
+        eventually(|| lines_of(&events, "desktop_reclaimed", "Jump").len() == 1).await;
+        let line = ended_once(&events, "Jump", "active", "worker_gone");
+        assert!(line.contains(" how=CONNECT_FAILED "), "{line}");
+    }
+    // The credentials were handed over and the desktop never answered: the wait that ran out is named.
+    {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        h.fake.script(Script::standard().answering(|_| ()));
+        h.manager.set_auth_wait(Duration::from_millis(300));
+        h.login("rick", "Jump").await;
+        assert_eq!(
+            h.submit("rick", "Jump", b"a", b"b").await.status,
+            "AUTH_RESULT_UNKNOWN"
+        );
+        let line = ended_once(&events, "Jump", "authenticating", "auth_wait_expired");
+        assert!(line.contains(" how=AUTH_RESULT_UNKNOWN "), "{line}");
+    }
+    // The desktop did not accept the password.
+    {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        h.fake.script(Script::standard().answering(|probe| {
+            probe.event("status", json!({"state": "authenticating"}));
+            probe.event("error", json!({"code": "AUTH_FAILED"}));
+        }));
+        h.login("rick", "Jump").await;
+        assert_eq!(
+            h.submit("rick", "Jump", b"a", b"wrong").await.status,
+            "AUTH_FAILED"
+        );
+        ended_once(&events, "Jump", "authenticating", "auth_rejected");
+    }
+    // A worker that could not start, and a slot that is not there.
+    {
+        let h = harness(1, 1);
+        let events = h.manager.record_events();
+        *h.fake.refuse.lock().unwrap() = Some(Failure::Launch);
+        assert_eq!(h.login("rick", "Jump").await.status, "CONNECT_FAILED");
+        ended_once(&events, "Jump", "connecting", "spawn_failed");
+        assert_eq!(h.login("rick", "Lab").await.status, "AUTH_REQUIRED");
+        assert_eq!(h.login("rick", "Third").await.status, "SESSION_LIMIT");
+        ended_once(&events, "Third", "connecting", "session_limit");
+    }
+}
+
+#[tokio::test]
+async fn a_session_leaves_a_line_for_every_state_it_enters() {
+    let h = harness(4, 2);
+    let events = h.manager.record_events();
+    let _ = active(&h, "Jump").await;
+    let steps: Vec<String> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| line.contains("event desktop_state ") && line.contains(" target=Jump "))
+        .map(|line| {
+            let word = |key: &str| {
+                line.split(&format!(" {key}="))
+                    .nth(1)
+                    .unwrap()
+                    .split(' ')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            };
+            format!("{}>{}", word("from"), word("to"))
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "none>connecting",
+            "connecting>auth_required",
+            "auth_required>authenticating",
+            "authenticating>active"
+        ]
+    );
+    // Nothing a person typed or the worker was given is in any line.
+    assert!(events
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|line| !line.contains("pw") && !line.contains("alice")));
+}
+
+fn target_of(h: &Harness, alias: &str) -> desktop_login::Target {
+    let row = h.row("rick", alias);
+    desktop_login::Target {
+        id: row.id.clone(),
+        alias: row.alias.clone(),
+        fingerprint_prefix: row.fingerprint_prefix().to_owned(),
+    }
+}
+
+async fn login_call(
+    h: &Harness,
+    method: &str,
+    path: &str,
+    cookie: &str,
+    form: Option<&str>,
+) -> (StatusCode, String) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::COOKIE, cookie);
+    let body = match form {
+        Some(form) => {
+            request = request
+                .header(header::ORIGIN, ORIGIN)
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+            Body::from(form.to_owned())
+        }
+        None => Body::empty(),
+    };
+    let response = h
+        .desktop
+        .login
+        .router()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
+    let (parts, body) = response.into_parts();
+    (
+        parts.status,
+        String::from_utf8(to_bytes(body, 1 << 20).await.unwrap().to_vec()).unwrap(),
+    )
+}
+
+fn csrf_of(page: &str) -> String {
+    page.split("name=\"csrf\" value=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+async fn link_of(h: &Harness, alias: &str) -> String {
+    match h.desktop.login.issue("rick", target_of(h, alias)).await {
+        Issue::Login { url, .. } => url.strip_prefix(ORIGIN).unwrap().to_owned(),
+        Issue::Status(out) => panic!("no link: {}", out.status),
+    }
+}
+
+#[tokio::test]
+async fn a_login_link_holds_no_worker_and_no_slot_until_the_person_submits() {
+    let h = harness(1, 1);
+    let events = h.manager.record_events();
+    let path = link_of(&h, "Jump").await;
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 0);
+    assert_eq!(h.manager.live_count(), 0);
+    assert_eq!(h.state("rick", "Jump").0, "none");
+    // The only slot is still free for something else; while it is taken a new link says so instead of promising it.
+    assert_eq!(h.login("rick", "Lab").await.status, "AUTH_REQUIRED");
+    match h.desktop.login.issue("rick", target_of(&h, "Third")).await {
+        Issue::Status(out) => assert_eq!(out.status, "SESSION_LIMIT"),
+        Issue::Login { .. } => panic!("a link for a desktop that cannot be given a slot"),
+    }
+    assert_eq!(h.manager.close("rick", &h.row("rick", "Lab")).await, "OK");
+    // Opening the page starts nothing either; the submit does.
+    let cookie = sign_in(&h, "rick");
+    let (code, page) = login_call(&h, "GET", &path, &cookie, None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        h.fake.spawned.load(Ordering::SeqCst),
+        1,
+        "only Lab's worker so far"
+    );
+    let form = format!("csrf={}&username=alice&password=pw", csrf_of(&page));
+    let (code, page) = login_call(&h, "POST", &path, &cookie, Some(&form)).await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(page.contains("ACTIVE"), "{page}");
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 2);
+    assert_eq!(h.fake.last().secret_count(), 1);
+    assert_eq!(h.state("rick", "Jump").0, "active");
+    let life: Vec<String> = lines_of(&events, "desktop_login", "Jump")
+        .iter()
+        .map(|line| line.rsplit("what=").next().unwrap().to_owned())
+        .collect();
+    assert_eq!(life, ["link_issued", "form_opened", "form_submitted"]);
+}
+
+#[tokio::test]
+async fn the_form_is_good_for_ten_minutes_from_the_first_time_it_is_opened() {
+    let h = harness(4, 2);
+    let events = h.manager.record_events();
+    let path = link_of(&h, "Jump").await;
+    // The person was away for twenty-five minutes: the link is good for thirty.
+    advance(25 * MINUTE);
+    let (code, page) = login_call(&h, "GET", &path, &sign_in(&h, "rick"), None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(page.contains("<form"), "{page}");
+    // Ten minutes from that first opening the form is still there (past the thirty of the link), and a second opening
+    // does not start the ten minutes again.
+    advance(10 * MINUTE - 1_000);
+    let (code, page) = login_call(&h, "GET", &path, &sign_in(&h, "rick"), None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(page.contains("<form"), "{page}");
+    advance(2_000);
+    let (code, page) = login_call(&h, "GET", &path, &sign_in(&h, "rick"), None).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{page}");
+    assert!(!page.contains("<form"));
+    let life: Vec<String> = lines_of(&events, "desktop_login", "Jump")
+        .iter()
+        .map(|line| line.rsplit("what=").next().unwrap().to_owned())
+        .collect();
+    assert_eq!(life, ["link_issued", "form_opened", "form_expired"]);
+    assert_eq!(
+        h.fake.spawned.load(Ordering::SeqCst),
+        0,
+        "nothing was ever started"
+    );
+}
+
+#[tokio::test]
+async fn a_preview_does_not_start_the_ten_minutes_and_a_link_nobody_opens_expires_in_the_journal() {
+    let h = harness(4, 2);
+    let events = h.manager.record_events();
+    let path = link_of(&h, "Jump").await;
+    // A HEAD (a preview of the link) is not the person.
+    let (code, _) = login_call(&h, "HEAD", &path, &sign_in(&h, "rick"), None).await;
+    assert_eq!(code, StatusCode::OK);
+    advance(11 * MINUTE);
+    let (code, page) = login_call(&h, "GET", &path, &sign_in(&h, "rick"), None).await;
+    assert_eq!(code, StatusCode::OK, "{page}");
+    // A link that is not opened for thirty minutes ends, and the journal says it without anyone coming by.
+    let second = link_of(&h, "Lab").await;
+    advance(30 * MINUTE + 1);
+    h.desktop.login.sweep();
+    h.desktop.login.sweep();
+    let lab: Vec<String> = lines_of(&events, "desktop_login", "Lab")
+        .iter()
+        .map(|line| line.rsplit("what=").next().unwrap().to_owned())
+        .collect();
+    assert_eq!(lab, ["link_issued", "link_expired"]);
+    let (code, _) = login_call(&h, "GET", &second, &sign_in(&h, "rick"), None).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    // A new link for the same desktop replaces the old one, and says so.
+    let _ = link_of(&h, "Third").await;
+    let _ = link_of(&h, "Third").await;
+    let third: Vec<String> = lines_of(&events, "desktop_login", "Third")
+        .iter()
+        .map(|line| line.rsplit("what=").next().unwrap().to_owned())
+        .collect();
+    assert_eq!(third, ["link_issued", "link_replaced", "link_issued"]);
 }

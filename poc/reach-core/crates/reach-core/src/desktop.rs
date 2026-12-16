@@ -51,7 +51,14 @@ const IDLE: u64 = 5 * MINUTE;
 /// A session older than this is closed (the Node supervisor's `lifetimeMs`).
 const LIFETIME: u64 = 60 * MINUTE;
 const HELLO: Duration = Duration::from_secs(5);
+// The clocks of a sign-in are four, and none of them is another's. The link (`LINK_TTL`, 30 minutes) and the form
+// the person opens from it (`TTL`, 10 minutes after the page was opened) are the gateway's, and nothing here is
+// held for either: no worker, no connection and no slot exist until the person submits the form. What follows is
+// what Core keeps once they have.
+/// How long the worker may take to reach the desktop and read its certificate, before any credential exists.
 const CONNECT_DEADLINE_MS: u64 = 30_000;
+/// How long a credential attempt may run once the credentials are with the worker (TLS, CredSSP and the desktop's
+/// answer). It counts from the hand-over and never from the link, so a person who is slow to open a link loses nothing.
 const AUTH_WAIT: Duration = Duration::from_secs(120);
 const SECRET_BYTES: usize = 2048;
 
@@ -623,6 +630,12 @@ struct Reservation {
 }
 
 impl Counts {
+    /// Whether a worker could be admitted now. Nothing is taken: the slot is reserved when the worker is started.
+    fn has_room(&self, member: &str, capacity: usize, member_capacity: usize) -> bool {
+        let counts = self.0.lock().unwrap();
+        counts.0 < capacity && counts.1.get(member).copied().unwrap_or(0) < member_capacity
+    }
+
     fn reserve(
         self: &Arc<Self>,
         member: &str,
@@ -672,6 +685,17 @@ struct Session {
     active: Arc<AtomicBool>,
     /// When the last resize went to the worker.
     last_resize: Option<u64>,
+    /// Whose session it is, for the lines the journal keeps of it.
+    member: String,
+    alias: String,
+    clock: fn() -> u64,
+    sink: observe::Sink,
+    /// The one line that says how the session ended has been written (`transition` writes it once).
+    ended: bool,
+    /// Why Core ended it, in one fixed word, until the line is written.
+    reason: Option<&'static str>,
+    /// The last thing the worker said, in the worker's own fixed words.
+    last_word: String,
 }
 
 /// The most inputs that may wait for the worker's answer at once.
@@ -708,7 +732,13 @@ struct Entry {
 }
 
 impl Entry {
-    fn new(last_result: Option<&'static str>, now: u64) -> Arc<Self> {
+    fn new(
+        last_result: Option<&'static str>,
+        now: u64,
+        (member, alias): (&str, &str),
+        clock: fn() -> u64,
+        sink: observe::Sink,
+    ) -> Arc<Self> {
         Arc::new(Self {
             notify: Notify::new(),
             order: Mutex::new(()),
@@ -726,6 +756,13 @@ impl Entry {
                 gate: control::Gate::new(MAX_PENDING_INPUTS),
                 active: Arc::new(AtomicBool::new(false)),
                 last_resize: None,
+                member: member.to_owned(),
+                alias: alias.to_owned(),
+                clock,
+                sink,
+                ended: false,
+                reason: None,
+                last_word: String::from("none"),
             }),
         })
     }
@@ -735,7 +772,45 @@ impl Entry {
     }
 }
 
+/// Moves a session to `state`. Every change leaves one line, written here and nowhere else: a state it enters, or, for
+/// the end of the session, the one line `desktop_ended` (`end` gives the reason), once however many paths reach it.
 fn transition(session: &mut Session, state: &'static str, result: Option<&'static str>) {
+    let from = session.state;
+    if state == "disconnected" {
+        if !session.ended {
+            session.ended = true;
+            let how = result.or(session.last_result).unwrap_or("none");
+            let alive =
+                session
+                    .live
+                    .as_ref()
+                    .map_or("none", |live| if live.alive() { "yes" } else { "no" });
+            let lasted = (session.clock)().saturating_sub(session.started) / 1000;
+            session.sink.event(
+                "desktop_ended",
+                &[
+                    ("member", &session.member),
+                    ("target", &session.alias),
+                    ("phase", &from),
+                    ("reason", &session.reason.unwrap_or("unspecified")),
+                    ("how", &how),
+                    ("last", &session.last_word),
+                    ("worker_alive", &alive),
+                    ("lasted_s", &lasted),
+                ],
+            );
+        }
+    } else if from != state {
+        session.sink.event(
+            "desktop_state",
+            &[
+                ("member", &session.member),
+                ("target", &session.alias),
+                ("from", &from),
+                ("to", &state),
+            ],
+        );
+    }
     session.state = state;
     session.active.store(state == "active", Ordering::Release);
     if state == "disconnected" {
@@ -745,6 +820,15 @@ fn transition(session: &mut Session, state: &'static str, result: Option<&'stati
     if result.is_some() {
         session.last_result = result;
     }
+}
+
+/// Ends a session in `reason`, one fixed word that the journal keeps with the line of its end. The first reason is
+/// the one kept: a session that has ended does not end again.
+fn end(session: &mut Session, reason: &'static str, result: Option<&'static str>) {
+    if !session.ended {
+        session.reason = Some(reason);
+    }
+    transition(session, "disconnected", result);
 }
 
 #[derive(Default)]
@@ -783,7 +867,11 @@ pub(crate) struct Manager {
     inner: Mutex<Inner>,
     /// Byte counters the session artifact stores share (with the browser sessions, once the Core has assembled).
     usage: Mutex<Arc<SharedUsage>>,
+    /// What a member asked to keep of a desktop's frames lives here, after the session that took them.
+    evidence: Mutex<Option<Arc<crate::evidence::EvidenceVault>>>,
     meter: Mutex<Arc<dyn budget::Meter>>,
+    /// Where the lines of the sessions' lives go (the journal; a test reads them back).
+    sink: Mutex<observe::Sink>,
 }
 
 impl Manager {
@@ -909,7 +997,9 @@ impl Manager {
             counts: Arc::default(),
             inner: Mutex::default(),
             usage: Mutex::new(Arc::default()),
+            evidence: Mutex::default(),
             meter: Mutex::new(Arc::new(budget::ProcMeter)),
+            sink: Mutex::default(),
         })
     }
 
@@ -922,6 +1012,15 @@ impl Manager {
         self.usage.lock().unwrap().clone()
     }
 
+    /// The member's evidence store of the Core, the one the browsers keep to as well.
+    pub(crate) fn share_evidence(&self, vault: Arc<crate::evidence::EvidenceVault>) {
+        *self.evidence.lock().unwrap() = Some(vault);
+    }
+
+    pub(crate) fn evidence(&self) -> Option<Arc<crate::evidence::EvidenceVault>> {
+        self.evidence.lock().unwrap().clone()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_meter(&self, meter: Arc<dyn budget::Meter>) {
         *self.meter.lock().unwrap() = meter;
@@ -931,6 +1030,47 @@ impl Manager {
     pub(crate) fn set_auth_wait(&self, wait: Duration) {
         self.auth_wait_ms
             .store(wait.as_millis() as u64, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn sink(&self) -> observe::Sink {
+        self.sink.lock().unwrap().clone()
+    }
+
+    /// From now on the sessions' lines are kept in the returned list instead of the journal.
+    #[cfg(test)]
+    pub(crate) fn record_events(&self) -> Arc<Mutex<Vec<String>>> {
+        let (sink, list) = observe::Sink::recording();
+        *self.sink.lock().unwrap() = sink;
+        list
+    }
+
+    /// Whether a sign-in could begin now, answered without starting anything: no worker, no connection and no slot is
+    /// taken. A login link is issued on this answer, and the worker comes when the person submits the form
+    /// (`begin_login`), so that a link nobody has opened costs nothing and cannot run out under a worker.
+    pub(crate) fn check_login(&self, member: &str, row: &Arc<Row>) -> Outcome {
+        let key = (member.to_owned(), row.id.clone());
+        let inner = self.lock();
+        if inner.shutdown || !self.targets.allows(member, row) {
+            return outcome("CONNECT_FAILED");
+        }
+        let previous = inner.sessions.get(&key).map(|entry| entry.session().state);
+        if previous == Some("active") {
+            return outcome("ACTIVE");
+        }
+        if previous.is_some_and(|state| !["auth_required", "disconnected"].contains(&state)) {
+            return outcome("SESSION_BUSY");
+        }
+        if let Some(wait) = self.gate(member, row) {
+            return wait;
+        }
+        if previous != Some("auth_required")
+            && !self
+                .counts
+                .has_room(member, self.capacity, self.member_capacity)
+        {
+            return outcome("SESSION_LIMIT");
+        }
+        outcome("AUTH_REQUIRED")
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -1025,9 +1165,17 @@ impl Manager {
 
     /// Ends the entry's worker (blocking). `true` when nothing is left behind.
     fn retire_entry(&self, entry: &Entry, disconnect: bool) -> bool {
-        let (live, reservation) = {
+        let (live, reservation, whose) = {
             let mut session = entry.session();
-            (session.live.take(), session.reservation.take())
+            (
+                session.live.take(),
+                session.reservation.take(),
+                (
+                    session.member.clone(),
+                    session.alias.clone(),
+                    session.sink.clone(),
+                ),
+            )
         };
         if let Some(mut store) = entry.store.lock().unwrap().take() {
             store.close();
@@ -1036,6 +1184,16 @@ impl Manager {
             return true;
         };
         let clean = live.retire(disconnect);
+        // What the session held (its worker, its directory, its slot) is given back, or the line says it was not
+        // confirmed, and the slot stays taken.
+        whose.2.event(
+            "desktop_reclaimed",
+            &[
+                ("member", &whose.0),
+                ("target", &whose.1),
+                ("clean", &clean),
+            ],
+        );
         match reservation {
             // An unconfirmed cleanup keeps its slot, so capacity is never handed out twice for one worker.
             Some(reservation) if !clean => std::mem::forget(reservation),
@@ -1053,7 +1211,6 @@ impl Manager {
 
     /// Reads the worker's events for the life of the session and keeps the session in step with them.
     fn pump(self: Arc<Self>, entry: Arc<Entry>, live: Arc<Live>) {
-        let last = Mutex::new(String::from("none"));
         let apply = |event: reach_supervisor::Event| {
             let code = event.data.get("code").and_then(Value::as_str).unwrap_or("");
             let state = event
@@ -1092,7 +1249,7 @@ impl Manager {
             let mut ended = false;
             // The last thing the worker said, in the worker's own fixed words, for the line that records how the session ended.
             if matches!(event.name.as_str(), "error" | "status") {
-                *last.lock().unwrap() = format!(
+                session.last_word = format!(
                     "{}:{}",
                     event.name,
                     if code.is_empty() { state } else { code }
@@ -1118,11 +1275,15 @@ impl Manager {
                 // A worker reports an error of its own accord only when the session cannot go on; the session ends in the
                 // code it gave, not as an active session with no worker behind it.
                 ("active", "error") if !code.is_empty() => {
-                    transition(&mut session, "disconnected", Some(fixed(code)));
+                    end(&mut session, "worker_error", Some(fixed(code)));
                     ended = true;
                 }
                 ("active", "status") if state == "disconnected" => {
-                    transition(&mut session, "disconnected", Some("DISCONNECTED_BY_SERVER"));
+                    end(
+                        &mut session,
+                        "server_disconnect",
+                        Some("DISCONNECTED_BY_SERVER"),
+                    );
                     ended = true;
                 }
                 _ => (),
@@ -1156,31 +1317,16 @@ impl Manager {
                 if session.state == "authenticating" && session.auth.is_none() {
                     session.auth = Some("CONNECT_FAILED");
                 }
-                // A session that ends leaves one line saying how: by the worker's word, or with the worker gone and nothing
-                // said, which is what an operator needs to tell a host that hung up from a worker that failed.
-                let how = if session.state == "disconnected" {
-                    session.last_result.unwrap_or("none")
-                } else if session.cancelled {
-                    "cancelled"
-                } else {
-                    "worker_gone_without_status"
-                };
-                observe::event(
-                    "desktop_ended",
-                    &[
-                        ("state", &session.state),
-                        ("how", &how),
-                        ("last", &*last.lock().unwrap()),
-                        ("worker_alive", &live.alive()),
-                    ],
-                );
+                // The line that says how a session ended is written where it ends (`transition`), whoever ends it: the
+                // worker's word, the person, the tick, the Core's stop. Here only a worker that is gone and said nothing is
+                // left, which is what an operator needs to tell a host that hung up from a worker that failed.
                 if session.state != "disconnected" && !session.cancelled {
                     // An active session whose worker is gone without a word did not end well: it must not go on
                     // saying it was active (`last_result` still holds the word of the sign-in).
                     let lost = session.state == "active";
-                    transition(
+                    end(
                         &mut session,
-                        "disconnected",
+                        "worker_gone",
                         lost.then_some("CONNECT_FAILED"),
                     );
                 }
@@ -1216,18 +1362,37 @@ impl Manager {
             let last = previous
                 .as_ref()
                 .and_then(|entry| entry.session().last_result);
-            let entry = Entry::new(last, (self.clock)());
+            let entry = Entry::new(
+                last,
+                (self.clock)(),
+                (member, &row.alias),
+                self.clock,
+                self.sink(),
+            );
+            entry.session().sink.event(
+                "desktop_state",
+                &[
+                    ("member", &member),
+                    ("target", &row.alias),
+                    ("from", &"none"),
+                    ("to", &"connecting"),
+                ],
+            );
             inner.sessions.insert(key.clone(), entry.clone());
             (entry, previous)
         };
         if let Some(previous) = previous {
             if !self.retire(&previous, false).await {
-                transition(&mut entry.session(), "disconnected", Some("CLEANUP_FAILED"));
+                end(
+                    &mut entry.session(),
+                    "cleanup_failed",
+                    Some("CLEANUP_FAILED"),
+                );
                 return outcome("CLEANUP_FAILED");
             }
         }
-        let fail = |status: &'static str| {
-            transition(&mut entry.session(), "disconnected", Some(status));
+        let fail = |status: &'static str, reason: &'static str| {
+            end(&mut entry.session(), reason, Some(status));
             outcome(status)
         };
         {
@@ -1236,7 +1401,7 @@ impl Manager {
                 return outcome("CANCELLED");
             }
             if let Some(wait) = self.gate(member, row) {
-                transition(&mut entry.session(), "disconnected", None);
+                end(&mut entry.session(), "retry_later", None);
                 return wait;
             }
         }
@@ -1244,7 +1409,7 @@ impl Manager {
             .counts
             .reserve(member, self.capacity, self.member_capacity)
         else {
-            return fail("SESSION_LIMIT");
+            return fail("SESSION_LIMIT", "session_limit");
         };
         let spawned = {
             let (spawner, member) = (self.spawner.clone(), member.to_owned());
@@ -1256,11 +1421,14 @@ impl Manager {
             Ok(live) => live,
             Err(failure) => {
                 drop(reservation);
-                return fail(match failure {
-                    Failure::Refused => "SESSION_LIMIT",
-                    Failure::Hello => "CONNECT_TIMEOUT",
-                    Failure::Binary | Failure::Launch => "CONNECT_FAILED",
-                });
+                return fail(
+                    match failure {
+                        Failure::Refused => "SESSION_LIMIT",
+                        Failure::Hello => "CONNECT_TIMEOUT",
+                        Failure::Binary | Failure::Launch => "CONNECT_FAILED",
+                    },
+                    "spawn_failed",
+                );
             }
         };
         {
@@ -1282,7 +1450,7 @@ impl Manager {
         }
         // The address policy is asked again at dial time, as the Node session does.
         if !self.targets.address_allowed(&row.host) {
-            let status = fail("CONNECT_FAILED");
+            let status = fail("CONNECT_FAILED", "address_blocked");
             self.retire(&entry, false).await;
             return status;
         }
@@ -1338,7 +1506,15 @@ impl Manager {
         } else {
             status
         };
-        transition(&mut entry.session(), "disconnected", Some(status));
+        end(
+            &mut entry.session(),
+            if status == "CONNECT_TIMEOUT" {
+                "connect_timeout"
+            } else {
+                "connect_failed"
+            },
+            Some(status),
+        );
         self.retire(&entry, false).await;
         outcome(status)
     }
@@ -1408,7 +1584,15 @@ impl Manager {
                 } else {
                     "CONNECT_FAILED"
                 };
-                transition(&mut entry.session(), "disconnected", Some(status));
+                end(
+                    &mut entry.session(),
+                    if blocked.is_some() {
+                        "retry_later"
+                    } else {
+                        "attempts_unsaved"
+                    },
+                    Some(status),
+                );
                 self.retire(&entry, false).await;
                 return match blocked {
                     Some((wait, now, budget)) => {
@@ -1460,6 +1644,9 @@ impl Manager {
             }
             (Some(_), None) => "CONNECT_FAILED",
         };
+        // The credentials are with the worker and the wait for its answer ran out: the one case of the three clocks that
+        // is this one's (`AUTH_WAIT`), and the one the journal names apart.
+        let timed_out = delivered && status == "CONNECT_TIMEOUT";
         let (verdict, mut status) = policy::judge(status, delivered);
         let budget = self.settle_attempt(member, row, &account, reservation, verdict, status);
         let stopping = {
@@ -1482,7 +1669,23 @@ impl Manager {
             if status == "ACTIVE" {
                 status = "CONNECT_FAILED";
             }
-            transition(&mut entry.session(), "disconnected", Some(fixed(status)));
+            let reason = if timed_out {
+                "auth_wait_expired"
+            } else if matches!(
+                status,
+                "AUTH_FAILED"
+                    | "ACCOUNT_LOCKED"
+                    | "ACCOUNT_DISABLED"
+                    | "PASSWORD_EXPIRED"
+                    | "ACCOUNT_RESTRICTED"
+            ) {
+                "auth_rejected"
+            } else if status == "AUTH_RESULT_UNKNOWN" {
+                "auth_unknown"
+            } else {
+                "connect_failed"
+            };
+            end(&mut entry.session(), reason, Some(fixed(status)));
             self.retire(&entry, false).await;
         }
         Outcome {
@@ -1531,7 +1734,7 @@ impl Manager {
         {
             let mut session = entry.session();
             session.cancelled = true;
-            transition(&mut session, "disconnected", None);
+            end(&mut session, "closed", None);
         }
         entry.notify.notify_one();
         if self.retire(&entry, true).await {
@@ -1570,7 +1773,16 @@ impl Manager {
             {
                 let mut session = entry.session();
                 session.cancelled = true;
-                transition(&mut session, "disconnected", None);
+                // One word for which clock ran out: the session's life, or the time nobody touched it (a worker that
+                // sat waiting for credentials is told apart from a signed-in desktop that was left alone).
+                let reason = if now.saturating_sub(session.started) >= LIFETIME {
+                    "lifetime"
+                } else if session.state == "auth_required" {
+                    "prepared_idle"
+                } else {
+                    "idle"
+                };
+                end(&mut session, reason, None);
             }
             entry.notify.notify_one();
             self.retire(&entry, true).await;
@@ -1597,7 +1809,7 @@ impl Manager {
             {
                 let mut session = entry.session();
                 session.cancelled = true;
-                transition(&mut session, "disconnected", None);
+                end(&mut session, "core_shutdown", None);
             }
             entry.notify.notify_one();
             clean &= self.retire(&entry, false).await;
@@ -1693,9 +1905,28 @@ impl desktop_login::Backend for Backend {
         })
     }
 
-    fn awaiting_credentials(&self, member: &str, target: &desktop_login::Target) -> bool {
-        self.row(member, target)
-            .is_some_and(|row| self.manager.state(member, &row).0 == "auth_required")
+    fn check<'a>(
+        &'a self,
+        member: &'a str,
+        target: &'a desktop_login::Target,
+    ) -> BoxFuture<'a, Outcome> {
+        Box::pin(async move {
+            match self.row(member, target) {
+                Some(row) => self.manager.check_login(member, &row),
+                None => outcome("CONNECT_FAILED"),
+            }
+        })
+    }
+
+    fn note(&self, member: &str, target: &desktop_login::Target, what: &'static str) {
+        self.manager.sink().event(
+            "desktop_login",
+            &[
+                ("member", &member),
+                ("target", &target.alias),
+                ("what", &what),
+            ],
+        );
     }
 
     fn submit<'a>(
@@ -1758,10 +1989,14 @@ impl Desktop {
                     .manager
                     .controller(member, row)
                     .map_or("none", |controller| controller.owner.name());
-                rows.push(
-                    json!({"target_id": row.id, "alias": row.alias, "state": state,
-                                 "last_result": last_result, "control": control}),
-                );
+                // `login` is where a sign-in link stands while no session exists yet: nothing is started for a link, so
+                // the person's progress is told here and the session's own state starts when they submit.
+                let mut entry = json!({"target_id": row.id, "alias": row.alias, "state": state,
+                                 "last_result": last_result, "control": control});
+                if let Some(login) = self.login.progress(member, &row.id) {
+                    entry["login"] = json!(login);
+                }
+                rows.push(entry);
             }
             return json!({"status": "OK", "desktops": rows});
         }

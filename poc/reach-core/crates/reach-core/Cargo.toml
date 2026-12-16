@@ -16,6 +16,7 @@ reach-gateway = { path = "../reach-gateway" }
 reach-lease = { path = "../reach-lease" }
 reach-netproxy = { path = "../reach-netproxy" }
 reach-scheduler = { path = "../reach-scheduler" }
+reach-seal = { path = "../reach-seal" }
 reach-state = { path = "../reach-state" }
 reach-supervisor = { path = "../reach-supervisor" }
 serde = { version = "=1.0.230", features = ["derive"] }

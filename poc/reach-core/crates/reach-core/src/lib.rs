@@ -111,8 +111,12 @@ impl desktop_login::Backend for Unavailable {
     ) -> BoxFuture<'a, desktop_login::Outcome> {
         Box::pin(async { desktop_unavailable() })
     }
-    fn awaiting_credentials(&self, _: &str, _: &desktop_login::Target) -> bool {
-        false
+    fn check<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a desktop_login::Target,
+    ) -> BoxFuture<'a, desktop_login::Outcome> {
+        Box::pin(async { desktop_unavailable() })
     }
     fn submit<'a>(
         &'a self,
@@ -272,7 +276,10 @@ fn assemble_with(
         migrate::verify_startup_history(&config.state_startup, &native, &txn)?;
     }
     let _instance = store.clone();
+    // Retained member evidence is separate from the swept artifact spool.
+    let evidence_root = config.state_dir.join("evidence");
     private_dir(&artifact_root)?;
+    private_dir(&evidence_root)?;
     // The lock above says no other Core runs on this state, and this one has not opened a session: whatever is
     // left in the artifact root belongs to a Core that did not end cleanly, and nothing can read it any more.
     let leftovers = sweep_artifact_root(&artifact_root);
@@ -366,6 +373,7 @@ fn assemble_with(
             store: store.clone(),
             state_key,
             artifact_root,
+            evidence_root,
             idle: Duration::from_millis(config.idle_ms),
             headless: !config.headed,
             native_reads: config.native_reads,
@@ -416,6 +424,7 @@ fn assemble_with(
     let artifact_usage = workers.artifact_usage();
     if let Some(manager) = &desktop_manager {
         manager.share_usage(artifact_usage.clone());
+        manager.share_evidence(workers.evidence());
     }
     let tickets = SiteTickets::new(auth.clone(), registry.clone(), workers.clone());
     let console = Console::new(auth.clone(), workers.clone(), 300_000, 4, 4)
@@ -569,6 +578,7 @@ pub async fn run(
     let maintenance = {
         let workers = workers.clone();
         let desktops = desktop_manager.clone();
+        let login_sweep = desktop.clone();
         let stop = server_stop.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -581,6 +591,7 @@ pub async fn run(
                         workers.tick().await;
                         if let Some(desktops) = &desktops {
                             desktops.tick().await;
+                            login_sweep.sweep();
                         }
                     }
                 }
@@ -1754,5 +1765,24 @@ mod tests {
             };
             assert_eq!(again.members, 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    #[test]
+    fn what_a_core_that_did_not_end_cleanly_left_in_the_artifact_root_goes_with_the_evidence_files()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let session = root.path().join("lease-1").join("artifacts").join("id-1");
+        let evidence = root.path().join("evidence").join("abcdef").join("id-2");
+        for directory in [&session, &evidence] {
+            std::fs::create_dir_all(directory).unwrap();
+            std::fs::write(directory.join("frame.png"), vec![1u8; 4096]).unwrap();
+        }
+        assert_eq!(super::sweep_artifact_root(root.path()), 2);
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+        // A root that is not there is nothing to sweep.
+        assert_eq!(super::sweep_artifact_root(&root.path().join("missing")), 0);
     }
 }

@@ -658,3 +658,151 @@ PAGE-STALL-01 (`poc/browser/page_stall_after_click.fixture.test.mjs`, real Chrom
 its main thread is busy for 9.5 s. Before the change the answer was `BROWSER_UNAVAILABLE reason=page_unresponsive`
 (reproduced); after it, `OUTCOME_UNVERIFIED reason=page_unresponsive effect=dispatched`. The same session reads again once
 the page answers and the click was received once.
+
+### Live checks on the dev service at cfb776d (2026-12-16)
+
+The dev service was upgraded from 72eb542 to cfb776d after the deploy guard passed (no desktop session, no person at a screen, every sign-in saved). The restart ended every browser session and the in-memory Evidence vault, so saved sign-ins came back as `restored_unverified` (AIO, Gmail) or as login required (POC APAC, Docs, RDP). No mail was sent.
+
+| Check | Result |
+|---|---|
+| Running binary | `reach-core.cfb776d6...` serves on 18548; `/health` shows the new keys `evidence`, `preserved_bytes`, `browser_capture_bytes` and every session count 0 |
+| Gmail dense interactive observe | 483 items of a 5471-node page, truncated with `next_cursor`, render READY (`no_loading_signal`), snapshot 1.5 s |
+| Gmail viewport capture then fetch | OK, 1280x720, 158784 bytes |
+| `artifact_retain` through the real MCP | `retained:true`, `preserved:"member"`, 24 h from retain |
+| After `site_close` | `artifact_list` still lists the capture and `artifact_fetch` returns the whole file; local `sha256sum` and size equal the capture metadata |
+| `/health` against holdings | evidence 1 item 158784 B equals `held_bytes` and `preserved_bytes` |
+| CI on cfb776d | `affected-tests / affected` success, `enforcement-reconcile` success, `adoption-compliance` success, `governance-floor` skipped. It had failed on de3d7ca, 12a5469, 1c389be and 8497624; the C51 boundary-inventory row fixed in cfb776d is the likely cause (the earlier logs need authentication, so the cause is not verified) |
+
+Observation, not a defect: the capture's `uri` carries the site id while the fetch resource uri omits it; both read the same artifact.
+
+NOT RUN (login by the Owner is still pending, not re-requested): the POC APAC Case, Alert, Alert JSON, Find Original Records, capture, retain, site close and re-fetch run; multi-tab and READY accuracy on AIO and POC APAC; live BROWSER_BUSY diagnostics; RDP read-only checks; Word and PPT from preserved images; multi-user isolation. They stay unverified and are not counted as passed.
+
+Classification of the remainder:
+
+- Blocking defects: none known.
+- Operable, needs improvement: the O(N) dominance walk keeps a page-stall window of several seconds before the answer (the answer is now truthful, `OUTCOME_UNVERIFIED page_unresponsive`); the Core restart ends the Evidence vault and every saved sign-in becomes `restored_unverified`.
+- Optional optimisation: skipping the dominance walk when a page has 0 credential fields needs a design that keeps the two C29 invariants; the first attempt was rejected.
+- Unverified for lack of an external environment: prod-atlas sizing, real RDP concurrency, 24 h run, PR checks that need authentication.
+
+### Real E2E on POC APAC, AIO and Docs at cfb776d (2026-12-16, one Owner login, read-only)
+
+POC APAC (case 2660, JJNET, an XDR alert), no data changed. Every step ran through the real MCP on the dev service at cfb776d.
+
+| Step | Result |
+|---|---|
+| Case list, case detail, Associated Alerts | OK; 1 alert, the table was shown (no "Failed to retrieve alerts" this time) |
+| Alert detail and Alert JSON | OK; the whole JSON (11931 characters) came in one `content` read |
+| Find original records, search conditions | OK; the search URL carries alert_id 2821636, tenant JJNET, the 120 s window around the alert timestamp and the Syslog index, all equal to the alert JSON; 1 original event |
+| Capture of the alert and of the original event | OK; 1280x720, 118349 and 75273 bytes |
+| `artifact_retain`, then `site_close`, then `artifact_list` and `artifact_fetch` | OK; both kept captures were fetched whole after the site closed and the SHA-256 equals the capture metadata (6426b631..., f3431c37...); `/health` evidence 3 items 352406 B equals 158784 (Gmail, earlier) + 118349 + 75273 |
+
+Real-use findings in the same run:
+
+- Opening the case from the list was applied, and the answer was `OUTCOME_UNVERIFIED credential_isolation_unavailable`. The Core journal says `isolation_denied cause=scan_deadline main=complete stage=dominance ms=8153`: on a page of about 2000 nodes the dominance walk alone used the 8 s budget while the main thread was fine. This is the optional optimisation of the remainder (skip the walk when a page has no credential field, with a design that keeps the C29 invariants) seen on a real page; it is not a stalled page. The answer is truthful and the page state was right.
+- Following "Find original records" opened a threat-hunting search page that held the main thread for about one minute (renderer 70 % CPU, 1.5 GB). The answer was `OUTCOME_UNVERIFIED page_unresponsive effect=dispatched` and `browser_ready` said `BROWSER_UNAVAILABLE page_unresponsive`; nothing was replayed; after the page answered the click had been applied exactly once (the cfb776d answer fix, seen on a real page). The search results were then read normally.
+- Two clicks on the row's "Find original records" link while the alert drawer was open had no effect, because the drawer covers the row actions; both were answered `OUTCOME_UNVERIFIED` and the page did not change, which is true. Closing the drawer first made the link reachable.
+- 4 `isolation_denied` journal events in about 12 minutes of the session.
+
+AIO `/cases` straight after the navigation: the table was empty on screen and `observe` said `LOADING` (`requests_in_flight`); once the rows were there it said `READY`. No false READY and no false LOADING was seen in this run. Note for callers: `browser_ready` with only the page heading as witness answers READY while the table is still empty; the witness has to be a data element. The AIO app again moved the page by itself (`url_before` was `/respond/automation`). Docs: home page read OK.
+
+RDP: the desktop session closed on its own 5 minutes after the Owner's login because nothing touched it (`IDLE` in `desktop.rs`, inherited from the Node supervisor's `idleMs`) while POC APAC was being worked; Core wrote no `desktop_ended` line for this idle close, so the journal cannot tell it from a host that hung up (an observability gap to fix). Order of the next session: RDP first, immediately after the login.
+
+NOT RUN in this run: multi-tab on real pages (no MCP tool opens a second tab and `browser_act_ref` takes no click modifier), live BROWSER_BUSY, multi-user isolation, Word and PPT from the kept images, the RDP read-only checks (see above).
+
+## RDP login lifecycle, 2026-12-16 (implemented and tested at L1/L2, not deployed)
+
+Finding: the 120 s `AUTH_WAIT` only governs the wait for the worker's NLA result after the credential was handed over; it is not the time before the person opens the link. The real defects were: (1) the link issue started a worker and dialled the host, so a prepared `auth_required` session sat idle and the 5 minute `IDLE` tick could close it; (2) the form never started a 10 minute clock when opened, so it stayed valid until issue plus 30 minutes; (3) `retire` took the live handle first, so the pump's guard failed and no `desktop_ended` line was written for idle, close and shutdown, and an auth wait expiry wrote nothing but the attempt line.
+
+Tests (reach-core `desktop::tests`, reach-gateway): a link holds no worker and no slot until submit; the form is good for 10 minutes from the first GET and a HEAD does not start it; 25 minutes away from the link still works until the form is opened; every way a session ends leaves exactly one line with a reason and no `reason=unspecified`; a line per state entered; no credential in any line. Existing assertions that expected an eager `auth_required` after link issue were replaced by the stronger contract (`spawned == 0`, state `none`, `login == link_pending`); none were removed.
+
+Mutation checks (each made the intended new tests fail, then the sources were restored and compared): eager `begin` at issue (5 failures), no once-guard on the end line (1), form does not start its 10 minutes (1), close writes no reason (1).
+
+Results: `cargo test -p reach-core --lib desktop::` 113 passed, 0 failed, 1 ignored; `cargo test -p reach-gateway` all passed; `cargo fmt --check` clean; clippy with `-D warnings` clean.
+
+NOT_RUN (lacking environment, not a product defect): real RDP against the jumphost after the new lifecycle (needs one Owner login): DPI and scaling, click and keyboard accuracy, input to screen latency, long session, multi-session isolation, artifact retention and re-fetch, and the auth-wait-expiry and normal-end events in the real journal. No new login link was issued.
+
+## RDP real E2E on at-secu-jumphost at 4023365, 2026-12-16 (one Owner login, read-only)
+
+One login link was issued once, after code, tests, deploy and scenario were ready. The Owner signed in at 02:20 UTC and the session was worked immediately. Customer jumphost: read-only actions only.
+
+Passed (real session):
+- Lifecycle journal in order: `desktop_login link_issued`, `form_opened`, `form_submitted`, then `desktop_state` none>connecting>auth_required>authenticating>active. Before the form was submitted `desktop_list` said `state none`, `login link_pending`: the link held no worker and no connection.
+- Capture FHD 1920x1080 (round 162-173 ms, 2.9 MB), region 640x360 (42 ms), 160x100 at zoom 4 (17 ms), 160x40 (7 ms), UHD 3840x2160 (528 ms, 14.4 MB), back to FHD (162 ms). `artifact_fetch` of a region capture: size and SHA-256 equal to the capture answer. `artifact_view` shows the PowerShell window and desktop correctly.
+- Pointer accuracy (hover only, 1920x1080): (38,30) highlighted the Recycle Bin, (1021,256) highlighted the window's close button.
+- Idle end: untouched for 5 minutes the session ended with `desktop_ended phase=active reason=idle how=ACTIVE last=status:active worker_alive=yes lasted_s=408` and `desktop_reclaimed clean=true`; exactly one end line. This is the line that was missing before the lifecycle fix.
+
+Defect found by the real run (product defect, fixed): `artifact_retain` on a desktop answered `SITE_UNAVAILABLE`. Cause: `artifact_retain` was missing from `ROUTED` in `desktop/mcp.rs`, so the call went to the browser artifact store; no test had called it for a desktop. Test first (failed: the desktop route returned nothing), then the one-line fix (`ROUTED` 24 to 25); `desktop::` 113 passed, workspace 450 passed, clippy clean. Not yet verified live: needs a new login after the fix is deployed.
+
+NOT_RUN, lacking environment or safe controls (not product defects): click and keyboard accuracy (typing or clicking on a customer jumphost is not read-only; needs a controlled Windows host), input-to-screen latency for input (hover was delivered, the capture shows the effect, but no timed input loop), DPI scaling other than the capture resolutions above, long session beyond 7 minutes (idle ended it), multi-session isolation (one member only), `artifact_retain` and re-fetch after the fix, `auth_wait_expired` in the real journal (needs a host that never answers NLA), `core_shutdown` on a real session (the deploy of the fix will end no session because none is open).
+
+## Final operations stabilization, 2026-12-16 (c8ea63a and the docs commit 0e20ded were deployed to dev at 03:06 UTC)
+
+| ID | Result | Evidence |
+|---|---|---|
+| OPS-AUTH-01 | ROOT CAUSE FOUND, no data loss | After the 4023365 and 504fefc deploys AIO, POC APAC and Docs showed no login while Gmail did. The four encrypted snapshots and `state.key` are byte-identical in both pre-upgrade backups and the live state (manifests compared; each commit re-creates the files, which explains the new mtimes). Metadata decrypted from the backup, values never printed: AIO saved 01:51 and its upstream session ended about 01:55; Docs ended about 01:58; POC APAC saved at the deploy stop (02:11:46, `session_saved trigger=close result=saved`) and its upstream ended about 02:26; Gmail upstream is valid for 167 more hours. The three lost logins were the upstream application sessions (about 1 hour) ending, not the deploy. The deploy guard judged correctly (only POC APAC was live and it saved). Gmail came back across two deploys with no login (`site_login` ready, `auth_evidence restored_unverified`, inbox observed). |
+| OPS-AUTH-02 | FIXED, L2 | Product gap found on the way: a saved sign-in that `restore` judged unusable (upstream expired, too old, native expiry passed, no cookie left, unreadable) was deleted without a word, so "nothing saved" and "saved but expired" looked the same. `workers.rs` now returns a reason (`upstream_expired`, `too_old`, `native_expired`, `empty`, `unreadable`), writes `session_restore ... result=discarded reason=... kept=false` to the journal, and `site_login` answers `restore_failed` with `saved_sign_in:false`. No site-specific code, nothing about credential protection changed. Tests: `a_saved_sign_in_that_cannot_be_used_says_why`, `restoring_a_sign_in_that_aged_out_reports_why_and_removes_it_once`. Not changed and recorded: `site_list` is built from live workers only, so a site with a saved snapshot and no worker still shows `auth_state none`. |
+| OPS-ROUTE-01 | FIXED, L2 contract | `artifact_retain` had no desktop route (504fefc). The audit now derives the expectation from the catalogue: `a_desktop_claims_every_tool_the_catalogue_binds_to_a_site_and_no_other` reads `contract/gateway_catalog.json`, takes every tool whose schema carries `site_id` (25) and requires that the desktop router claims each one, that every `ROUTED` name is bound and that no never-bound tool is claimed. Mutation: removing one `ROUTED` name made this test and the capture test fail; the source was restored and compared. `runtime.rs` adds MCP entry-point assertions: `artifact_retain`, `artifact_fetch` and `artifact_view` with a desktop `site_id` answer `ARTIFACT_UNAVAILABLE` for an unknown id (not `SITE_UNAVAILABLE`), and `artifact_list` with a desktop `site_id` is routed. Note: that runtime test alone did not fail under the mutation, so the contract test is the one that guards the registration. |
+| OPS-ROUTE-02 | CONFIRMED live at 0e20ded (see the RDP live section below) | The live `artifact_list` that answered an empty list was called without `site_id`; without it the call reads the Browser artifact store, which holds nothing for an RDP desktop. With a desktop `site_id` the list returns the desktop's frames at L2. Live confirmation is part of the next RDP login. |
+| OPS-RDP-01 | L2 (clock control and fault injection), not live | Link 30 min (`link_expired`), form 10 min from the first GET (a HEAD does not start it), NLA response 120 s (`auth_wait_expired`; the 120 s is the NLA response timeout after the credential was handed over, not the time before the person opens the link), Core shutdown (`core_shutdown`), worker error and worker gone, exactly one `desktop_ended` per session, and reclaim lines are covered by existing tests in `desktop::tests` with a controllable clock; no new test was needed. Live-verified earlier (02:20 UTC at 4023365): link, form, allocation at submit, state transitions, FHD/UHD/region capture, SHA-256, hover, idle end after 408 s and `desktop_reclaimed clean=true`. NOT_RUN live: link expiry, form expiry, NLA expiry, Core shutdown, worker abnormal end. |
+| OPS-WP3-01 | REUSED, no re-measure | The WP3 comparison and churn results above stand; nothing changed in the measured paths. 5 members: about 1.7-2.0 average cores, 3.5 GB summed RSS, 1.6 GB PSS; 10 members: about 3.2-3.4 cores, 7.0 GB summed RSS, 3.0 GB PSS, p95 observe interactive 0.9-1.3 s. Recommended server sizes in DESIGN (8 vCPU/16 GB for 5, 16 vCPU/32 GB for 10) stay. `prod-atlas` is not reachable from this session: UNVERIFIED. |
+| OPS-WP3-02 | EXPLAINED, not a defect (attribution from the journal, not by pid) | The 5-member x 100-round soak report lists one profile directory and 7 processes under `leftovers`. The harness counts new profile directories and Chromium processes that appeared after its baseline, whoever started them. The dev service started its own Browser session (`session=8c643e7d`, POC APAC) inside the soak window and closed it at 15:23:56 (`session_saved trigger=close`), after the soak ended at 15:19. One Chromium family is 7 processes. The processes are gone now, so a pid match is not possible. The Rust churn run (288 sessions, 16 killed, no dev session alive) left nothing. |
+| OPS-GIT-01 | REMOTE HEAD VERIFIED, CI UNVERIFIED | `git ls-remote` over the session's read-only git access: `codex/remaining-goal-20261130` was 504fefc before this push; the push of c8ea63a went through the normal aella credential. The check results for c8ea63a cannot be read from this session (`gh` is not installed on the dev host, the Claude session API answers 403 for an unattached repository, and attaching with push credentials was not needed for a read). CI for c8ea63a stays unverified. No change was made to the ChatGPT Native API branches. |
+
+Gate for c8ea63a: `cargo fmt --check` clean, clippy `-D warnings` clean, full `cargo test` 453 passed, 0 failed, pre-push `PREPUSH-OK`.
+
+## RDP live E2E at 0e20ded, 2026-12-16 03:10-03:24 UTC (one Owner login, read-only, no click or typing)
+
+| ID | Result | Evidence |
+|---|---|---|
+| RDP-LIVE-01 | PASS | `artifact_retain` through the real MCP on a desktop answers `OK` (the 504fefc routing fix works live). `artifact_list` with the desktop `site_id` lists every capture (5 over 13 minutes); the same call without `site_id` answers an empty list, because it reads the Browser store and the member's evidence, and the frames were in neither (see RDP-LIVE-04). The captured id is the same one `artifact_view` and `artifact_fetch` answer for. |
+| RDP-LIVE-02 | PASS | Capture bytes: FHD viewport 3096511 and 3096983 B (round 141 ms), regions 101977, 45188 and 102200 B. `artifact_view` returned a file whose SHA-256 (373c4b9f...) and size equal the capture metadata; `artifact_fetch` returned the first 1 KiB chunk with `chunk_sha256` and the same total and sha256. |
+| RDP-LIVE-03 | PASS | Long session: 813 s active (`desktop_ended reason=closed lasted_s=813`), a read-only capture about every 3.5 minutes kept it alive past the 5 minute idle limit and past the 7 minutes of the earlier run. Resources over the run: Core RSS 30.5 MB at start, 40.0 MB after the second full-frame capture and 40.3 MB at the end (flat); RDP worker 22 MB, 25 MB, 29 MB, then 44.8 MB at 03:20 and 44.8 MB at 03:23 (flat); Core fds 13 and worker fds 8 throughout, Core threads 17; `held_bytes` 6.3 MB for the two full frames. After `desktop_close`: one `desktop_ended`, one `desktop_reclaimed clean=true`, Core fds 11 and threads 13, `/health` desktops 0 and held 0. |
+| RDP-LIVE-04 | DEFECT FOUND, fixed in 3d3f848, PASSED live at 3d3f848 (03:47 UTC, second Owner login) | `artifact_retain` answered `preserved:"session"` with a 24 h expiry. After `desktop_close` the kept frame was gone: `artifact_list` (with and without `site_id`) was empty and `artifact_view` and `artifact_fetch` answered `ARTIFACT_UNAVAILABLE`. Cause: the desktop retain went to the session's own store only (`desktop/mcp.rs`, `Manager::artifact`) and never through the member's evidence store the browsers use, so the tool's promise (kept beyond the session until 24 h) was not kept. Fix: the desktop manager shares the Core's evidence vault (`share_evidence`, wired in `lib.rs`), `Manager::artifact` serves through the vault like the browser path, so a kept frame moves into the member's evidence (`preserved:"member"`), is listed and read after the session ended, is listed without `site_id`, and is the member's alone. A frame over the in-memory capture limit (8 MiB, for example a UHD full frame) still cannot leave the session and the answer says `preserved:"session"`. Test `a_frame_kept_on_request_outlives_the_desktop_session_in_the_members_evidence` (red first on `preserved` `session`, then green); gate: fmt, clippy `-D warnings`, 454 tests passed. The `lib.rs` wiring is not reached by a unit test, so only a live run proves it. Live result at 3d3f848: a FHD capture (2916728 B) kept with `artifact_retain` answered `preserved:"member"`, expiry 24 h; after `desktop_close` (`desktop_ended reason=closed lasted_s=22`, `desktop_reclaimed clean=true`, desktops 0) `artifact_list` with and without `site_id` listed it (`retained:true`), `artifact_view` returned a file whose SHA-256 (abecad6e...) equals the capture metadata and the pre-close file, the first fetch chunk equals the first 1024 bytes of the pre-close file, and `/health` shows `evidence` 1 item 2916728 B equal to `preserved_bytes`. |
+| RDP-LIVE-05 | NOT_RUN | Click, keyboard and input latency (customer system, read-only), DPI beyond resolutions, multi-session isolation, auth_wait_expired, core_shutdown and worker abnormal end on a real session, link and form expiry live. |
+
+## WP-A / WP-B / WP-C, 2026-12-16 (dev serves b163dda)
+
+| ID | Level | What | Result |
+|---|---|---|---|
+| AUTH-SAVED-01 | L2 | `a_saved_sign_in_is_read_without_a_worker_and_is_left_where_it_is` | PASS |
+| AUTH-SAVED-02 | L2 | `a_site_without_a_browser_still_says_what_is_saved_and_whether_it_can_be_used` | PASS |
+| AUTH-SAVED-LIVE | L3 | After a deploy, Gmail and POC APAC list as `saved`; `site_login` restores without a link; POC APAC dashboard opens without sign-in | PASS (04:11 UTC) |
+| AL-13 | L1 | `reach-artifact/tests/evidence_files.rs`: large frame outlives its session and is counted once; a failed move leaves the frame with its session; a changed file is refused; member byte limit refuses without leaving a file; no cross-member reach | PASS (5) |
+| AL-14 | L2 | 9 MiB desktop frame kept with `artifact_retain`, session closed, list and fetch return the same SHA-256 | PASS |
+| RDP-FAULT-01 | L2 | worker dies after a retain: kept frame whole, unkept frame gone, other member sees nothing | PASS |
+| RDP-FAULT-02 | L2 | 12 open, capture, close rounds: worker gone, directory gone, held bytes 0 each round | PASS |
+| RDP-FAULT-03 | L1 | startup sweep removes session spools and evidence files | PASS |
+| AL-LIVE-BIG | L3 | UHD frame (14.4 MB, over 8 MiB) kept, session closed, listed and fetched | PASS at 0a12e0c (05:21 UTC, read-only RDP login): `artifact_retain` answered `preserved:"member"`; the file in the member evidence directory had the same SHA-256 as the capture; after `desktop_close` (`desktop_ended reason=closed`, `desktop_reclaimed clean=true`) `artifact_list` with the desktop `site_id` and `artifact_fetch` still answered and the SHA-256 matched. The first attempt at 05:10 UTC (dev at b163dda) FAILED: retain succeeded but list and fetch were empty because `EvidenceVault::tick` judged a member with only files empty and dropped the store; fixed in 0a12e0c with a regression test that runs the upkeep while the session is open and after it ends. |
+| AL-RESTART | L3 | Kept evidence after a Core restart | PASS for Browser captures (see AL-PERSIST-LIVE); RDP frame live NOT_RUN (needs one RDP login; the 9, 12 and 14.4 MiB frame cases pass at L2) |
+| WP-D-5 / WP-D-10 / WP-D-24H | L3 | 5 and 10 concurrent users re-measure, 24 h soak | NOT_RUN (no approved environment; no Production load) |
+| WP-E-WIN | L3 | Click accuracy, keyboard, DPI, multi-session, reconnect on a real Windows host | BLOCKED (no Windows environment) |
+
+Gate for this change: fmt, clippy -D warnings, workspace tests 467 passed and 0 failed, prepush OK.
+
+### WP-D re-measure, 2026-12-16 (Browser sessions, Rust supervisor with Node workers, dev-atlas 8 vCPU/29 GB, head c1a81d2, no other load)
+
+Reports in `/home/aella/reach-work/benchmarks/wpd-20261216-five/` and `-ten/` (`/home/aella/scripts/wpd_run.sh <members> <rounds> <label>` on the development host samples every 30 s).
+
+| Members | Calls | Errors | navigate p50/p95/p99 (ms) | compact p95 (ms) | interactive p95 (ms) | Avg cores | Peak PSS | Peak processes | Peak FDs | Leftovers |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 5 x 40 rounds | 800 | 0 | 800 / 911 / 1130 | 355 | 732 | 1.94 | 1.96 GB | 41 | 1025 | none |
+| 10 x 25 rounds | 1000 | 0 | 841 / 1040 / 1530 | 460 | 1045 | 3.24 | 3.40 GB | 81 | 2010 | none |
+
+Session open median at ten members 3.8 s, close median 4.2 s (workers start together, so they queue on 8 cores). Core event loop p99 13 to 15 ms. Core RSS stayed near 24 MB; Core FDs 95 to 281 and falling back as sessions closed. The recommended sizes stand: 5 users 8 vCPU/16 GB, 10 users 16 vCPU/32 GB (10 members used 3.2 cores and 3.4 GB PSS, about 4 GB with margin for RDP). Not measured here: RDP sessions and a mixed Browser plus RDP run (no Windows target), multi-user artifact create and query under load, a 24 h run. `wpd_run.sh 5 10000 soak24h` is the prepared 24 h profile (about 8.5 s per round at five members); it was not started: it would hold the shared development host for a day and needs an approved window. `prod-atlas` is unreachable, so its sizing is unverified, and no Production load test was made.
+
+## WP-A Artifact Engine persistence, 2026-12-16 (second round; dev serves eae67a4)
+
+| ID | Level | What | Result |
+|---|---|---|---|
+| AL-SEAL-01 | L1 | `reach-seal`: roundtrip across chunk edges, no plain bytes or `.part` left, source shorter or longer than declared refused, a flipped, cut, longer or swapped chunk, a wrong key or a wrong binding never opens, the record size limit, a golden first-version file still opens | PASS (6) |
+| AL-SEAL-02 | L1 | `reach-artifact/tests/evidence_sealed.rs`: kept pictures and frames sealed in the spool, SHA-256 and byte charge checked, adopt and discard, a kept picture is read whole whatever range is asked while a frame is read by range | PASS (9; the whole-picture test was red first) |
+| AL-PERSIST-01 | L2 | `evidence/durable_tests.rs`: restart keeps 3 KB, 9 MiB, 12 MiB, 14.4 MiB items and a picture; no plain bytes on disk; after upkeep | PASS |
+| AL-PERSIST-02 | L2 | Wrong key, killed save leftovers, corrupted or truncated file, damaged record, other member, moved directory: discarded with a reason, never read | PASS |
+| AL-PERSIST-03 | L2 | Full disk (FILE_QUOTA, session copy kept, logout frees room); unwritable record leaves nothing kept | PASS |
+| AL-PERSIST-04 | L2 | Expiry at restore (+25 h discarded, +23 h kept); logout deletes the member directory | PASS |
+| AL-PERSIST-05 | L2 | 4 members x 3 saves with concurrent reads, then restart | PASS |
+| AL-PERSIST-06 | L2 | The artifact tools over a restarted durable vault: `artifact_fetch` a picture whole (also with `offset 0, limit 1024`), a 9 MiB frame by range to its end, `artifact_list` | PASS (red first as a live defect, see below) |
+| AL-PERSIST-LIVE | L3 | Browser capture kept with `artifact_retain`, listed, fetched, service restarted, fetched | PASS at eae67a4 (2026-12-16 11:3x UTC): UHD 582,441 B, SHA-256 e40535f9... equal after fetching two chunks; sealed file 582,621 B = 36 + 582,441 + 16 x 9, magic `RCEV1`, no PNG magic on disk; `systemctl restart` logged `evidence_restored kept=2 discarded=0`; the FHD capture (245,718 B) was fetched after the restart with SHA-256 c8a48088... equal |
+| AL-PERSIST-DEFECT | L3 | At e1e39de `artifact_list` worked after retain but `artifact_fetch` answered `ARTIFACT_UNAVAILABLE`. Cause: the tool layer reads a capture picture whole, the sealed store served a range. Fixed in eae67a4 (a sealed picture is served whole; frames stay ranged) with a store test and a tool-level test over the durable vault; the unit tests of e1e39de had missed it | FIXED, PASS live |
+
+Gate at eae67a4: fmt, clippy `-D warnings`, workspace tests 494 passed and 0 failed, prepush OK. CI of e1e39de: adoption-compliance, enforcement-reconcile and affected-tests succeeded; CI of eae67a4 is read directly from GitHub before any claim.
