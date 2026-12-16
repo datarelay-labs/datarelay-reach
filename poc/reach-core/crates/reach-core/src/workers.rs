@@ -6,6 +6,7 @@ use crate::{
 #[cfg(test)]
 mod native_fixture;
 mod public;
+mod soc_analysis;
 use crate::evidence::{digest, Durable, EvidenceVault};
 use axum::http::HeaderMap;
 use futures_util::future::BoxFuture;
@@ -1297,7 +1298,7 @@ impl Workers {
         .await
     }
 
-    async fn native_soc_artifact(
+    pub(crate) async fn native_soc_artifact(
         &self,
         member: &str,
         site: &str,
@@ -1379,7 +1380,8 @@ impl Workers {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let evidence = json!({"format":"reach-native-soc-report-v1","operation":input["operation"],
-            "site_id":site,"page_id":page,"observed_at_ms":now(),"result":body});
+            "site_id":site,"page_id":page,"observed_at_ms":now(),"parameters":input["parameters"],
+            "allocation_sha256":soc_analysis::allocation_digest(&lease, &record),"result":body});
         let reply = tokio::task::block_in_place(|| {
             let mut store = artifacts.lock().unwrap();
             let check = || {

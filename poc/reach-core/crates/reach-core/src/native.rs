@@ -3,7 +3,7 @@
 mod intent;
 mod soc;
 pub(crate) use intent::{validate_inspection, NativeScheduleTransport, ScheduleExecution};
-pub(crate) use soc::SocRead;
+pub(crate) use soc::{package_from_receipts, AnalysisSource, SocRead};
 
 use crate::{
     pages::{self, Bounds},

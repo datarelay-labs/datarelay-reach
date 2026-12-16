@@ -1237,6 +1237,181 @@ async fn run_fixture(mode: Fault) {
                 assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 1);
                 eprintln!("SELECTED_INVESTIGATION {variant}: {expected}, no new artifact");
             }
+            // Return to the normal fixture before exercising the independent
+            // receipt-to-analysis path. All source bytes originate in the Core.
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"investigation-mode normal\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"mode":"normal"})
+            );
+            let target = workers
+                .native_soc_artifact(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::SelectedAlert {
+                        tenant: "tenant-a",
+                        id: "event-tenant-a",
+                        index: "aella-ser-fixture",
+                    },
+                    bounds(),
+                )
+                .await;
+            assert_eq!(target["status"], "OK", "{target}");
+            let collection = workers
+                .native_soc_artifact(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::SelectedCollection {
+                        tenant: "tenant-a",
+                        start: 0,
+                        end: 3599999,
+                        min_score: Some(70.0),
+                    },
+                    bounds(),
+                )
+                .await;
+            assert_eq!(collection["status"], "OK", "{collection}");
+            let source = crate::native::AnalysisSource {
+                id: target["data"]["id"].as_str().unwrap(),
+                sha256: target["data"]["sha256"].as_str().unwrap(),
+            };
+            let extra = crate::native::AnalysisSource {
+                id: collection["data"]["id"].as_str().unwrap(),
+                sha256: collection["data"]["sha256"].as_str().unwrap(),
+            };
+            let reference = json!({"id":"event-tenant-a","index":"aella-ser-fixture"});
+            let analysis = json!({"tenant_id":"tenant-a","target":{"kind":"alert","alert":reference},
+                "analysis_timestamp_ms":crate::now(),"model":"fixture","model_version":"1",
+                "assessment":{"summary":"Observed alert","verdict":"unknown_inconclusive","confidence":40,
+                "key_findings":[],"supporting_evidence":[reference],"mitre_attack":[],
+                "investigation_reasoning":"Fixture only","impact_assessment":"Unknown",
+                "timeline":[],"related_entities":[],"recommended_actions":[]},"alerts":[]});
+            let raw = serde_json::to_vec(&analysis).unwrap();
+            let wrong = crate::native::AnalysisSource {
+                id: source.id,
+                sha256: &"0".repeat(64),
+            };
+            let denied = workers
+                .native_soc_analysis_artifact(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &wrong,
+                    &[],
+                    &raw,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(denied["status"], "ARTIFACT_UNAVAILABLE", "{denied}");
+            let denied = workers
+                .native_soc_analysis_artifact(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-b",
+                    &source,
+                    &[],
+                    &raw,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(denied["status"], "INVALID_INPUT", "{denied}");
+            let denied = workers
+                .native_soc_analysis_artifact(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &source,
+                    std::slice::from_ref(&source),
+                    &raw,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(denied["status"], "INVALID_INPUT", "{denied}");
+            let denied = workers
+                .native_soc_analysis_artifact(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &source,
+                    &[],
+                    &raw,
+                    crate::pages::Bounds {
+                        deadline: Instant::now(),
+                        cancellation: tokio_util::sync::CancellationToken::new(),
+                    },
+                )
+                .await;
+            assert_eq!(denied["status"], "DEADLINE_REACHED", "{denied}");
+            let result = workers
+                .native_soc_analysis_artifact(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &source,
+                    &[extra],
+                    &raw,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(result["status"], "OK", "{result}");
+            let Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Data { bytes, .. })) =
+                workers
+                    .artifact(
+                        member,
+                        &id,
+                        ArtifactOp::Read {
+                            id: result["data"]["id"].as_str().unwrap().to_owned(),
+                            options: reach_artifact::ReadOptions {
+                                offset: Some(0),
+                                ..Default::default()
+                            },
+                        },
+                    )
+                    .await
+            else {
+                panic!("missing assessment artifact");
+            };
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                result["data"]["sha256"].as_str().unwrap()
+            );
+            let admitted: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(admitted["format"], "reach-native-soc-analysis-v1");
+            assert_eq!(admitted["source_artifacts"][0]["id"], source.id);
+            assert_eq!(admitted["source_artifacts"].as_array().unwrap().len(), 2);
+            assert_eq!(admitted["execution_authority"], "unverified");
+            assert_eq!(admitted["coverage"]["completeness"], "unverified");
+            let Some(ArtifactAnswer::Reply(list)) =
+                workers.artifact(member, &id, ArtifactOp::List).await
+            else {
+                panic!("missing analysis list");
+            };
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 4);
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"investigation-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["effects"], 0);
             eprintln!("SELECTED_INVESTIGATION two scoped reads, 52 retained rows each, artifact {total} bytes; zero upstream effects");
             return;
         }
