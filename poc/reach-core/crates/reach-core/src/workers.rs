@@ -1509,7 +1509,7 @@ impl Workers {
             .evidence
             .report()
             .into_iter()
-            .map(|(member, held)| json!({"member":member,"items":held.items,"bytes":held.bytes}))
+            .map(|(member, held)| json!({"member":member,"items":held.items,"bytes":held.bytes,"files":held.file_items,"file_bytes":held.file_bytes}))
             .collect();
         let mut members: std::collections::BTreeMap<String, (u64, u64)> = Default::default();
         for (member, bytes) in usage.captures_by_owner() {

@@ -225,7 +225,9 @@ impl EvidenceVault {
         members.retain(|member, store| {
             let mut store = store.lock().unwrap();
             store.tick();
-            let keep = store.capture_usage().items > 0;
+            // A member holds something while a picture is in memory or a file is on disk.
+            let held = store.capture_usage();
+            let keep = held.items > 0 || held.file_items > 0;
             if !keep {
                 gone.push(member.clone());
             }

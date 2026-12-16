@@ -3112,7 +3112,21 @@ async fn a_frame_over_the_capture_limit_kept_on_request_outlives_the_desktop_ses
     let kept = drive(&h, "artifact_retain", json!({"site_id": "Jump", "id": id})).await;
     assert_eq!(kept["status"], "OK", "{kept}");
     assert_eq!(kept["data"]["preserved"], "member", "{kept}");
+    // The periodic upkeep of the evidence store runs while the session is still open (a file is something a member holds,
+    // not an empty store to be forgotten): what was kept is listed and readable at once, and still after the session.
+    h.manager.evidence().unwrap().tick();
+    let during = drive(&h, "artifact_list", json!({"site_id": "Jump"})).await;
+    assert_eq!(
+        during["data"]["artifacts"].as_array().unwrap().len(),
+        1,
+        "{during}"
+    );
+    assert_eq!(
+        drive(&h, "artifact_fetch", json!({"site_id": "Jump", "id": id})).await["isError"],
+        false
+    );
     assert_eq!(h.manager.close("rick", &row).await, "OK");
+    h.manager.evidence().unwrap().tick();
     let after = drive(&h, "artifact_list", json!({"site_id": "Jump"})).await;
     let items = after["data"]["artifacts"].as_array().unwrap();
     assert_eq!(items.len(), 1, "{after}");
