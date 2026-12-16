@@ -3588,6 +3588,76 @@ async fn run_fixture(mode: Fault) {
                 return;
             }
             assert!(pending[0].quiesced);
+            if mode == Fault::Response503 {
+                // Healthy transport is not sufficient: the server can return
+                // the desired interval but a different definition or scope.
+                // Every altered readback must keep the original reservation.
+                for variant in [
+                    "recipients",
+                    "custom-event",
+                    "default",
+                    "query-reference",
+                    "foreign-org",
+                    "active",
+                    "threshold",
+                    "old-interval",
+                ] {
+                    writeln!(
+                        fixture.0.stdin.as_mut().unwrap(),
+                        "recovery-witness {variant}"
+                    )
+                    .unwrap();
+                    line.clear();
+                    output.read_line(&mut line).unwrap();
+                    assert_eq!(
+                        serde_json::from_str::<Value>(&line).unwrap(),
+                        json!({"witness":variant})
+                    );
+                    let result = workers
+                        .reconcile_native_schedule(member, &id, &page, request, bounds())
+                        .await;
+                    assert_eq!(result["status"], "PENDING", "{variant}: {result}");
+                    assert_eq!(
+                        workers.native_schedule_receipt(member, &id, request).await,
+                        None
+                    );
+                    let inventory = workers.discover_native_pending(member, &id).await.unwrap();
+                    assert_eq!(inventory.len(), 1);
+                    assert_eq!(inventory[0].request, request);
+                    assert!(inventory[0].dispatched && inventory[0].quiesced);
+                    fixture
+                        .0
+                        .stdin
+                        .as_mut()
+                        .unwrap()
+                        .write_all(b"recovery-witness-count\n")
+                        .unwrap();
+                    line.clear();
+                    output.read_line(&mut line).unwrap();
+                    let counts: Value = serde_json::from_str(&line).unwrap();
+                    assert!(
+                        counts["reads"].as_u64().unwrap() > 0,
+                        "variant was not observed: {variant}"
+                    );
+                    assert_eq!(counts["writes"], 1);
+                    assert_eq!(counts["validWrites"], 1);
+                    assert_eq!(counts["minutes"], 8);
+                    eprintln!("RECOVERY_WITNESS {variant}: pending; one upstream PUT");
+                }
+                fixture
+                    .0
+                    .stdin
+                    .as_mut()
+                    .unwrap()
+                    .write_all(b"recovery-witness exact\n")
+                    .unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"witness":"exact"})
+                );
+            }
             let result = workers
                 .reconcile_native_schedule(member, &id, &page, request, bounds())
                 .await;

@@ -1097,6 +1097,23 @@ test("ATH schedule plan fences query revision and reconciles a lost response wit
    assert.deepEqual(await browserRead(execute),{status:"REVISION_CHANGED"});
    assert.equal(writes,0);
    query=original;
+   // The same actionless definition recognition must gate planning, effect
+   // recheck and post-commit recovery, not only explicit whole-object edits.
+   const drift=[
+     {recipients:["fixture@example.invalid"]},
+     {custom_sec_events:[{id:"fixture"}]},
+     {default:true},
+     {query_ids:["another-query"]},
+     {query_ids:[]},
+     {recipients:null}
+   ];
+   for(const extra of drift){
+     saved={...body(5),...extra};
+     assert.deepEqual(await browserRead({...args,nativePlan:true}),{status:"CONFLICT"},JSON.stringify(extra));
+     assert.deepEqual(await browserRead(execute),{status:"CONFLICT"},JSON.stringify(extra));
+     assert.equal(writes,0);
+   }
+   saved=body(5);
    assert.deepEqual(await browserRead({...args,nativeEffect:"fixture-permit"}),{status:"INVALID_INPUT"});
    assert.deepEqual(await browserRead({...recovery,nativeEffect:"fixture-permit"}),{status:"INVALID_INPUT"});
    assert.deepEqual(await browserRead(execute),{status:"OUTCOME_UNKNOWN"});
@@ -1104,6 +1121,15 @@ test("ATH schedule plan fences query revision and reconciles a lost response wit
    assert.deepEqual(await browserRead(recovery),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false,
      interval_minutes:8,query_revision:revision,build_revision:args.buildDigest,tenant_id:"tenant-a",organization_id:"default-organization"}});
    assert.equal(writes,1);
+   const committed=structuredClone(saved);
+   for(const extra of drift){
+     saved={...committed,...extra};
+     assert.deepEqual(await browserRead(recovery),{status:"NOT_OBSERVED"},JSON.stringify(extra));
+     assert.equal(writes,1);
+   }
+   saved={...committed,default:false,recipients:[],custom_sec_events:[],query_ids:["q1"]};
+   assert.equal((await browserRead(recovery)).status,"OK");
+   saved=committed;
    assert.deepEqual(await browserRead(execute),{status:"CONFLICT"});
    assert.equal(writes,1);
    saved={...saved,active:true};

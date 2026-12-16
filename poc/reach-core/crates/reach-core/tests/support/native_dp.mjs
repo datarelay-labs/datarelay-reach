@@ -30,6 +30,7 @@ let socMode="normal",socOffsets=[];
 let renameWrites=0,validRenames=0,queryName="Fixture query",renameFault=process.argv.includes("--rename-lost"),renameDrift=process.argv.includes("--rename-drift");
 let manualWrites=0,validManualWrites=0,previewRequests=0,validPreviews=0,previewDrift=false,queryDrift=false,previewWrongHit=false;
 let watcherName="Fixture ATH",minimumHits=2,watcherQuery="query-1";
+let recoveryWitness="exact",recoveryWitnessReads=0;
 const created=new Map();
 const competing=process.argv.includes("--creation-competing");
 let racePath=null;
@@ -222,6 +223,24 @@ const server=https.createServer({key,cert},async(req,res)=>{
  }
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="GET"){
    if(fault&&validWrites>0)return json({},503);
+   if(recoveryWitness!=="exact"){
+     recoveryWitnessReads++;
+     // Only the observed GET changes; actual committed effect and independent
+     // PUT counters remain unchanged. Model upstream drift/foreign evidence.
+     const data=structuredClone(watcher);
+     switch(recoveryWitness){
+       case "recipients": data.recipients=["fixture@example.invalid"];break;
+       case "custom-event": data.custom_sec_events=[{id:"fixture-event"}];break;
+       case "default": data.default=true;break;
+       case "query-reference": data.query_ids=["another-query"];break;
+       case "foreign-org": data.org_id="other-org";break;
+       case "active": data.active=true;break;
+       case "threshold": data.conf=JSON.stringify(definition(minutes,watcherName,watcherQuery,7));break;
+       case "old-interval": data.conf=JSON.stringify(definition(5,watcherName,watcherQuery,minimumHits));break;
+       default: return json({},500);
+     }
+     return json({data});
+   }
    if(dependencyDrift&&++dependencyReads>1)return json({data:{...watcher,conf:JSON.stringify(definition(6,watcherName,watcherQuery,minimumHits))}});
    if(lifecycleDrift&&++lifecycleReads>1)return json({data:{...watcher,active:!lifecycleActive}});
    return json({data:watcher});
@@ -336,6 +355,14 @@ commands.on("line",line=>{
  if(line==="preview-reset"){previewDrift=false;queryDrift=false;process.stdout.write(JSON.stringify({drift:false})+"\n");}
  if(line==="manual-count")process.stdout.write(JSON.stringify({manualWrites,validManualWrites,writes,creationWrites})+"\n");
  if(line==="creation-count")process.stdout.write(JSON.stringify({creationWrites,validCreations})+"\n");
+ if(line.startsWith("recovery-witness ")){
+   const kind=line.slice("recovery-witness ".length);
+   if(["exact","recipients","custom-event","default","query-reference","foreign-org","active","threshold","old-interval"].includes(kind)){
+     recoveryWitness=kind;recoveryWitnessReads=0;
+     process.stdout.write(JSON.stringify({witness:kind})+"\n");
+   }
+ }
+ if(line==="recovery-witness-count")process.stdout.write(JSON.stringify({reads:recoveryWitnessReads,writes,validWrites,minutes})+"\n");
  if(line==="count")process.stdout.write(JSON.stringify({writes,validWrites,minutes})+"\n");
  if(line==="workflow-preview-ready"){workflowPreviewBlocked=false;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="healthy"){workflowHoldCreate=false;workflowHoldPreview=false;workflowHoldReplace=false;workflowPreviewBlocked=false;fault=false;holdCreation=false;creationResponseLost=false;creationReadbackLost=false;process.stdout.write(JSON.stringify({healthy:true})+"\n");}

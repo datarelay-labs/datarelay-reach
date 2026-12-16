@@ -4376,9 +4376,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                (saved.org_id!==undefined&&saved.org_id!==org)||typeof saved.conf!=="string"||
                !Array.isArray(saved.tenants)||saved.tenants.length!==1||saved.tenants[0]!==tenant||
                !Array.isArray(saved.tenant_grps)||saved.tenant_grps.length!==0||saved.per_tenant!==false)return false;
-            if((baseline||source)&&(saved.default===true||saved.org_id!==org||
+            // The same actionless envelope applies to ordinary schedule,
+            // definition edits, clone sources, creation and recovery. A matching
+            // conf alone is insufficient: top-level action/assignment drift
+            // must never authorize a write or settle an ambiguous prior effect.
+            if(saved.default===true||
                ["recipients","custom_sec_events"].some(k=>saved[k]!==undefined&&(!Array.isArray(saved[k])||saved[k].length))||
-               (saved.query_ids!==undefined&&(!Array.isArray(saved.query_ids)||saved.query_ids.length!==1||saved.query_ids[0]!==expectedQuery))))return false;
+               (saved.query_ids!==undefined&&(!Array.isArray(saved.query_ids)||saved.query_ids.length!==1||saved.query_ids[0]!==expectedQuery))||
+               ((baseline||source)&&saved.org_id!==org))return false;
             try{return JSON.stringify(canonical(JSON.parse(saved.conf)))===JSON.stringify(canonical(conf));}
             catch{return false;}
           };
