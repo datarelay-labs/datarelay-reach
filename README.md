@@ -27,6 +27,29 @@
 - 사용 범위: Lab 및 회사·고객 정책에 따라 승인된 고객 환경.
 - DP 로그인 세션: 개인형·중앙형 모두 메모리 기반, 재시작 시 재로그인.
 
+## 라이선스 및 기업 사용 정책 — 검토 중
+
+**개발 프리뷰입니다. 정식 제품 라이선스는 아직 발표되지 않았습니다.**
+
+DataRelay Labs는 DataRelay Source Available License 2.0의 채택을 준비하고 있습니다. 제안된 정책은 **개인 비상업적 사용 무료, 기업·조직·업무 및 상업적 사용 별도 서면 계약**입니다. 소스 공개는 오픈소스를 의미하지 않습니다.
+
+- [라이선스 2.0 검토 원문](LICENSE-2.0-DRAFT.md)은 아직 효력이 없으며 새로운 사용권을 부여하지 않습니다.
+- 정식 적용 대상 버전과 시행일은 권리자, 외부 구성요소의 라이선스 및 배포 조건 확인 후 발표합니다.
+- 기존에 적법하게 부여된 권리와 제3자 라이선스는 유지됩니다.
+- [제품 문서 라이선스 안내](https://reach.datarelay.run/reference/license)는 현재 공개 상태를 설명합니다.
+
+### 외부 구성요소 및 배포 검증
+
+검토 기준 main 커밋 `99652a691cd972929cf55308dc9290c267d852e9`에서 확인한 후보 인벤토리:
+
+| 범위 | 확인 결과 |
+| --- | --- |
+| Browser PoC npm lock | non-dev 2개, Apache-2.0 |
+| MCP PoC npm lock | non-dev 95개: MIT 85, ISC 7, BSD-3-Clause 2, BSD-2-Clause 1 |
+| Rust Core Cargo.lock | registry 145개, 로컬 패키지 1개; lockfile에 라이선스 필드 없음 |
+
+이 수치는 lockfile에 기록된 의존성 후보 수이며 실제 배포 구성요소 전수검증이나 법적 호환성 승인 결과가 아닙니다. 릴리즈 후보의 실제 바이너리·브라우저 런타임·Rust 의존성·번들된 자산 및 라이선스 원문을 검증하고 필요한 고지를 함께 배포해야 합니다. 별도 라이선스 구성요소에 DataRelay 제품 조건을 소급 적용하지 않습니다.
+
 ## Engineering System 적용
 
 - [Canonical Engineering System](https://github.com/datarelay-labs/engineering-system), 현재 확인한 버전 1.7.0.
