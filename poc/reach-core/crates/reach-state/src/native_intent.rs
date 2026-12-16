@@ -2611,6 +2611,129 @@ mod tests {
         }
     }
 
+    /// Opt-in release-profile sizing. Real authenticated v9 StateStore files,
+    /// synthetic terminal receipts, no external targets or service state.
+    #[test]
+    #[ignore = "retained-history performance sizing; run explicitly in release profile"]
+    fn retained_history_performance_sizing() {
+        use std::time::Instant;
+        fn ms(t: std::time::Duration) -> f64 {
+            t.as_secs_f64() * 1000.0
+        }
+        for count in [1_000, 10_000, 50_000] {
+            let lab = Lab::new();
+            let store = lab.store();
+            let key = NativeIntentKey::from_state_key(&[42; 32]);
+            key.provision_new(&store).unwrap();
+            let owner = ("member-a", "site-a");
+            let tag = key.owner_tag(owner).unwrap();
+            let records = (0..count)
+                .map(|_| seed_terminal_record(Uuid::new_v4(), tag.clone(), Phase::Verified))
+                .collect::<Vec<_>>();
+            let requests = records
+                .iter()
+                .step_by(count / 5)
+                .map(|r| r.intent.request)
+                .collect::<Vec<_>>();
+            let bytes = encode(&records).unwrap();
+            assert!(fits_admission(&bytes).unwrap());
+            let seed = Instant::now();
+            write_history(store.begin().unwrap(), bytes, Some(&key), || Ok(())).unwrap();
+            let seed_ms = ms(seed.elapsed());
+            let txn = store.begin().unwrap();
+            let root: Value = serde_json::from_slice(txn.get(NS, FILE).unwrap().unwrap()).unwrap();
+            assert_eq!(root["version"], 9);
+            let buckets = root["archive"].as_object().unwrap();
+            let archive_bytes = buckets
+                .keys()
+                .map(|name| txn.get(NS, name).unwrap().unwrap().len())
+                .sum::<usize>();
+            let bucket_count = buckets.len();
+            drop(txn);
+            drop(records);
+            let reopened = lab.store();
+            let mut single = Vec::new();
+            for request in &requests {
+                let started = Instant::now();
+                assert_eq!(
+                    key.terminal_receipt(&reopened, *request, owner, |_| Ok(()))
+                        .unwrap(),
+                    Some(TerminalReceipt::Verified)
+                );
+                single.push(ms(started.elapsed()));
+            }
+            single.sort_by(f64::total_cmp);
+            let barrier = Barrier::new(requests.len() + 1);
+            let (wall, mut concurrent) = thread::scope(|scope| {
+                let handles = requests
+                    .iter()
+                    .map(|request| {
+                        let key = &key;
+                        let store = reopened.clone();
+                        let barrier = &barrier;
+                        scope.spawn(move || {
+                            barrier.wait();
+                            let started = Instant::now();
+                            assert_eq!(
+                                key.terminal_receipt(&store, *request, owner, |_| Ok(()))
+                                    .unwrap(),
+                                Some(TerminalReceipt::Verified)
+                            );
+                            ms(started.elapsed())
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let began = Instant::now();
+                barrier.wait();
+                let times = handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap())
+                    .collect::<Vec<_>>();
+                (ms(began.elapsed()), times)
+            });
+            concurrent.sort_by(f64::total_cmp);
+            let request = Uuid::new_v4();
+            let material = keyed_material("actor-one", &["build-1", "registry-1"], b"input-1");
+            let started = Instant::now();
+            let intent = key
+                .derive(&reopened.begin().unwrap(), request, &material)
+                .unwrap();
+            let derive_ms = ms(started.elapsed());
+            let started = Instant::now();
+            assert!(matches!(
+                key.reserve(&reopened, &intent, owner, "lease-a", |_| Ok(()))
+                    .unwrap(),
+                Admission::Reserved(_)
+            ));
+            let reserve_ms = ms(started.elapsed());
+            let started = Instant::now();
+            assert_eq!(
+                key.cancel_before_dispatch(&reopened, &intent, owner, |_| Ok(()))
+                    .unwrap(),
+                Cancellation::Cancelled
+            );
+            let cancel_ms = ms(started.elapsed());
+            assert_eq!(
+                key.terminal_receipt(&reopened, request, owner, |_| Ok(()))
+                    .unwrap(),
+                Some(TerminalReceipt::Cancelled)
+            );
+            assert_eq!(
+                key.terminal_receipt(&reopened, requests[0], owner, |_| Ok(()))
+                    .unwrap(),
+                Some(TerminalReceipt::Verified)
+            );
+            let txn = reopened.begin().unwrap();
+            assert_eq!(key.verified_records(&txn).unwrap().len(), count + 1);
+            eprintln!(
+                "RETAINED_SIZING {}",
+                json!({"records":count,"buckets":bucket_count,"archive_bytes":archive_bytes,
+              "seed_ms":seed_ms,"single_ms":single,"concurrent_ms":concurrent,"concurrent_wall_ms":wall,
+              "derive_ms":derive_ms,"reserve_ms":reserve_ms,"cancel_ms":cancel_ms})
+            );
+        }
+    }
+
     #[test]
     fn archive_retains_beyond_legacy_lifetime_limits_and_denies_tampering() {
         let lab = Lab::new();
