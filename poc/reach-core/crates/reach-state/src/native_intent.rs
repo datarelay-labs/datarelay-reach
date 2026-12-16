@@ -928,11 +928,19 @@ fn publish_legacy(
 }
 
 fn publish_archive(
-    mut txn: Txn,
+    txn: Txn,
     prepared: PreparedArchive,
     key: &NativeIntentKey,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
+    stage_archive(txn, prepared, key)?.commit_with(before_rename)
+}
+
+fn stage_archive(
+    mut txn: Txn,
+    prepared: PreparedArchive,
+    key: &NativeIntentKey,
+) -> io::Result<Txn> {
     use hmac::Mac;
     use sha2::Digest;
     let PreparedArchive { mut hot, cold, .. } = prepared;
@@ -983,7 +991,7 @@ fn publish_archive(
     mac.update(&encoded);
     txn.put(NS, HISTORY_MAC, mac.finalize().into_bytes().to_vec())?;
     txn.put(NS, FILE, encoded)?;
-    txn.commit_with(before_rename)
+    Ok(txn)
 }
 
 /// Stable, domain-separated key derived from the Core's existing state key.
@@ -1084,8 +1092,12 @@ impl NativeIntentKey {
     /// recovery fallback. Complete state loss requires separate evidence
     /// before the owner can authorize provisioning again.
     pub fn provision_new(&self, store: &StateStore) -> io::Result<()> {
+        self.stage_new(store.begin()?)?.commit()
+    }
+
+    // Keep genesis preparation and normal provisioning byte-identical.
+    pub(super) fn stage_new(&self, mut txn: Txn) -> io::Result<Txn> {
         use hmac::Mac;
-        let mut txn = store.begin()?;
         if namespace_present(&txn) {
             return Err(invalid("native intent namespace already exists"));
         }
@@ -1094,7 +1106,11 @@ impl NativeIntentKey {
             KEY_FILE,
             self.mac(ANCHOR_LABEL).finalize().into_bytes().to_vec(),
         )?;
-        save(txn, &[], &[], Some(self), || Ok(()))
+        stage_archive(
+            txn,
+            PreparedArchive::from_data(encode_data(&[], &[])?)?,
+            self,
+        )
     }
 
     /// Call inside the same transaction as the lease and ledger check. Missing

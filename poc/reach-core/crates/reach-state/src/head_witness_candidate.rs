@@ -73,6 +73,14 @@ impl Snapshot {
 // independent of local rollback. Failure/timeout does not imply no effect.
 // Neither a reset nor a cancel of a prepared successor is supported.
 trait Witness: Send + Sync {
+    // Vacant means an independently authorized, pre-assigned enrollment
+    // slot, never an absent/unreachable provider record. No implicit create.
+    fn read_slot(&self, store: Uuid) -> io::Result<Option<Snapshot>> {
+        self.read(store).map(Some)
+    }
+    fn enroll(&self, _head: &Head) -> io::Result<()> {
+        Err(invalid("witness enrollment not supported"))
+    }
     fn read(&self, store: Uuid) -> io::Result<Snapshot>;
     fn prepare(&self, step: &Transition) -> io::Result<()>;
     fn finalize(&self, step: &Transition) -> io::Result<()>;
@@ -141,6 +149,81 @@ pub(super) struct Guard {
 }
 
 impl Guard {
+    fn genesis_path(&self) -> PathBuf {
+        self.stages.join(format!("genesis-{}", self.id))
+    }
+
+    fn stage_genesis(&self, txn: Txn) -> io::Result<Txn> {
+        if self.id.is_nil() || has_marker(&txn.tree) || txn.store.head_witness.is_some() {
+            return Err(invalid("invalid first-use enrollment state"));
+        }
+        let mut txn = self.key.stage_new(txn)?;
+        txn.put(NS, MARKER, marker(self.id, 0))?;
+        validate(&txn.tree)?;
+        Ok(txn)
+    }
+
+    fn enroll_new(&self, store: &StateStore) -> io::Result<()> {
+        let txn = self.stage_genesis(store.begin()?)?;
+        let head = commitment(&txn, &self.key, self.id)?;
+        if self.witness.read_slot(self.id)?.is_some() {
+            return Err(invalid("witness already enrolled"));
+        }
+        let path = self.genesis_path();
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => store.backup(&path, &txn.tree)?,
+            Err(e) => return Err(e),
+            Ok(_) => (),
+        }
+        // A previous stage is usable only for the exact same genesis and
+        // predecessor. Never replace an uncertain enrollment stage.
+        if verified_backup(&path)? != txn.tree {
+            return Err(invalid("enrollment stage differs"));
+        }
+        self.witness.enroll(&head)?;
+        self.publish_genesis(txn, &head)
+    }
+
+    fn publish_genesis(&self, txn: Txn, head: &Head) -> io::Result<()> {
+        let remote = self.get()?;
+        if remote.current != *head || remote.pending.is_some() || head.seq != 0 {
+            return Err(invalid("genesis enrollment not confirmed"));
+        }
+        txn.store.publish(&txn.tree, Some(&txn.changed), || {
+            self.fault_at(LocalFault::BeforePublish)
+        })?;
+        self.fault_at(LocalFault::AfterPublish)?;
+        let observed = snapshot_txn(&txn.store, &txn._lock, txn.store.read_snapshot()?)?;
+        self.require_current(&observed)?;
+        Ok(())
+    }
+
+    // Explicit recovery only: no call to enroll, no generated identity,
+    // no selection of arbitrary backup, no overwrite of partial history.
+    fn recover_enrollment(&self, store: &StateStore) -> io::Result<()> {
+        let lock = store.lock()?;
+        let current = snapshot_txn(store, &lock, store.read_snapshot()?)?;
+        let remote = self.get()?;
+        if remote.current.seq != 0 || remote.pending.is_some() {
+            return Err(invalid("not a genesis recovery"));
+        }
+        if has_marker(&current.tree) {
+            self.require_current(&current)?;
+            // A prior publication may have exchanged the directory before
+            // its parent sync completed. Re-establish exact local durability.
+            store.publish(&current.tree, None, || Ok(()))?;
+            let observed = snapshot_txn(store, &lock, store.read_snapshot()?)?;
+            self.require_current(&observed)?;
+            return Ok(());
+        }
+        let txn = self.stage_genesis(current)?;
+        let staged = verified_backup(&self.genesis_path())?;
+        if staged != txn.tree || commitment(&txn, &self.key, self.id)? != remote.current {
+            return Err(invalid("genesis recovery material differs"));
+        }
+        self.publish_genesis(txn, &remote.current)
+    }
+
     fn step_path(&self, step: &Transition) -> PathBuf {
         self.stages.join(step.token.to_string())
     }
@@ -307,13 +390,16 @@ mod tests {
     // acknowledgement loss and client restart, not host/provider power loss.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum AckFault {
+        EnrollBefore,
+        EnrollAfter,
         PrepareBefore,
         PrepareAfter,
         FinalizeBefore,
         FinalizeAfter,
     }
     struct Authority {
-        state: Mutex<Snapshot>,
+        id: Uuid,
+        state: Mutex<Option<Snapshot>>,
         unavailable: AtomicBool,
         fault: Mutex<Option<AckFault>>,
     }
@@ -341,19 +427,38 @@ mod tests {
         }
     }
     impl Witness for Authority {
-        fn read(&self, store: Uuid) -> io::Result<Snapshot> {
+        fn read_slot(&self, store: Uuid) -> io::Result<Option<Snapshot>> {
             self.available()?;
-            let s = self.state.lock().unwrap();
-            if s.current.store != store {
+            if self.id != store || store.is_nil() {
                 return Err(invalid("witness identity mismatch"));
             }
-            Ok(s.clone())
+            Ok(self.state.lock().unwrap().clone())
+        }
+        fn read(&self, store: Uuid) -> io::Result<Snapshot> {
+            self.read_slot(store)?
+                .ok_or_else(|| invalid("witness not enrolled"))
+        }
+        fn enroll(&self, head: &Head) -> io::Result<()> {
+            self.available()?;
+            self.fail(AckFault::EnrollBefore)?;
+            let mut state = self.state.lock().unwrap();
+            if head.store != self.id || head.seq != 0 || state.is_some() {
+                return Err(invalid("witness enrollment conflict"));
+            }
+            *state = Some(Snapshot {
+                current: head.clone(),
+                pending: None,
+            });
+            drop(state);
+            self.fail(AckFault::EnrollAfter)
         }
         fn prepare(&self, step: &Transition) -> io::Result<()> {
             self.available()?;
             self.fail(AckFault::PrepareBefore)?;
             let mut s = self.state.lock().unwrap();
-            s.prepare(step)?;
+            s.as_mut()
+                .ok_or_else(|| invalid("witness not enrolled"))?
+                .prepare(step)?;
             drop(s);
             self.fail(AckFault::PrepareAfter)
         }
@@ -361,7 +466,9 @@ mod tests {
             self.available()?;
             self.fail(AckFault::FinalizeBefore)?;
             let mut s = self.state.lock().unwrap();
-            s.finalize(step)?;
+            s.as_mut()
+                .ok_or_else(|| invalid("witness not enrolled"))?
+                .finalize(step)?;
             drop(s);
             self.fail(AckFault::FinalizeAfter)
         }
@@ -397,26 +504,22 @@ mod tests {
     }
     impl Lab {
         fn new() -> Self {
+            let mut lab = Self::unenrolled();
+            lab.guard.enroll_new(&lab.store).unwrap();
+            lab.genesis = lab.store.read_snapshot().unwrap();
+            lab.store.head_witness = Some(lab.guard.clone());
+            lab
+        }
+        fn unenrolled() -> Self {
             let dir = std::env::temp_dir().join(format!("reach-head-witness-{}", Uuid::new_v4()));
             private_dir(&dir).unwrap();
-            let mut store = StateStore::open(dir.join("state")).unwrap();
+            let store = StateStore::open(dir.join("state")).unwrap();
             let key = Arc::new(NativeIntentKey::from_state_key(&[42; 32]));
-            key.provision_new(&store).unwrap();
             let id = Uuid::new_v4();
-            // Explicit test-only enrollment. No auto-provisioning from local
-            // absence, and no production route can execute this.
-            let mut txn = store.begin().unwrap();
-            txn.put(NS, MARKER, marker(id, 0)).unwrap();
-            let initial = commitment(&txn, &key, id).unwrap();
-            store
-                .publish(&txn.tree, Some(&txn.changed), || Ok(()))
-                .unwrap();
-            let genesis = txn.tree;
+            let genesis = store.read_snapshot().unwrap();
             let authority = Arc::new(Authority {
-                state: Mutex::new(Snapshot {
-                    current: initial,
-                    pending: None,
-                }),
+                id,
+                state: Mutex::new(None),
                 unavailable: AtomicBool::new(false),
                 fault: Mutex::new(None),
             });
@@ -429,7 +532,6 @@ mod tests {
                 stages,
                 fault: Mutex::new(None),
             });
-            store.head_witness = Some(guard.clone());
             Self {
                 dir,
                 store,
@@ -464,6 +566,134 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.dir).unwrap();
         }
+    }
+
+    #[test]
+    fn head_witness_enrollment_ack_and_local_publication_faults() {
+        for (ack, fault, enrolled, published) in [
+            (Some(AckFault::EnrollBefore), None, false, false),
+            (Some(AckFault::EnrollAfter), None, true, false),
+            (None, Some(LocalFault::BeforePublish), true, false),
+            (None, Some(LocalFault::AfterPublish), true, true),
+        ] {
+            let mut lab = Lab::unenrolled();
+            let before = lab.store.read_snapshot().unwrap();
+            *lab.authority.fault.lock().unwrap() = ack;
+            *lab.guard.fault.lock().unwrap() = fault;
+            assert!(lab.guard.enroll_new(&lab.store).is_err());
+            assert_eq!(
+                lab.authority.read_slot(lab.guard.id).unwrap().is_some(),
+                enrolled
+            );
+            assert_eq!(lab.store.read_snapshot().unwrap() != before, published);
+            assert!(lab.guard.genesis_path().exists());
+            let mut reopen = StateStore::open_existing(&lab.store.root).unwrap();
+            reopen.head_witness = Some(lab.guard.clone());
+            assert_eq!(reopen.begin_read().is_ok(), published);
+            if enrolled {
+                assert!(lab.guard.enroll_new(&lab.store).is_err());
+                lab.guard.recover_enrollment(&lab.store).unwrap();
+            } else {
+                assert!(lab.guard.recover_enrollment(&lab.store).is_err());
+                assert!(lab.store.read_snapshot().unwrap() == before);
+                lab.guard.enroll_new(&lab.store).unwrap();
+            }
+            lab.store.head_witness = Some(lab.guard.clone());
+            assert!(lab.store.begin_read().is_ok());
+            assert_eq!(lab.state().current.seq, 0);
+            assert!(lab.state().pending.is_none());
+            let intent = lab.intent(Uuid::new_v4());
+            assert!(matches!(
+                lab.reserve(&lab.store, &intent).unwrap(),
+                Admission::Reserved(_)
+            ));
+            assert_eq!(lab.state().current.seq, 1);
+            assert!(lab.guard.recover_enrollment(&lab.store).is_err());
+        }
+    }
+
+    #[test]
+    fn head_witness_enrollment_requires_slot_exact_stage_and_pristine_predecessor() {
+        let lab = Lab::unenrolled();
+        let before = lab.store.read_snapshot().unwrap();
+        assert!(lab.authority.read_slot(Uuid::new_v4()).is_err());
+        lab.authority.unavailable.store(true, Ordering::SeqCst);
+        assert!(lab.guard.enroll_new(&lab.store).is_err());
+        assert!(!lab.guard.genesis_path().exists());
+        lab.authority.unavailable.store(false, Ordering::SeqCst);
+        assert!(lab.guard.recover_enrollment(&lab.store).is_err());
+        assert!(lab.store.read_snapshot().unwrap() == before);
+        *lab.authority.fault.lock().unwrap() = Some(AckFault::EnrollAfter);
+        assert!(lab.guard.enroll_new(&lab.store).is_err());
+        let head = lab.state().current;
+        let path = lab.guard.genesis_path();
+        let saved = lab.dir.join("held-genesis");
+        fs::rename(&path, &saved).unwrap();
+        assert!(lab.guard.recover_enrollment(&lab.store).is_err());
+        lab.store.backup(&path, &before).unwrap();
+        assert!(lab.guard.recover_enrollment(&lab.store).is_err());
+        fs::remove_dir_all(&path).unwrap();
+        fs::rename(&saved, &path).unwrap();
+        let mut changed = lab.store.begin().unwrap();
+        changed
+            .put("fixture", "other", b"changed".to_vec())
+            .unwrap();
+        changed.commit().unwrap();
+        let changed = lab.store.read_snapshot().unwrap();
+        assert!(lab.guard.recover_enrollment(&lab.store).is_err());
+        assert!(lab.store.read_snapshot().unwrap() == changed);
+        lab.rollback_fixture(&before);
+        private_dir(&lab.store.root.join("native-intents")).unwrap();
+        assert!(lab.guard.recover_enrollment(&lab.store).is_err());
+        assert_eq!(lab.state().current, head);
+        lab.rollback_fixture(&before);
+        lab.guard.recover_enrollment(&lab.store).unwrap();
+        assert_eq!(lab.state().current, head);
+        assert!(lab.store.begin().is_err());
+    }
+
+    #[test]
+    fn head_witness_enrollment_never_replaces_authenticated_history_or_competing_slot() {
+        let lab = Lab::unenrolled();
+        lab.key.provision_new(&lab.store).unwrap();
+        let before = lab.store.read_snapshot().unwrap();
+        assert!(lab.guard.enroll_new(&lab.store).is_err());
+        assert!(lab.authority.read_slot(lab.guard.id).unwrap().is_none());
+        assert!(lab.store.read_snapshot().unwrap() == before);
+
+        let lab = Lab::unenrolled();
+        let other = Lab::unenrolled();
+        let competitor = Guard {
+            id: lab.guard.id,
+            key: other.key.clone(),
+            witness: lab.authority.clone(),
+            stages: other.guard.stages.clone(),
+            fault: Mutex::new(None),
+        };
+        let mut txn = other.store.begin().unwrap();
+        txn.put("fixture", "other", b"different".to_vec()).unwrap();
+        txn.commit().unwrap();
+        let before_a = lab.store.read_snapshot().unwrap();
+        let before_b = other.store.read_snapshot().unwrap();
+        let (a, b) = thread::scope(|s| {
+            let a = s.spawn(|| lab.guard.enroll_new(&lab.store));
+            let b = s.spawn(|| competitor.enroll_new(&other.store));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_ne!(a.is_ok(), b.is_ok());
+        let (winner, loser, loser_before) = if a.is_ok() {
+            (&lab.store, &other.store, before_b)
+        } else {
+            (&other.store, &lab.store, before_a)
+        };
+        assert!(loser.read_snapshot().unwrap() == loser_before);
+        let lock = winner.lock().unwrap();
+        let txn = snapshot_txn(winner, &lock, winner.read_snapshot().unwrap()).unwrap();
+        assert_eq!(
+            commitment(&txn, &lab.key, lab.guard.id).unwrap(),
+            lab.state().current
+        );
+        assert_eq!(lab.state().current.seq, 0);
     }
 
     #[test]
