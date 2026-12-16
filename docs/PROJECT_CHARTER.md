@@ -3,6 +3,9 @@
 ## O-21 — Goal-first execution (owner approved 2026-12-17)
 ATH and independent on-premises AI SOC are the P0 Native API feature outcomes, before further selective repeatable configuration. Follow ROADMAP O-21 G1–G5. Keep existing Browser/IronRDP standalone gates, independent platform implementation, shared architecture, compatibility and all acceptance requirements. No exhaustive management API target or new authority.
 
+## O-21 — Owner-selected delivery priorities (2026-12-17)
+ATH and independent on-premises AI SOC are the two P0 Native API outcomes, ahead of further selective repeatable configuration. The Universal Browser and IronRDP platform remain independently mandatory; external AI owns reasoning and report authoring. Preserve prior implementation and all existing acceptance gates; no blanket internal API coverage requirement. See ROADMAP O-21 for the five current delivery groups.
+
 ## O-18 — Owner scope: ATH first, broad configuration selectively
 ATH and its data/query/correlation/alert verification chain are mandatory product completion criteria. Native APIs handle repeated, bulk and deterministic work; the universal Browser remains the preferred path for infrequent administration and UI-only tasks. Broad configuration automation is included without a blanket endpoint-coverage requirement. Existing contracts, authentication/authorization and platform gates remain unchanged. See NATIVE_API_SCOPE.md for priorities and ROADMAP O-18 for order.
 
