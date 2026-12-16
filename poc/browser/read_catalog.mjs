@@ -1851,6 +1851,47 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                 if(q.status!=="OK")return q.status==="NOT_OBSERVED"?{status:"REVISION_CHANGED"}:q;
                 queries.push(q.data);
               }
+              // Observe the reviewed history route with the exact roster selection.
+              // Root may receive shared records; never label them tenant-local.
+              const historyResponse=await read("/api/watch_status?cust_id="+encodeURIComponent(selected),1048576);
+              const historyCheck=await check(historyResponse);
+              if(historyCheck.status!=="OK")return historyCheck;
+              const historyRows=historyResponse.body?.data?.run_history;
+              if(!Array.isArray(historyRows))return {status:"UPSTREAM_ERROR"};
+              if(historyRows.length>1000)return {status:"LIMIT_EXCEEDED"};
+              const matches=historyRows.filter(r=>r?.track_rule_id===witness.logical_id);
+              if(matches.length>1)return {status:"UPSTREAM_ERROR"};
+              const history={state:"not_observed",runs:[],attribution:"unverified",completeness:"unverified"};
+              if(matches.length){
+                const h=matches[0];
+                if(h.cust_id!==row.cust_id||h.org_id!==scopedOrganization||h.track_rule_name!==row.name)
+                  return {status:"FORBIDDEN"};
+                if(!Array.isArray(h.history))return {status:"UPSTREAM_ERROR"};
+                if(h.history.length>32)return {status:"LIMIT_EXCEEDED"};
+                const runs=[...h.history.map(run=>({run,kind:"scheduled"})),...(h.last_manual==null?[]:[{run:h.last_manual,kind:"manual"}])];
+                const seen=new Set();
+                const token=v=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+                for(const {run,kind} of runs){
+                  if(!run||run.track_rule_id!==witness.logical_id||run.track_rule_name!==row.name||
+                     run.org_id!==scopedOrganization||(run.cust_id!==undefined&&run.cust_id!==row.cust_id))
+                    return {status:"FORBIDDEN"};
+                  if(run.run_type!==kind||!token(run.run_id)||!token(run.config_hash)||seen.has(run.run_id)||
+                     !Number.isSafeInteger(run.start_ts)||run.start_ts<1||!Number.isSafeInteger(run.end_ts)||run.end_ts<run.start_ts)
+                    return {status:"UPSTREAM_ERROR"};
+                  seen.add(run.run_id);
+                  const stages={};
+                  for(const stage of ["schedule","check","input","condition","action"]){
+                    const code=run.stages?.[stage]?.summary?.status;
+                    if(code===undefined)continue;
+                    if(!["success","failure","partial","skipped"].includes(code))return {status:"UPSTREAM_ERROR"};
+                    stages[stage]=code;
+                  }
+                  if(!Object.keys(stages).length)return {status:"NOT_OBSERVED"};
+                  history.runs.push({kind,run_id_sha256:await digest(run.run_id),config_token_sha256:await digest(run.config_hash),
+                    start_ts:run.start_ts,end_ts:run.end_ts,scope_evidence:run.cust_id===undefined?"history_row_only":"matched",stages});
+                }
+                history.state="observed";history.scope=item.scope;
+              }
               // Revalidate every resolved dependency and membership, rather than
               // promote a partial read or infer execution from shared ownership.
               for(const q of queries){
@@ -1868,7 +1909,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               if(await digest(last.body?.data??null)!==definition_revision)return {status:"REVISION_CHANGED"};
               lifecycleData={selected_tenant_id:selected,definition:{...item,definition_revision,
                 definition_kind:simple?"single_query_threshold_actionless":"unrecognized",query_ids:[...row.query_ids],
-                ...(simple?{interval_minutes,minimum_hits}:{})},queries,desired_active:parameters.desired_active,
+                ...(simple?{interval_minutes,minimum_hits}:{})},queries,history,desired_active:parameters.desired_active,
                 change_required:item.active!==parameters.desired_active,wire_contract:"unverified",
                 execution_authority:"unverified",snapshot:"non_atomic",completeness:"unverified"};
             }

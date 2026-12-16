@@ -518,6 +518,7 @@ scenarios:
       - "Private selected event/alert candidate uses exact existing fixed SER read POST, selected tenant predicate and row tenantid match, exact alert reference, two tenant requests independently validated, foreign responses refused and read POSTs counted separately from effects; no real DP qualification claim"
       - "Selected collector deduplicates exact SER references across pages, preserves tenantid, derives minute counts only from retained rows; selected multi-window report independently validates every row and statistic, stores validated JSON via existing artifact engine and rejects a late foreign page without an artifact"
       - "Selected lifecycle preflight binds desired active flag and optional expected revision, exact recognized actionless or unrecognized definition, declared selected/shared query revisions or not_observed references; stale definition, foreign handle and query drift refused; no wire contract or execution grant"
+      - "Selected history GET uses exact roster selection, explicit shared/selected outer owner and organization, exact logical watcher and bounded unique run/config token digests; foreign history refused, missing row explicit, no causal attribution or tenant-specific execution inferred"
     release_gate: false
 
   - id: POC-NATIVE-ATH-LIFECYCLE-001

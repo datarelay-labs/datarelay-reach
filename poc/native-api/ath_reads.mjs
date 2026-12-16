@@ -36,12 +36,18 @@ const definitionData=object({id,name,active:{type:"boolean"},query_id:id,interva
 const selectedLifecycleArgs=object({selected_tenant_id:id,id:watcherHandle,desired_active:{type:"boolean"},expected_revision:revision},
  ["selected_tenant_id","id","desired_active"]);
 const selectedDefinitionBase={...selectedWatcherRow.properties,definition_revision:revision,query_ids:{type:"array",maxItems:16,uniqueItems:true,items:id}};
+const selectedRun=object({kind,run_id_sha256:revision,config_token_sha256:revision,start_ts:time,end_ts:time,
+ scope_evidence:{enum:["history_row_only","matched"]},stages:stageSchema});
+const selectedHistoryBase={runs:{type:"array",maxItems:33,items:selectedRun},attribution:{const:"unverified"},completeness:{const:"unverified"}};
+const selectedHistory={oneOf:[
+ object({...selectedHistoryBase,state:{const:"not_observed"},runs:{type:"array",maxItems:0}}),
+ object({...selectedHistoryBase,state:{const:"observed"},scope:{enum:["selected","shared"]}})]};
 const selectedLifecycleData=object({selected_tenant_id:id,definition:{oneOf:[
  object({...selectedDefinitionBase,definition_kind:{const:"single_query_threshold_actionless"},interval_minutes:time,minimum_hits:time}),
  object({...selectedDefinitionBase,definition_kind:{const:"unrecognized"}})]},
  queries:{type:"array",maxItems:16,items:{oneOf:[
  object({id,state:{const:"not_observed"}}),object({id,name,scope:{enum:["selected","shared"]},definition_revision:revision,state:{const:"observed"}})]}},
- desired_active:{type:"boolean"},change_required:{type:"boolean"},wire_contract:{const:"unverified"},
+ history:selectedHistory,desired_active:{type:"boolean"},change_required:{type:"boolean"},wire_contract:{const:"unverified"},
  execution_authority:{const:"unverified"},snapshot:{const:"non_atomic"},completeness:{const:"unverified"}});
 const historyData=object({id,kind,start_ts:time,end_ts:time,stages:stageSchema});
 const historyObservation={oneOf:[object({state:{const:"observed"},run:historyData}),object({state:{const:"not_observed"}})]};
@@ -90,7 +96,11 @@ export const athReadHandlers=Object.freeze({
       w.logical_id===w.logical_id.trim()&&(!a.expected_revision||w.definition_revision===a.expected_revision)&&
       d.desired_active===a.desired_active&&d.change_required===(w.active!==a.desired_active)&&
       (w.definition_kind!=="single_query_threshold_actionless"||w.query_ids.length===1)&&
-      d.queries.length===w.query_ids.length&&d.queries.every((q,i)=>q.id===w.query_ids[i]&&(q.state==="not_observed"||row(q)));
+      d.queries.length===w.query_ids.length&&d.queries.every((q,i)=>q.id===w.query_ids[i]&&(q.state==="not_observed"||row(q)))&&
+      (d.history.state!=="observed"||d.history.scope===w.scope)&&
+      new Set(d.history.runs.map(r=>r.run_id_sha256)).size===d.history.runs.length&&
+      d.history.runs.filter(r=>r.kind==="manual").length<=1&&d.history.runs.filter(r=>r.kind==="scheduled").length<=32&&
+      d.history.runs.every(r=>r.end_ts>=r.start_ts);
    }
  }),
  "internal.ath.lifecycle":rule((a,d)=>{

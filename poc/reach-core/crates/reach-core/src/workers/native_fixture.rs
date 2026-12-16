@@ -1080,12 +1080,32 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(d["execution_authority"], "unverified");
             assert_eq!(d["queries"][0]["state"], "observed");
             assert_eq!(d["queries"][0]["scope"], "shared");
+            assert_eq!(d["history"]["scope"], "shared");
+            assert_eq!(d["history"]["attribution"], "unverified");
+            assert_eq!(d["history"]["runs"].as_array().unwrap().len(), 3);
+            assert_eq!(d["history"]["runs"][0]["kind"], "scheduled");
+            assert_eq!(
+                d["history"]["runs"][0]["scope_evidence"],
+                "history_row_only"
+            );
+            assert_eq!(
+                d["history"]["runs"][0]["stages"],
+                json!({"schedule":"success","check":"failure"})
+            );
+            assert_eq!(
+                d["history"]["runs"][0]["run_id_sha256"]
+                    .as_str()
+                    .unwrap()
+                    .len(),
+                64
+            );
             let pinned = d["definition"]["definition_revision"].as_str().unwrap();
             let confirm =
                 lifecycle("tenant-a", "aaaaaaaaaaaaaaaaaaaaaaaa", false, Some(pinned)).await;
             assert_eq!(confirm["status"], "OK", "{confirm}");
             assert_eq!(confirm["data"]["change_required"], false);
             assert_eq!(confirm["data"]["definition"], d["definition"]);
+            assert_eq!(confirm["data"]["history"], d["history"]);
             let stale = "0".repeat(64);
             assert_eq!(
                 lifecycle("tenant-a", "aaaaaaaaaaaaaaaaaaaaaaaa", true, Some(&stale)).await
@@ -1096,6 +1116,10 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(own["status"], "OK", "{own}");
             assert_eq!(own["data"]["definition"]["definition_kind"], "unrecognized");
             assert_eq!(
+                own["data"]["history"],
+                json!({"state":"not_observed","runs":[],"attribution":"unverified","completeness":"unverified"})
+            );
+            assert_eq!(
                 own["data"]["queries"][1],
                 json!({"id":"q-missing","state":"not_observed"})
             );
@@ -1103,6 +1127,30 @@ async fn run_fixture(mode: Fault) {
                 lifecycle("tenant-b", "bbbbbbbbbbbbbbbbbbbbbbbb", true, None).await["status"],
                 "NOT_OBSERVED"
             );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"selected-history-foreign\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
+            assert_eq!(
+                lifecycle("tenant-a", "aaaaaaaaaaaaaaaaaaaaaaaa", true, None).await["status"],
+                "FORBIDDEN"
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"selected-history-normal\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
             fixture
                 .0
                 .stdin
@@ -1356,10 +1404,12 @@ async fn run_fixture(mode: Fault) {
                 counts["requests"],
                 json!([
                     "tenant-a", "tenant-b", "tenant-a", "tenant-b", "tenant-a", "tenant-a",
-                    "tenant-a", "tenant-a", "tenant-a", "tenant-a", "tenant-a", "tenant-a"
+                    "tenant-a", "tenant-a", "tenant-a", "tenant-a", "tenant-a", "tenant-a",
+                    "tenant-a"
                 ])
             );
-            assert_eq!(counts["details"], json!(vec!["q-shared"; 9]));
+            assert_eq!(counts["details"], json!(vec!["q-shared"; 10]));
+            assert_eq!(counts["historyReads"], json!(vec!["tenant-a"; 5]));
             assert_eq!(counts["caseReads"], 5);
             assert_eq!(
                 counts["watcherPaths"],
@@ -1382,6 +1432,8 @@ async fn run_fixture(mode: Fault) {
                     "own-logical",
                     "own-logical",
                     "list",
+                    "list",
+                    "logical",
                     "list",
                     "logical",
                     "list",

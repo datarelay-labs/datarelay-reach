@@ -2401,6 +2401,65 @@ fn valid_selected_watchers(p: &Value, body: &Value, detail: bool) -> bool {
         })
 }
 
+fn valid_selected_history(h: &Value, w: &Value) -> bool {
+    let Some(runs) = h["runs"].as_array() else {
+        return false;
+    };
+    if h["attribution"] != "unverified" || h["completeness"] != "unverified" {
+        return false;
+    }
+    if h["state"] == "not_observed" {
+        return h.as_object().is_some_and(|o| o.len() == 4) && runs.is_empty();
+    }
+    if h["state"] != "observed"
+        || h["scope"] != w["scope"]
+        || !h.as_object().is_some_and(|o| o.len() == 5)
+        || runs.len() > 33
+    {
+        return false;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut manual = 0;
+    let mut scheduled = 0;
+    for r in runs {
+        match r["kind"].as_str() {
+            Some("manual") => manual += 1,
+            Some("scheduled") => scheduled += 1,
+            _ => return false,
+        }
+        let times = r["start_ts"]
+            .as_u64()
+            .zip(r["end_ts"].as_u64())
+            .is_some_and(|(s, e)| s > 0 && s <= e && e <= MAX_SAFE);
+        if !r.as_object().is_some_and(|o| o.len() == 7)
+            || !times
+            || !r["run_id_sha256"]
+                .as_str()
+                .is_some_and(|id| revision(id) && seen.insert(id))
+            || !r["config_token_sha256"].as_str().is_some_and(revision)
+            || !matches!(
+                r["scope_evidence"].as_str(),
+                Some("history_row_only" | "matched")
+            )
+            || !r["stages"].as_object().is_some_and(|o| {
+                !o.is_empty()
+                    && o.iter().all(|(k, v)| {
+                        matches!(
+                            k.as_str(),
+                            "schedule" | "check" | "input" | "condition" | "action"
+                        ) && matches!(
+                            v.as_str(),
+                            Some("success" | "failure" | "partial" | "skipped")
+                        )
+                    })
+            })
+        {
+            return false;
+        }
+    }
+    manual <= 1 && scheduled <= 32
+}
+
 fn valid_selected_lifecycle(p: &Value, body: &Value) -> bool {
     let d = &body["data"];
     let w = &d["definition"];
@@ -2423,7 +2482,8 @@ fn valid_selected_lifecycle(p: &Value, body: &Value) -> bool {
         && p.get("expected_revision")
             .is_none_or(|r| r.as_str().is_some_and(revision) && *r == w["definition_revision"])
         && body.as_object().is_some_and(|o| o.len() == 2)
-        && d.as_object().is_some_and(|o| o.len() == 9)
+        && d.as_object().is_some_and(|o| o.len() == 10)
+        && valid_selected_history(&d["history"], w)
         && d["selected_tenant_id"] == p["selected_tenant_id"]
         && d["desired_active"] == p["desired_active"]
         && d["change_required"] == json!(w["active"] != p["desired_active"])
@@ -2648,6 +2708,8 @@ mod tests {
             "scope":"shared","organization_evidence":"not_returned","definition_revision":rev,
             "definition_kind":"single_query_threshold_actionless","query_ids":["q-shared"],"interval_minutes":5,"minimum_hits":2},
             "queries":[{"id":"q-shared","name":"Shared","scope":"shared","state":"observed","definition_revision":rev}],
+            "history":{"state":"observed","scope":"shared","attribution":"unverified","completeness":"unverified","runs":[
+                {"kind":"scheduled","run_id_sha256":rev,"config_token_sha256":rev,"start_ts":1,"end_ts":2,"scope_evidence":"history_row_only","stages":{"check":"failure"}}]},
             "desired_active":true,"change_required":true,"wire_contract":"unverified","execution_authority":"unverified",
             "snapshot":"non_atomic","completeness":"unverified"}});
         assert!(valid_selected_lifecycle(&p, &body));
@@ -2658,6 +2720,22 @@ mod tests {
         assert!(!valid_selected_lifecycle(&p, &body));
         body["data"]["queries"][0] = json!({"id":"q-shared","state":"not_observed"});
         assert!(valid_selected_lifecycle(&p, &body));
+        body["data"]["history"]["scope"] = json!("selected");
+        assert!(!valid_selected_lifecycle(&p, &body));
+        body["data"]["history"]["scope"] = json!("shared");
+        let run = body["data"]["history"]["runs"][0].clone();
+        body["data"]["history"]["runs"]
+            .as_array_mut()
+            .unwrap()
+            .push(run);
+        assert!(!valid_selected_lifecycle(&p, &body));
+        body["data"]["history"]["runs"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        body["data"]["history"]["attribution"] = json!("verified");
+        assert!(!valid_selected_lifecycle(&p, &body));
+        body["data"]["history"]["attribution"] = json!("unverified");
         body["data"]["wire_contract"] = json!("qualified");
         assert!(!valid_selected_lifecycle(&p, &body));
     }

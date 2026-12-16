@@ -8,7 +8,7 @@ const build="reach-private-native-process-fixture-v1";
 const selectedMode=process.argv.includes("--selected-query-read");
 const primaryIdentity={name:"fixture",user_id:"fixture-user",user_role:selectedMode?"root":"tenant",
  ...(selectedMode?{}:{cust_id:"tenant-fixture"}),org_id:"org-fixture"};
-let selectedForeign=false,selectedRequests=[],selectedEffects=0,selectedDetails=[],selectedCaseReads=0,selectedWatcherPaths=[],selectedWatcherDrift=false,selectedLifecycleQueryDrift=false,selectedLifecycleQueryReads=0,selectedEventRequests=[],selectedReportRequests=[];
+let selectedForeign=false,selectedRequests=[],selectedEffects=0,selectedDetails=[],selectedCaseReads=0,selectedWatcherPaths=[],selectedWatcherDrift=false,selectedHistoryForeign=false,selectedHistoryReads=[],selectedLifecycleQueryDrift=false,selectedLifecycleQueryReads=0,selectedEventRequests=[],selectedReportRequests=[];
 const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
 ]}]};
@@ -122,6 +122,14 @@ const server=https.createServer({key,cert},async(req,res)=>{
    if(req.url==="/api/alert_watchers/Tenant%20A%20ATH"){
      selectedWatcherPaths.push("own-logical");
      return json({data:own});
+   }
+   if(["tenant-a","tenant-b"].includes(id)&&req.url==="/api/watch_status?cust_id="+id){
+     selectedHistoryReads.push(id);
+     const run=i=>({run_id:"Shared ATH definition:scheduled:"+i,run_type:"scheduled",config_hash:"0123456789abcdef",
+       track_rule_id:shared.id,track_rule_name:shared.name,org_id:identity.org_id,start_ts:1000+i*100,end_ts:1001+i*100,
+       stages:{schedule:{summary:{status:"success"}},check:{summary:{status:"failure"}},input:{},condition:{},action:{}}});
+     return json({data:{run_history:[{track_rule_id:shared.id,track_rule_name:shared.name,
+       cust_id:selectedHistoryForeign?"tenant-b":"all-tenants",org_id:identity.org_id,history:[run(2),run(1),run(0)]}]}});
    }
    const caseRow=tenant=>({_id:"case-"+tenant,name:"Fixture case",status:"New",severity:"Low",score:30,created_at:1000,size:1,cust_id:tenant});
    if(req.url==="/api/cases?limit=50&include_details=false"){
@@ -299,10 +307,12 @@ const server=https.createServer({key,cert},async(req,res)=>{
 server.listen(0,"127.0.0.1",()=>process.stdout.write(JSON.stringify({port:server.address().port,pin:"sha256//"+pin,build})+"\n"));
 const commands=createInterface({input:process.stdin});
 commands.on("line",line=>{
+ if(line==="selected-history-foreign"){selectedHistoryForeign=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
+ if(line==="selected-history-normal"){selectedHistoryForeign=false;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-lifecycle-query-drift"){selectedLifecycleQueryDrift=true;selectedLifecycleQueryReads=0;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-watcher-drift"){selectedWatcherDrift=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-foreign"){selectedForeign=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
- if(line==="selected-count")process.stdout.write(JSON.stringify({requests:selectedRequests,effects:selectedEffects,details:selectedDetails,caseReads:selectedCaseReads,watcherPaths:selectedWatcherPaths,eventRequests:selectedEventRequests,reportRequests:selectedReportRequests})+"\n");
+ if(line==="selected-count")process.stdout.write(JSON.stringify({requests:selectedRequests,effects:selectedEffects,details:selectedDetails,caseReads:selectedCaseReads,watcherPaths:selectedWatcherPaths,eventRequests:selectedEventRequests,reportRequests:selectedReportRequests,historyReads:selectedHistoryReads})+"\n");
  if(["soc-full","soc-foreign","soc-report","soc-report-foreign"].includes(line)){socMode=line.slice(4);socOffsets=[];process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="soc-offsets")process.stdout.write(JSON.stringify({offsets:socOffsets})+"\n");
 
