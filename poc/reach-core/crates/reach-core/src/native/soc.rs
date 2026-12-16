@@ -31,6 +31,14 @@ pub(crate) enum SocRead<'a> {
         id: &'a str,
         index: &'a str,
     },
+    SelectedInvestigation {
+        tenant: &'a str,
+        case_id: &'a str,
+        alert: (&'a str, &'a str),
+        start: u64,
+        end: u64,
+        min_score: Option<f64>,
+    },
     SelectedCases(&'a str),
     SelectedCase {
         tenant: &'a str,
@@ -158,11 +166,24 @@ fn input_ok(op: &str, p: &Value) -> bool {
                     .is_some_and(valid_selected_tenant)
         }
         "internal.soc.selected_case" => {
-            fields(p, &["selected_tenant_id", "id"], &[])
+            fields(p, &["selected_tenant_id", "id"], &["alert"])
                 && p["selected_tenant_id"]
                     .as_str()
                     .is_some_and(valid_selected_tenant)
                 && id(&p["id"])
+                && p.get("alert").is_none_or(reference)
+        }
+        "internal.soc.selected_investigation" => {
+            fields(
+                p,
+                &["selected_tenant_id", "case_id", "alert", "start", "end"],
+                &["min_score"],
+            ) && p["selected_tenant_id"]
+                .as_str()
+                .is_some_and(valid_selected_tenant)
+                && id(&p["case_id"])
+                && reference(&p["alert"])
+                && window(p)
         }
         "internal.soc.selected_events" => {
             fields(
@@ -236,6 +257,7 @@ pub(super) fn operation(op: &str) -> bool {
             | "internal.soc.selected_alert"
             | "internal.soc.selected_collection"
             | "internal.soc.selected_report"
+            | "internal.soc.selected_investigation"
             | "case.detail"
             | "alert.detail"
             | "event.search"
@@ -250,6 +272,18 @@ impl SocRead<'_> {
     pub(crate) fn input(self) -> Option<Value> {
         let (op, mut p, score) = match self {
             Self::Cases => ("case.list", json!({}), None),
+            Self::SelectedInvestigation {
+                tenant,
+                case_id,
+                alert: (id, index),
+                start,
+                end,
+                min_score,
+            } => (
+                "internal.soc.selected_investigation",
+                json!({"selected_tenant_id":tenant,"case_id":case_id,"alert":{"id":id,"index":index},"start":start,"end":end}),
+                min_score,
+            ),
             Self::SelectedCollection {
                 tenant,
                 start,
@@ -751,10 +785,16 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                     "organization_evidence",
                     "execution_authority",
                 ],
-                &[],
+                &["related_alert"],
             ) && d["selected_tenant_id"] == p["selected_tenant_id"]
                 && d["cust_id"] == p["selected_tenant_id"]
                 && d["id"] == p["id"]
+                && match p.get("alert") {
+                    Some(r) => {
+                        d["related_alert"] == *r && d["alert_count"].as_u64().is_some_and(|n| n > 0)
+                    }
+                    None => d.get("related_alert").is_none(),
+                }
                 && state(&d["status"])
                 && severity(&d["severity"])
                 && time(&d["alert_count"])
@@ -809,6 +849,47 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
         "event.count_by_minute" => timeline(p, d),
         "internal.soc.event_collection" | "internal.soc.selected_collection" => collection(p, d),
         "internal.soc.event_report" | "internal.soc.selected_report" => report(p, d),
+        "internal.soc.selected_investigation" => {
+            // Validate each leaf independently, including its exact selected
+            // scope, relation, and retained rows; no trusted summary alone.
+            let case = json!({"id":p["case_id"],"alert":p["alert"],"selected_tenant_id":p["selected_tenant_id"]});
+            let alert = json!({"id":p["alert"]["id"],"index":p["alert"]["index"],"selected_tenant_id":p["selected_tenant_id"]});
+            let mut window = json!({"start":p["start"],"end":p["end"],"selected_tenant_id":p["selected_tenant_id"]});
+            if let Some(score) = p.get("min_score") {
+                window["min_score"] = score.clone();
+            }
+            fields(
+                d,
+                &[
+                    "selected_tenant_id",
+                    "case",
+                    "alert",
+                    "collection",
+                    "relationship",
+                    "snapshot",
+                    "completeness",
+                    "execution_authority",
+                ],
+                &[],
+            ) && selected_scope(p, d)
+                && d["relationship"] == "observed"
+                && d["snapshot"] == "non_atomic"
+                && d["completeness"] == "unverified"
+                && valid_result(
+                    "internal.soc.selected_case",
+                    &case,
+                    &json!({"status":"OK","data":d["case"]}),
+                )
+                && valid_result(
+                    "internal.soc.selected_alert",
+                    &alert,
+                    &json!({"status":"OK","data":d["alert"]}),
+                )
+                && d["alert"]["timestamp"].as_u64().is_some_and(|t| {
+                    (p["start"].as_u64().unwrap()..=p["end"].as_u64().unwrap()).contains(&t)
+                })
+                && collection(&window, &d["collection"])
+        }
         "internal.soc.investigation" => {
             let mut event = p.clone();
             event["offset"] = json!(0);
@@ -916,6 +997,61 @@ mod tests {
         assert!(valid_result("internal.soc.selected_alert", p, &body));
         body["data"]["tenantid"] = json!("tenant-b");
         assert!(!valid_result("internal.soc.selected_alert", p, &body));
+    }
+
+    #[test]
+    fn selected_investigation_revalidates_every_nested_evidence_boundary() {
+        let input = SocRead::SelectedInvestigation {
+            tenant: "tenant-a",
+            case_id: "case-1",
+            alert: ("alert-1", "aella-ser-fixture"),
+            start: 1000,
+            end: 2000,
+            min_score: Some(70.0),
+        }
+        .input()
+        .unwrap();
+        let p = &input["parameters"];
+        let body = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","relationship":"observed",
+            "snapshot":"non_atomic","completeness":"unverified","execution_authority":"unverified",
+            "case":{"id":"case-1","cust_id":"tenant-a","status":"New","severity":"Low","alert_count":1,
+                "selected_tenant_id":"tenant-a","organization_evidence":"not_returned","execution_authority":"unverified",
+                "related_alert":{"id":"alert-1","index":"aella-ser-fixture"}},
+            "alert":{"id":"alert-1","index":"aella-ser-fixture","timestamp":1500,"score":80,
+                "tenantid":"tenant-a","selected_tenant_id":"tenant-a","execution_authority":"unverified"},
+            "collection":{"selected_tenant_id":"tenant-a","execution_authority":"unverified","timeline_basis":"retained_rows",
+                "items":[{"timestamp":1500,"tenantid":"tenant-a","score":80,"alert":{"id":"alert-1","index":"aella-ser-fixture"}}],
+                "window_start":1000,"window_end":2000,"completeness":"unverified","collected":1,"pages":1,"duplicates":0,"unkeyed":0,
+                "coverage":"unverified","reason":"coverage_unproven","pagination":"unstable_snapshot",
+                "timeline":{"items":[{"minute_start":0,"event_count":1}],"window_start":1000,"window_end":2000,"completeness":"unverified"}}}});
+        let verify = |v: &Value| valid_result("internal.soc.selected_investigation", p, v);
+        assert!(verify(&body));
+        for (pointer, replacement) in [
+            ("/data/selected_tenant_id", json!("tenant-b")),
+            ("/data/case/cust_id", json!("tenant-b")),
+            ("/data/case/related_alert/id", json!("other")),
+            ("/data/case/alert_count", json!(0)),
+            ("/data/alert/tenantid", json!("tenant-b")),
+            ("/data/alert/timestamp", json!(2001)),
+            ("/data/collection/items/0/tenantid", json!("tenant-b")),
+            ("/data/collection/items/0/score", json!(69)),
+            ("/data/collection/timeline/items/0/event_count", json!(2)),
+            ("/data/collection/collected", json!(2)),
+            ("/data/relationship", json!("inferred")),
+            ("/data/snapshot", json!("atomic")),
+            ("/data/completeness", json!("complete")),
+            ("/data/execution_authority", json!("granted")),
+        ] {
+            let mut bad = body.clone();
+            *bad.pointer_mut(pointer).unwrap() = replacement;
+            assert!(!verify(&bad), "{pointer}");
+        }
+        let mut missing = body.clone();
+        missing["data"]["case"]
+            .as_object_mut()
+            .unwrap()
+            .remove("related_alert");
+        assert!(!verify(&missing));
     }
 
     #[test]

@@ -496,3 +496,28 @@ test("private text chart creation validates input and emits only verified metada
  assert.deepEqual(await p.createTextChartCandidate(input),{status:"OK",data:{id,title:input.title}});
  assert.deepEqual(await p.createTextChartCandidate(input),{status:"OUTCOME_UNKNOWN"});
 });
+
+test("selected case relation is exact and does not widen the bound proof",async()=>{
+ const binding="a".repeat(64),tenant="tenant-a",ref={id:"alert-1",index:"aella-ser-fixture"};
+ let mode="normal",calls=0;
+ const p=bindNativeIdentity({status:async()=>({authenticated:true}),
+  identityBinding:async(expected,pin)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(pin===null||pin===binding),...(pin===null?{binding}:{})}),
+  inspectInventory:async(op,account,pin,args)=>{
+   calls++;assert.equal(op,"case.detail");assert.equal(account,"fixture");assert.equal(pin,binding);
+   assert.equal(args.selected_tenant_id,tenant);assert.equal(args.id,"case-1");
+   const related=mode==="wrong"?{...ref,id:"other"}:ref;
+   return {status:"OK",data:{id:"case-1",cust_id:mode==="foreign"?"tenant-b":tenant,status:"New",severity:"Low",
+      alert_count:mode==="empty"?0:1,selected_tenant_id:tenant,organization_evidence:"not_returned",execution_authority:"unverified",
+      ...(args.alert&&mode!=="missing"?{related_alert:related}:{})}};
+  }},"fixture");
+ const input={selected_tenant_id:tenant,id:"case-1",alert:ref};
+ const run=()=>p.inspectInventoryCandidate("case.detail",input);
+ const good=await run();assert.equal(good.status,"OK");assert.deepEqual(good.data.related_alert,ref);
+ for(const m of ["wrong","foreign","empty","missing"]){mode=m;assert.deepEqual(await run(),{status:"UPSTREAM_ERROR"});}
+ mode="normal";
+ assert.equal((await p.inspectInventoryCandidate("case.detail",{...input,alert:{...ref,index:"../other"}})).status,"INVALID_INPUT");
+ assert.equal((await p.inspectInventoryCandidate("case.detail",{...input,selected_tenant_id:"all-tenants"})).status,"INVALID_INPUT");
+ assert.equal(calls,5);
+ const summary=await p.inspectInventoryCandidate("case.detail",{selected_tenant_id:tenant,id:"case-1"});
+ assert.equal(summary.status,"OK");assert.equal(Object.hasOwn(summary.data,"related_alert"),false);
+});

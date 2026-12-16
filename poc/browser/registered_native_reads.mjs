@@ -335,7 +335,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(id==="internal.soc.selected_cases"||id==="internal.soc.selected_case"||id==="internal.soc.selected_events"||id==="internal.soc.selected_alert")
       return bound.inspectInventoryCandidate({"internal.soc.selected_cases":"case.list","internal.soc.selected_case":"case.detail",
         "internal.soc.selected_events":"event.search","internal.soc.selected_alert":"alert.detail"}[id],args);
-    if(id!=="internal.soc.investigation"){
+    if(!["internal.soc.investigation","internal.soc.selected_investigation"].includes(id)){
       const value=await bound.inspectInventoryCandidate(id,args);
       // The list endpoint's total is not independently tenant-scoped.
       if(id==="case.list"&&value?.status==="OK"){
@@ -348,23 +348,30 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       if(!live()||phase()!=="AI")return fail("AUTH_REQUIRED");
       return socReads.execute(operation,parameters,socReadRegistry.revision);
     };
-    const caseArgs={id:args.case_id,alert:args.alert};
-    const window={start:args.start,end:args.end,...(Object.hasOwn(args,"min_score")?{min_score:args.min_score}:{})};
-    const first=await leaf("case.detail",caseArgs);
+    const selected=id==="internal.soc.selected_investigation";
+    const scope=selected?{selected_tenant_id:args.selected_tenant_id}:{};
+    const caseArgs={id:args.case_id,alert:args.alert,...scope};
+    const alertArgs={...args.alert,...scope};
+    const window={start:args.start,end:args.end,...(Object.hasOwn(args,"min_score")?{min_score:args.min_score}:{}),...scope};
+    const caseOp=selected?"internal.soc.selected_case":"case.detail";
+    const alertOp=selected?"internal.soc.selected_alert":"alert.detail";
+    const first=await leaf(caseOp,caseArgs);
     if(first.status!=="OK")return first;
-    const alert=await leaf("alert.detail",args.alert);
+    const alert=await leaf(alertOp,alertArgs);
     if(alert.status!=="OK")return alert;
     if(alert.data.timestamp<args.start||alert.data.timestamp>args.end)return fail("NOT_OBSERVED");
-    const events=await leaf("event.search",{...window,limit:args.limit,offset:0});
+    const events=selected?await leaf("internal.soc.selected_collection",window):
+      await leaf("event.search",{...window,limit:args.limit,offset:0});
     if(events.status!=="OK")return events;
-    const timeline=await leaf("event.count_by_minute",window);
-    if(timeline.status!=="OK")return timeline;
-    const last=await leaf("case.detail",caseArgs);
+    const timeline=selected?null:await leaf("event.count_by_minute",window);
+    if(timeline&&timeline.status!=="OK")return timeline;
+    const last=await leaf(caseOp,caseArgs);
     if(last.status!=="OK")return last;
-    const lastAlert=await leaf("alert.detail",args.alert);
+    const lastAlert=await leaf(alertOp,alertArgs);
     if(lastAlert.status!=="OK")return lastAlert;
     if(!isDeepStrictEqual(first.data,last.data)||!isDeepStrictEqual(alert.data,lastAlert.data))return fail("REVISION_CHANGED");
-    return {status:"OK",data:{case:last.data,alert:lastAlert.data,events:events.data,timeline:timeline.data,
+    return {status:"OK",data:{case:last.data,alert:lastAlert.data,
+      ...(selected?{...scope,collection:events.data,execution_authority:"unverified"}:{events:events.data,timeline:timeline.data}),
       relationship:"observed",snapshot:"non_atomic",completeness:"unverified"}};
    });
    current={page,live,dispatch:makeDispatcher(bound,{createQueryReadEngine}),athReads,socReads,raw,bound,pin,plan:null};

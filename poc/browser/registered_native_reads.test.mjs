@@ -335,3 +335,44 @@ test("selected lifecycle reports revision-pinned change without granting executi
  assert.equal(calls.length,2);
  for(const m of ["foreign","wrong-change","grant","history-scope","history-grant"]){mode=m;assert.notEqual((await run()).status,"OK");}
 });
+
+test("selected investigation binds the relation, retained rows and before/after scope",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="normal",calls=[],caseReads=0,alertReads=0;
+ const tenant="tenant-a",ref={id:"alert-1",index:"aella-ser-fixture"};
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({inspectInventoryCandidate:async(op,a)=>{
+   calls.push(op);assert.equal(a.selected_tenant_id,tenant);
+   const scope={selected_tenant_id:tenant,execution_authority:"unverified"};
+   if(op==="case.detail"){
+     caseReads++;assert.deepEqual(a.alert,ref);
+     return {status:"OK",data:{...scope,id:a.id,cust_id:tenant,status:mode==="case-drift"&&caseReads>1?"In Progress":"New",
+       severity:"Low",alert_count:1,organization_evidence:"not_returned",
+       related_alert:mode==="wrong-relation"?{...ref,id:"wrong"}:ref}};
+   }
+   if(op==="alert.detail"){
+     alertReads++;return {status:"OK",data:{...scope,...ref,timestamp:1500,tenantid:tenant,
+       score:mode==="alert-drift"&&alertReads>1?81:80}};
+   }
+   assert.equal(op,"event.search");
+   if(mode==="late-denial"&&a.offset>0)return {status:"FORBIDDEN"};
+   const items=a.offset?[]:Array.from({length:50},(_,i)=>({timestamp:1500,tenantid:mode==="foreign"?"tenant-b":tenant,score:80,
+      alert:{id:"event-"+i,index:ref.index}}));
+   return {status:"OK",data:{...scope,items,window_start:a.start,window_end:a.end,offset:a.offset,limit:a.limit,
+      pagination:"unstable_snapshot",completeness:"unverified"}};
+  }})});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const run=async(m,override={})=>{mode=m;calls=[];caseReads=0;alertReads=0;return carrier.execute(page,{
+   operation:"internal.soc.selected_investigation",parameters:{selected_tenant_id:tenant,case_id:"case-1",
+     alert:ref,start:1000,end:2000,min_score:70,...override}});};
+ const good=await run("normal");
+ assert.equal(good.status,"OK");assert.equal(good.data.collection.collected,50);
+ assert.deepEqual(good.data.collection.timeline.items,[{minute_start:0,event_count:50}]);
+ assert.deepEqual(calls,["case.detail","alert.detail","event.search","event.search","case.detail","alert.detail"]);
+ for(const [m,status] of [["wrong-relation","NOT_OBSERVED"],["foreign","UPSTREAM_ERROR"],
+     ["late-denial","FORBIDDEN"],["case-drift","REVISION_CHANGED"],["alert-drift","REVISION_CHANGED"]]){
+   assert.deepEqual(await run(m),{status},m);
+ }
+ assert.deepEqual(await run("normal",{selected_tenant_id:"all-tenants"}),{status:"INVALID_INPUT"});
+ assert.equal(calls.length,0);
+});

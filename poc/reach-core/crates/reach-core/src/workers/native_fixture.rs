@@ -196,6 +196,12 @@ async fn private_native_selected_query_inventory() {
     run_fixture(Fault::SelectedQueries).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_selected_investigation_artifact() {
+    run_fixture(Fault::SelectedInvestigation).await;
+}
+
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_ath_lifecycle() {
@@ -399,6 +405,7 @@ enum Fault {
     SocRead,
     AthLifecycle,
     SelectedQueries,
+    SelectedInvestigation,
     ManualDispatch(bool),
     QueryRename(u8),
 }
@@ -420,7 +427,8 @@ async fn run_fixture(mode: Fault) {
     let manual = mode == Fault::ManualPlan || manual_dispatch;
     let soc = mode == Fault::SocRead;
     let lifecycle = mode == Fault::AthLifecycle;
-    let selected = mode == Fault::SelectedQueries;
+    let investigation = mode == Fault::SelectedInvestigation;
+    let selected = mode == Fault::SelectedQueries || investigation;
     let fault = mode != Fault::None
         && !soc
         && !lifecycle
@@ -957,6 +965,164 @@ async fn run_fixture(mode: Fault) {
             _ => panic!("fixture worker activation refused"),
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
+        if investigation {
+            use crate::native::SocRead;
+            let run = |tenant, case_id, alert_id| {
+                workers.read_native_soc(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::SelectedInvestigation {
+                        tenant,
+                        case_id,
+                        alert: (alert_id, "aella-ser-fixture"),
+                        start: 0,
+                        end: 3599999,
+                        min_score: Some(70.0),
+                    },
+                    bounds(),
+                )
+            };
+            let artifact = |tenant, case_id, alert_id| {
+                workers.native_soc_selected_investigation_artifact(
+                    member,
+                    &id,
+                    &page,
+                    tenant,
+                    case_id,
+                    (alert_id, "aella-ser-fixture"),
+                    0,
+                    3599999,
+                    Some(70.0),
+                    bounds(),
+                )
+            };
+            for (tenant, c, a) in [
+                ("tenant-a", "case-tenant-a", "event-tenant-a"),
+                ("tenant-b", "case-tenant-b", "event-tenant-b"),
+            ] {
+                let r = run(tenant, c, a).await;
+                assert_eq!(r["status"], "OK", "{r}");
+                let d = &r["data"];
+                assert_eq!(d["case"]["related_alert"]["id"], a);
+                assert_eq!(d["case"]["cust_id"], tenant);
+                assert_eq!(d["alert"]["tenantid"], tenant);
+                assert_eq!(d["collection"]["collected"], 52);
+                assert_eq!(d["collection"]["duplicates"], 1);
+                assert_eq!(d["collection"]["unkeyed"], 1);
+                assert_eq!(d["relationship"], "observed");
+                assert_eq!(d["snapshot"], "non_atomic");
+                assert_eq!(d["execution_authority"], "unverified");
+                assert!(d["collection"]["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r["tenantid"] == tenant));
+            }
+            assert_eq!(
+                run("tenant-b", "case-tenant-a", "event-tenant-a").await["status"],
+                "FORBIDDEN"
+            );
+            assert_eq!(
+                run("all-tenants", "case-tenant-a", "event-tenant-a").await["status"],
+                "INVALID_INPUT"
+            );
+            assert_eq!(
+                run("missing", "case-tenant-a", "event-tenant-a").await["status"],
+                "NOT_OBSERVED"
+            );
+            let receipt = artifact("tenant-a", "case-tenant-a", "event-tenant-a").await;
+            assert_eq!(receipt["status"], "OK", "{receipt}");
+            let metadata = &receipt["data"];
+            let artifact_id = metadata["id"].as_str().unwrap().to_owned();
+            let total = metadata["bytes"].as_u64().unwrap() as usize;
+            let mut bytes = Vec::new();
+            while bytes.len() < total {
+                let Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Data {
+                    bytes: chunk,
+                    range_start,
+                    ..
+                })) = workers
+                    .artifact(
+                        member,
+                        &id,
+                        ArtifactOp::Read {
+                            id: artifact_id.clone(),
+                            options: reach_artifact::ReadOptions {
+                                offset: Some(bytes.len() as i64),
+                                ..Default::default()
+                            },
+                        },
+                    )
+                    .await
+                else {
+                    panic!("missing investigation range");
+                };
+                assert_eq!(range_start, Some(bytes.len() as u64));
+                assert!(!chunk.is_empty());
+                bytes.extend_from_slice(&chunk);
+            }
+            assert_eq!(bytes.len(), total);
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                metadata["sha256"].as_str().unwrap()
+            );
+            let evidence: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(evidence["operation"], "internal.soc.selected_investigation");
+            assert_eq!(
+                evidence["result"]["data"]["case"]["related_alert"]["id"],
+                "event-tenant-a"
+            );
+            assert_eq!(evidence["result"]["data"]["collection"]["collected"], 52);
+            for (variant, expected, cases, relations, alerts, pages) in [
+                ("missing-relation", "NOT_OBSERVED", 1, 1, 0, 0),
+                ("duplicate-relation", "UPSTREAM_ERROR", 1, 1, 0, 0),
+                ("foreign-alert", "FORBIDDEN", 1, 1, 1, 0),
+                ("late-foreign", "FORBIDDEN", 1, 1, 2, 2),
+                ("case-drift", "REVISION_CHANGED", 2, 2, 4, 2),
+                ("relation-drift", "NOT_OBSERVED", 2, 2, 2, 2),
+                ("alert-drift", "REVISION_CHANGED", 2, 2, 4, 2),
+            ] {
+                writeln!(
+                    fixture.0.stdin.as_mut().unwrap(),
+                    "investigation-mode {variant}"
+                )
+                .unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"mode":variant})
+                );
+                let denied = artifact("tenant-a", "case-tenant-a", "event-tenant-a").await;
+                assert_eq!(denied["status"], expected, "{variant}: {denied}");
+                assert!(denied.get("data").is_none());
+                fixture
+                    .0
+                    .stdin
+                    .as_mut()
+                    .unwrap()
+                    .write_all(b"investigation-count\n")
+                    .unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({
+                    "cases":cases,"relations":relations,"alerts":alerts,"pages":pages,"effects":0}),
+                    "{variant}"
+                );
+                let Some(ArtifactAnswer::Reply(list)) =
+                    workers.artifact(member, &id, ArtifactOp::List).await
+                else {
+                    panic!("missing list");
+                };
+                assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 1);
+                eprintln!("SELECTED_INVESTIGATION {variant}: {expected}, no new artifact");
+            }
+            eprintln!("SELECTED_INVESTIGATION two scoped reads, 52 retained rows each, artifact {total} bytes; zero upstream effects");
+            return;
+        }
         if selected {
             use crate::native::AthRead;
             let run = |tenant| {

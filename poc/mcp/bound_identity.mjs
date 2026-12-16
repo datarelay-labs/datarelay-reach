@@ -129,13 +129,20 @@ export function bindNativeIdentity(proof,expected){
      search=Object.freeze({id:p.id,start:p.start,end:p.end});
    }else if((["query.saved.list","case.list","alert.watcher.list"].includes(id)&&parameters!==null)||
       (["query.saved.detail","case.detail","alert.watcher.detail"].includes(id)&&Object.hasOwn(parameters??{},"selected_tenant_id"))){
-     const p=parameters,detail=id.endsWith(".detail");
-     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(detail?2:1)||
+     const p=parameters,detail=id.endsWith(".detail"),hasAlert=id==="case.detail"&&Object.hasOwn(p??{},"alert");
+     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1+Number(detail)+Number(hasAlert)||
         (detail&&(typeof p.id!=="string"||!(id==="alert.watcher.detail"?/^[a-f0-9]{24}$/:/^[A-Za-z0-9_-]{1,128}$/).test(p.id)))||
         !Object.hasOwn(p,"selected_tenant_id")||typeof p.selected_tenant_id!=="string"||
         !/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
         ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase()))return {status:"INVALID_INPUT"};
-     search=Object.freeze({selected_tenant_id:p.selected_tenant_id,...(detail?{id:p.id}:{})});
+     if(hasAlert){
+       const a=p.alert;
+       if(!a||Object.getPrototypeOf(a)!==Object.prototype||Reflect.ownKeys(a).length!==2||
+          typeof a.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(a.id)||
+          typeof a.index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(a.index))return {status:"INVALID_INPUT"};
+       caseAlert=Object.freeze({id:a.id,index:a.index});
+     }
+     search=Object.freeze({selected_tenant_id:p.selected_tenant_id,...(detail?{id:p.id}:{}),...(caseAlert?{alert:caseAlert}:{})});
    }else if(id==="tenant.rbac.inventory"){
      const p=parameters;
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||
@@ -272,9 +279,12 @@ export function bindNativeIdentity(proof,expected){
           ["matched","not_returned"].includes(row.organization_evidence);
        if(v?.status!=="OK"||!d||d.selected_tenant_id!==tenant||d.execution_authority!=="unverified")return {status:"UPSTREAM_ERROR"};
        if(id==="case.detail"){
-         if(Reflect.ownKeys(d).length!==8||d.id!==search.id||!state(d)||!Number.isSafeInteger(d.alert_count)||d.alert_count<0)return {status:"UPSTREAM_ERROR"};
+         if(Reflect.ownKeys(d).length!==8+Number(Boolean(caseAlert))||d.id!==search.id||!state(d)||!Number.isSafeInteger(d.alert_count)||d.alert_count<0||
+            (caseAlert?d.alert_count===0||!d.related_alert||Reflect.ownKeys(d.related_alert).length!==2||
+              d.related_alert.id!==caseAlert.id||d.related_alert.index!==caseAlert.index:Object.hasOwn(d,"related_alert")))return {status:"UPSTREAM_ERROR"};
          return {status:"OK",data:{id:d.id,cust_id:tenant,status:d.status,severity:d.severity,alert_count:d.alert_count,
-           selected_tenant_id:tenant,organization_evidence:d.organization_evidence,execution_authority:"unverified"}};
+           selected_tenant_id:tenant,organization_evidence:d.organization_evidence,execution_authority:"unverified",
+           ...(caseAlert?{related_alert:caseAlert}:{})}};
        }
        if(Reflect.ownKeys(d).length!==6||d.coverage!=="root_page_projection"||d.completeness!=="unverified"||
           !Array.isArray(d.items)||d.items.length>50||d.observed_count!==d.items.length)return {status:"UPSTREAM_ERROR"};

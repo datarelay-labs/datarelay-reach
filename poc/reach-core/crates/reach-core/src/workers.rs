@@ -1191,6 +1191,37 @@ impl Workers {
         .await
     }
 
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_selected_investigation_artifact(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        case_id: &str,
+        alert: (&str, &str),
+        start: u64,
+        end: u64,
+        min_score: Option<f64>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        self.native_soc_artifact(
+            member,
+            site,
+            page,
+            crate::native::SocRead::SelectedInvestigation {
+                tenant,
+                case_id,
+                alert,
+                start,
+                end,
+                min_score,
+            },
+            bounds,
+        )
+        .await
+    }
+
     async fn native_soc_artifact(
         &self,
         member: &str,

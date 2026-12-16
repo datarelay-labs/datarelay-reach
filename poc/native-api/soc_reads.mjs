@@ -20,7 +20,8 @@ const caseDetail=obj({id,cust_id:id,status:state,severity,alert_count:time,relat
 const selectedOrganization={enum:["matched","not_returned"]};
 const selectedCaseRow=obj({...caseRow.properties,cust_id:id,organization_evidence:selectedOrganization});
 const selectedCaseDetail=obj({id,cust_id:id,status:state,severity,alert_count:time,
- selected_tenant_id:id,organization_evidence:selectedOrganization,execution_authority:unknown});
+ selected_tenant_id:id,organization_evidence:selectedOrganization,execution_authority:unknown,related_alert:ref},
+ ["id","cust_id","status","severity","alert_count","selected_tenant_id","organization_evidence","execution_authority"]);
 const selectedCaseList=obj({selected_tenant_id:id,items:{type:"array",maxItems:50,items:selectedCaseRow},
  observed_count:{...time,maximum:50},coverage:{const:"root_page_projection"},completeness:unknown,execution_authority:unknown});
 const alertDetail=obj({id,index,timestamp:time,score:number,severity:number},["id","index","timestamp"]);
@@ -42,6 +43,9 @@ const collection=obj({...windowOutput,items:{type:"array",maxItems:500,items:eve
 const selectedCollection=obj({...collection.properties,items:{type:"array",maxItems:500,items:selectedEvent},
  selected_tenant_id:id,execution_authority:unknown,timeline_basis:{const:"retained_rows"}});
 
+const selectedInvestigation=obj({selected_tenant_id:id,case:selectedCaseDetail,alert:selectedAlertDetail,collection:selectedCollection,
+ relationship:{const:"observed"},snapshot:{const:"non_atomic"},completeness:unknown,execution_authority:unknown});
+
 // Report boundaries are half-open and minute-aligned. Each leaf uses the
 // existing inclusive native time filter, with no overlapping millisecond.
 const reportArgs=obj({start:time,end_exclusive:time,min_score:window.min_score},["start","end_exclusive"]);
@@ -61,10 +65,12 @@ const selectedReportData=obj({...reportData.properties,windows:{type:"array",min
 const spec=(operation_id,summary,parameters,data)=>({operation:{operation_id,summary,area:"soc",effect:"read",risk_class:"ordinary_read",native_auth_required:true},parameters,result_schema:obj({status:{const:"OK"},data})});
 export const socReadRegistry=createNativeRegistry([
  spec("internal.soc.selected_cases","Project selected tenant cases from the observed root-wide first page",obj({selected_tenant_id:id}),selectedCaseList),
- spec("internal.soc.selected_case","Read exact selected tenant case summary",obj({selected_tenant_id:id,id}),selectedCaseDetail),
+ spec("internal.soc.selected_case","Read exact selected tenant case summary",obj({selected_tenant_id:id,id,alert:ref},["selected_tenant_id","id"]),selectedCaseDetail),
  spec("internal.soc.selected_events","Read bounded events using explicit roster selection and row scope",obj({...page,selected_tenant_id:id},["start","end","limit","offset","selected_tenant_id"]),selectedEventPage),
  spec("internal.soc.selected_alert","Read exact SER reference in an explicit selected tenant",obj({id,index,selected_tenant_id:id}),selectedAlertDetail),
  spec("internal.soc.selected_collection","Collect bounded selected event pages and derive a retained-row timeline",obj({...window,selected_tenant_id:id},["start","end","selected_tenant_id"]),selectedCollection),
+ spec("internal.soc.selected_investigation","Investigate an observed selected case-alert relationship with bounded event evidence",
+   obj({selected_tenant_id:id,case_id:id,alert:ref,...window},["selected_tenant_id","case_id","alert","start","end"]),selectedInvestigation),
  spec("internal.soc.selected_report","Report disjoint selected historical windows from retained row evidence",selectedReportArgs,selectedReportData),
  spec("case.list","List observed cases in the bound tenant",obj({}),obj({items:{type:"array",maxItems:50,items:caseRow},observed_count:{...time,maximum:50},completeness:unknown})),
  spec("case.detail","Read one bound-tenant case and optional verified alert relation",obj({id,alert:ref},["id"]),caseDetail),
@@ -150,6 +156,8 @@ const collectedEvents=(a,d)=>{
 };
 const selectedCollectionValid=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&collectedEvents(a,d)&&
  d.items.every(r=>r.tenantid===a.selected_tenant_id)&&isDeepStrictEqual(d.timeline,retainedTimeline(a,d.items));
+const selectedCaseValid=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.cust_id===a.selected_tenant_id&&detail(a,d);
+const selectedAlertValid=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.tenantid===a.selected_tenant_id&&alert(a,d);
 const rule=(checkResult,checkInput=()=>true)=>Object.freeze({checkInput,checkResult});
 const validSelection=a=>!["all","all-tenants","all_tenants","root"].includes(a.selected_tenant_id.toLowerCase());
 function reportValid(a,d,selected){
@@ -163,10 +171,10 @@ function reportValid(a,d,selected){
 export const socReadHandlers=Object.freeze({
  "internal.soc.selected_cases":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.observed_count===d.items.length&&
    new Set(d.items.map(r=>r._id)).size===d.items.length&&d.items.every(r=>r.cust_id===a.selected_tenant_id&&safeText(r.name)),validSelection),
- "internal.soc.selected_case":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.cust_id===a.selected_tenant_id&&detail(a,d),validSelection),
+ "internal.soc.selected_case":rule(selectedCaseValid,validSelection),
  "internal.soc.selected_events":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&events(a,d)&&d.items.every(r=>r.tenantid===a.selected_tenant_id),
    a=>validSelection(a)&&validWindow(a)&&a.offset+a.limit<=500),
- "internal.soc.selected_alert":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.tenantid===a.selected_tenant_id&&alert(a,d),validSelection),
+ "internal.soc.selected_alert":rule(selectedAlertValid,validSelection),
  "case.list":rule((_a,d)=>d.observed_count===d.items.length&&new Set(d.items.map(r=>r._id)).size===d.items.length&&d.items.every(r=>safeText(r.name))),
  "case.detail":rule(detail),
  "alert.detail":rule(alert),
@@ -174,6 +182,11 @@ export const socReadHandlers=Object.freeze({
  "event.count_by_minute":rule(counts,validWindow),
  "internal.soc.event_collection":rule(collectedEvents,validWindow),
  "internal.soc.selected_collection":rule(selectedCollectionValid,a=>validSelection(a)&&validWindow(a)),
+ "internal.soc.selected_investigation":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&
+   selectedCaseValid({selected_tenant_id:a.selected_tenant_id,id:a.case_id,alert:a.alert},d.case)&&
+   selectedAlertValid({...a.alert,selected_tenant_id:a.selected_tenant_id},d.alert)&&
+   d.alert.timestamp>=a.start&&d.alert.timestamp<=a.end&&selectedCollectionValid(a,d.collection),
+   a=>validSelection(a)&&validWindow(a)),
  "internal.soc.selected_report":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&reportValid(a,d,true),
    a=>validSelection(a)&&validReport(a)),
  "internal.soc.event_report":rule((a,d)=>reportValid(a,d,false),validReport),

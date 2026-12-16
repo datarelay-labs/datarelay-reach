@@ -6,6 +6,7 @@ import {createRelayCertificate} from "../../../../../browser/pinned_browser_prox
 const {key,cert,pin}=await createRelayCertificate();
 const build="reach-private-native-process-fixture-v1";
 const selectedMode=process.argv.includes("--selected-query-read");
+let investigationMode="normal",investigationCaseReads=0,investigationRelationReads=0,investigationAlertReads=0;
 const primaryIdentity={name:"fixture",user_id:"fixture-user",user_role:selectedMode?"root":"tenant",
  ...(selectedMode?{}:{cust_id:"tenant-fixture"}),org_id:"org-fixture"};
 let selectedForeign=false,selectedRequests=[],selectedEffects=0,selectedDetails=[],selectedCaseReads=0,selectedWatcherPaths=[],selectedWatcherDrift=false,selectedHistoryForeign=false,selectedHistoryReads=[],selectedLifecycleQueryDrift=false,selectedLifecycleQueryReads=0,selectedEventRequests=[],selectedReportRequests=[];
@@ -81,14 +82,16 @@ const server=https.createServer({key,cert},async(req,res)=>{
      if(isReport){
        selectedReportRequests.push([tenant,start,q.from]);
        const row=(i,timestamp,keyed=true)=>({...(keyed?{_id:"report-"+tenant+"-"+start+"-"+i,_index:"aella-ser-fixture"}:{}),
-          _source:{tenantid:selectedForeign&&q.from===50?"foreign":tenant,timestamp,score:80,event_type:"fixture-event"}});
+          _source:{tenantid:(selectedForeign||investigationMode==="late-foreign")&&q.from===50?"foreign":tenant,timestamp,score:80,event_type:"fixture-event"}});
        const items=q.from===0?Array.from({length:50},(_,i)=>row(i,start+120000)):
          [row(49,start+120000),row(50,start+60000),row(51,start+1000,false)];
        return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:items}}});
      }
      if(!isAlert&&!isPage)return json({},400);
      selectedEventRequests.push([tenant,isAlert?"alert":"events"]);
-     const row={...ref,_source:{tenantid:selectedForeign?"foreign":tenant,timestamp:1500,score:80}};
+     if(isAlert)investigationAlertReads++;
+     const row={...ref,_source:{tenantid:selectedForeign||investigationMode==="foreign-alert"?"foreign":tenant,timestamp:1500,
+       score:investigationMode==="alert-drift"&&investigationAlertReads>=4?81:80}};
      return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[row]}}});
    }
    if(req.method!=="GET"){selectedEffects++;return json({},403);}
@@ -139,7 +142,18 @@ const server=https.createServer({key,cert},async(req,res)=>{
    }
    if(req.url==="/api/cases/case-tenant-a"||req.url==="/api/cases/case-tenant-b"){
      selectedCaseReads++;
-     return json({data:caseRow(req.url.slice("/api/cases/case-".length))});
+     investigationCaseReads++;
+     const row=caseRow(req.url.slice("/api/cases/case-".length));
+     if(investigationMode==="case-drift"&&investigationCaseReads>1)row.status="In Progress";
+     return json({data:row});
+   }
+   if(/^\/api\/cases\/case-tenant-[ab]\/alerts$/.test(req.url)){
+     investigationRelationReads++;
+     const tenant=req.url.slice("/api/cases/case-".length,-"/alerts".length);
+     const ref={_id:"event-"+tenant,_index:"aella-ser-fixture"};
+     if(investigationMode==="missing-relation"||investigationMode==="relation-drift"&&investigationRelationReads>1)return json({data:[]});
+     if(investigationMode==="duplicate-relation")return json({data:[ref,ref]});
+     return json({data:[ref]});
    }
    return json({},404);
  }
@@ -331,6 +345,16 @@ commands.on("line",line=>{
  if(line==="selected-lifecycle-query-drift"){selectedLifecycleQueryDrift=true;selectedLifecycleQueryReads=0;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-watcher-drift"){selectedWatcherDrift=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-foreign"){selectedForeign=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
+ if(line.startsWith("investigation-mode ")){
+   const mode=line.slice("investigation-mode ".length);
+   if(["normal","missing-relation","duplicate-relation","foreign-alert","late-foreign","case-drift","relation-drift","alert-drift"].includes(mode)){
+     investigationMode=mode;investigationCaseReads=0;investigationRelationReads=0;investigationAlertReads=0;
+     selectedReportRequests=[];
+     process.stdout.write(JSON.stringify({mode})+"\n");
+   }
+ }
+ if(line==="investigation-count")process.stdout.write(JSON.stringify({cases:investigationCaseReads,relations:investigationRelationReads,
+   alerts:investigationAlertReads,pages:selectedReportRequests.length,effects:selectedEffects})+"\n");
  if(line==="selected-count")process.stdout.write(JSON.stringify({requests:selectedRequests,effects:selectedEffects,details:selectedDetails,caseReads:selectedCaseReads,watcherPaths:selectedWatcherPaths,eventRequests:selectedEventRequests,reportRequests:selectedReportRequests,historyReads:selectedHistoryReads})+"\n");
  if(["soc-full","soc-foreign","soc-report","soc-report-foreign"].includes(line)){socMode=line.slice(4);socOffsets=[];process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="soc-offsets")process.stdout.write(JSON.stringify({offsets:socOffsets})+"\n");

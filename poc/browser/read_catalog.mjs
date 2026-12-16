@@ -722,10 +722,10 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         const hasAlert=op.id==="case.detail"&&Object.hasOwn(parameters??{},"alert");
         const selectedLifecycle=op.id==="alert.watcher.detail"&&strictAthInventory&&nativeDefinitionRead&&Object.hasOwn(parameters??{},"selected_tenant_id");
         const selectedDetail=Object.hasOwn(parameters??{},"selected_tenant_id")&&
-          (selectedLifecycle||["query.saved.detail","alert.watcher.detail"].includes(op.id)&&strictAthInventory&&!nativeDefinitionRead||op.id==="case.detail"&&strictSocInventory&&!hasAlert);
+          (selectedLifecycle||["query.saved.detail","alert.watcher.detail"].includes(op.id)&&strictAthInventory&&!nativeDefinitionRead||op.id==="case.detail"&&strictSocInventory);
         const pinned=selectedLifecycle&&Object.hasOwn(parameters,"expected_revision");
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
-           Reflect.ownKeys(parameters).length!==(selectedLifecycle?(pinned?4:3):hasAlert||selectedDetail?2:1)||!Object.hasOwn(parameters,"id")||
+           Reflect.ownKeys(parameters).length!==(selectedLifecycle?(pinned?4:3):1+Number(hasAlert)+Number(selectedDetail))||!Object.hasOwn(parameters,"id")||
            (selectedLifecycle&&(typeof parameters.desired_active!=="boolean"||
              pinned&&(typeof parameters.expected_revision!=="string"||!/^[a-f0-9]{64}$/.test(parameters.expected_revision))))||
            (selectedDetail&&(typeof parameters.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(parameters.selected_tenant_id)||
@@ -3059,7 +3059,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return {status:"OK",data:{cust_id:rbacTenant,items,profiles,completeness:"unverified"}};
         }
         if(op.id==="case.detail"){
-          if(alertRef&&!scopedTenant)return {status:"FORBIDDEN"};
+          if(alertRef&&!scopedTenant&&!selectedCase)return {status:"FORBIDDEN"};
           const detail=path+"/"+encodeURIComponent(detailId);
           const response=await read(detail,262144),row=response.body?.data;
           if(!await sameIdentity()||response.status===401)return {status:"AUTH_REQUIRED"};
@@ -3079,6 +3079,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(related.status===403)return {status:"FORBIDDEN"};
             if(related.status===404)return {status:"NOT_OBSERVED"};
             if(related.status!==200||!Array.isArray(related.body?.data))return {status:"UPSTREAM_ERROR"};
+            if(selectedCase&&(row.size===0||related.body.data.length>1000))return {status:"NOT_OBSERVED"};
             const matches=related.body.data.filter(item=>item?._id===alertRef.id&&item._index===alertRef.index);
             if(matches.length!==1)return {status:matches.length===0?"NOT_OBSERVED":"UPSTREAM_ERROR"};
             const verified=await readScopedAlert(alertRef);
@@ -3095,7 +3096,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         }
         if(alertRef)return readScopedAlert(alertRef);
         async function readScopedAlert({id,index}){
-          const tenant=selectedEvent?selected:scopedTenant;
+          const selectedRead=selectedEvent||selectedCase;
+          const tenant=selectedRead?selected:scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
           const query={size:1,timeout:"2s",track_total_hits:false,_source:["tenantid","timestamp","score","severity"],
             query:{constant_score:{filter:{bool:{must:[
@@ -3110,13 +3112,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(hits.length!==1||hit?._id!==id||hit?._index!==index||!row||
              !Number.isSafeInteger(row.timestamp)||row.timestamp<0)return {status:"UPSTREAM_ERROR"};
           if(row.tenantid!==tenant)return {status:"FORBIDDEN"};
-          if(selectedEvent){
+          if(selectedRead){
             const after=await read("/auth/is_authenticated",65536);
             if(after.status!==200||after.body?.isAuthenticated!==true)return {status:"AUTH_REQUIRED"};
             const membership=await selectedRoster();
             if(membership.status!=="OK")return membership;
           }
-          const projected={id,index,timestamp:row.timestamp,...(selectedEvent?{selected_tenant_id:selected,tenantid:row.tenantid,execution_authority:"unverified"}:{})};
+          const projected={id,index,timestamp:row.timestamp,...(selectedRead?{selected_tenant_id:selected,tenantid:row.tenantid,execution_authority:"unverified"}:{})};
           for(const field of ["score","severity"]){
             if(!Object.hasOwn(row,field))continue;
             const n=row[field];
