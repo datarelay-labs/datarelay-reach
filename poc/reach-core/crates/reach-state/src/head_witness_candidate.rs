@@ -72,6 +72,7 @@ struct Head {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Transition {
     token: Uuid,
+    epoch: u64,
     prior: Head,
     next: Head,
 }
@@ -85,12 +86,25 @@ impl Transition {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Snapshot {
     current: Head,
+    epoch: u64,
     pending: Option<Transition>,
 }
 
 impl Snapshot {
+    // Atomically invalidate only unprepared requests from a prior epoch.
+    // No pending successor can ever be cancelled or reset by this operation.
+    fn fence(&mut self, head: &Head, epoch: u64) -> io::Result<()> {
+        if self.current != *head || self.epoch != epoch || self.pending.is_some() {
+            return Err(invalid("witness fence conflict"));
+        }
+        self.epoch = epoch
+            .checked_add(1)
+            .ok_or_else(|| invalid("witness epoch exhausted"))?;
+        Ok(())
+    }
+
     fn prepare(&mut self, step: &Transition) -> io::Result<()> {
-        if !step.valid() || self.current != step.prior {
+        if !step.valid() || self.current != step.prior || self.epoch != step.epoch {
             return Err(invalid("witness prepare conflict"));
         }
         match &self.pending {
@@ -127,6 +141,10 @@ trait Witness: Send + Sync {
         Err(invalid("witness enrollment not supported"))
     }
     fn read(&self, store: Uuid) -> io::Result<Snapshot>;
+    // CAS on the exact current commitment and epoch, only while no
+    // transition is pending. Provider must persist the new epoch before
+    // acknowledgement and reject any later prepare from older epochs.
+    fn fence(&self, head: &Head, epoch: u64) -> io::Result<()>;
     fn prepare(&self, step: &Transition) -> io::Result<()>;
     fn finalize(&self, step: &Transition) -> io::Result<()>;
 }
@@ -328,12 +346,15 @@ impl Guard {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let body = format!("stage.{}.{}.{}", step.next.seq, step.token, digest);
+        let body = format!(
+            "stage.{}.{}.{}.{}",
+            step.next.seq, step.epoch, step.token, digest
+        );
         self.stages
             .join(format!("{body}.{}", self.stage_tag(&body)))
     }
 
-    fn stage_sequence(&self, name: &str) -> io::Result<u64> {
+    fn stage_identity(&self, name: &str) -> io::Result<(u64, u64)> {
         let (body, tag) = name
             .rsplit_once('.')
             .ok_or_else(|| invalid("unknown recovery stage"))?;
@@ -341,13 +362,15 @@ impl Guard {
             return Err(invalid("unauthenticated recovery stage name"));
         }
         let parts: Vec<_> = body.split('.').collect();
-        let ["stage", seq, token, digest] = parts.as_slice() else {
+        let ["stage", seq, epoch, token, digest] = parts.as_slice() else {
             return Err(invalid("invalid recovery stage name"));
         };
         let n: u64 = seq.parse().map_err(|_| invalid("invalid stage sequence"))?;
+        let generation: u64 = epoch.parse().map_err(|_| invalid("invalid stage epoch"))?;
         let id = Uuid::parse_str(token).map_err(|_| invalid("invalid stage token"))?;
         if n == 0
             || n.to_string() != *seq
+            || generation.to_string() != *epoch
             || id.is_nil()
             || id.to_string() != *token
             || digest.len() != 64
@@ -357,7 +380,7 @@ impl Guard {
         {
             return Err(invalid("invalid recovery stage identity"));
         }
-        Ok(n)
+        Ok((n, generation))
     }
 
     // Caller holds the stage directory lock. The current head must have
@@ -366,11 +389,13 @@ impl Guard {
     // cannot become current/pending again under that monotonic contract.
     // Authenticated names bind identity, sequence, token and commitment, so
     // interrupted deletion can be resumed without trusting partial bytes.
-    // Unknown names, same-sequence candidates and future stages never prune.
+    // Unknown names and current/far-future stages never prune. An immediate
+    // successor from an older fenced epoch is also permanently inadmissible:
+    // its delayed prepare cannot succeed, even on a different host.
     fn admit_stage(
         &self,
         directory: &File,
-        current: Option<&Head>,
+        current: Option<&Snapshot>,
         new_bytes: Option<u64>,
     ) -> io::Result<()> {
         let mut obsolete = Vec::new();
@@ -384,11 +409,17 @@ impl Guard {
             }
             if path != self.genesis_path() {
                 let name = entry.file_name();
-                let seq = self.stage_sequence(
+                let (seq, epoch) = self.stage_identity(
                     name.to_str()
                         .ok_or_else(|| invalid("invalid recovery stage name"))?,
                 )?;
-                if current.is_some_and(|head| head.store == self.id && seq < head.seq) {
+                if current.is_some_and(|state| {
+                    state.current.store == self.id
+                        && state.pending.is_none()
+                        && (seq < state.current.seq
+                            || (state.current.seq.checked_add(1) == Some(seq)
+                                && epoch < state.epoch))
+                }) {
                     obsolete.push(path);
                     continue;
                 }
@@ -413,20 +444,38 @@ impl Guard {
         if s.current.store != self.id
             || s.pending
                 .as_ref()
-                .is_some_and(|p| !p.valid() || p.prior != s.current)
+                .is_some_and(|p| !p.valid() || p.prior != s.current || p.epoch != s.epoch)
         {
             return Err(invalid("invalid witness response"));
         }
         Ok(s)
     }
 
-    fn require_current(&self, txn: &Txn) -> io::Result<Head> {
+    fn require_current(&self, txn: &Txn) -> io::Result<Snapshot> {
         let local = commitment(txn, &self.key, self.id)?;
         let remote = self.get()?;
         if remote.pending.is_some() || remote.current != local {
             return Err(invalid("continuity pending or divergent"));
         }
-        Ok(local)
+        Ok(remote)
+    }
+
+    // Explicit reconciliation, never an automatic cancellation or a
+    // fallback from a failed authorization. An uncertain fence response
+    // authorizes no deletion; re-read the provider before retrying.
+    fn reconcile_unprepared(&self, store: &StateStore) -> io::Result<()> {
+        let lock = store.lock()?;
+        let directory = self.lock_stages()?;
+        let local = snapshot_txn(store, &lock, store.read_snapshot()?)?;
+        let before = self.require_current(&local)?;
+        let mut expected = before.clone();
+        expected.fence(&before.current, before.epoch)?;
+        self.witness.fence(&before.current, before.epoch)?;
+        let after = self.require_current(&local)?;
+        if after != expected {
+            return Err(invalid("witness fence not confirmed"));
+        }
+        self.admit_stage(&directory, Some(&after), None)
     }
 
     fn fault_at(&self, point: LocalFault) -> io::Result<()> {
@@ -450,7 +499,8 @@ impl Guard {
         // Recheck against actual durable predecessor, not mutated txn bytes.
         let directory = self.lock_stages()?;
         let original = snapshot_txn(&txn.store, &txn._lock, txn.store.read_snapshot()?)?;
-        let prior = self.require_current(&original)?;
+        let predecessor = self.require_current(&original)?;
+        let prior = predecessor.current.clone();
         if txn.get(NS, MARKER)? != original.get(NS, MARKER)? {
             return Err(invalid("continuity marker is coordinator-owned"));
         }
@@ -467,13 +517,14 @@ impl Guard {
         let next = commitment(&txn, &self.key, self.id)?;
         let step = Transition {
             token: Uuid::new_v4(),
+            epoch: predecessor.epoch,
             prior,
             next,
         };
         let stage = self.step_path(&step);
         self.admit_stage(
             &directory,
-            Some(&step.prior),
+            Some(&predecessor),
             Some(tree_backup_bytes(&txn.tree)?),
         )?;
         // Durable exact successor before prepare: randomness/nonce/ciphertext
@@ -580,6 +631,8 @@ mod tests {
     enum AckFault {
         EnrollBefore,
         EnrollAfter,
+        FenceBefore,
+        FenceAfter,
         PrepareBefore,
         PrepareAfter,
         FinalizeBefore,
@@ -635,10 +688,21 @@ mod tests {
             }
             *state = Some(Snapshot {
                 current: head.clone(),
+                epoch: 0,
                 pending: None,
             });
             drop(state);
             self.fail(AckFault::EnrollAfter)
+        }
+        fn fence(&self, head: &Head, epoch: u64) -> io::Result<()> {
+            self.available()?;
+            self.fail(AckFault::FenceBefore)?;
+            let mut s = self.state.lock().unwrap();
+            s.as_mut()
+                .ok_or_else(|| invalid("witness not enrolled"))?
+                .fence(head, epoch)?;
+            drop(s);
+            self.fail(AckFault::FenceAfter)
         }
         fn prepare(&self, step: &Transition) -> io::Result<()> {
             self.available()?;
@@ -910,8 +974,9 @@ mod tests {
                 .filter(|p| **p != lab.guard.genesis_path())
                 .map(|p| {
                     lab.guard
-                        .stage_sequence(p.file_name().unwrap().to_str().unwrap())
+                        .stage_identity(p.file_name().unwrap().to_str().unwrap())
                         .unwrap()
+                        .0
                 })
                 .collect();
             let expected = if n == 1 {
@@ -985,6 +1050,159 @@ mod tests {
             io::ErrorKind::StorageFull
         );
         assert!(check_stage_budget(1, u64::MAX, Some(1)).is_err());
+    }
+
+    // Reconstruct only a synthetic previously staged request to model a
+    // delayed network delivery. Production recovery must never do this.
+    fn abandoned_step(lab: &Lab, path: &Path) -> Transition {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let (seq, epoch) = lab.guard.stage_identity(name).unwrap();
+        let token = Uuid::parse_str(name.split('.').nth(3).unwrap()).unwrap();
+        let lock = lab.store.lock().unwrap();
+        let tree = lab.guard.verified_stage(path).unwrap();
+        let txn = snapshot_txn(&lab.store, &lock, tree).unwrap();
+        let next = commitment(&txn, &lab.key, lab.guard.id).unwrap();
+        assert_eq!(next.seq, seq);
+        let prior = lab.state().current;
+        let step = Transition {
+            token,
+            epoch,
+            prior,
+            next,
+        };
+        assert_eq!(lab.guard.step_path(&step), path);
+        step
+    }
+
+    fn abandoned_paths(lab: &Lab) -> Vec<PathBuf> {
+        recovery_stage_names(lab)
+            .into_iter()
+            .filter(|p| p != &lab.guard.genesis_path())
+            .collect()
+    }
+
+    #[test]
+    fn head_witness_fence_recovers_saturated_unprepared_capacity() {
+        let lab = Lab::new();
+        let before = lab.store.read_snapshot().unwrap();
+        for n in 1..STAGE_COUNT_LIMIT {
+            *lab.authority.fault.lock().unwrap() = Some(AckFault::PrepareBefore);
+            assert!(commit_fixture(&lab, n as u64).is_err());
+        }
+        assert_eq!(
+            commit_fixture(&lab, 99).unwrap_err().kind(),
+            io::ErrorKind::StorageFull
+        );
+        let delayed: Vec<_> = abandoned_paths(&lab)
+            .iter()
+            .map(|p| abandoned_step(&lab, p))
+            .collect();
+        assert_eq!(delayed.len(), STAGE_COUNT_LIMIT - 1);
+        let old = lab.state();
+        lab.guard.reconcile_unprepared(&lab.reopen()).unwrap();
+        assert_eq!(lab.state().current, old.current);
+        assert_eq!(lab.state().epoch, old.epoch + 1);
+        assert!(lab.state().pending.is_none());
+        assert!(lab.store.read_snapshot().unwrap() == before);
+        assert_eq!(
+            recovery_stage_names(&lab),
+            BTreeSet::from([lab.guard.genesis_path()])
+        );
+        for step in &delayed {
+            assert!(lab.authority.prepare(step).is_err());
+            assert!(lab.authority.finalize(step).is_err());
+        }
+        commit_fixture(&lab, 100).unwrap();
+        assert_eq!(lab.state().current.seq, 1);
+        assert_eq!(lab.state().epoch, 1);
+    }
+
+    #[test]
+    fn head_witness_fence_ack_loss_and_unavailable_provider_preserve_stages() {
+        for fault in [AckFault::FenceBefore, AckFault::FenceAfter] {
+            let lab = Lab::new();
+            *lab.authority.fault.lock().unwrap() = Some(AckFault::PrepareBefore);
+            assert!(commit_fixture(&lab, 1).is_err());
+            let delayed = abandoned_step(&lab, &abandoned_paths(&lab)[0]);
+            let before = recovery_stage_names(&lab);
+            lab.authority.unavailable.store(true, Ordering::SeqCst);
+            assert!(lab.guard.reconcile_unprepared(&lab.store).is_err());
+            assert_eq!(recovery_stage_names(&lab), before);
+            lab.authority.unavailable.store(false, Ordering::SeqCst);
+            *lab.authority.fault.lock().unwrap() = Some(fault);
+            assert!(lab.guard.reconcile_unprepared(&lab.store).is_err());
+            assert_eq!(recovery_stage_names(&lab), before);
+            assert_eq!(lab.state().epoch, u64::from(fault == AckFault::FenceAfter));
+            lab.guard.reconcile_unprepared(&lab.reopen()).unwrap();
+            assert!(lab.authority.prepare(&delayed).is_err());
+            assert!(abandoned_paths(&lab).is_empty());
+            assert_eq!(lab.state().current.seq, 0);
+            commit_fixture(&lab, 2).unwrap();
+            assert_eq!(lab.state().current.seq, 1);
+        }
+    }
+
+    #[test]
+    fn head_witness_fence_and_delayed_prepare_have_exactly_one_winner() {
+        let lab = Lab::new();
+        *lab.authority.fault.lock().unwrap() = Some(AckFault::PrepareBefore);
+        assert!(commit_fixture(&lab, 1).is_err());
+        let path = abandoned_paths(&lab).remove(0);
+        let delayed = abandoned_step(&lab, &path);
+        let before = lab.state();
+        let barrier = Barrier::new(2);
+        let (prepare, fence) = thread::scope(|s| {
+            let a = s.spawn(|| {
+                barrier.wait();
+                lab.authority.prepare(&delayed)
+            });
+            let b = s.spawn(|| {
+                barrier.wait();
+                lab.guard.reconcile_unprepared(&lab.store)
+            });
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_ne!(prepare.is_ok(), fence.is_ok());
+        if prepare.is_ok() {
+            assert_eq!(lab.state().pending, Some(delayed.clone()));
+            assert_eq!(lab.state().epoch, before.epoch);
+            assert!(path.exists());
+            assert!(lab.guard.reconcile_unprepared(&lab.store).is_err());
+            assert!(path.exists());
+            lab.guard.recover(&lab.reopen()).unwrap();
+            assert_eq!(lab.state().current, delayed.next);
+        } else {
+            assert_eq!(lab.state().current, before.current);
+            assert_eq!(lab.state().epoch, before.epoch + 1);
+            assert!(!path.exists());
+            assert!(lab.authority.prepare(&delayed).is_err());
+        }
+    }
+
+    #[test]
+    fn head_witness_fence_never_cancels_prepared_or_wraps_epoch() {
+        let lab = Lab::new();
+        *lab.authority.fault.lock().unwrap() = Some(AckFault::PrepareAfter);
+        assert!(commit_fixture(&lab, 1).is_err());
+        let pending = lab.state();
+        let paths = recovery_stage_names(&lab);
+        assert!(lab.guard.reconcile_unprepared(&lab.store).is_err());
+        assert!(lab
+            .authority
+            .fence(&pending.current, pending.epoch)
+            .is_err());
+        assert_eq!(lab.state(), pending);
+        assert_eq!(recovery_stage_names(&lab), paths);
+        lab.guard.recover(&lab.reopen()).unwrap();
+        let state = lab.state();
+        let mut exhausted = Snapshot {
+            epoch: u64::MAX,
+            ..state
+        };
+        let copy = exhausted.clone();
+        let head = exhausted.current.clone();
+        assert!(exhausted.fence(&head, u64::MAX).is_err());
+        assert_eq!(exhausted, copy);
     }
 
     #[test]
@@ -1244,8 +1462,8 @@ mod tests {
         })
     }
     fn snapshot_value(s: &Snapshot) -> Value {
-        json!({"current":head_value(&s.current),"pending":s.pending.as_ref().map(|p|
-            json!({"token":p.token.to_string(),"prior":head_value(&p.prior),"next":head_value(&p.next)}))})
+        json!({"current":head_value(&s.current),"epoch":s.epoch,"pending":s.pending.as_ref().map(|p|
+            json!({"token":p.token.to_string(),"epoch":p.epoch,"prior":head_value(&p.prior),"next":head_value(&p.next)}))})
     }
     impl DiskAuthority {
         fn decode(t: &Txn) -> io::Result<Snapshot> {
@@ -1254,21 +1472,31 @@ mod tests {
                 .ok_or_else(|| invalid("fixture witness missing"))?;
             let v: Value = serde_json::from_slice(raw)?;
             let current = parse_head(&v["current"])?;
+            let epoch = v["epoch"]
+                .as_u64()
+                .ok_or_else(|| invalid("fixture witness epoch"))?;
             let pending = if v["pending"].is_null() {
                 None
             } else {
                 let p = &v["pending"];
                 Some(Transition {
                     token: parse_id(&p["token"])?,
+                    epoch: p["epoch"]
+                        .as_u64()
+                        .ok_or_else(|| invalid("fixture transition epoch"))?,
                     prior: parse_head(&p["prior"])?,
                     next: parse_head(&p["next"])?,
                 })
             };
-            let s = Snapshot { current, pending };
+            let s = Snapshot {
+                current,
+                epoch,
+                pending,
+            };
             if v != snapshot_value(&s)
                 || s.pending
                     .as_ref()
-                    .is_some_and(|p| !p.valid() || p.prior != s.current)
+                    .is_some_and(|p| !p.valid() || p.prior != s.current || p.epoch != s.epoch)
             {
                 return Err(invalid("invalid fixture witness snapshot"));
             }
@@ -1314,6 +1542,9 @@ mod tests {
             }
             Ok(state)
         }
+        fn fence(&self, head: &Head, epoch: u64) -> io::Result<()> {
+            self.update(|s| s.fence(head, epoch))
+        }
         fn prepare(&self, step: &Transition) -> io::Result<()> {
             self.stop_at("before-prepare")?;
             self.update(|s| s.prepare(step))?;
@@ -1342,6 +1573,38 @@ mod tests {
         let mut store = StateStore::open(dir.join("state")).unwrap();
         store.head_witness = Some(guard.clone());
         (store, guard)
+    }
+
+    #[test]
+    fn head_witness_fence_disk_provider_reopen_rejects_delayed_prepare() {
+        let lab = Lab::new();
+        *lab.authority.fault.lock().unwrap() = Some(AckFault::PrepareBefore);
+        assert!(commit_fixture(&lab, 1).is_err());
+        let step = abandoned_step(&lab, &abandoned_paths(&lab)[0]);
+        let witness = StateStore::open(lab.dir.join("witness")).unwrap();
+        let mut t = witness.begin().unwrap();
+        t.put(
+            "",
+            "witness.json",
+            serde_json::to_vec(&snapshot_value(&lab.state())).unwrap(),
+        )
+        .unwrap();
+        t.commit().unwrap();
+        drop(witness);
+        let (store, guard) = disk_guard(&lab.dir, lab.guard.id, lab.key.clone(), None);
+        guard.reconcile_unprepared(&store).unwrap();
+        drop(store);
+        drop(guard);
+        let (reopened, guard) = disk_guard(&lab.dir, lab.guard.id, lab.key.clone(), None);
+        assert_eq!(guard.get().unwrap().epoch, 1);
+        assert_eq!(guard.get().unwrap().current, step.prior);
+        assert!(guard.witness.prepare(&step).is_err());
+        assert!(abandoned_paths(&lab).is_empty());
+        let mut tx = reopened.begin().unwrap();
+        tx.put("lease", "fixture.json", b"2".to_vec()).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(guard.get().unwrap().current.seq, 1);
+        assert_eq!(guard.get().unwrap().epoch, 1);
     }
 
     #[test]
