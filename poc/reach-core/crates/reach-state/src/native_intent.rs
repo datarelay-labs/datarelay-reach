@@ -72,6 +72,7 @@ fn workflow_rows(data: &Value) -> io::Result<Vec<Value>> {
     }
     Ok(rows.clone())
 }
+#[cfg(test)]
 fn stored_workflows(txn: &Txn) -> io::Result<Vec<Value>> {
     workflow_rows(&history_data(txn)?)
 }
@@ -432,7 +433,17 @@ fn field<'a>(value: &'a Value, key: &str) -> io::Result<&'a str> {
         .ok_or_else(|| invalid("invalid native intent ledger"))
 }
 
+// One authenticated reconstruction supplies both record and parent views.
+// Neither view escapes the current transaction during a mutation.
+struct LoadedHistory {
+    records: Vec<Record>,
+    workflows: Vec<Value>,
+}
+#[cfg(test)]
 fn load(txn: &Txn) -> io::Result<Vec<Record>> {
+    Ok(load_history(txn)?.records)
+}
+fn load_history(txn: &Txn) -> io::Result<LoadedHistory> {
     let data = history_data(txn)?;
     let version = data["version"].as_u64();
     if data
@@ -582,7 +593,7 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
             manual_ack,
         });
     }
-    Ok(records)
+    Ok(LoadedHistory { records, workflows })
 }
 
 fn encode(records: &[Record]) -> io::Result<Vec<u8>> {
@@ -720,19 +731,11 @@ fn fits_admission(bytes: &[u8]) -> io::Result<bool> {
 fn save(
     txn: Txn,
     records: &[Record],
+    workflows: &[Value],
     key: Option<&NativeIntentKey>,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    save_encoded(txn, encode(records)?, key, before_rename)
-}
-
-fn save_encoded(
-    txn: Txn,
-    bytes: Vec<u8>,
-    key: Option<&NativeIntentKey>,
-    before_rename: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
-    let bytes = with_workflows(bytes, &stored_workflows(&txn)?)?;
+    let bytes = with_workflows(encode(records)?, workflows)?;
     write_history(txn, bytes, key, before_rename)
 }
 
@@ -912,7 +915,7 @@ impl NativeIntentKey {
             KEY_FILE,
             self.mac(ANCHOR_LABEL).finalize().into_bytes().to_vec(),
         )?;
-        save(txn, &[], Some(self), || Ok(()))
+        save(txn, &[], &[], Some(self), || Ok(()))
     }
 
     /// Call inside the same transaction as the lease and ledger check. Missing
@@ -922,6 +925,10 @@ impl NativeIntentKey {
     }
 
     fn verified_records(&self, txn: &Txn) -> io::Result<Vec<Record>> {
+        Ok(self.verified_history(txn)?.records)
+    }
+
+    fn verified_history(&self, txn: &Txn) -> io::Result<LoadedHistory> {
         use hmac::Mac;
         let anchor = txn
             .get(NS, KEY_FILE)?
@@ -939,15 +946,15 @@ impl NativeIntentKey {
         mac.update(bytes);
         mac.verify_slice(tag)
             .map_err(|_| invalid("native intent history authentication failed"))?;
-        let records = load(txn)?;
-        if records.iter().any(|r| {
+        let history = load_history(txn)?;
+        if history.records.iter().any(|r| {
             r.owner_tag.is_none()
                 || r.lease_tag.is_none()
                 || (r.phase.pending() && r.recovery.is_none())
         }) {
             return Err(invalid("native intent recovery missing"));
         }
-        Ok(records)
+        Ok(history)
     }
 
     fn digest_parts(&self, label: &[u8], parts: &Value) -> io::Result<String> {
@@ -1183,8 +1190,10 @@ impl NativeIntentKey {
         }
         let txn = store.begin()?;
         check(&txn)?;
-        let records = self.verified_records(&txn)?;
-        let mut workflows = stored_workflows(&txn)?;
+        let LoadedHistory {
+            records,
+            mut workflows,
+        } = self.verified_history(&txn)?;
         if let Some(row) = workflows
             .iter()
             .find(|r| r["request"] == request.to_string())
@@ -1245,8 +1254,8 @@ impl NativeIntentKey {
     ) -> io::Result<Option<WorkflowCheckpoint>> {
         let txn = store.begin()?;
         check(&txn)?;
-        self.verify(&txn)?;
-        stored_workflows(&txn)?
+        self.verified_history(&txn)?
+            .workflows
             .iter()
             .find(|r| r["request"] == request.to_string())
             .map(|r| self.open_workflow(r, owner))
@@ -1266,8 +1275,10 @@ impl NativeIntentKey {
     ) -> io::Result<WorkflowCheckpoint> {
         let txn = store.begin()?;
         check(&txn)?;
-        let records = self.verified_records(&txn)?;
-        let mut workflows = stored_workflows(&txn)?;
+        let LoadedHistory {
+            records,
+            mut workflows,
+        } = self.verified_history(&txn)?;
         let before = history_usage(&with_workflows(encode(&records)?, &workflows)?)?;
         let row = workflows
             .iter_mut()
@@ -1561,7 +1572,10 @@ impl NativeIntentKey {
         let tag = self.lease_tag(owner, lease)?;
         let txn = store.begin()?;
         check(&txn)?;
-        let mut records = self.verified_records(&txn)?;
+        let LoadedHistory {
+            mut records,
+            workflows,
+        } = self.verified_history(&txn)?;
         let Some(record) = records.iter_mut().find(|r| r.intent == bound) else {
             return Ok(false);
         };
@@ -1572,7 +1586,7 @@ impl NativeIntentKey {
             return Ok(true);
         }
         record.quiesced = true;
-        save(txn, &records, Some(self), || Ok(()))?;
+        save(txn, &records, &workflows, Some(self), || Ok(()))?;
         Ok(true)
     }
 
@@ -1641,7 +1655,10 @@ impl NativeIntentKey {
         let tag = self.lease_tag(owner, lease)?;
         let txn = store.begin()?;
         check(&txn)?;
-        let mut records = self.verified_records(&txn)?;
+        let LoadedHistory {
+            mut records,
+            workflows,
+        } = self.verified_history(&txn)?;
         let Some(record) = records.iter_mut().find(|r| r.intent == bound) else {
             return Ok(false);
         };
@@ -1663,7 +1680,7 @@ impl NativeIntentKey {
         }
         record.assigned_id = Some(encoded);
         record.quiesced = true;
-        save(txn, &records, Some(self), || Ok(()))?;
+        save(txn, &records, &workflows, Some(self), || Ok(()))?;
         Ok(true)
     }
 
@@ -1687,7 +1704,10 @@ impl NativeIntentKey {
         let tag = self.lease_tag(owner, lease)?;
         let txn = store.begin()?;
         check(&txn)?;
-        let mut records = self.verified_records(&txn)?;
+        let LoadedHistory {
+            mut records,
+            workflows,
+        } = self.verified_history(&txn)?;
         let Some(record) = records.iter_mut().find(|r| r.intent == bound) else {
             return Ok(false);
         };
@@ -1702,7 +1722,7 @@ impl NativeIntentKey {
         }
         record.manual_ack = Some(code);
         record.quiesced = true;
-        save(txn, &records, Some(self), || Ok(()))?;
+        save(txn, &records, &workflows, Some(self), || Ok(()))?;
         Ok(true)
     }
 
@@ -1747,7 +1767,10 @@ impl NativeIntentKey {
         if txn.keys(NS)?.is_empty() {
             return Ok(0);
         }
-        let mut records = self.verified_records(&txn)?;
+        let LoadedHistory {
+            mut records,
+            workflows,
+        } = self.verified_history(&txn)?;
         let mut changed = 0;
         for record in records
             .iter_mut()
@@ -1767,7 +1790,7 @@ impl NativeIntentKey {
             }
         }
         if changed != 0 {
-            save(txn, &records, Some(self), || Ok(()))?;
+            save(txn, &records, &workflows, Some(self), || Ok(()))?;
         }
         Ok(changed)
     }
@@ -1784,7 +1807,10 @@ impl NativeIntentKey {
     ) -> io::Result<Cancellation> {
         let bound = self.bind_owner(intent, owner)?;
         let txn = store.begin()?;
-        let mut records = self.verified_records(&txn)?;
+        let LoadedHistory {
+            mut records,
+            workflows,
+        } = self.verified_history(&txn)?;
         let tags = current_leases(&txn)?
             .iter()
             .map(|id| self.lease_tag(owner, id))
@@ -1812,7 +1838,7 @@ impl NativeIntentKey {
         }
         record.phase = Phase::Cancelled;
         record.recovery = None;
-        save(txn, &records, Some(self), || Ok(()))?;
+        save(txn, &records, &workflows, Some(self), || Ok(()))?;
         Ok(Cancellation::Cancelled)
     }
 
@@ -1862,26 +1888,9 @@ impl NativeIntentKey {
         if field(&material, "operation")? == "ath.run.manual" {
             return Err(invalid("manual execution attribution not qualified"));
         }
-        confirm_inner(
-            store,
-            &bound,
-            evidence,
-            Some(self),
-            |txn| {
-                check(txn)?;
-                if creation {
-                    let rows = self.verified_records(txn)?;
-                    if !rows
-                        .iter()
-                        .any(|r| r.intent == bound && r.assigned_id.is_some())
-                    {
-                        return Err(invalid("native creation receipt missing"));
-                    }
-                }
-                Ok(())
-            },
-            || Ok(()),
-        )
+        confirm_inner(store, &bound, evidence, Some(self), creation, check, || {
+            Ok(())
+        })
     }
 }
 
@@ -1944,11 +1953,13 @@ fn reserve_inner(
     }
     let txn = store.begin()?;
     check(&txn)?;
-    let mut records = match keyed_recovery.as_ref() {
-        Some(r) => r.key.verified_records(&txn)?,
-        None => load(&txn)?,
+    let LoadedHistory {
+        mut records,
+        workflows,
+    } = match keyed_recovery.as_ref() {
+        Some(r) => r.key.verified_history(&txn)?,
+        None => load_history(&txn)?,
     };
-    let workflows = stored_workflows(&txn)?;
     let mut parent_found = false;
     for row in &workflows {
         if row["request"] == intent.request.to_string() {
@@ -2072,9 +2083,12 @@ fn dispatch_inner(
     }
     let txn = store.begin()?;
     check(&txn)?;
-    let mut records = match key {
-        Some(key) => key.verified_records(&txn)?,
-        None => load(&txn)?,
+    let LoadedHistory {
+        mut records,
+        workflows,
+    } = match key {
+        Some(key) => key.verified_history(&txn)?,
+        None => load_history(&txn)?,
     };
     let Some(record) = records
         .iter_mut()
@@ -2086,7 +2100,7 @@ fn dispatch_inner(
         return Ok(false);
     }
     record.phase = Phase::Dispatched;
-    save(txn, &records, key, before_rename)?;
+    save(txn, &records, &workflows, key, before_rename)?;
     Ok(true)
 }
 
@@ -2127,9 +2141,12 @@ fn cancel_inner(
 ) -> io::Result<Cancellation> {
     let txn = store.begin()?;
     check(&txn)?;
-    let mut records = match key {
-        Some(key) => key.verified_records(&txn)?,
-        None => load(&txn)?,
+    let LoadedHistory {
+        mut records,
+        workflows,
+    } = match key {
+        Some(key) => key.verified_history(&txn)?,
+        None => load_history(&txn)?,
     };
     let Some(record) = records
         .iter_mut()
@@ -2146,7 +2163,7 @@ fn cancel_inner(
         Phase::Reserved => record.phase = Phase::Cancelled,
     }
     record.recovery = None;
-    save(txn, &records, key, before_rename)?;
+    save(txn, &records, &workflows, key, before_rename)?;
     Ok(Cancellation::Cancelled)
 }
 
@@ -2161,7 +2178,7 @@ pub(crate) fn confirm_checked(
     evidence: &str,
     check: impl FnOnce(&Txn) -> io::Result<()>,
 ) -> io::Result<Settlement> {
-    confirm_inner(store, intent, evidence, None, check, || Ok(()))
+    confirm_inner(store, intent, evidence, None, false, check, || Ok(()))
 }
 
 #[cfg(test)]
@@ -2176,7 +2193,15 @@ fn confirm_with(
     evidence: &str,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Settlement> {
-    confirm_inner(store, intent, evidence, None, |_| Ok(()), before_rename)
+    confirm_inner(
+        store,
+        intent,
+        evidence,
+        None,
+        false,
+        |_| Ok(()),
+        before_rename,
+    )
 }
 
 fn confirm_inner(
@@ -2184,6 +2209,7 @@ fn confirm_inner(
     intent: &NativeIntent,
     evidence: &str,
     key: Option<&NativeIntentKey>,
+    require_assigned_id: bool,
     check: impl FnOnce(&Txn) -> io::Result<()>,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Settlement> {
@@ -2192,10 +2218,22 @@ fn confirm_inner(
     }
     let txn = store.begin()?;
     check(&txn)?;
-    let mut records = match key {
-        Some(key) => key.verified_records(&txn)?,
-        None => load(&txn)?,
+    let LoadedHistory {
+        mut records,
+        workflows,
+    } = match key {
+        Some(key) => key.verified_history(&txn)?,
+        None => load_history(&txn)?,
     };
+    // Preserve the original creation receipt gate and error precedence,
+    // using the exact same authenticated snapshot as settlement.
+    if require_assigned_id
+        && !records
+            .iter()
+            .any(|r| r.intent == *intent && r.assigned_id.is_some())
+    {
+        return Err(invalid("native creation receipt missing"));
+    }
     let Some(record) = records
         .iter_mut()
         .find(|r| r.intent.request == intent.request)
@@ -2221,7 +2259,7 @@ fn confirm_inner(
     record.phase = Phase::Verified;
     record.proof = Some(evidence.to_owned());
     record.recovery = None;
-    save(txn, &records, key, before_rename)?;
+    save(txn, &records, &workflows, key, before_rename)?;
     Ok(Settlement::Verified)
 }
 
