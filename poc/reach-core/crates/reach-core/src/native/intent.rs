@@ -2352,6 +2352,55 @@ fn valid_selected_inventory(p: &Value, body: &Value, detail: bool) -> bool {
         })
 }
 
+fn valid_selected_watchers(p: &Value, body: &Value, detail: bool) -> bool {
+    let d = &body["data"];
+    let mut ids = std::collections::HashSet::new();
+    let mut logical = std::collections::HashSet::new();
+    body.as_object().is_some_and(|o| o.len() == 2)
+        && p.as_object()
+            .is_some_and(|o| o.len() == if detail { 2 } else { 1 })
+        && (!detail || p["id"].as_str().is_some_and(super::valid_watcher_handle))
+        && p["selected_tenant_id"]
+            .as_str()
+            .is_some_and(super::valid_selected_tenant)
+        && d.as_object().is_some_and(|o| o.len() == 5)
+        && d["selected_tenant_id"] == p["selected_tenant_id"]
+        && d["coverage"] == "explicit_assignment_projection"
+        && d["completeness"] == "unverified"
+        && d["execution_authority"] == "unverified"
+        && d["items"].as_array().is_some_and(|rows| {
+            rows.len() <= 1000
+                && (!detail || (rows.len() == 1 && rows[0]["id"] == p["id"]))
+                && rows.iter().all(|row| {
+                    row.as_object().is_some_and(|o| o.len() == 6)
+                        && row["id"]
+                            .as_str()
+                            .is_some_and(|id| super::valid_watcher_handle(id) && ids.insert(id))
+                        && row["logical_id"].as_str().is_some_and(|id| {
+                            !id.is_empty()
+                                && id.len() <= 128
+                                && id.trim() == id
+                                && id.as_bytes()[0].is_ascii_alphanumeric()
+                                && id.bytes().all(|b| {
+                                    b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-')
+                                })
+                                && logical.insert(id)
+                        })
+                        && row["name"].as_str().is_some_and(|n| {
+                            !n.trim().is_empty()
+                                && n.len() <= 256
+                                && !n.chars().any(char::is_control)
+                        })
+                        && row["active"].is_boolean()
+                        && matches!(row["scope"].as_str(), Some("selected" | "shared"))
+                        && matches!(
+                            row["organization_evidence"].as_str(),
+                            Some("matched" | "not_returned")
+                        )
+                })
+        })
+}
+
 pub(crate) fn validate_inspection(
     site: &Site,
     page: &str,
@@ -2463,6 +2512,22 @@ pub(crate) fn validate_inspection(
             Some("internal.query.selected_inventory" | "internal.query.selected_detail"),
             Some("UNCHANGED"),
         ) => false,
+        (
+            Some(op @ ("internal.ath.selected_inventory" | "internal.ath.selected_detail")),
+            Some("OK"),
+        ) => {
+            exact_page()
+                && eligible(site)
+                && valid_selected_watchers(
+                    &input["parameters"],
+                    body,
+                    op == "internal.ath.selected_detail",
+                )
+        }
+        (
+            Some("internal.ath.selected_inventory" | "internal.ath.selected_detail"),
+            Some("UNCHANGED"),
+        ) => false,
         (Some("internal.query.dependencies"), Some("OK")) => {
             exact_page() && eligible(site) && valid_query_dependencies(&input["parameters"], body)
         }
@@ -2490,6 +2555,24 @@ mod tests {
     use crate::tools::tests::site;
     use reach_gateway::sites::Kind;
     use reach_state::{native_intent::Admission, StateStore};
+
+    #[test]
+    fn selected_watcher_checks_storage_handle_and_logical_identity() {
+        let p = json!({"selected_tenant_id":"tenant-a","id":"aaaaaaaaaaaaaaaaaaaaaaaa"});
+        let mut body = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","items":[{
+            "id":"aaaaaaaaaaaaaaaaaaaaaaaa","logical_id":"Shared ATH definition","name":"Shared ATH","active":false,
+            "scope":"shared","organization_evidence":"not_returned"}],"coverage":"explicit_assignment_projection",
+            "completeness":"unverified","execution_authority":"unverified"}});
+        assert!(valid_selected_watchers(&p, &body, true));
+        body["data"]["items"][0]["logical_id"] = json!("../outside");
+        assert!(!valid_selected_watchers(&p, &body, true));
+        body["data"]["items"][0]["logical_id"] = json!("Shared ATH definition");
+        body["data"]["items"][0]["id"] = json!("bbbbbbbbbbbbbbbbbbbbbbbb");
+        assert!(!valid_selected_watchers(&p, &body, true));
+        body["data"]["items"][0]["id"] = p["id"].clone();
+        body["data"]["execution_authority"] = json!("granted");
+        assert!(!valid_selected_watchers(&p, &body, true));
+    }
 
     #[test]
     fn selected_inventory_rejects_foreign_scope_and_unverified_grant() {

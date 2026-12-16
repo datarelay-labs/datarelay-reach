@@ -1000,6 +1000,71 @@ async fn run_fixture(mode: Fault) {
                 query("tenant-b", "q-tenant-a").await["status"],
                 "NOT_OBSERVED"
             );
+            let watchers = |tenant| {
+                workers.read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::SelectedWatchers(tenant),
+                    bounds(),
+                )
+            };
+            let watcher = |tenant, w| {
+                workers.read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::SelectedWatcher { tenant, id: w },
+                    bounds(),
+                )
+            };
+            for (tenant, count) in [("tenant-a", 2), ("tenant-b", 1)] {
+                let result = watchers(tenant).await;
+                assert_eq!(result["status"], "OK", "{result}");
+                assert_eq!(result["data"]["items"].as_array().unwrap().len(), count);
+                assert_eq!(result["data"]["items"][0]["scope"], "shared");
+                assert_eq!(
+                    result["data"]["items"][0]["organization_evidence"],
+                    "not_returned"
+                );
+                assert_eq!(result["data"]["execution_authority"], "unverified");
+                if count == 2 {
+                    assert_eq!(result["data"]["items"][1]["scope"], "selected");
+                    assert_eq!(
+                        result["data"]["items"][1]["organization_evidence"],
+                        "matched"
+                    );
+                }
+            }
+            let w = watcher("tenant-a", "aaaaaaaaaaaaaaaaaaaaaaaa").await;
+            assert_eq!(w["status"], "OK", "{w}");
+            assert_eq!(w["data"]["items"][0]["logical_id"], "Shared ATH definition");
+            assert_eq!(
+                watcher("tenant-b", "bbbbbbbbbbbbbbbbbbbbbbbb").await["status"],
+                "NOT_OBSERVED"
+            );
+            assert_eq!(
+                watcher("tenant-a", "cccccccccccccccccccccccc").await["status"],
+                "NOT_OBSERVED"
+            );
+            assert_eq!(
+                watcher("tenant-a", "Shared ATH definition").await["status"],
+                "INVALID_INPUT"
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"selected-watcher-drift\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
+            assert_eq!(
+                watcher("tenant-a", "aaaaaaaaaaaaaaaaaaaaaaaa").await["status"],
+                "REVISION_CHANGED"
+            );
             let cases = |tenant| {
                 workers.read_native_soc(
                     member,
@@ -1064,6 +1129,10 @@ async fn run_fixture(mode: Fault) {
             );
             assert_eq!(counts["details"], json!(["q-shared"]));
             assert_eq!(counts["caseReads"], 5);
+            assert_eq!(
+                counts["watcherPaths"],
+                json!(["list", "list", "list", "logical", "list", "list", "list", "logical"])
+            );
             assert_eq!(counts["effects"], 0);
             return;
         }

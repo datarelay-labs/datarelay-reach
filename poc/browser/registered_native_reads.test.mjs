@@ -241,3 +241,25 @@ test("selected case evidence rejects substituted tenant and completeness claims"
  mode="foreign";assert.equal((await run()).status,"NOT_OBSERVED");
  mode="complete";assert.equal((await run()).status,"UPSTREAM_ERROR");
 });
+
+test("selected watcher inventory separates storage handle and logical name without granting execution",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="ok",calls=[];
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({inspectInventoryCandidate:async(op,args)=>{
+   calls.push(op);
+   return {status:"OK",data:{selected_tenant_id:args.selected_tenant_id,items:[{id:"aaaaaaaaaaaaaaaaaaaaaaaa",
+    logical_id:mode==="unsafe"?"../outside":"Shared ATH definition",name:"Shared ATH",active:false,scope:"shared",
+    organization_evidence:"not_returned"}],coverage:"explicit_assignment_projection",completeness:"unverified",
+    execution_authority:mode==="grant"?"granted":"unverified"}};
+  }})});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const run=(op,parameters)=>carrier.execute(page,{operation:op,parameters});
+ const p={selected_tenant_id:"tenant-a"};
+ assert.equal((await run("internal.ath.selected_inventory",p)).status,"OK");
+ assert.equal((await run("internal.ath.selected_detail",{...p,id:"aaaaaaaaaaaaaaaaaaaaaaaa"})).status,"OK");
+ assert.equal((await run("internal.ath.selected_detail",{...p,id:"Shared ATH definition"})).status,"INVALID_INPUT");
+ assert.deepEqual(calls,["alert.watcher.list","alert.watcher.detail"]);
+ mode="unsafe";assert.equal((await run("internal.ath.selected_inventory",p)).status,"UPSTREAM_ERROR");
+ mode="grant";assert.equal((await run("internal.ath.selected_inventory",p)).status,"UPSTREAM_ERROR");
+});

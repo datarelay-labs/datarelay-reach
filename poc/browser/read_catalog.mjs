@@ -718,13 +718,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       }else if(["receiver.detail","query.saved.detail","alert.watcher.detail","dashboard.custom.detail","sensor.profile.assigned","case.detail","watchlist.detail"].includes(op.id)){
         const hasAlert=op.id==="case.detail"&&Object.hasOwn(parameters??{},"alert");
         const selectedDetail=Object.hasOwn(parameters??{},"selected_tenant_id")&&
-          (op.id==="query.saved.detail"&&strictAthInventory&&!nativeDefinitionRead||op.id==="case.detail"&&strictSocInventory&&!hasAlert);
+          (["query.saved.detail","alert.watcher.detail"].includes(op.id)&&strictAthInventory&&!nativeDefinitionRead||op.id==="case.detail"&&strictSocInventory&&!hasAlert);
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
            Reflect.ownKeys(parameters).length!==(hasAlert||selectedDetail?2:1)||!Object.hasOwn(parameters,"id")||
            (selectedDetail&&(typeof parameters.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(parameters.selected_tenant_id)||
              ["all","all-tenants","all_tenants","root"].includes(parameters.selected_tenant_id.toLowerCase()))))return {status:"INVALID_INPUT"};
         detailId=parameters.id;
-        if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
+        if(typeof detailId!=="string"||!(selectedDetail&&op.id==="alert.watcher.detail"?/^[a-f0-9]{24}$/:/^[A-Za-z0-9_-]{1,128}$/).test(detailId))return {status:"INVALID_INPUT"};
         if(hasAlert){
           const alert=parameters.alert;
           if(!alert||Object.getPrototypeOf(alert)!==Object.prototype||Reflect.ownKeys(alert).length!==2||
@@ -1576,7 +1576,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !Object.hasOwn(p,"expected")||!Object.hasOwn(p,"value")||!Number.isFinite(p.expected)||!Number.isFinite(p.value))
           return {status:"INVALID_INPUT"};
         leaseUpdate={expected:p.expected,value:p.value};
-      }else if((op.id==="tenant.list"||op.id==="query.saved.list"&&strictAthInventory||op.id==="case.list"&&strictSocInventory)&&parameters!==null){
+      }else if((op.id==="tenant.list"||["query.saved.list","alert.watcher.list"].includes(op.id)&&strictAthInventory||op.id==="case.list"&&strictSocInventory)&&parameters!==null){
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||
            !Object.hasOwn(parameters,"selected_tenant_id")||typeof parameters.selected_tenant_id!=="string"||
            !/^[A-Za-z0-9_-]{1,128}$/.test(parameters.selected_tenant_id)||
@@ -1686,7 +1686,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         // Invocation-local selection; never change the account-bound scope.
         const selectedQuery=strictAthInventory&&["query.saved.list","query.saved.detail"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
         const selectedCase=strictSocInventory&&["case.list","case.detail"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
-        const selected=selectedQuery||selectedCase?parameters.selected_tenant_id:null;
+        const selectedWatcher=strictAthInventory&&["alert.watcher.list","alert.watcher.detail"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
+        const selected=selectedQuery||selectedCase||selectedWatcher?parameters.selected_tenant_id:null;
         const parseRoster=r=>{
           if(r.status===401)return {status:"AUTH_REQUIRED"};
           if(r.status===403)return {status:"FORBIDDEN"};
@@ -1729,6 +1730,66 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(nativeRole!=="root"||!explicitOrganization)return {status:"FORBIDDEN"};
           const membership=await selectedRoster();
           if(membership.status!=="OK")return membership;
+        }
+        if(selectedWatcher){
+          // Root-wide watcher list: project only explicit, narrowly understood
+          // assignments. A storage ID is a discovery handle, never a URL segment.
+          const logical=v=>typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9 _-]{0,127}$/u.test(v)&&v===v.trim();
+          const ident=v=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/u.test(v);
+          const project=rows=>{
+            if(!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
+            if(rows.length>1000)return {status:"LIMIT_EXCEEDED"};
+            const ids=new Set(),names=new Set(),items=[],matched=new Map();
+            for(const row of rows){
+              if(!row||!ident(row.cust_id)||typeof row._id!=="string"||!/^[a-f0-9]{24}$/.test(row._id)||
+                 ids.has(row._id)||typeof row.id!=="string"||!row.id||names.has(row.id))
+                return {status:"UPSTREAM_ERROR"};
+              ids.add(row._id);names.add(row.id);
+              if(![selected,"all-tenants"].includes(row.cust_id))continue;
+              if(row.org_id!==undefined&&row.org_id!==scopedOrganization)return {status:"FORBIDDEN"};
+              // Do not infer group membership, multiple assignments or dynamic
+              // per-tenant execution. Only the explicitly witnessed simple shapes.
+              if(!Array.isArray(row.tenants)||!Array.isArray(row.tenant_grps)||typeof row.per_tenant!=="boolean")
+                return {status:"UPSTREAM_ERROR"};
+              if(row.tenant_grps.length||row.per_tenant||row.tenants.length!==1||
+                 row.tenants[0]!==row.cust_id)continue;
+              if(!logical(row.id)||typeof row.name!=="string"||!row.name.trim()||
+                 new TextEncoder().encode(row.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(row.name)||
+                 typeof row.active!=="boolean")return {status:"UPSTREAM_ERROR"};
+              const item={id:row._id,logical_id:row.id,name:row.name,active:row.active,
+                scope:row.cust_id===selected?"selected":"shared",organization_evidence:row.org_id===undefined?"not_returned":"matched"};
+              items.push(item);matched.set(row._id,item);
+            }
+            return {status:"OK",items,matched};
+          };
+          const check=async r=>{
+            const after=await read("/auth/is_authenticated",65536);
+            if(after.status!==200||after.body?.isAuthenticated!==true||!await sameIdentity()||r.status===401)return {status:"AUTH_REQUIRED"};
+            if(r.status===403)return {status:"FORBIDDEN"};
+            if(r.status===404)return {status:"NOT_OBSERVED"};
+            return {status:r.status===200?"OK":"UPSTREAM_ERROR"};
+          };
+          const list=await read("/api/alert_watchers",262144),listed=await check(list);
+          if(listed.status!=="OK")return listed;
+          const projected=project(list.body?.data);
+          if(projected.status!=="OK")return {status:projected.status};
+          let items=projected.items;
+          if(detailId){
+            const witness=projected.matched.get(detailId);
+            if(!witness)return {status:"NOT_OBSERVED"};
+            const detail=await read("/api/alert_watchers/"+encodeURIComponent(witness.logical_id),262144);
+            const checked=await check(detail);
+            if(checked.status!=="OK")return checked;
+            const result=project([detail.body?.data]);
+            if(result.status!=="OK")return {status:result.status};
+            const item=result.matched.get(detailId);
+            if(!item||JSON.stringify(item)!==JSON.stringify(witness))return {status:"REVISION_CHANGED"};
+            items=[item];
+          }
+          const membership=await selectedRoster();
+          if(membership.status!=="OK")return membership;
+          return {status:"OK",data:{selected_tenant_id:selected,items,coverage:"explicit_assignment_projection",
+            completeness:"unverified",execution_authority:"unverified"}};
         }
         if(op.id==="tenant.list"&&parameters!==null&&
            (nativeRole==="tenant"?scopedTenant!==parameters.selected_tenant_id:!explicitOrganization))

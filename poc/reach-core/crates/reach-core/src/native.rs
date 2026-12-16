@@ -42,6 +42,12 @@ fn valid_selected_tenant(id: &str) -> bool {
         && !["all", "all-tenants", "all_tenants", "root"]
             .contains(&id.to_ascii_lowercase().as_str())
 }
+fn valid_watcher_handle(id: &str) -> bool {
+    id.len() == 24
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 fn valid_revision(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
@@ -56,6 +62,11 @@ fn valid_preview_window(start: u64, end: u64) -> bool {
 pub(crate) enum AthRead<'a> {
     SavedQueries,
     SelectedQueries(&'a str),
+    SelectedWatchers(&'a str),
+    SelectedWatcher {
+        tenant: &'a str,
+        id: &'a str,
+    },
     SelectedQuery {
         tenant: &'a str,
         id: &'a str,
@@ -201,6 +212,18 @@ impl AthRead<'_> {
                 (
                     "internal.query.dependencies",
                     json!({"id":id,"query_revision":query_revision}),
+                )
+            }
+            Self::SelectedWatchers(tenant) if valid_selected_tenant(tenant) => (
+                "internal.ath.selected_inventory",
+                json!({"selected_tenant_id":tenant}),
+            ),
+            Self::SelectedWatcher { tenant, id }
+                if valid_selected_tenant(tenant) && valid_watcher_handle(id) =>
+            {
+                (
+                    "internal.ath.selected_detail",
+                    json!({"selected_tenant_id":tenant,"id":id}),
                 )
             }
             Self::SelectedQuery { tenant, id } if valid_selected_tenant(tenant) && valid_id(id) => {

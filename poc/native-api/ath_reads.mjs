@@ -8,6 +8,11 @@ const time={type:"integer",minimum:1,maximum:Number.MAX_SAFE_INTEGER};
 const status={enum:["success","failure","partial","skipped"]};
 const stages=["schedule","check","input","condition","action"];
 const stageSchema={...object(Object.fromEntries(stages.map(k=>[k,status])),[]),minProperties:1};
+const watcherHandle={type:"string",pattern:"^[a-f0-9]{24}$"};
+const selectedWatcherRow=object({id:watcherHandle,logical_id:{type:"string",pattern:"^[A-Za-z0-9][A-Za-z0-9 _-]{0,127}$"},name,
+ active:{type:"boolean"},scope:{enum:["selected","shared"]},organization_evidence:{enum:["matched","not_returned"]}});
+const selectedWatcherData=detail=>object({selected_tenant_id:id,items:{type:"array",minItems:detail?1:0,maxItems:detail?1:1000,items:selectedWatcherRow},
+ coverage:{const:"explicit_assignment_projection"},completeness:{const:"unverified"},execution_authority:{const:"unverified"}});
 const summary=watcher=>object({id,name,...(watcher?{active:{type:"boolean"}}:{})});
 const inventory=watcher=>object({items:{type:"array",maxItems:1000,items:summary(watcher)},completeness:{const:"unverified"}});
 const revision={type:"string",pattern:"^[a-f0-9]{64}$"};
@@ -44,6 +49,8 @@ export const athReadRegistry=createNativeRegistry([
  spec("internal.query.selected_detail","Read a selected or shared query summary witnessed in the selected inventory",
   object({selected_tenant_id:id,id}),object({selected_tenant_id:id,items:{type:"array",minItems:1,maxItems:1,
     items:object({id,name,scope:{enum:["selected","shared"]}})},completeness:{const:"unverified"},execution_authority:{const:"unverified"}})),
+ spec("internal.ath.selected_inventory","Project explicit selected or shared ATH assignments",object({selected_tenant_id:id}),selectedWatcherData(false)),
+ spec("internal.ath.selected_detail","Resolve a witnessed watcher storage handle to exact logical detail",object({selected_tenant_id:id,id:watcherHandle}),selectedWatcherData(true)),
  spec("query.saved.list","List scoped saved query summaries",object({}),inventory(false)),
  spec("query.saved.detail","Read scoped saved query summary",object({id}),summary(false)),
  spec("alert.watcher.list","List scoped ATH summaries",object({}),inventory(true)),
@@ -86,6 +93,16 @@ export const athReadHandlers=Object.freeze({
  "internal.query.selected_detail":Object.freeze({
    checkInput:a=>!["all","all-tenants","all_tenants","root"].includes(a.selected_tenant_id.toLowerCase()),
    checkResult:(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&list(a,d)&&d.items.length===1&&d.items[0].id===a.id
+ }),
+ "internal.ath.selected_inventory":Object.freeze({
+   checkInput:a=>!["all","all-tenants","all_tenants","root"].includes(a.selected_tenant_id.toLowerCase()),
+   checkResult:(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&list(a,d)&&
+      d.items.every(r=>r.logical_id===r.logical_id.trim())&&new Set(d.items.map(r=>r.logical_id)).size===d.items.length
+ }),
+ "internal.ath.selected_detail":Object.freeze({
+   checkInput:a=>!["all","all-tenants","all_tenants","root"].includes(a.selected_tenant_id.toLowerCase()),
+   checkResult:(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&list(a,d)&&d.items.length===1&&d.items[0].id===a.id&&
+      d.items[0].logical_id===d.items[0].logical_id.trim()
  }),
  "query.saved.list":rule(list),
  "query.saved.detail":rule(detail),
