@@ -62,6 +62,16 @@ struct ExpectedDefinition {
     query_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     destination_query_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    activation: Option<Activation>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Activation {
+    expected_active: bool,
+    desired_active: bool,
+    query_revision: String,
 }
 
 impl Schedule {
@@ -85,6 +95,14 @@ impl Schedule {
                     && p.destination_query_revision.as_deref().is_none_or(|r| {
                         revision(r) && p.query_id.as_ref().is_some_and(|id| id != &self.query_id)
                     })
+                    && p.activation.as_ref().is_none_or(|a| {
+                        revision(&a.query_revision)
+                            && p.name == self.name
+                            && p.minimum_hits == self.minimum_hits
+                            && p.query_id.as_deref() == Some(self.query_id.as_str())
+                            && p.destination_query_revision.is_none()
+                            && self.expected_minutes == self.interval_minutes
+                    })
             })
     }
 
@@ -94,18 +112,30 @@ impl Schedule {
                 p.name != self.name
                     || p.minimum_hits != self.minimum_hits
                     || p.query_id.as_ref().is_some_and(|id| id != &self.query_id)
+                    || p.activation
+                        .as_ref()
+                        .is_some_and(|a| a.expected_active != a.desired_active)
             })
     }
 
+    fn desired_active(&self) -> bool {
+        self.expected_definition
+            .as_ref()
+            .and_then(|p| p.activation.as_ref())
+            .is_some_and(|a| a.desired_active)
+    }
+
     fn expected_body(&self, tenant: &str, conf: &str) -> Option<Value> {
-        inactive_ath_body(
+        let mut body = inactive_ath_body(
             &self.name,
             &self.query_id,
             self.interval_minutes,
             self.minimum_hits,
             tenant,
             conf,
-        )
+        )?;
+        body["active"] = json!(self.desired_active());
+        Some(body)
     }
 }
 fn inactive_ath_body(
@@ -203,7 +233,7 @@ impl WitnessData {
         if !parameters.valid()
             || data.id != parameters.id
             || data.name != parameters.name
-            || data.active
+            || data.active != parameters.desired_active()
             || data.interval_minutes != parameters.interval_minutes
             || data.minimum_hits
                 != parameters
@@ -268,6 +298,11 @@ impl AthPlan {
                 .as_ref()
                 .and_then(|p| p.destination_query_revision.as_ref())
                 .is_some_and(|r| r != &evidence.query_revision)
+            || parameters
+                .expected_definition
+                .as_ref()
+                .and_then(|p| p.activation.as_ref())
+                .is_some_and(|a| a.query_revision != evidence.query_revision)
             || evidence.body_json.len() > 32768
             || serde_json::to_value(wire)? != evidence.body
         {
@@ -2972,7 +3007,7 @@ pub(crate) fn validate_inspection(
                         && !p.changed()
                         && *body
                             == json!({"status":"UNCHANGED","data":{"id":p.id,"name":p.name,
-                        "active":false,"interval_minutes":p.interval_minutes}})
+                        "active":p.desired_active(),"interval_minutes":p.interval_minutes}})
                 })
         }
         (Some(RECONCILE), Some("OK")) => {
@@ -3649,6 +3684,33 @@ mod tests {
         assert!(AthPlan::parse(&dp, &other, &result).is_err());
     }
 
+    #[test]
+    fn activation_plan_preserves_exact_definition_and_query_revision() {
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let mut input = params();
+        input["expected_minutes"] = input["interval_minutes"].clone();
+        input["expected_definition"] = json!({"name":input["name"],"minimum_hits":input["minimum_hits"],
+            "revision":"e".repeat(64),"query_id":input["query_id"],
+            "activation":{"expected_active":false,"desired_active":true,"query_revision":"a".repeat(64)}});
+        let mut result = plan();
+        result["data"]["body"]["active"] = json!(true);
+        result["data"]["body_json"] = json!(result["data"]["body"].to_string());
+        let parsed = AthPlan::parse(&dp, &input, &result).unwrap();
+        assert!(parsed.parameters.desired_active());
+        let mut bad = input.clone();
+        bad["expected_definition"]["activation"]["query_revision"] = json!("f".repeat(64));
+        assert!(AthPlan::parse(&dp, &bad, &result).is_err());
+        bad = input.clone();
+        bad["expected_definition"]["name"] = json!("other");
+        assert!(AthPlan::parse(&dp, &bad, &result).is_err());
+        bad = input.clone();
+        bad["expected_minutes"] = json!(9999);
+        assert!(AthPlan::parse(&dp, &bad, &result).is_err());
+        assert!(AthPlan::parse(&dp, &input, &plan()).is_err());
+        input["expected_definition"]["activation"] =
+            json!({"expected_active":true,"desired_active":false,"query_revision":"a".repeat(64)});
+        assert!(AthPlan::parse(&dp, &input, &plan()).is_ok());
+    }
     #[test]
     fn replacement_requires_exact_previewed_destination_revision_when_supplied() {
         let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));

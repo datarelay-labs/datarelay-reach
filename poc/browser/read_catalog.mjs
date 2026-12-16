@@ -1464,7 +1464,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||!Number.isSafeInteger(p.expected_minutes)||p.expected_minutes<1))return {status:"INVALID_INPUT"};
         const baseline=nativeAthEdit?p.expected_definition:null;
         if(nativeAthEdit&&(!baseline||Object.getPrototypeOf(baseline)!==Object.prototype||
-           Reflect.ownKeys(baseline).length!==3+Number(Object.hasOwn(baseline,"query_id"))+Number(Object.hasOwn(baseline,"destination_query_revision"))||!["name","minimum_hits","revision"].every(k=>Object.hasOwn(baseline,k))||
+           Reflect.ownKeys(baseline).length!==3+Number(Object.hasOwn(baseline,"query_id"))+Number(Object.hasOwn(baseline,"destination_query_revision"))+Number(Object.hasOwn(baseline,"activation"))||!["name","minimum_hits","revision"].every(k=>Object.hasOwn(baseline,k))||
+           (Object.hasOwn(baseline,"activation")&&(!baseline.activation||Object.getPrototypeOf(baseline.activation)!==Object.prototype||
+             Reflect.ownKeys(baseline.activation).length!==3||!["expected_active","desired_active","query_revision"].every(k=>Object.hasOwn(baseline.activation,k))||
+             typeof baseline.activation.expected_active!=="boolean"||typeof baseline.activation.desired_active!=="boolean"||
+             typeof baseline.activation.query_revision!=="string"||!/^[a-f0-9]{64}$/.test(baseline.activation.query_revision)||
+             baseline.name!==p.name||baseline.minimum_hits!==p.minimum_hits||baseline.query_id!==p.query_id||
+             Object.hasOwn(baseline,"destination_query_revision")||p.expected_minutes!==p.interval_minutes))||
            (Object.hasOwn(baseline,"query_id")&&(typeof baseline.query_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(baseline.query_id)))||
            (Object.hasOwn(baseline,"destination_query_revision")&&(typeof baseline.destination_query_revision!=="string"||!/^[a-f0-9]{64}$/.test(baseline.destination_query_revision)||typeof baseline.query_id!=="string"||baseline.query_id===p.query_id))||
            typeof baseline.name!=="string"||!baseline.name.trim()||baseline.name!==baseline.name.trim()||
@@ -4572,9 +4578,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           // A legacy dedicated relay permit must carry the original plan revision.
           if(nativeEffect&&nativeAthQueryRevision===null)return {status:"INVALID_INPUT"};
           const definition=minutes=>athDefinition(name,queryId,minutes,hits);
-          const matches=(saved,id,conf,expectedName=name)=>{
+          const activation=baseline?.activation;
+          if(activation&&activation.query_revision!==revision)return {status:"REVISION_CHANGED"};
+          const desiredActive=activation?.desired_active??false,expectedActive=activation?.expected_active??false;
+          const matches=(saved,id,conf,expectedName=name,active=false)=>{
             const expectedQuery=conf.metadata.query_id;
-            if(saved?.id!==id||saved.name!==expectedName||saved.cust_id!==tenant||saved.active!==false||
+            if(saved?.id!==id||saved.name!==expectedName||saved.cust_id!==tenant||saved.active!==active||
                (saved.org_id!==undefined&&saved.org_id!==org)||typeof saved.conf!=="string"||
                !Array.isArray(saved.tenants)||saved.tenants.length!==1||saved.tenants[0]!==tenant||
                !Array.isArray(saved.tenant_grps)||saved.tenant_grps.length!==0||saved.per_tenant!==false)return false;
@@ -4610,16 +4619,16 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(nativeAthReconcile){
               // Only an exact desired-state witness can settle. A mismatch
               // does not prove that an earlier request had no effect.
-              if(prior.status!==200||!matches(prior.body?.data,targetId,definition(minutes))||
+              if(prior.status!==200||!matches(prior.body?.data,targetId,definition(minutes),name,desiredActive)||
                  !await currentQueryMatches())return {status:"NOT_OBSERVED"};
-              return {status:"OK",data:{id:targetId,name,active:false,interval_minutes:minutes,query_revision:revision,
+              return {status:"OK",data:{id:targetId,name,active:desiredActive,interval_minutes:minutes,query_revision:revision,
                 build_revision:hash,tenant_id:tenant,organization_id:org,...(baseline?{minimum_hits:hits}:{}),...(baseline?.query_id?{query_id:queryId}:{})}};
             }
             const before=baseline?athDefinition(baseline.name,baseline.query_id??queryId,expectedMinutes,baseline.minimum_hits):definition(expectedMinutes);
-            if(prior.status!==200||!matches(prior.body?.data,targetId,before,baseline?.name??name))return {status:"CONFLICT"};
+            if(prior.status!==200||!matches(prior.body?.data,targetId,before,baseline?.name??name,expectedActive))return {status:"CONFLICT"};
             if(baseline&&await queryRevision(prior.body.data)!==baseline.revision)return {status:"REVISION_CHANGED"};
-            if(minutes===expectedMinutes&&(!baseline||baseline.name===name&&baseline.minimum_hits===hits&&(baseline.query_id??queryId)===queryId))
-              return {status:"UNCHANGED",data:{id:targetId,name,active:false,interval_minutes:minutes}};
+            if(minutes===expectedMinutes&&expectedActive===desiredActive&&(!baseline||baseline.name===name&&baseline.minimum_hits===hits&&(baseline.query_id??queryId)===queryId))
+              return {status:"UNCHANGED",data:{id:targetId,name,active:desiredActive,interval_minutes:minutes}};
             if(baseline&&baseline.name!==name){
               const inventory=await read(path+"?cust_id="+encodeURIComponent(tenant),262144);
               if(!await sameSession())return {status:"AUTH_REQUIRED"};
@@ -4641,7 +4650,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(prior.body.data.some(row=>row?.name===name))return {status:"CONFLICT"};
           }
           const conf=definition(minutes);
-          const body={name,conf:JSON.stringify(conf),cust_id:tenant,tenants:[tenant],tenant_grps:[],per_tenant:false,active:false};
+          const body={name,conf:JSON.stringify(conf),cust_id:tenant,tenants:[tenant],tenant_grps:[],per_tenant:false,active:desiredActive};
           const writeBody=targetId?body:{...body,created_user:expected};
           if(!await currentQueryMatches())return {status:"REVISION_CHANGED"};
           if(baseline){
@@ -4681,9 +4690,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(source&&id===source.id)return {status:"OUTCOME_UNKNOWN"};
             if(nativeCreation?.mode==="effect")return {status:"NATIVE_CREATION_RECEIPT",data:{id}};
             const after=await read(path+"/"+encodeURIComponent(id),262144);
-            if(!await sameSession()||after.status!==200||!matches(after.body?.data,id,conf)||
+            if(!await sameSession()||after.status!==200||!matches(after.body?.data,id,conf,name,desiredActive)||
                !await currentQueryMatches())return {status:"OUTCOME_UNKNOWN"};
-            return {status:"OK",data:{id,name,active:false,...(targetId?{interval_minutes:minutes}:{})}};
+            return {status:"OK",data:{id,name,active:desiredActive,...(targetId?{interval_minutes:minutes}:{})}};
           }catch{return {status:"OUTCOME_UNKNOWN"};}
         }
         if(viewClone){

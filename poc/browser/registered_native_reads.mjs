@@ -89,7 +89,12 @@ function scheduleInput(value,recovery){
     recovery&&!hex(value.query_revision))return null;
  if(edit){
   const e=value.expected_definition;
-  if(!plain(e)||Reflect.ownKeys(e).length!==3+Number(Object.hasOwn(e,"query_id"))+Number(Object.hasOwn(e,"destination_query_revision"))||!["name","minimum_hits","revision"].every(k=>Object.hasOwn(e,k))||
+  if(!plain(e)||Reflect.ownKeys(e).length!==3+Number(Object.hasOwn(e,"query_id"))+Number(Object.hasOwn(e,"destination_query_revision"))+Number(Object.hasOwn(e,"activation"))||!["name","minimum_hits","revision"].every(k=>Object.hasOwn(e,k))||
+     (Object.hasOwn(e,"activation")&&(!plain(e.activation)||Reflect.ownKeys(e.activation).length!==3||
+      !["expected_active","desired_active","query_revision"].every(k=>Object.hasOwn(e.activation,k))||
+      typeof e.activation.expected_active!=="boolean"||typeof e.activation.desired_active!=="boolean"||!hex(e.activation.query_revision)||
+      e.name!==value.name||e.minimum_hits!==value.minimum_hits||e.query_id!==value.query_id||
+      Object.hasOwn(e,"destination_query_revision")||value.interval_minutes!==value.expected_minutes))||
      (Object.hasOwn(e,"query_id")&&!identifier(e.query_id))||
      (Object.hasOwn(e,"destination_query_revision")&&(!hex(e.destination_query_revision)||!identifier(e.query_id)||e.query_id===value.query_id))||
      typeof e.name!=="string"||!e.name.trim()||e.name!==e.name.trim()||Buffer.byteLength(e.name)>256||
@@ -636,7 +641,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(recovery&&value?.status==="OK"){
      const data=value.data;
      if(!plain(data)||Reflect.ownKeys(data).length!==(parameters.expected_definition?9:8)+(parameters.expected_definition?.query_id?1:0)||!nativeScope(data)||data.id!==parameters.id||
-        data.name!==parameters.name||data.active!==false||data.interval_minutes!==parameters.interval_minutes||
+        data.name!==parameters.name||data.active!==(parameters.expected_definition?.activation?.desired_active??false)||data.interval_minutes!==parameters.interval_minutes||
         data.query_revision!==query_revision||(parameters.expected_definition?.query_id?data.query_id!==parameters.query_id:Object.hasOwn(data,"query_id"))||
         (parameters.expected_definition?data.minimum_hits!==parameters.minimum_hits:Object.hasOwn(data,"minimum_hits")))return fail("UPSTREAM_ERROR");
      result={status:"OK",data:{...data,identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
@@ -645,14 +650,18 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
      if(!plain(data)||Reflect.ownKeys(data).length!==5||!nativeScope(data)||!plain(data.body)||
         data.tenant_id!==data.body.cust_id||!hex(data.query_revision)||
         (parameters.expected_definition?.destination_query_revision!==undefined&&parameters.expected_definition.destination_query_revision!==data.query_revision)||
+        (parameters.expected_definition?.activation!==undefined&&parameters.expected_definition.activation.query_revision!==data.query_revision)||
         !inactiveAthBody(data.body,parameters))return fail("UPSTREAM_ERROR");
      result={status:"NATIVE_PLAN",data:{...data,body_json:JSON.stringify(data.body),identity_binding:active.pin,
        registry_revision:nativeOperationRegistry.revision}};
     }else if(!recovery&&value?.status==="UNCHANGED"){
      const data=value.data;
      result=parameters.interval_minutes===parameters.expected_minutes&&data?.id===parameters.id&&
-       data.name===parameters.name&&data.active===false&&data.interval_minutes===parameters.interval_minutes?
-       {status:"UNCHANGED",data:{id:data.id,name:data.name,active:false,interval_minutes:data.interval_minutes}}:
+       data.name===parameters.name&&data.active===(parameters.expected_definition?.activation?.desired_active??false)&&data.interval_minutes===parameters.interval_minutes&&
+       (!parameters.expected_definition||parameters.expected_definition.name===parameters.name&&parameters.expected_definition.minimum_hits===parameters.minimum_hits&&
+        (parameters.expected_definition.query_id??parameters.query_id)===parameters.query_id&&
+        (!parameters.expected_definition.activation||parameters.expected_definition.activation.expected_active===parameters.expected_definition.activation.desired_active))?
+       {status:"UNCHANGED",data:{id:data.id,name:data.name,active:data.active,interval_minutes:data.interval_minutes}}:
        fail("UPSTREAM_ERROR");
     }else result=readFailure(value);
    }

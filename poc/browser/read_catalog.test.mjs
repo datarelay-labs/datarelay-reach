@@ -6611,3 +6611,59 @@ test("private SOC asset context binds the actual signed-in tenant and exposes on
   mode="oversize";assert.equal((await run()).status,"UPSTREAM_ERROR");
  }finally{globalThis.fetch=savedFetch;if(savedLocation===undefined)delete globalThis.location;else globalThis.location=savedLocation;}
 });
+
+test("private ATH activation changes only pinned actionless active state and reconciles",async()=>{
+ const origin="https://fixture.invalid",path="/api/alert_watchers";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
+ const revision=v=>sha(JSON.stringify(canonical(v)));
+ const scheduled="{{ctx.trigger.scheduled_time}}",name="Lab definition",interval="8m";
+ const conf={input:{search:{indices:["aella-ser-*"],reference:"q1",aggs:{},
+  time_range:{range:{write_time:{gte:scheduled+"||-"+interval,lte:scheduled}}}}},
+  trigger:{schedule:{interval}},condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},
+  actions:{},metadata:{name,query_id:"q1",interval:{type:"m",value:8},actions:{}}};
+ const query={id:"q1",type:"query",cust_id:"tenant-a",org_id:"org-a"};
+ let saved={id:"ath-1",name,conf:JSON.stringify(conf),cust_id:"tenant-a",org_id:"org-a",
+  tenants:["tenant-a"],tenant_grps:[],per_tenant:false,active:false},writes=0;
+ const priorFetch=globalThis.fetch,priorLocation=globalThis.location;
+ const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  if(url==="/api/queries/q1")return reply({data:query});
+  assert.equal(url,path+"/ath-1");
+  if(options.method==="GET")return reply({data:saved});
+  assert.equal(options.method,"PUT");
+  const body=JSON.parse(options.body);
+  assert.deepEqual(JSON.parse(body.conf),conf);
+  assert.equal(body.cust_id,"tenant-a");
+  writes++;saved={...saved,...body};return reply({});
+ };
+ const request=(expected_active,desired_active)=>({origin,op:{id:"ath.definition.schedule",path,method:"PUT"},
+   field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+   binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"])),nativeAthEdit:true,
+   parameters:{id:"ath-1",name,query_id:"q1",interval_minutes:8,minimum_hits:2,expected_minutes:8,
+    expected_definition:{name,minimum_hits:2,revision:revision(saved),query_id:"q1",
+      activation:{expected_active,desired_active,query_revision:revision(query)}}}});
+ try{
+  for(const desired of [true,false]){
+   const args=request(!desired,desired);
+   const planned=await browserRead({...args,nativePlan:true});
+   assert.equal(planned.status,"NATIVE_PLAN",JSON.stringify(planned));
+   assert.equal(planned.data.body.active,desired);
+   const bad=structuredClone(args);bad.parameters.minimum_hits=3;
+   assert.equal((await browserRead({...bad,nativePlan:true})).status,"INVALID_INPUT");
+   const prior=structuredClone(saved);saved.custom_sec_events=[{id:"unqualified"}];
+   assert.notEqual((await browserRead({...args,nativePlan:true})).status,"NATIVE_PLAN");
+   saved=prior;
+   const outcome=await browserRead({...args,nativeEffect:"fixture-permit",nativeAthQueryRevision:revision(query)});
+   assert.equal(outcome.status,"OK",JSON.stringify(outcome));assert.equal(saved.active,desired);
+   const recovered=await browserRead({...args,nativeAthReconcile:true,nativeAthQueryRevision:revision(query)});
+   assert.equal(recovered.status,"OK",JSON.stringify(recovered));assert.equal(recovered.data.active,desired);
+  }
+  assert.equal(writes,2);
+ }finally{globalThis.fetch=priorFetch;if(priorLocation===undefined)delete globalThis.location;else globalThis.location=priorLocation;}
+});
