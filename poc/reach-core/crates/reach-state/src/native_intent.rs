@@ -1086,7 +1086,7 @@ impl NativeIntentKey {
     pub fn provision_new(&self, store: &StateStore) -> io::Result<()> {
         use hmac::Mac;
         let mut txn = store.begin()?;
-        if !txn.keys(NS)?.is_empty() {
+        if namespace_present(&txn) {
             return Err(invalid("native intent namespace already exists"));
         }
         txn.put(
@@ -4576,6 +4576,20 @@ mod tests {
                 .reserve(&store, &original, ("member", "site"), "lease", |_| Ok(()))
                 .is_err());
         }
+    }
+
+    #[test]
+    fn first_use_refuses_empty_native_namespace_after_history_loss() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        // A surviving empty namespace is evidence of prior use, not a
+        // pristine store. The same predicate must govern verify/provision.
+        crate::private_dir(&lab.0.join("state").join(NS)).unwrap();
+        let before = store.read_snapshot().unwrap();
+        assert!(key.verify_if_present(&store.begin().unwrap()).is_err());
+        assert!(key.provision_new(&store).is_err());
+        assert!(store.read_snapshot().unwrap() == before);
     }
 
     #[test]
