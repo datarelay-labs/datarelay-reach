@@ -109,6 +109,7 @@ impl StateStore {
         let store = Self {
             root: parent.join(name),
             lock: parent.join(lock_name),
+            _instance: None,
             head_witness: None,
             sqlite_candidate: true,
         };
@@ -346,6 +347,30 @@ fn verify_locked_tree(
     Ok(snapshot.tree)
 }
 
+impl StateInstance {
+    // Only the isolated candidate tests use format selection. The same
+    // Core instance admission covers canonical reopen and every store clone.
+    fn open_candidate(self, key: &native_intent::NativeIntentKey) -> io::Result<StateStore> {
+        let mut store = StateStore::reopen_after_cutover(&self.root.join("metadata"), key)?;
+        store._instance = Some(std::sync::Arc::new(self));
+        Ok(store)
+    }
+
+    // Offline conversion consumes admission and returns only the retired
+    // evidence path. No source handle survives the transition.
+    fn convert_candidate(
+        self,
+        key: &native_intent::NativeIntentKey,
+        backup: &Path,
+        hook: impl FnMut(CutoverPoint) -> io::Result<()>,
+    ) -> io::Result<PathBuf> {
+        let store = StateStore::reopen_after_cutover(&self.root.join("metadata"), key)?;
+        let result = store.convert_sqlite_candidate(key, backup, hook);
+        drop(self);
+        result
+    }
+}
+
 impl StateStore {
     // Reopen only the canonical authority. An interrupted conversion may
     // leave private retired/staged artifacts; none is a recovery source.
@@ -366,6 +391,7 @@ impl StateStore {
         let mut store = Self {
             root: parent.join(name),
             lock: parent.join(lock_name),
+            _instance: None,
             head_witness: None,
             sqlite_candidate: false,
         };
@@ -514,6 +540,123 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_candidate_instance_child() {
+        let Some(root) = std::env::var_os("REACH_SQLITE_INSTANCE_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let store = StateInstance::acquire(&root)
+            .unwrap()
+            .open_candidate(&fixture_key())
+            .unwrap();
+        let held = store.clone();
+        drop(store);
+        let txn = held.begin_read().unwrap();
+        drop(held);
+        File::create(root.join("instance-ready"))
+            .unwrap()
+            .sync_all()
+            .unwrap();
+        loop {
+            std::hint::black_box(&txn);
+            thread::park();
+        }
+    }
+
+    #[test]
+    fn sqlite_candidate_instance_fence_survives_clones_process_death_and_reverse() {
+        let lab = Lab::new();
+        let root = &lab.0;
+        let key = fixture_key();
+        let instance = StateInstance::acquire(root).unwrap();
+        let store = instance.open_metadata(true).unwrap();
+        key.provision_new(&store).unwrap();
+        let owner = ("member-a", "site-a");
+        let request = Uuid::new_v4();
+        let input = serde_json::json!({"name":"before cutover"});
+        let expected = key
+            .bind_workflow(&store, request, owner, &input, |_| Ok(()))
+            .unwrap();
+        let original = store.read_snapshot().unwrap();
+        let clone = store.clone();
+        drop(store);
+        assert!(StateInstance::acquire(root).is_err());
+        drop(clone);
+        let first_backup = root.join("first-backup");
+        StateInstance::acquire(root)
+            .unwrap()
+            .convert_candidate(&key, &first_backup, |_| Ok(()))
+            .unwrap();
+        let db = StateInstance::acquire(root)
+            .unwrap()
+            .open_candidate(&key)
+            .unwrap();
+        assert!(db.sqlite_candidate);
+        assert!(db.read_snapshot().unwrap() == original);
+        assert!(StateInstance::acquire(root).is_err());
+        assert!(StateStore::open_existing(root.join("metadata")).is_err());
+        let later = Uuid::new_v4();
+        let later_input = serde_json::json!({"name":"after cutover"});
+        let later_expected = key
+            .bind_workflow(&db, later, owner, &later_input, |_| Ok(()))
+            .unwrap();
+        let latest = db.read_snapshot().unwrap();
+        drop(db);
+        let ready = root.join("instance-ready");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sqlite_candidate::tests::sqlite_candidate_instance_child",
+            ])
+            .env("REACH_SQLITE_INSTANCE_ROOT", root)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let begin = Instant::now();
+        while !ready.exists() && begin.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let witnessed = ready.exists();
+        let denied = StateInstance::acquire(root).is_err();
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        assert!(witnessed && denied);
+        let reverse_backup = root.join("reverse-backup");
+        StateInstance::acquire(root)
+            .unwrap()
+            .convert_candidate(&key, &reverse_backup, |_| Ok(()))
+            .unwrap();
+        let current = StateInstance::acquire(root)
+            .unwrap()
+            .open_candidate(&key)
+            .unwrap();
+        assert!(!current.sqlite_candidate);
+        assert!(current.read_snapshot().unwrap() == latest);
+        assert!(verified_backup(&reverse_backup).unwrap() == latest);
+        assert_eq!(
+            key.bind_workflow(&current, request, owner, &input, |_| Ok(()))
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            key.bind_workflow(&current, later, owner, &later_input, |_| Ok(()))
+                .unwrap(),
+            later_expected
+        );
+        assert!(current.restore_backup(&first_backup).is_err());
+        assert!(StateInstance::acquire(root).is_err());
+        drop(current);
+        // Missing canonical authority does not activate retired payloads.
+        let canonical = root.join("metadata");
+        fs::rename(&canonical, root.join("displaced")).unwrap();
+        assert!(StateInstance::acquire(root)
+            .unwrap()
+            .open_candidate(&key)
+            .is_err());
+        assert!(!canonical.exists());
+    }
+
+    #[test]
     fn sqlite_candidate_cutover_and_latest_state_rollback() {
         use native_intent::{Admission, IntentMaterial};
         let lab = Lab::new();
@@ -617,11 +760,7 @@ mod tests {
             return;
         };
         let root = PathBuf::from(root);
-        let store = if root.is_dir() {
-            StateStore::open(&root).unwrap()
-        } else {
-            StateStore::open_sqlite_candidate(&root, false).unwrap()
-        };
+        let instance = StateInstance::acquire(&root).unwrap();
         let phase = std::env::var("REACH_SQLITE_CUTOVER_PHASE").unwrap();
         let stop = match phase.as_str() {
             "prepared" => CutoverPoint::Prepared,
@@ -629,11 +768,11 @@ mod tests {
             "durable" => CutoverPoint::Durable,
             _ => panic!("unknown fixture phase"),
         };
-        let backup = root.with_extension("crash-backup");
-        store
-            .convert_sqlite_candidate(&fixture_key(), &backup, |point| {
+        let backup = root.join("crash-backup");
+        instance
+            .convert_candidate(&fixture_key(), &backup, |point| {
                 if point == stop {
-                    File::create(root.with_extension("ready"))?.sync_all()?;
+                    File::create(root.join("ready"))?.sync_all()?;
                     loop {
                         thread::park();
                     }
@@ -649,13 +788,28 @@ mod tests {
         for reverse in [false, true] {
             for phase in ["prepared", "exchanged", "durable"] {
                 let lab = Lab::new();
-                let directory = initialized_directory(&lab);
                 let key = fixture_key();
+                let root = &lab.0;
+                let directory = StateInstance::acquire(root)
+                    .unwrap()
+                    .open_metadata(true)
+                    .unwrap();
+                key.provision_new(&directory).unwrap();
+                let mut tx = directory.begin().unwrap();
+                tx.put("lease", "fixture.json", b"1".to_vec()).unwrap();
+                tx.put("nested", "path/fixture.bin", vec![0, 255, 128])
+                    .unwrap();
+                tx.commit().unwrap();
                 let source = if reverse {
-                    directory
-                        .convert_sqlite_candidate(&key, &lab.0.join("initial-backup"), |_| Ok(()))
+                    drop(directory);
+                    StateInstance::acquire(root)
+                        .unwrap()
+                        .convert_candidate(&key, &root.join("initial-backup"), |_| Ok(()))
                         .unwrap();
-                    lab.reopen()
+                    StateInstance::acquire(root)
+                        .unwrap()
+                        .open_candidate(&key)
+                        .unwrap()
                 } else {
                     directory
                 };
@@ -667,8 +821,8 @@ mod tests {
                     .bind_workflow(&source, request, owner, &input, |_| Ok(()))
                     .unwrap();
                 let tree = source.read_snapshot().unwrap();
-                let root = &source.root;
-                let ready = root.with_extension("ready");
+                drop(source);
+                let ready = root.join("ready");
                 let mut child = Command::new(std::env::current_exe().unwrap())
                     .args([
                         "--exact",
@@ -684,9 +838,11 @@ mod tests {
                     thread::sleep(Duration::from_millis(5));
                 }
                 let witnessed = ready.exists();
+                let denied = StateInstance::acquire(root).is_err();
                 child.kill().unwrap();
                 assert!(!child.wait().unwrap().success());
                 assert!(witnessed, "cutover did not reach {phase}");
+                assert!(denied, "instance admitted during cutover at {phase}");
                 // Canonical name is the authority. No automatic rollback to
                 // retained stage or stale backup, even after process death.
                 let sqlite = if phase == "prepared" {
@@ -694,15 +850,19 @@ mod tests {
                 } else {
                     !reverse
                 };
-                let reopened = StateStore::reopen_after_cutover(root, &key).unwrap();
+                let reopened = StateInstance::acquire(root)
+                    .unwrap()
+                    .open_candidate(&key)
+                    .unwrap();
                 assert_eq!(reopened.sqlite_candidate, sqlite);
+                let canonical = root.join("metadata");
                 if sqlite {
-                    assert!(StateStore::open(root).is_err());
+                    assert!(StateStore::open(&canonical).is_err());
                 } else {
-                    assert!(StateStore::open_sqlite_candidate(root, false).is_err());
+                    assert!(StateStore::open_sqlite_candidate(&canonical, false).is_err());
                 }
                 assert!(reopened.read_snapshot().unwrap() == tree);
-                assert!(verified_backup(&root.with_extension("crash-backup")).unwrap() == tree);
+                assert!(verified_backup(&root.join("crash-backup")).unwrap() == tree);
                 assert_eq!(
                     key.bind_workflow(&reopened, request, owner, &input, |_| Ok(()))
                         .unwrap(),

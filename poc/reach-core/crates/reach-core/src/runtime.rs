@@ -12,7 +12,10 @@ use futures_util::future::BoxFuture;
 use reach_gateway::{
     mcp::{BindingCapabilities, BindingReply, BindingRuntime, Identity, ToolCall},
     member::MemberAuth,
-    oauth::{Approval, ClientMetadata, Enrollment, EnrollmentRuntime, GrantEnd, StoredGrant},
+    oauth::{
+        Approval, ClientMetadata, Enrollment, EnrollmentRuntime, GrantAuthorizer, GrantEnd,
+        StoredGrant,
+    },
 };
 use serde_json::{json, Value};
 use std::{
@@ -29,7 +32,7 @@ pub(crate) struct CoreRuntime {
     auth: MemberAuth,
     /// Connections approved since the start, by connection id; a grant restored after a restart carries its own record.
     approved: Mutex<HashMap<Uuid, String>>,
-    enrollment: OnceLock<Enrollment>,
+    enrollment: OnceLock<GrantAuthorizer>,
     /// What the member's tools act on; without it no tool is served.
     plane: Option<Arc<dyn Plane>>,
     native_reads: bool,
@@ -84,8 +87,8 @@ impl CoreRuntime {
     }
 
     /// The enrollment whose tokens this runtime authorizes (it is built with this runtime, so it is set afterwards).
-    pub(crate) fn serve(&self, enrollment: Enrollment) {
-        let _ = self.enrollment.set(enrollment);
+    pub(crate) fn serve(&self, enrollment: &Enrollment) {
+        let _ = self.enrollment.set(enrollment.grant_authorizer());
     }
 
     /// The member a record names, while that member and invitation still exist.

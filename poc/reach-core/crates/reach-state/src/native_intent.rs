@@ -9,6 +9,10 @@ use std::{io, path::PathBuf};
 use uuid::Uuid;
 
 const NS: &str = "native-intents";
+pub(super) fn namespace_present(txn: &Txn) -> bool {
+    txn.tree.keys().any(|path| path.starts_with(NS))
+}
+
 const FILE: &str = "ledger.json";
 const MAX_RECORDS: usize = 4096;
 const LEGACY_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -1103,7 +1107,7 @@ impl NativeIntentKey {
     /// A present namespace, even an empty directory or non-directory
     /// entry, is evidence requiring authentication, never fresh state.
     pub fn verify_if_present(&self, txn: &Txn) -> io::Result<()> {
-        if txn.tree.keys().any(|path| path.starts_with(NS)) {
+        if namespace_present(txn) {
             self.verify(txn)?;
         }
         Ok(())

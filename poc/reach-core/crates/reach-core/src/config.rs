@@ -7,10 +7,7 @@ use std::{
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Read},
     net::SocketAddr,
-    os::{
-        fd::AsRawFd,
-        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-    },
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
@@ -21,6 +18,10 @@ pub struct Config {
     pub(crate) listen: SocketAddr,
     pub(crate) origin: String,
     pub(crate) state_dir: PathBuf,
+    /// Legacy is the compatibility/bootstrap path. Initialized Native
+    /// state is existing-only and requires authenticated history.
+    #[serde(default)]
+    pub(crate) state_startup: StateStartup,
     pub(crate) state_key_file: PathBuf,
     pub(crate) members_file: PathBuf,
     pub(crate) node: PathBuf,
@@ -58,6 +59,14 @@ pub struct Config {
     /// its document. Without this block only registered clients are accepted.
     #[serde(default)]
     pub(crate) client_metadata: Option<ClientMetadataRuntime>,
+}
+
+#[derive(Clone, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StateStartup {
+    #[default]
+    Legacy,
+    ExistingNative,
 }
 
 /// The trusted `curl` that fetches a client's metadata document over one address-pinned HTTPS request, and the budget
@@ -468,26 +477,8 @@ pub(crate) fn require_private_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn lock_state(path: &Path) -> io::Result<File> {
-    let file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path.join("core.lock"))?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.uid() != reach_supervisor::current_uid()
-        || metadata.mode() & 0o7777 != 0o600
-    {
-        return Err(invalid("invalid state ownership lock"));
-    }
-    // SAFETY: The descriptor is valid for the lifetime of the returned file.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(io::Error::other("state directory is in use"));
-    }
-    Ok(file)
+pub(crate) fn lock_state(path: &Path) -> io::Result<reach_state::StateInstance> {
+    reach_state::StateInstance::acquire(path)
 }
 
 pub(crate) fn secret_bytes(path: &Path, max: u64) -> io::Result<Zeroizing<Vec<u8>>> {

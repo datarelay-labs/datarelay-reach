@@ -13,7 +13,7 @@ use std::{
         fd::AsRawFd,
         unix::{
             ffi::OsStrExt,
-            fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         },
     },
     path::{Component, Path, PathBuf},
@@ -72,10 +72,66 @@ struct Entry {
     bytes: Option<Vec<u8>>,
 }
 
+/// The existing Core instance lock, owned for the entire lifetime of an
+/// instance-bound store (including cloned handles and outstanding transactions).
+/// This is a cooperating-process fence, not an external anti-rollback witness.
+pub struct StateInstance {
+    root: PathBuf,
+    _lock: File,
+}
+
+impl StateInstance {
+    pub fn acquire(root: impl AsRef<Path>) -> io::Result<Self> {
+        let root = root.as_ref();
+        let metadata = fs::symlink_metadata(root)?;
+        // SAFETY: geteuid has no arguments or memory preconditions.
+        let uid = unsafe { libc::geteuid() };
+        if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
+            return Err(invalid("state directory must be owner-only"));
+        }
+        let root = root.canonicalize()?;
+        let path = root.join("core.lock");
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || meta.uid() != uid
+            || meta.mode() & 0o7777 != 0o600
+            || meta.nlink() != 1
+        {
+            return Err(invalid("invalid state ownership lock"));
+        }
+        // SAFETY: file owns an open descriptor. Nonblocking acquisition must
+        // fail closed if a serving instance or maintenance operation owns it.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(io::Error::other("state directory is in use"));
+        }
+        let current = fs::symlink_metadata(&path)?;
+        if current.dev() != meta.dev() || current.ino() != meta.ino() || current.nlink() != 1 {
+            return Err(invalid("state ownership lock changed"));
+        }
+        Ok(Self { root, _lock: file })
+    }
+
+    /// Consume the unique instance admission; it cannot also be used for
+    /// a concurrent maintenance/cutover operation.
+    pub fn open_metadata(self, create: bool) -> io::Result<StateStore> {
+        let mut store = StateStore::open_directory(&self.root.join("metadata"), create)?;
+        store._instance = Some(std::sync::Arc::new(self));
+        Ok(store)
+    }
+}
+
 #[derive(Clone)]
 pub struct StateStore {
     root: PathBuf,
     lock: PathBuf,
+    _instance: Option<std::sync::Arc<StateInstance>>,
     #[cfg(test)]
     head_witness: Option<std::sync::Arc<head_witness_candidate::Guard>>,
     #[cfg(all(test, feature = "sqlite-candidate"))]
@@ -291,6 +347,7 @@ impl StateStore {
         let store = Self {
             root: parent.join(name),
             lock: parent.join(lock_name),
+            _instance: None,
             #[cfg(test)]
             head_witness: None,
             #[cfg(all(test, feature = "sqlite-candidate"))]
@@ -617,6 +674,14 @@ impl StateStore {
         }
         ignored.sort();
         let mut txn = self.begin()?;
+        // Even a present empty or invalid Native namespace is a fence.
+        // Direct CLI adoption must obey the same boundary as deploy scripts;
+        // check while holding the same exclusive lock as publication.
+        if native_intent::namespace_present(&txn) {
+            return Err(invalid(
+                "legacy adoption over native intent history is forbidden",
+            ));
+        }
         let before = txn.tree.clone();
         let (mut copied, mut identical) = (0, 0);
         for (path, entry) in &found {
@@ -934,6 +999,29 @@ mod tests {
         txn.put("", "one.json", value.to_vec()).unwrap();
         txn.put("", "two.json", value.to_vec()).unwrap();
         txn.commit().unwrap();
+    }
+
+    #[test]
+    fn instance_admission_lasts_through_store_clones_and_transactions() {
+        let dir = Directory::new();
+        let instance = StateInstance::acquire(&dir.0).unwrap();
+        let store = instance.open_metadata(true).unwrap();
+        put(&store, b"1");
+        let clone = store.clone();
+        let txn = clone.begin_read().unwrap();
+        drop(store);
+        drop(clone);
+        assert!(StateInstance::acquire(&dir.0).is_err());
+        assert_eq!(txn.get("", "one.json").unwrap(), Some(b"1".as_slice()));
+        drop(txn);
+        let reopened = StateInstance::acquire(&dir.0)
+            .unwrap()
+            .open_metadata(false)
+            .unwrap();
+        assert_eq!(
+            reopened.begin_read().unwrap().get("", "one.json").unwrap(),
+            Some(b"1".as_slice())
+        );
     }
 
     #[test]
@@ -1579,6 +1667,31 @@ mod tests {
         std::os::unix::fs::symlink("/nonexistent", root.join("browser-profile/link")).unwrap();
         fs::write(root.join("notes.txt"), b"operator note").unwrap();
         root
+    }
+
+    #[test]
+    fn legacy_adoption_refuses_present_native_namespace_under_publication_lock() {
+        let dir = Directory::new();
+        let source = legacy_root(&dir);
+        let store = dir.store();
+        let ns = store.root.join("native-intents");
+        let backup = dir.0.join("backup");
+        // Empty and structurally invalid namespace are still a fence.
+        private_dir(&ns).unwrap();
+        assert!(store.adopt_legacy(&source, &backup).is_err());
+        assert!(!backup.exists());
+        assert!(!store.root.join("oauth").exists());
+        fs::remove_dir(&ns).unwrap();
+        fs::write(&ns, b"invalid namespace").unwrap();
+        assert!(store.adopt_legacy(&source, &backup).is_err());
+        assert!(!backup.exists());
+        fs::remove_file(&ns).unwrap();
+        let key = native_intent::NativeIntentKey::from_state_key(&[7; 32]);
+        key.provision_new(&store).unwrap();
+        let before = store.read_snapshot().unwrap();
+        assert!(store.adopt_legacy(&source, &backup).is_err());
+        assert!(!backup.exists());
+        assert!(store.read_snapshot().unwrap() == before);
     }
 
     #[test]

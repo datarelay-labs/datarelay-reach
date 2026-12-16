@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
@@ -111,6 +111,38 @@ pub struct Enrollment {
     store: Option<GrantStore>,
     browser: Option<browser::Browser>,
     metadata: Option<crate::client_metadata::MetadataResolver>,
+}
+
+/// Narrow non-owning view of the existing grant table. The runtime must
+/// not own the Enrollment that already owns the runtime. Keeping only a
+/// weak reference prevents a reference cycle pinning the state instance
+/// and still uses exactly the provider's token/expiry checks.
+pub struct GrantAuthorizer {
+    state: Weak<Mutex<ProviderState>>,
+    clock: fn() -> u64,
+}
+
+impl GrantAuthorizer {
+    pub fn authorize_grant(&self, token: &str) -> Option<(String, Option<String>)> {
+        let state = self.state.upgrade()?;
+        authorize_grant(&state, self.clock, token)
+    }
+}
+
+fn authorize_grant(
+    state: &Mutex<ProviderState>,
+    clock: fn() -> u64,
+    token: &str,
+) -> Option<(String, Option<String>)> {
+    if !opaque(token) {
+        return None;
+    }
+    let state = state.lock().unwrap();
+    let access = state.access.get(&digest(token))?;
+    let grant = state.grants.get(&access.owner)?;
+    let now = clock() / 1000;
+    (access.expires > now && grant.record.expires > now)
+        .then(|| (access.owner.clone(), grant.record.extra.clone()))
 }
 
 #[derive(Default)]
@@ -291,15 +323,14 @@ impl Enrollment {
     /// The connection a live access token belongs to, with the runtime's own record of it (`persistence_extra`, which
     /// survives a restart with the grant).
     pub fn authorize_grant(&self, token: &str) -> Option<(String, Option<String>)> {
-        if !opaque(token) {
-            return None;
+        authorize_grant(&self.state, self.config.clock, token)
+    }
+
+    pub fn grant_authorizer(&self) -> GrantAuthorizer {
+        GrantAuthorizer {
+            state: Arc::downgrade(&self.state),
+            clock: self.config.clock,
         }
-        let state = self.state.lock().unwrap();
-        let access = state.access.get(&digest(token))?;
-        let grant = state.grants.get(&access.owner)?;
-        let now = self.now();
-        (access.expires > now && grant.record.expires > now)
-            .then(|| (access.owner.clone(), grant.record.extra.clone()))
     }
 
     pub async fn revoke_connection(&self, connection: &str, reason: GrantEnd) {

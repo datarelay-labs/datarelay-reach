@@ -35,17 +35,24 @@ die() {
   exit "${2:-1}"
 }
 
-# Presence is a conservative rollback boundary, including empty, malformed
-# or partially missing history. Do not inspect JSON to infer that it is safe.
-# A configured custom state root is also checked. Invalid configuration is
-# treated as possible history, not permission to switch to a legacy runtime.
+# The explicit initialized-mode configuration is itself a fence even if
+# the entire Native namespace or canonical metadata path has disappeared.
+# Invalid/unknown mode or non-directory metadata is not permission to fall
+# back to a runtime that cannot share the state.
+state_startup_mode() {
+  jq -er 'if has("state_startup") then .state_startup | select(. == "legacy" or . == "existing_native") else "legacy" end' "$1" 2>/dev/null
+}
 native_history_present() {
-  local namespace="$CORE_STATE/state/metadata/native-intents" state
-  [[ -e $namespace || -L $namespace ]] && return 0
+  local metadata="$CORE_STATE/state/metadata" state mode
+  [[ -e $metadata/native-intents || -L $metadata/native-intents ]] && return 0
+  if [[ -e $metadata || -L $metadata ]] && [[ ! -d $metadata || -L $metadata ]]; then return 0; fi
   if [[ -e $CONFIG_DIR/core.json || -L $CONFIG_DIR/core.json ]]; then
     state=$(jq -er '.state_dir | select(type=="string" and startswith("/"))' "$CONFIG_DIR/core.json" 2>/dev/null) || return 0
-    namespace="$state/metadata/native-intents"
-    [[ -e $namespace || -L $namespace ]] && return 0
+    mode=$(state_startup_mode "$CONFIG_DIR/core.json") || return 0
+    [[ $mode == existing_native ]] && return 0
+    metadata="$state/metadata"
+    [[ -e $metadata/native-intents || -L $metadata/native-intents ]] && return 0
+    if [[ -e $metadata || -L $metadata ]] && [[ ! -d $metadata || -L $metadata ]]; then return 0; fi
   fi
   return 1
 }

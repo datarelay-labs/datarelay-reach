@@ -414,6 +414,8 @@ scenarios:
       - Legacy file bytes and encryption envelopes round trip, and corrupt state fails closed
       - Concurrent transactions serialize, a killed commit leaves the prior tree, and rollback verifies every backup file
       - "Existing-only maintenance refuses missing canonical state even after lock wait; authenticated Core backup/restore checks the same locked snapshot, refuses wrong key/invalid native MAC or empty namespace, and preserves exact history during unrelated state repair"
+      - "Explicit initialized Native startup requires existing authenticated history before runtime effects; legacy adoption refuses any Native namespace under publication lock; Core instance lock follows store clones/transactions/Router lifetime and rejects competing restart until retirement"
+      - "OAuth grant lookup uses the same token and expiry checks through a weak authorizer; live/revoked/rotated/restored vectors and restart with retained Router preserve authorization and instance fence"
       - Single-pass authenticated Native read projection refuses invalid signed JSON, unmatched archive inventory, malformed other state and insecure mode before exposing a snapshot; generic StateStore checks remain intact
       - Test-only monotonic head witness denies stale or divergent whole-state snapshots, conflicting CAS, missing successor and unavailable witness; six fault cases and four actual client process kills preserve native admission and dispatch boundaries; no production provider claim
       - "Native v9 retained archive preserves all parent/child IDs and terminal receipts beyond v8 lifetime limits, fails closed on missing/extra/altered buckets, and refuses history rewind or mutation"
@@ -472,6 +474,7 @@ scenarios:
       - Changed-key publication preserves unchanged bytes and modes, verified backup, cross-namespace atomicity and pre/post-commit process-death recovery
       - Unknown schema, corrupt logical tree and history rewind fail closed; no live migration or production selection
       - Offline format conversion and latest-state rollback preserve authenticated dispatch history through process death in both directions
+      - "Candidate conversion and reverse share the existing Core instance admission; six cutover kills deny competing instance before death; runtime transaction child death releases lock, latest history survives reverse, no retired payload fallback"
       - SQLite page-quota FULL fails atomically, checkpoint recycles and clears WAL before format exchange; actual power loss and filesystem ENOSPC remain separate qualification
     release_gate: false
 

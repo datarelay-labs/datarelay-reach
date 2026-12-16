@@ -214,6 +214,7 @@ async fn replay_node_oauth_endpoints_and_inspect_grant_isolation() {
     let mut provider =
         Enrollment::new(config.clone(), runtime.clone(), Some(store.clone())).unwrap();
     let mut app = provider.router();
+    let mut authorizer = provider.grant_authorizer();
     let mut bindings: HashMap<String, String> = ["callback", "resource", "verifier", "challenge"]
         .into_iter()
         .map(|label| {
@@ -323,6 +324,11 @@ async fn replay_node_oauth_endpoints_and_inspect_grant_isolation() {
         }
         if step == 9 {
             assert!(provider.authorize_token(&bindings["access"]).is_some());
+            assert_eq!(
+                authorizer.authorize_grant(&bindings["access"]),
+                provider.authorize_grant(&bindings["access"])
+            );
+            assert!(authorizer.authorize_grant("invalid-token").is_none());
         }
         if step == 13 {
             assert_eq!(bindings["next"], bindings["retry"]);
@@ -334,7 +340,10 @@ async fn replay_node_oauth_endpoints_and_inspect_grant_isolation() {
             provider =
                 Enrollment::new(config.clone(), runtime.clone(), Some(store.clone())).unwrap();
             app = provider.router();
+            assert!(authorizer.authorize_grant(&bindings["access"]).is_none());
+            authorizer = provider.grant_authorizer();
             assert!(provider.authorize_token(&bindings["access"]).is_none());
+            assert!(authorizer.authorize_grant(&bindings["access"]).is_none());
             // A retry of the newest spent token after restart is refused, but its successor survives.
             let mut payload = url::form_urlencoded::Serializer::new(String::new());
             payload
@@ -359,6 +368,13 @@ async fn replay_node_oauth_endpoints_and_inspect_grant_isolation() {
         }
         if step == 16 {
             assert!(provider.authorize_token(&bindings["access"]).is_none());
+            assert!(authorizer.authorize_grant(&bindings["access"]).is_none());
+        }
+        for token in bindings.values() {
+            assert_eq!(
+                authorizer.authorize_grant(token),
+                provider.authorize_grant(token)
+            );
         }
     }
     assert_eq!(

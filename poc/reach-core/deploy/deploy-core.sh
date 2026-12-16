@@ -70,6 +70,14 @@ recover() {
     # next restart target.
     local previous_config="$CONFIG_DIR/core.json"
     [[ ! -e $CONFIG_DIR/core.json.pre-$SHA ]] || previous_config="$CONFIG_DIR/core.json.pre-$SHA"
+    local current_mode previous_mode
+    current_mode=$(state_startup_mode "$CONFIG_DIR/core.json") ||
+      die "unknown current startup mode; refusing fallback" 6
+    previous_mode=$(state_startup_mode "$previous_config") ||
+      die "unknown previous startup mode; refusing fallback" 6
+    if [[ $current_mode == existing_native && $previous_mode != existing_native ]]; then
+      die "previous configuration removes the initialized Native fence; refusing fallback" 6
+    fi
     if native_history_present && ! as_aella "$PREVIOUS_RELEASE" check-native-history "$previous_config"; then
       die "previous release cannot authenticate/read native intent history; refusing downgrade and Node fallback" 6
     fi

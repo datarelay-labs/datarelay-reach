@@ -361,6 +361,45 @@ ok "Core remains stopped rather than serving an incompatible ledger" inactive re
 ok "incompatible rollback does not select the old binary" is "$(readlink "$T/rel/reach-core")" "$T/rel/reach-core.$SHA2"
 ok "history was not discarded" is "$(cat "$T/core-state/state/metadata/native-intents/ledger.json")" "fixture history"
 
+echo "== explicit initialized Native startup fence"
+setup
+run_deploy $SHA1
+jq '.state_startup="existing_native"' "$T/etc/core.json" > "$T/strict.json"
+cat "$T/strict.json" > "$T/etc/core.json"
+run_rollback
+ok "initialized mode blocks Node rollback even with absent Native namespace" is "$RC" 6
+ok "Core stays running under the strict config" active reach-core-dev.service
+ok "Node stays stopped under the strict config" inactive isoc-mcp-dev.service
+touch "$T/reject_history"
+run_deploy $SHA2
+ok "initialized mode requires history compatibility even when namespace is absent" test "$RC" -ne 0
+ok "strict preflight refusal keeps the previous Core" active reach-core-dev.service
+setup
+run_deploy $SHA1
+cp "$T/etc/core.json" "$T/etc/core.json.pre-$SHA2"
+jq '.state_startup="existing_native"' "$T/etc/core.json" > "$T/strict.json"
+cat "$T/strict.json" > "$T/etc/core.json"
+run_deploy $SHA2 "$T/release-bad"
+ok "failed upgrade cannot select a previous configuration that drops the fence" is "$RC" 6
+ok "mode mismatch keeps Node stopped" inactive isoc-mcp-dev.service
+ok "mode mismatch does not restart incompatible Core" inactive reach-core-dev.service
+ok "strict configuration is retained" is "$(jq -r .state_startup "$T/etc/core.json")" existing_native
+ok "old binary was not selected" is "$(readlink "$T/rel/reach-core")" "$T/rel/reach-core.$SHA2"
+setup
+run_deploy $SHA1
+mkdir -p "$T/core-state/state"
+printf 'unknown format' > "$T/core-state/state/metadata"
+run_rollback
+ok "non-directory canonical metadata blocks Node rollback" is "$RC" 6
+ok "unknown format leaves the Core running" active reach-core-dev.service
+setup
+run_deploy $SHA1
+jq '.state_startup="unknown"' "$T/etc/core.json" > "$T/strict.json"
+cat "$T/strict.json" > "$T/etc/core.json"
+run_rollback
+ok "unknown startup mode is not permission for Node rollback" is "$RC" 6
+ok "unknown mode leaves the Core running" active reach-core-dev.service
+
 echo "== backup verification"
 setup
 cat >"$T/badcp" <<'EOF'

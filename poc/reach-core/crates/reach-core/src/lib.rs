@@ -160,7 +160,7 @@ struct Application {
     viewer: Viewer,
     leases: Arc<LeaseManager>,
     state_dir: std::path::PathBuf,
-    _instance: File,
+    _instance: StateStore,
 }
 
 /// How the Core reaches a client's metadata document: the name lookup and the fetch. A deployment gets the system
@@ -249,11 +249,29 @@ fn assemble_with(
     }
     state_key.copy_from_slice(&key);
 
-    private_dir(&config.state_dir)?;
-    let _instance = config::lock_state(&config.state_dir)?;
+    let initialized = config.state_startup == config::StateStartup::ExistingNative;
+    if initialized {
+        config::require_private_dir(&config.state_dir)?;
+    } else {
+        private_dir(&config.state_dir)?;
+    }
+    let instance = config::lock_state(&config.state_dir)?;
     let metadata_dir = config.state_dir.join("metadata");
     let artifact_root = config.state_dir.join("artifacts");
-    private_dir(&metadata_dir)?;
+    if initialized {
+        config::require_private_dir(&metadata_dir)?;
+    } else {
+        private_dir(&metadata_dir)?;
+    }
+    let store = instance.open_metadata(!initialized)?;
+    // Initialized Native serving must authenticate existing history before
+    // artifact sweeping, lease recovery, worker allocation or readiness.
+    {
+        let native = reach_state::native_intent::NativeIntentKey::from_state_key(&state_key);
+        let txn = store.begin_read()?;
+        migrate::verify_startup_history(&config.state_startup, &native, &txn)?;
+    }
+    let _instance = store.clone();
     private_dir(&artifact_root)?;
     // The lock above says no other Core runs on this state, and this one has not opened a session: whatever is
     // left in the artifact root belongs to a Core that did not end cleanly, and nothing can read it any more.
@@ -264,7 +282,6 @@ fn assemble_with(
             json!({"event":"artifact_spool_swept","count":leftovers})
         );
     }
-    let store = StateStore::open(&metadata_dir)?;
     // The desktop service keeps its failed-attempt record in the state store, so it is built once the store is open.
     let desktop_service = match (&roster.desktop, &config.rdp) {
         (Some(raw), Some(runtime)) => {
@@ -424,7 +441,7 @@ fn assemble_with(
     if let Some(resolver) = metadata {
         enrollment = enrollment.with_client_metadata(resolver);
     }
-    runtime.serve(enrollment.clone());
+    runtime.serve(&enrollment);
     let health_workers = workers.clone();
     let health_desktops = desktop_manager.clone();
     let mut authorization = Router::new().route(
@@ -1394,6 +1411,14 @@ mod tests {
         // The Core restarts on the same state: the client's refresh token still works and nobody is asked again.
         let refresh = tokens.json()["refresh_token"].as_str().unwrap().to_owned();
         drop(application);
+        // A retained router can still serve the old runtime. It must keep
+        // admission fenced even after the top-level Application is dropped.
+        assert!(assemble(
+            Config::load(&config).unwrap(),
+            "127.0.0.1:4000".parse().unwrap()
+        )
+        .is_err());
+        drop(app);
         let restarted = assemble(
             Config::load(&config).unwrap(),
             "127.0.0.1:4000".parse().unwrap(),
