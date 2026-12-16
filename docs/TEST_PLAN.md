@@ -884,3 +884,7 @@ Verify revision-only inspection (no raw values in the summary), rename/add/remov
 ### WP-C Sensor Profile assignment candidate
 
 Verify one exact device and destination Profile, source and desired assignment revisions, fixed PUT body, same tenant/org, destination revision drift before dispatch, acknowledgement loss and read-only saved assignment reconciliation without replay. Existing compatibility path retained. Actual Sensor propagation and end-to-end Core/Worker crash recovery remain unqualified.
+
+### WP-C Log Source routing candidate
+
+Verify exact scoped source identity, parser-only replacement, normalized IPv4/IPv6 address addition and preservation of port/TLS/UDP, stale revision denial, one-entry fixed PUT body, lost acknowledgement readback and no replay. Inspection returns counts/revision without raw addresses. Actual parser availability and ingestion/propagation must be qualified in the authorized lab; integrated Core/Worker recovery and full tests remain.

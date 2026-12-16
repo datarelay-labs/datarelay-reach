@@ -576,7 +576,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null}) {
+export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null}) {
       const validPrivateIpCidr=value=>{
         if(typeof value!=="string"||!/^\d{1,3}(?:\.\d{1,3}){3}\/(?:[0-9]|[12][0-9]|3[0-2])$/u.test(value))return false;
         return value.split("/")[0].split(".").every(octet=>String(Number(octet))===octet&&Number(octet)<=255);
@@ -609,6 +609,18 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            nativePlan||nativeCreateId!==null||nativeAthQueryRevision!==null||
            nativeAthReconcile||nativeCreationInspection||nativeCreation!==null||nativeManualInspection||
            nativeManualEffect!==null||nativePinnedPreview||nativeHistoricalQuery!==null||nativeQueryRename!==null)
+          return {status:"INVALID_INPUT"};
+      }
+      if(nativeLogSourcePlan!==null){
+        const m=nativeLogSourcePlan,hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+        if(op.id!=="log_source.parser.update"||!m||Object.getPrototypeOf(m)!==Object.prototype||
+           !["inspect","plan","effect"].includes(m.mode)||Reflect.ownKeys(m).length!==(m.mode==="effect"?5:1)||
+           (m.mode==="effect"?(typeof nativeEffect!=="string"||!nativeEffect||!hex(m.desired_revision)||!hex(m.build_revision)||
+             typeof m.tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(m.tenant_id)||typeof m.organization_id!=="string"||
+             !m.organization_id||m.organization_id.length>256):nativeEffect!==null)||
+           nativePlan||nativeCreateId!==null||nativeAthQueryRevision!==null||nativeAthReconcile||nativeCreationInspection||
+           nativeCreation!==null||nativeManualInspection||nativeManualEffect!==null||nativePinnedPreview||nativeHistoricalQuery!==null||
+           nativeQueryRename!==null||nativeCaseCommentPlan!==null||nativeWatchlistPlan!==null||nativeSensorAssignment!==null)
           return {status:"INVALID_INPUT"};
       }
       if(nativeSensorAssignment!==null){
@@ -921,6 +933,20 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !keys.every(key=>Object.hasOwn(p,key))||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
            !valid(p.expected)||!valid(p.addresses))return {status:"INVALID_INPUT"};
         logSourceParser={id:p.id,expected:[...p.expected],additions:[...p.addresses]};
+      }else if(op.id==="log_source.parser.update"&&nativeLogSourcePlan!==null){
+        const p=parameters,c=p?.change;
+        const name=v=>typeof v==="string"&&v.trim().length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id))
+          return {status:"INVALID_INPUT"};
+        if(nativeLogSourcePlan.mode==="inspect"){
+          if(Reflect.ownKeys(p).length!==1)return {status:"INVALID_INPUT"};
+        }else if(Reflect.ownKeys(p).length!==3||typeof p.definition_revision!=="string"||!/^[a-f0-9]{64}$/.test(p.definition_revision)||
+           !c||Object.getPrototypeOf(c)!==Object.prototype||
+           (c.kind==="parser"?(Reflect.ownKeys(c).length!==3||!Number.isInteger(c.parser_port)||c.parser_port<1||c.parser_port>65535||!name(c.parser_port_name)):
+             (c.kind!=="add_addresses"||Reflect.ownKeys(c).length!==2||!Array.isArray(c.addresses)||c.addresses.length<1||c.addresses.length>128||
+              c.addresses.some(a=>!normalizeSourceIp(a))||new Set(c.addresses.map(normalizeSourceIp)).size!==c.addresses.length)))
+          return {status:"INVALID_INPUT"};
+        logSourceParser={id:p.id};
       }else if(op.id==="log_source.parser.update"){
         const p=parameters;
         const validPort=value=>Number.isInteger(value)&&value>=1&&value<=65535;
@@ -3854,6 +3880,66 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                !token(saved.id)||saved.status!=="active"||
                (result.results[0].data?.id!==undefined&&result.results[0].data.id!==saved.id))return {status:"OUTCOME_UNKNOWN"};
             return {status:"OK",data:data(saved.id)};
+          }catch{return {status:"OUTCOME_UNKNOWN"};}
+        }
+        if(logSourceParser&&nativeLogSourcePlan!==null){
+          const p=parameters,m=nativeLogSourcePlan,tenant=scopedTenant,org=scopedOrganization;
+          if(!tenant)return {status:"FORBIDDEN"};
+          const scope={tenant_id:tenant,organization_id:org,build_revision:hash};
+          if(m.mode==="effect"&&Object.keys(scope).some(k=>m[k]!==scope[k]))return {status:"REVISION_CHANGED"};
+          const target=path+"?cust_id="+encodeURIComponent(tenant);
+          const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
+          const digest=async v=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical(v)))))).map(x=>x.toString(16).padStart(2,"0")).join("");
+          const scalar=v=>typeof v==="string"&&v.trim().length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+          const validAddresses=a=>Array.isArray(a)&&a.length>0&&a.length<=128&&a.every(scalar)&&new Set(a).size===a.length;
+          const load=async()=>{
+            const result=await read(target,262144),auth=await read("/auth/is_authenticated",65536);
+            if(auth.status!==200||auth.body?.isAuthenticated!==true||!await sameIdentity()||result.status===401)return {status:"AUTH_REQUIRED"};
+            if(result.status===403)return {status:"FORBIDDEN"};
+            if(result.status!==200||!Array.isArray(result.body?.data))return {status:"UPSTREAM_ERROR"};
+            const rows=result.body.data.filter(r=>r?._id===p.id);
+            if(rows.length!==1)return {status:rows.length?"CONFLICT":"NOT_OBSERVED"};
+            const d=rows[0];
+            if(d.cust_id!==tenant||d.org_id!==org)return {status:"FORBIDDEN"};
+            if(!validAddresses(d.addresses)||![514,6514,443].includes(d.ingestion_port)||typeof d.tls!=="boolean"||typeof d.udp!=="boolean"||
+              !Number.isInteger(d.parser_port)||d.parser_port<1||d.parser_port>65535||!scalar(d.parser_port_name))return {status:"UPSTREAM_ERROR"};
+            const before={_id:p.id,cust_id:tenant,org_id:org,addresses:d.addresses,ingestion_port:d.ingestion_port,tls:d.tls,udp:d.udp,
+              parser_port:d.parser_port,parser_port_name:d.parser_port_name};
+            return {status:"OK",before,definition_revision:await digest(before)};
+          };
+          const first=await load();if(first.status!=="OK")return {status:first.status};
+          const {before,definition_revision}=first;
+          const projection=(d,rev)=>({id:p.id,ingestion_port:d.ingestion_port,tls:d.tls,udp:d.udp,
+            parser_port:d.parser_port,parser_port_name:d.parser_port_name,address_count:d.addresses.length,
+            definition_revision:rev,...scope,propagation:"NOT_VERIFIED"});
+          if(m.mode==="inspect")return {status:"OK",data:projection(before,definition_revision)};
+          if(definition_revision!==p.definition_revision)return {status:"REVISION_CHANGED"};
+          const c=p.change,desired={...before};
+          if(c.kind==="parser"){
+            desired.parser_port=c.parser_port;desired.parser_port_name=c.parser_port_name;
+          }else{
+            const old=before.addresses.map(normalizeSourceIp);
+            if(old.some(a=>!a)||new Set(old).size!==old.length)return {status:"CONFLICT"};
+            desired.addresses=[...before.addresses,...c.addresses.filter(a=>!old.includes(normalizeSourceIp(a)))];
+            if(!validAddresses(desired.addresses))return {status:"INVALID_INPUT"};
+          }
+          const desired_revision=await digest(desired);
+          if(desired_revision===definition_revision)return {status:"CONFLICT"};
+          const {org_id,...entry}=desired,body=[entry];
+          const latest=await load();
+          if(latest.status!=="OK")return {status:latest.status};
+          if(latest.definition_revision!==definition_revision)return {status:"REVISION_CHANGED"};
+          if(m.mode==="plan")return {status:"NATIVE_PLAN",data:{body,before,definition_revision,desired_revision,...scope}};
+          if(m.desired_revision!==desired_revision)return {status:"REVISION_CHANGED"};
+          try{
+            const response=await fetch(path,{method:"PUT",credentials:"same-origin",redirect:"error",cache:"no-store",
+              signal:AbortSignal.timeout(8000),headers:{"Content-Type":"application/json","X-ISOC-Native-Effect":nativeEffect},
+              body:JSON.stringify(body)});
+            await response.body?.cancel();
+            if(response.status!==200)return {status:"OUTCOME_UNKNOWN"};
+            const after=await load();
+            if(after.status!=="OK"||after.definition_revision!==desired_revision)return {status:"OUTCOME_UNKNOWN"};
+            return {status:"OK",data:projection(after.before,desired_revision)};
           }catch{return {status:"OUTCOME_UNKNOWN"};}
         }
         if(logSourceParser){

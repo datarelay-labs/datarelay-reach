@@ -448,6 +448,7 @@ enum WriteKind {
     CaseComment,
     WatchlistUpdate,
     SensorAssignment,
+    LogSourceUpdate,
 }
 impl WriteKind {
     fn from_effect(op: &str) -> Option<Self> {
@@ -460,6 +461,7 @@ impl WriteKind {
             "case.comment.create" => Some(Self::CaseComment),
             "watchlist.definition.update" => Some(Self::WatchlistUpdate),
             "sensor.profile.assign" => Some(Self::SensorAssignment),
+            "log_source.routing.update" => Some(Self::LogSourceUpdate),
             _ => None,
         }
     }
@@ -473,6 +475,7 @@ impl WriteKind {
             Self::CaseComment => "internal.soc.case_comment.plan",
             Self::WatchlistUpdate => "internal.config.watchlist.plan",
             Self::SensorAssignment => "internal.config.sensor_assignment.plan",
+            Self::LogSourceUpdate => "internal.config.log_source.plan",
         }
     }
     fn valid(self, parameters: &Value) -> bool {
@@ -484,6 +487,7 @@ impl WriteKind {
             Self::CaseComment => valid_case_comment_input(parameters),
             Self::WatchlistUpdate => valid_watchlist_input(parameters),
             Self::SensorAssignment => valid_sensor_assignment_input(parameters),
+            Self::LogSourceUpdate => valid_log_source_input(parameters),
             _ => valid_creation_input(self.plan(), parameters),
         }
     }
@@ -496,6 +500,7 @@ enum WritePlan {
     CaseComment(PinnedDefinitionPlan),
     WatchlistUpdate(PinnedDefinitionPlan),
     SensorAssignment(PinnedDefinitionPlan),
+    LogSourceUpdate(PinnedDefinitionPlan),
 }
 impl WritePlan {
     fn parse(kind: WriteKind, site: &Site, parameters: &Value, body: &Value) -> io::Result<Self> {
@@ -516,6 +521,9 @@ impl WritePlan {
             WriteKind::SensorAssignment => {
                 PinnedDefinitionPlan::parse(kind, site, parameters, body)
                     .map(Self::SensorAssignment)
+            }
+            WriteKind::LogSourceUpdate => {
+                PinnedDefinitionPlan::parse(kind, site, parameters, body).map(Self::LogSourceUpdate)
             }
             _ => CreationPlan::parse(site, kind.plan(), parameters, body).map(Self::Creation),
         }
@@ -546,6 +554,10 @@ impl WritePlan {
                 PinnedDefinitionPlan::restore(kind, site, lease, recovered)
                     .map(Self::SensorAssignment)
             }
+            Some(kind @ WriteKind::LogSourceUpdate) => {
+                PinnedDefinitionPlan::restore(kind, site, lease, recovered)
+                    .map(Self::LogSourceUpdate)
+            }
             Some(_) => CreationPlan::restore(site, lease, recovered).map(Self::Creation),
             None => Err(denied()),
         }
@@ -568,6 +580,9 @@ impl WritePlan {
             Self::SensorAssignment(p) => {
                 kind == WriteKind::SensorAssignment && &p.parameters == parameters
             }
+            Self::LogSourceUpdate(p) => {
+                kind == WriteKind::LogSourceUpdate && &p.parameters == parameters
+            }
         }
     }
     fn reserve(&self, e: &ScheduleExecution<'_>) -> io::Result<(KeyedNativeIntent, Admission)> {
@@ -578,7 +593,8 @@ impl WritePlan {
             | Self::QueryRename(p)
             | Self::CaseComment(p)
             | Self::WatchlistUpdate(p)
-            | Self::SensorAssignment(p) => p.reserve(e),
+            | Self::SensorAssignment(p)
+            | Self::LogSourceUpdate(p) => p.reserve(e),
         }
     }
     fn workflow_scope(&self) -> Option<Value> {
@@ -623,13 +639,17 @@ impl WritePlan {
             | Self::QueryRename(p)
             | Self::CaseComment(p)
             | Self::WatchlistUpdate(p)
-            | Self::SensorAssignment(p) => {
+            | Self::SensorAssignment(p)
+            | Self::LogSourceUpdate(p) => {
                 json!({"operation":p.operation,"parameters":p.parameters,"plan":p.evidence})
             }
         }
     }
     fn readback(&self, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::LogSourceUpdate(p) if assigned_id.is_none() => Ok(
+                json!({"operation":"internal.config.log_source.reconcile","parameters":p.log_source_witness()?}),
+            ),
             Self::SensorAssignment(p) if assigned_id.is_none() => {
                 let mut params = p.parameters.clone();
                 params
@@ -697,6 +717,12 @@ impl WritePlan {
     }
     fn witness(&self, result: &Value, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::LogSourceUpdate(p) if assigned_id.is_none() => {
+                if *result != json!({"status":"OK","data":p.log_source_witness()?}) {
+                    return Err(denied());
+                }
+                Ok(result["data"].clone())
+            }
             Self::SensorAssignment(p) if assigned_id.is_none() => {
                 let expected = sensor_witness(&p.parameters, p.sensor_scope()?);
                 if *result != json!({"status":"OK","data":expected}) {
@@ -1320,6 +1346,12 @@ impl ScheduleExecution<'_> {
     ) -> Value {
         self.run_kind(transport, WriteKind::SensorAssignment).await
     }
+    pub(crate) async fn run_log_source_update(
+        self,
+        transport: &dyn NativeScheduleTransport,
+    ) -> Value {
+        self.run_kind(transport, WriteKind::LogSourceUpdate).await
+    }
     async fn run_kind(self, transport: &dyn NativeScheduleTransport, kind: WriteKind) -> Value {
         self.run_kind_scoped(transport, kind, None).await
     }
@@ -1484,6 +1516,7 @@ impl ScheduleExecution<'_> {
             | WritePlan::QueryRename(_)
             | WritePlan::WatchlistUpdate(_)
             | WritePlan::SensorAssignment(_)
+            | WritePlan::LogSourceUpdate(_)
                 if data.as_object().is_some_and(|o| o.len() == 2)
                     && matches!(
                         data["evaluator_status"].as_str(),
@@ -2125,6 +2158,11 @@ impl PinnedDefinitionPlan {
                 "sensor.assignment",
                 valid_sensor_assignment_plan(site, parameters, result),
             ),
+            WriteKind::LogSourceUpdate => (
+                "log_source.routing.update",
+                "log_source.routing",
+                valid_log_source_plan(site, parameters, result),
+            ),
             _ => return Err(denied()),
         };
         if result["status"] != "NATIVE_PLAN" || !valid {
@@ -2138,6 +2176,20 @@ impl PinnedDefinitionPlan {
             parameters: parameters.clone(),
             evidence: result["data"].clone(),
         })
+    }
+    fn log_source_witness(&self) -> io::Result<Value> {
+        if self.operation != "log_source.routing.update" {
+            return Err(denied());
+        }
+        let d = &self.evidence;
+        let b = &d["body"][0];
+        Ok(
+            json!({"id":self.parameters["id"],"ingestion_port":b["ingestion_port"],"tls":b["tls"],"udp":b["udp"],
+            "parser_port":b["parser_port"],"parser_port_name":b["parser_port_name"],"address_count":b["addresses"].as_array().ok_or_else(denied)?.len(),
+            "desired_revision":d["desired_revision"],"build_revision":d["build_revision"],"tenant_id":d["tenant_id"],
+            "organization_id":d["organization_id"],"propagation":"NOT_VERIFIED",
+            "identity_binding":d["identity_binding"],"registry_revision":d["registry_revision"]}),
+        )
     }
     fn sensor_scope(&self) -> io::Result<serde_json::Map<String, Value>> {
         if self.operation != "sensor.profile.assign" {
@@ -2281,6 +2333,148 @@ impl PinnedDefinitionPlan {
     }
 }
 
+fn route_name(v: &Value) -> bool {
+    v.as_str()
+        .is_some_and(|s| bounded(s, 256) && !s.trim().is_empty())
+}
+fn route_port(v: &Value) -> bool {
+    v.as_u64().is_some_and(|n| (1..=65535).contains(&n))
+}
+fn route_addresses(v: &Value) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    v.as_array().is_some_and(|a| {
+        !a.is_empty()
+            && a.len() <= 128
+            && a.iter()
+                .all(|x| route_name(x) && seen.insert(x.as_str().unwrap()))
+    })
+}
+fn source_ip(v: &Value) -> Option<std::net::IpAddr> {
+    let s = v.as_str()?;
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() || matches!(b, b'.' | b':'))
+    {
+        return None;
+    }
+    s.parse().ok()
+}
+fn source_ips(v: &Value) -> Option<std::collections::HashSet<std::net::IpAddr>> {
+    if !route_addresses(v) {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for x in v.as_array()? {
+        if !seen.insert(source_ip(x)?) {
+            return None;
+        }
+    }
+    Some(seen)
+}
+fn valid_log_source_input(p: &Value) -> bool {
+    let c = &p["change"];
+    p.as_object().is_some_and(|m| m.len() == 3)
+        && p["id"].as_str().is_some_and(valid_id)
+        && p["definition_revision"].as_str().is_some_and(revision)
+        && match c["kind"].as_str() {
+            Some("parser") => {
+                c.as_object().is_some_and(|m| m.len() == 3)
+                    && route_port(&c["parser_port"])
+                    && route_name(&c["parser_port_name"])
+            }
+            Some("add_addresses") => {
+                c.as_object().is_some_and(|m| m.len() == 2) && source_ips(&c["addresses"]).is_some()
+            }
+            _ => false,
+        }
+}
+fn route_fields(d: &Value) -> bool {
+    matches!(d["ingestion_port"].as_u64(), Some(443 | 514 | 6514))
+        && d["tls"].is_boolean()
+        && d["udp"].is_boolean()
+        && route_port(&d["parser_port"])
+        && route_name(&d["parser_port_name"])
+}
+fn valid_log_source_plan(site: &Site, p: &Value, result: &Value) -> bool {
+    let d = &result["data"];
+    let b = &d["before"];
+    if !eligible(site)
+        || !valid_log_source_input(p)
+        || result["status"] != "NATIVE_PLAN"
+        || !result.as_object().is_some_and(|m| m.len() == 2)
+        || !d.as_object().is_some_and(|m| m.len() == 10)
+        || !d["tenant_id"]
+            .as_str()
+            .is_some_and(super::valid_selected_tenant)
+        || !d["organization_id"]
+            .as_str()
+            .is_some_and(|s| bounded(s, 256))
+        || ![
+            "definition_revision",
+            "desired_revision",
+            "build_revision",
+            "identity_binding",
+            "registry_revision",
+        ]
+        .iter()
+        .all(|k| d[*k].as_str().is_some_and(revision))
+        || d["definition_revision"] != p["definition_revision"]
+        || d["definition_revision"] == d["desired_revision"]
+        || *b
+            != json!({"_id":p["id"],"cust_id":d["tenant_id"],"org_id":d["organization_id"],"addresses":b["addresses"],"ingestion_port":b["ingestion_port"],
+          "tls":b["tls"],"udp":b["udp"],"parser_port":b["parser_port"],"parser_port_name":b["parser_port_name"]})
+        || !route_fields(b)
+        || !route_addresses(&b["addresses"])
+        || watchlist_digest(b).as_deref() != d["definition_revision"].as_str()
+    {
+        return false;
+    }
+    let c = &p["change"];
+    let mut desired = b.clone();
+    if c["kind"] == "parser" {
+        desired["parser_port"] = c["parser_port"].clone();
+        desired["parser_port_name"] = c["parser_port_name"].clone();
+    } else {
+        let Some(old) = source_ips(&b["addresses"]) else {
+            return false;
+        };
+        let mut addresses = b["addresses"].as_array().expect("validated").clone();
+        for x in c["addresses"].as_array().expect("validated") {
+            if !old.contains(&source_ip(x).expect("validated")) {
+                addresses.push(x.clone());
+            }
+        }
+        desired["addresses"] = json!(addresses);
+    }
+    if !route_addresses(&desired["addresses"])
+        || watchlist_digest(&desired).as_deref() != d["desired_revision"].as_str()
+    {
+        return false;
+    }
+    desired.as_object_mut().expect("validated").remove("org_id");
+    let body = json!([desired]);
+    d["body"] == body
+        && d["body_json"].as_str().is_some_and(|s| {
+            s.len() <= 32768 && serde_json::from_str::<Value>(s).is_ok_and(|v| v == body)
+        })
+        && serde_json::to_vec(&json!({"parameters":p,"evidence":d})).is_ok_and(|b| b.len() <= 65536)
+}
+fn valid_log_source_projection(d: &Value, k: &str) -> bool {
+    d["id"].as_str().is_some_and(valid_id)
+        && route_fields(d)
+        && d["address_count"]
+            .as_u64()
+            .is_some_and(|n| (1..=128).contains(&n))
+        && d[k].as_str().is_some_and(revision)
+        && d["build_revision"].as_str().is_some_and(revision)
+        && d["tenant_id"]
+            .as_str()
+            .is_some_and(super::valid_selected_tenant)
+        && d["organization_id"]
+            .as_str()
+            .is_some_and(|s| bounded(s, 256))
+        && d["propagation"] == "NOT_VERIFIED"
+}
 fn sensor_ref(v: &Value) -> bool {
     v.as_object().is_some_and(|m| m.len() == 2)
         && v["profile_id"].as_str().is_some_and(valid_id)
@@ -3414,6 +3608,39 @@ pub(crate) fn validate_inspection(
             exact_page() && valid_case_comment_reconcile(site, &input["parameters"], body)
         }
         (Some("internal.soc.case_comment.reconcile"), Some("UNCHANGED")) => false,
+        (Some("internal.config.log_source.inspect"), Some("OK")) => {
+            let p = &input["parameters"];
+            let d = &body["data"];
+            exact_page()
+                && eligible(site)
+                && p.as_object().is_some_and(|m| m.len() == 1)
+                && p["id"] == d["id"]
+                && body.as_object().is_some_and(|m| m.len() == 2)
+                && d.as_object().is_some_and(|m| m.len() == 12)
+                && valid_log_source_projection(d, "definition_revision")
+        }
+        (Some("internal.config.log_source.plan"), Some("NATIVE_PLAN")) => {
+            exact_page() && valid_log_source_plan(site, &input["parameters"], body)
+        }
+        (Some("internal.config.log_source.reconcile"), Some("OK")) => {
+            let p = &input["parameters"];
+            exact_page()
+                && eligible(site)
+                && p.as_object().is_some_and(|m| m.len() == 14)
+                && valid_log_source_projection(p, "desired_revision")
+                && ["identity_binding", "registry_revision"]
+                    .iter()
+                    .all(|k| p[*k].as_str().is_some_and(revision))
+                && *body == json!({"status":"OK","data":p})
+        }
+        (
+            Some(
+                "internal.config.log_source.inspect"
+                | "internal.config.log_source.plan"
+                | "internal.config.log_source.reconcile",
+            ),
+            Some("OK" | "UNCHANGED" | "NATIVE_PLAN"),
+        ) => false,
         (Some("internal.config.sensor_assignment.plan"), Some("NATIVE_PLAN")) => {
             exact_page() && valid_sensor_assignment_plan(site, &input["parameters"], body)
         }
@@ -4067,6 +4294,37 @@ mod tests {
         let mut other = params();
         other["expected_minutes"] = json!(8);
         assert!(AthPlan::parse(&dp, &other, &result).is_err());
+    }
+
+    #[test]
+    fn log_source_plan_preserves_routing_and_rejects_forged_address_changes() {
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let before = json!({"_id":"log-1","cust_id":"tenant-a","org_id":"org-a","addresses":["192.0.2.1","2001:db8::1"],
+            "ingestion_port":514,"tls":false,"udp":true,"parser_port":5523,"parser_port_name":"AIX"});
+        let mut desired = before.clone();
+        desired["addresses"] = json!(["192.0.2.1", "2001:db8::1", "192.0.2.2"]);
+        let original = watchlist_digest(&before).unwrap();
+        let next = watchlist_digest(&desired).unwrap();
+        let p = json!({"id":"log-1","definition_revision":original,"change":{"kind":"add_addresses","addresses":["2001:0db8:0:0:0:0:0:1","192.0.2.2"]}});
+        desired.as_object_mut().unwrap().remove("org_id");
+        let body = json!([desired]);
+        let plan = json!({"status":"NATIVE_PLAN","data":{"before":before,"body":body,"body_json":body.to_string(),"definition_revision":original,
+            "desired_revision":next,"tenant_id":"tenant-a","organization_id":"org-a","build_revision":"b".repeat(64),
+            "identity_binding":"c".repeat(64),"registry_revision":"d".repeat(64)}});
+        let parsed = WritePlan::parse(WriteKind::LogSourceUpdate, &dp, &p, &plan).unwrap();
+        let read = parsed.readback(None).unwrap();
+        assert!(parsed
+            .witness(&json!({"status":"OK","data":read["parameters"]}), None)
+            .is_ok());
+        let mut bad = plan.clone();
+        bad["data"]["body"][0]["tls"] = json!(true);
+        bad["data"]["body_json"] = json!(bad["data"]["body"].to_string());
+        assert!(WritePlan::parse(WriteKind::LogSourceUpdate, &dp, &p, &bad).is_err());
+        let mut bad = read["parameters"].clone();
+        bad["address_count"] = json!(1);
+        assert!(parsed
+            .witness(&json!({"status":"OK","data":bad}), None)
+            .is_err());
     }
 
     #[test]

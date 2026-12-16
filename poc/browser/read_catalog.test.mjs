@@ -6751,3 +6751,45 @@ test("private sensor assignment pins destination and recovers saved assignment w
   profile={...profile,org_id:"other"};assert.equal((await browserRead(recovery)).status,"UPSTREAM_ERROR");
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("private log source routing changes preserve ingestion settings and normalize duplicate addresses",async()=>{
+ const origin="https://fixture.invalid",path="/api/logfwd_ingestion_ports",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,op:{id:"log_source.parser.update",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
+  buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"]))};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ let saved={_id:"log-1",cust_id:"tenant-a",org_id:"org-a",addresses:["192.0.2.1","2001:db8::1"],ingestion_port:514,tls:false,udp:true,parser_port:5523,parser_port_name:"AIX"},writes=0;
+ const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};globalThis.fetch=async(url,options)=>{
+  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return response({data:identity});
+  if(url===path+"?cust_id=tenant-a")return response({data:[saved]});
+  assert.equal(url,path);assert.equal(options.method,"PUT");writes++;
+  const body=JSON.parse(options.body);assert.equal(body.length,1);
+  assert.equal(body[0].ingestion_port,514);assert.equal(body[0].tls,false);assert.equal(body[0].udp,true);
+  assert.equal(body[0].cust_id,"tenant-a");assert.equal(body[0]._id,"log-1");assert.equal(Object.hasOwn(body[0],"org_id"),false);
+  saved={...saved,...body[0]};throw Error("lost response");
+ };
+ const inspect=()=>browserRead({...args,parameters:{id:"log-1"},nativeLogSourcePlan:{mode:"inspect"}});
+ try{
+  for(const change of [{kind:"parser",parser_port:5568,parser_port_name:"Versa"},{kind:"add_addresses",addresses:["2001:0db8:0:0:0:0:0:1","192.0.2.2"]}]){
+   const snapshot=await inspect();assert.equal(snapshot.status,"OK",JSON.stringify(snapshot));
+   assert.equal(Object.hasOwn(snapshot.data,"addresses"),false);
+   const parameters={id:"log-1",definition_revision:snapshot.data.definition_revision,change};
+   const plan=await browserRead({...args,parameters,nativeLogSourcePlan:{mode:"plan"}});
+   assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+   const {desired_revision,build_revision,tenant_id,organization_id}=plan.data;
+   const previous=structuredClone(saved);saved.addresses=[...saved.addresses,"192.0.2.3"];
+   const n=writes;
+   const effect={...args,parameters,nativeEffect:"fixture-permit",nativeLogSourcePlan:{mode:"effect",desired_revision,build_revision,tenant_id,organization_id}};
+   assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,n);
+   saved=previous;assert.equal((await browserRead(effect)).status,"OUTCOME_UNKNOWN");
+   const after=await inspect();assert.equal(after.data.definition_revision,desired_revision);
+   assert.equal(after.data.propagation,"NOT_VERIFIED");
+   assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,n+1);
+  }
+  assert.equal(writes,2);assert.deepEqual(saved.addresses,["192.0.2.1","2001:db8::1","192.0.2.2"]);assert.equal(saved.parser_port,5568);
+  saved.org_id="foreign";assert.equal((await inspect()).status,"FORBIDDEN");
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
