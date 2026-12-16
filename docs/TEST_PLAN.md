@@ -1,9 +1,5 @@
 # DataRelay Reach — Verification and acceptance plan — Rev20
 
-## O-21 — Qualification scheduling
-
-Use ROADMAP O-21 G1–G5. Run essential affected contract checks during implementation; consolidate full integrated and operational qualification after in-scope feature completion. ATH/Custom Alert and independent on-premises SOC workflow exits take priority over additional management API coverage. Existing test identifiers, thresholds, real-client gates, lab authorization and release requirements remain unchanged; synthetic candidate tests do not establish operational acceptance.
-
 ## O-21 — Current qualification grouping
 ATH and SOC P0 functionality first, then selective configuration completion and integrated functional acceptance, then existing operating/fault/performance gates. Keep API-T01–08, SOC-T01–06, standalone Browser/RDP gates, actual-client Surface Reconciliation and Full User E2E, 1/5/10 member scale and all release requirements unchanged. Map historical work-package IDs to ROADMAP O-21; private candidates and CI alone are not workflow acceptance. Record supported, Browser-first, unavailable and unverified configuration capabilities without demanding every API.
 

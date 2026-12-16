@@ -1,8 +1,5 @@
 # DataRelay Reach — Product specification — Rev20
 
-## O-21 — Goal-first execution (owner approved 2026-12-17)
-ATH and independent on-premises AI SOC are the P0 Native API feature outcomes, before further selective repeatable configuration. Follow ROADMAP O-21 G1–G5. Keep existing Browser/IronRDP standalone gates, independent platform implementation, shared architecture, compatibility and all acceptance requirements. No exhaustive management API target or new authority.
-
 ## O-21 — Product-outcome delivery order
 Current delivery order: complete ATH/Threat Hunting, independent on-premises AI SOC, selective repeatable configuration, integrated Browser/IronRDP/Native API functional acceptance, operating qualification. This is scheduling, not a change to API-FR-01–09 or platform requirements. Native API coverage is justified by complete repeated workflows; use Browser first for infrequent administration. No claimed support until exact-candidate evidence.
 
