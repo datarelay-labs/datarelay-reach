@@ -413,7 +413,7 @@ impl LeaseManager {
 
     /// Exact current logical lease, including expiry, for a native read fence.
     pub fn native_lease_current(&self, lease: &Lease) -> Result<(), Error> {
-        let txn = self.store.begin()?;
+        let txn = self.store.begin_read()?;
         self.check_native_lease(&txn, lease)?;
         Ok(())
     }

@@ -1361,7 +1361,7 @@ impl NativeIntentKey {
         owner: (&str, &str),
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<WorkflowCheckpoint>> {
-        let txn = store.begin()?;
+        let txn = store.begin_read()?;
         check(&txn)?;
         self.verified_history(&txn)?
             .workflows
@@ -1434,7 +1434,7 @@ impl NativeIntentKey {
         owner: (&str, &str),
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Vec<PendingIntent>> {
-        let txn = store.begin()?;
+        let txn = store.begin_read()?;
         check(&txn)?;
         let records = self.verified_records(&txn)?;
         let tag = self.owner_tag(owner)?;
@@ -1458,7 +1458,7 @@ impl NativeIntentKey {
         owner: (&str, &str),
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<TerminalReceipt>> {
-        let txn = store.begin()?;
+        let txn = store.begin_read()?;
         check(&txn)?;
         let records = self.verified_records(&txn)?;
         let tag = self.owner_tag(owner)?;
@@ -1524,7 +1524,7 @@ impl NativeIntentKey {
         owner: (&str, &str),
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<RecoveredIntent>> {
-        let txn = store.begin()?;
+        let txn = store.begin_read()?;
         check(&txn)?;
         let records = self.verified_records(&txn)?;
         let Some(record) = records
@@ -1844,7 +1844,7 @@ impl NativeIntentKey {
         owner: (&str, &str),
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<String>> {
-        let txn = store.begin()?;
+        let txn = store.begin_read()?;
         check(&txn)?;
         let tag = self.owner_tag(owner)?;
         let records = self.verified_records(&txn)?;

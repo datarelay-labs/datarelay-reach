@@ -83,6 +83,18 @@ pub struct Txn {
     changed: BTreeSet<PathBuf>,
 }
 
+/// A validated immutable snapshot under a shared file lock. It only exposes
+/// an immutable transaction reference to existing authorization readers;
+/// there is no conversion to an owned or mutable Txn, or lock upgrade.
+pub struct ReadTxn(Txn);
+
+impl std::ops::Deref for ReadTxn {
+    type Target = Txn;
+    fn deref(&self) -> &Txn {
+        &self.0
+    }
+}
+
 /// The directories of the Node gateway's state that the Core takes over. Anything else under the legacy root
 /// (locks, browser profiles, scratch files) is left where it is.
 const LEGACY_ROOTS: [&str; 3] = ["oauth", "registered-sites", "session-state"];
@@ -261,6 +273,10 @@ impl StateStore {
     }
 
     fn lock(&self) -> io::Result<File> {
+        self.lock_mode(libc::LOCK_EX)
+    }
+
+    fn lock_mode(&self, mode: libc::c_int) -> io::Result<File> {
         let file = OpenOptions::new()
             .write(true)
             .create(true)
@@ -270,7 +286,7 @@ impl StateStore {
             .open(&self.lock)?;
         loop {
             // SAFETY: The descriptor is open and owned by this File until the lock is dropped.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            if unsafe { libc::flock(file.as_raw_fd(), mode) } == 0 {
                 return Ok(file);
             }
             let error = io::Error::last_os_error();
@@ -281,7 +297,24 @@ impl StateStore {
     }
 
     pub fn begin(&self) -> io::Result<Txn> {
-        let lock = sizing_phase!("lock_wait", self.lock())?;
+        self.begin_locked(libc::LOCK_EX)
+    }
+
+    /// Concurrent readers see a complete committed snapshot. Writers and
+    /// restoration remain exclusive, and cannot run while this view exists.
+    ///
+    /// ```compile_fail
+    /// # fn cannot_mutate(store: &reach_state::StateStore) -> std::io::Result<()> {
+    /// let mut snapshot = store.begin_read()?;
+    /// snapshot.put("lease", "state.json", b"{}".to_vec())?;
+    /// # Ok(()) }
+    /// ```
+    pub fn begin_read(&self) -> io::Result<ReadTxn> {
+        self.begin_locked(libc::LOCK_SH).map(ReadTxn)
+    }
+
+    fn begin_locked(&self, mode: libc::c_int) -> io::Result<Txn> {
+        let lock = sizing_phase!("lock_wait", self.lock_mode(mode))?;
         let tree = sizing_phase!("read_tree", read_tree(&self.root))?;
         sizing_phase!("validate_read", validate(&tree))?;
         Ok(Txn {
@@ -912,6 +945,61 @@ mod tests {
         let txn = dir.store().begin().unwrap();
         assert_eq!(txn.get("", "one.json").unwrap(), Some(b"1".as_slice()));
         assert_eq!(txn.get("", "two.json").unwrap(), Some(b"1".as_slice()));
+    }
+
+    #[test]
+    fn shared_snapshots_coexist_and_exclude_atomic_writer() {
+        use std::sync::mpsc;
+        let dir = Directory::new();
+        let store = dir.store();
+        let separate_reader = dir.store();
+        let separate_writer = dir.store();
+        put(&store, b"1");
+        let first = store.begin_read().unwrap();
+        thread::scope(|scope| {
+            let (reader_ready, reader_wait) = mpsc::channel();
+            let (release, reader_release) = mpsc::channel();
+            scope.spawn(move || {
+                let second = separate_reader.begin_read().unwrap();
+                reader_ready.send(()).unwrap();
+                reader_release.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert_eq!(second.get("", "one.json").unwrap(), Some(b"1".as_slice()));
+                assert_eq!(second.get("", "two.json").unwrap(), Some(b"1".as_slice()));
+            });
+            if reader_wait.recv_timeout(Duration::from_secs(5)).is_err() {
+                drop(first);
+                let _ = release.send(());
+                panic!("shared readers could not coexist");
+            }
+            let writer_probe = OpenOptions::new()
+                .write(true)
+                .open(&separate_writer.lock)
+                .unwrap();
+            // A separate open file description cannot acquire exclusive lock.
+            assert_eq!(
+                unsafe { libc::flock(writer_probe.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                -1
+            );
+            assert_eq!(io::Error::last_os_error().kind(), io::ErrorKind::WouldBlock);
+            let (written, wait_written) = mpsc::channel();
+            scope.spawn(move || {
+                put(&separate_writer, b"2");
+                written.send(()).unwrap();
+            });
+            assert_eq!(first.get("", "one.json").unwrap(), Some(b"1".as_slice()));
+            drop(first);
+            // The second reader still excludes writes.
+            assert_eq!(
+                unsafe { libc::flock(writer_probe.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                -1
+            );
+            assert_eq!(io::Error::last_os_error().kind(), io::ErrorKind::WouldBlock);
+            release.send(()).unwrap();
+            wait_written.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        let after = store.begin_read().unwrap();
+        assert_eq!(after.get("", "one.json").unwrap(), Some(b"2".as_slice()));
+        assert_eq!(after.get("", "two.json").unwrap(), Some(b"2".as_slice()));
     }
 
     #[test]
