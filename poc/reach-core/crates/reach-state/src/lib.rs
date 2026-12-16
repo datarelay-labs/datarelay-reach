@@ -313,6 +313,13 @@ fn exchange(left: &Path, right: &Path) -> io::Result<()> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BackupPoint {
+    Created,
+    Synced,
+    Renamed,
+}
+
 struct Stage(PathBuf);
 impl Drop for Stage {
     fn drop(&mut self) {
@@ -545,6 +552,29 @@ impl StateStore {
     }
 
     fn backup(&self, target: &Path, tree: &Tree) -> io::Result<()> {
+        self.backup_staged(
+            target,
+            tree,
+            &format!(".reach-backup-{}", Uuid::new_v4()),
+            |_| Ok(()),
+        )
+    }
+
+    // A caller with a recovery protocol may supply a verifiable staging
+    // identity. Ordinary backups retain the same random temporary names.
+    fn backup_staged(
+        &self,
+        target: &Path,
+        tree: &Tree,
+        stage_name: &str,
+        mut hook: impl FnMut(BackupPoint) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut components = Path::new(stage_name).components();
+        if !matches!(components.next(), Some(Component::Normal(name)) if name == stage_name)
+            || components.next().is_some()
+        {
+            return Err(invalid("invalid backup stage name"));
+        }
         let name = target
             .file_name()
             .ok_or_else(|| invalid("backup needs a name"))?;
@@ -560,8 +590,15 @@ impl StateStore {
         if target.exists() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
-        let stage = Stage(parent.join(format!(".reach-backup-{}", Uuid::new_v4())));
-        private_dir(&stage.0)?;
+        let path = parent.join(stage_name);
+        if path == target {
+            return Err(invalid("backup stage aliases target"));
+        }
+        // Own cleanup only after exclusive creation succeeds. Never remove
+        // a previously existing stage on create failure.
+        private_dir(&path)?;
+        let stage = Stage(path);
+        hook(BackupPoint::Created)?;
         private_dir(&stage.0.join("data"))?;
         write_tree(&stage.0.join("data"), tree)?;
         write_file(
@@ -570,6 +607,7 @@ impl StateStore {
             &serde_json::to_vec(&manifest(tree)?)?,
         )?;
         File::open(&stage.0)?.sync_all()?;
+        hook(BackupPoint::Synced)?;
         let old = CString::new(stage.0.as_os_str().as_bytes())?;
         let new = CString::new(target.as_os_str().as_bytes())?;
         // SAFETY: Both paths are live, terminated C strings. NOREPLACE prevents clobbering a backup.
@@ -585,6 +623,7 @@ impl StateStore {
         {
             return Err(io::Error::last_os_error());
         }
+        hook(BackupPoint::Renamed)?;
         File::open(parent)?.sync_all()?;
         verified_backup(&target)?;
         Ok(())
@@ -1070,6 +1109,33 @@ mod tests {
         assert!(StateInstance::acquire(&dir.0).is_err());
         drop(successor);
         assert!(StateInstance::acquire(&dir.0).is_ok());
+    }
+
+    #[test]
+    fn backup_stage_collision_does_not_remove_existing_material() {
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"1");
+        let tree = store.read_snapshot().unwrap();
+        let target = dir.0.join("backup");
+        let stage = dir.0.join("known-stage");
+        private_dir(&stage).unwrap();
+        write_file(&stage.join("marker"), 0o600, b"retained").unwrap();
+        assert!(store
+            .backup_staged(&target, &tree, "known-stage", |_| Ok(()))
+            .is_err());
+        assert_eq!(fs::read(stage.join("marker")).unwrap(), b"retained");
+        assert!(!target.exists());
+        for name in ["../escape", ".", "backup", "/absolute", "nested/name"] {
+            assert!(store
+                .backup_staged(&target, &tree, name, |_| Ok(()))
+                .is_err());
+            assert!(!target.exists());
+        }
+        store
+            .backup_staged(&target, &tree, "new-stage", |_| Ok(()))
+            .unwrap();
+        assert!(verified_backup(&target).unwrap() == tree);
     }
 
     #[test]

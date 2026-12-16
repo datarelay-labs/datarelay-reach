@@ -209,11 +209,43 @@ pub(super) struct Guard {
     witness: Arc<dyn Witness>,
     stages: PathBuf,
     fault: Mutex<Option<LocalFault>>,
+    backup_stop: Option<(String, PathBuf)>,
 }
 
 impl Guard {
     fn genesis_path(&self) -> PathBuf {
         self.stages.join(format!("genesis-{}", self.id))
+    }
+
+    fn genesis_building_name(&self, head: &Head) -> String {
+        let digest: String = head.digest.iter().map(|b| format!("{b:02x}")).collect();
+        let body = format!("building-genesis.{digest}");
+        format!("{body}.{}", self.stage_tag(&body))
+    }
+
+    fn backup_stage(
+        &self,
+        store: &StateStore,
+        target: &Path,
+        tree: &Tree,
+        name: &str,
+    ) -> io::Result<()> {
+        store.backup_staged(target, tree, name, |point| {
+            let phase = match point {
+                crate::BackupPoint::Created => "backup-created",
+                crate::BackupPoint::Synced => "backup-synced",
+                crate::BackupPoint::Renamed => "backup-renamed",
+            };
+            if let Some((wanted, ready)) = &self.backup_stop {
+                if wanted == phase {
+                    crate::write_file(ready, 0o600, phase.as_bytes())?;
+                    loop {
+                        std::thread::park();
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 
     fn stage_genesis(&self, txn: Txn) -> io::Result<Txn> {
@@ -234,13 +266,20 @@ impl Guard {
             return Err(invalid("witness already enrolled"));
         }
         let path = self.genesis_path();
+        let building_name = self.genesis_building_name(&head);
+        let building = self.stages.join(&building_name);
         match std::fs::symlink_metadata(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                self.admit_stage(&directory, None, Some(tree_backup_bytes(&txn.tree)?))?;
-                store.backup(&path, &txn.tree)?;
+                self.admit_stage(
+                    &directory,
+                    None,
+                    Some(tree_backup_bytes(&txn.tree)?),
+                    Some(&building),
+                )?;
+                self.backup_stage(store, &path, &txn.tree, &building_name)?;
             }
             Err(e) => return Err(e),
-            Ok(_) => self.admit_stage(&directory, None, None)?,
+            Ok(_) => self.admit_stage(&directory, None, None, Some(&building))?,
         }
         // A previous stage is usable only for the exact same genesis and
         // predecessor. Never replace an uncertain enrollment stage.
@@ -339,7 +378,7 @@ impl Guard {
             .candidate_stage_tag(format!("{}:{body}", self.id).as_bytes())
     }
 
-    fn step_path(&self, step: &Transition) -> PathBuf {
+    fn step_name(&self, step: &Transition, building: bool) -> String {
         let digest: String = step
             .next
             .digest
@@ -347,11 +386,18 @@ impl Guard {
             .map(|b| format!("{b:02x}"))
             .collect();
         let body = format!(
-            "stage.{}.{}.{}.{}",
-            step.next.seq, step.epoch, step.token, digest
+            "{}.{}.{}.{}.{}",
+            if building { "building" } else { "stage" },
+            step.next.seq,
+            step.epoch,
+            step.token,
+            digest
         );
-        self.stages
-            .join(format!("{body}.{}", self.stage_tag(&body)))
+        format!("{body}.{}", self.stage_tag(&body))
+    }
+
+    fn step_path(&self, step: &Transition) -> PathBuf {
+        self.stages.join(self.step_name(step, false))
     }
 
     fn stage_identity(&self, name: &str) -> io::Result<(u64, u64)> {
@@ -362,7 +408,7 @@ impl Guard {
             return Err(invalid("unauthenticated recovery stage name"));
         }
         let parts: Vec<_> = body.split('.').collect();
-        let ["stage", seq, epoch, token, digest] = parts.as_slice() else {
+        let ["stage" | "building", seq, epoch, token, digest] = parts.as_slice() else {
             return Err(invalid("invalid recovery stage name"));
         };
         let n: u64 = seq.parse().map_err(|_| invalid("invalid stage sequence"))?;
@@ -397,6 +443,7 @@ impl Guard {
         directory: &File,
         current: Option<&Snapshot>,
         new_bytes: Option<u64>,
+        vacant_genesis_build: Option<&Path>,
     ) -> io::Result<()> {
         let mut obsolete = Vec::new();
         let mut count = 0usize;
@@ -406,6 +453,13 @@ impl Guard {
             let path = entry.path();
             if !entry.file_type()?.is_dir() {
                 return Err(invalid("invalid recovery stage layout"));
+            }
+            // Enrollment may retire only the exact authenticated building
+            // identity for its pristine predecessor, after a confirmed vacant
+            // provider slot. A building directory is never enrollment proof.
+            if vacant_genesis_build == Some(path.as_path()) && current.is_none() {
+                obsolete.push(path);
+                continue;
             }
             if path != self.genesis_path() {
                 let name = entry.file_name();
@@ -475,7 +529,7 @@ impl Guard {
         if after != expected {
             return Err(invalid("witness fence not confirmed"));
         }
-        self.admit_stage(&directory, Some(&after), None)
+        self.admit_stage(&directory, Some(&after), None, None)
     }
 
     fn fault_at(&self, point: LocalFault) -> io::Result<()> {
@@ -526,10 +580,11 @@ impl Guard {
             &directory,
             Some(&predecessor),
             Some(tree_backup_bytes(&txn.tree)?),
+            None,
         )?;
         // Durable exact successor before prepare: randomness/nonce/ciphertext
         // must never be reconstructed from a request after an uncertain ack.
-        txn.store.backup(&stage, &txn.tree)?;
+        self.backup_stage(&txn.store, &stage, &txn.tree, &self.step_name(&step, true))?;
         let staged = self.verified_stage(&stage)?;
         if staged != txn.tree {
             return Err(invalid("continuity stage readback differs"));
@@ -783,6 +838,7 @@ mod tests {
                 witness: authority.clone(),
                 stages,
                 fault: Mutex::new(None),
+                backup_stop: None,
             });
             Self {
                 dir,
@@ -905,6 +961,45 @@ mod tests {
     }
 
     #[test]
+    fn head_witness_enrollment_retires_only_exact_vacant_genesis_building() {
+        let lab = Lab::unenrolled();
+        let tx = lab.guard.stage_genesis(lab.store.begin().unwrap()).unwrap();
+        let head = commitment(&tx, &lab.key, lab.guard.id).unwrap();
+        drop(tx);
+        let building = lab
+            .guard
+            .stages
+            .join(lab.guard.genesis_building_name(&head));
+        private_dir(&building).unwrap();
+        // A partial stage is not a backup. No inference from age or bytes.
+        crate::write_file(&building.join("partial"), 0o600, b"partial").unwrap();
+        let unknown = lab.guard.stages.join("unrecognized");
+        private_dir(&unknown).unwrap();
+        assert!(lab.guard.enroll_new(&lab.store).is_err());
+        assert!(building.exists());
+        assert!(unknown.exists());
+        fs::remove_dir(&unknown).unwrap();
+        lab.authority.unavailable.store(true, Ordering::SeqCst);
+        assert!(lab.guard.enroll_new(&lab.store).is_err());
+        assert!(building.exists());
+        lab.authority.unavailable.store(false, Ordering::SeqCst);
+        // A changed predecessor changes the expected genesis identity;
+        // do not retire the old building on that basis.
+        let before = lab.store.read_snapshot().unwrap();
+        let mut tx = lab.store.begin().unwrap();
+        tx.put("fixture", "other", b"changed".to_vec()).unwrap();
+        tx.commit().unwrap();
+        assert!(lab.guard.enroll_new(&lab.store).is_err());
+        assert!(building.exists());
+        lab.rollback_fixture(&before);
+        lab.guard.enroll_new(&lab.store).unwrap();
+        assert!(!building.exists());
+        assert_eq!(lab.state().current, head);
+        assert!(lab.guard.genesis_path().exists());
+        assert!(lab.guard.enroll_new(&lab.store).is_err());
+    }
+
+    #[test]
     fn head_witness_enrollment_never_replaces_authenticated_history_or_competing_slot() {
         let lab = Lab::unenrolled();
         lab.key.provision_new(&lab.store).unwrap();
@@ -921,6 +1016,7 @@ mod tests {
             witness: lab.authority.clone(),
             stages: other.guard.stages.clone(),
             fault: Mutex::new(None),
+            backup_stop: None,
         };
         let mut txn = other.store.begin().unwrap();
         txn.put("fixture", "other", b"different".to_vec()).unwrap();
@@ -1566,9 +1662,10 @@ mod tests {
         let guard = Arc::new(Guard {
             id,
             key,
-            witness: Arc::new(DiskAuthority::open(dir, stop).unwrap()),
+            witness: Arc::new(DiskAuthority::open(dir, stop.clone()).unwrap()),
             stages: dir.join("stages"),
             fault: Mutex::new(None),
+            backup_stop: stop,
         });
         let mut store = StateStore::open(dir.join("state")).unwrap();
         store.head_witness = Some(guard.clone());
@@ -1631,7 +1728,15 @@ mod tests {
             process::{Command, Stdio},
             time::{Duration, Instant},
         };
-        for phase in ["before-prepare", "prepared", "published", "finalized"] {
+        for phase in [
+            "backup-created",
+            "backup-synced",
+            "backup-renamed",
+            "before-prepare",
+            "prepared",
+            "published",
+            "finalized",
+        ] {
             let lab = Lab::new();
             let witness = StateStore::open(lab.dir.join("witness")).unwrap();
             let mut t = witness.begin().unwrap();
@@ -1681,7 +1786,24 @@ mod tests {
                 matches!(phase, "published" | "finalized")
             );
             guard.recover(&reopened).unwrap();
-            if phase == "before-prepare" {
+            if matches!(
+                phase,
+                "backup-created" | "backup-synced" | "backup-renamed" | "before-prepare"
+            ) {
+                // Both the unfinished authenticated building and the complete
+                // but never-prepared backup must survive until a confirmed fence.
+                let stages = abandoned_paths(&lab);
+                assert_eq!(stages.len(), 1);
+                let name = stages[0].file_name().unwrap().to_str().unwrap();
+                assert_eq!(
+                    name.starts_with("building."),
+                    matches!(phase, "backup-created" | "backup-synced")
+                );
+                assert!(guard.stage_identity(name).is_ok());
+                assert_eq!(guard.get().unwrap().epoch, 0);
+                guard.reconcile_unprepared(&reopened).unwrap();
+                assert!(abandoned_paths(&lab).is_empty());
+                assert_eq!(guard.get().unwrap().epoch, 1);
                 assert!(matches!(
                     lab.reserve(&reopened, &intent).unwrap(),
                     Admission::Reserved(_)
