@@ -2774,6 +2774,36 @@ fn valid_selected_query_review(p: &Value, body: &Value) -> bool {
         )
 }
 
+// Exact private read-only Case comment plan. This is not a reservation
+// or an effect grant; the existing write executor does not admit it yet.
+fn valid_case_comment_plan(site: &Site, p: &Value, result: &Value) -> bool {
+    let d = &result["data"];
+    let Some(comment) = p["comment"].as_str() else {
+        return false;
+    };
+    let Some(artifact) = p["analysis_sha256"].as_str().filter(|s| revision(s)) else {
+        return false;
+    };
+    let body = json!({"comment":comment});
+    eligible(site)
+        && p.as_object().is_some_and(|o| o.len() == 6)
+        && p["id"].as_str().is_some_and(valid_id)
+        && p["selected_tenant_id"].as_str().is_some_and(super::valid_selected_tenant)
+        && comment.len() <= 4000
+        && !comment.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+        && comment.starts_with(&format!("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: {artifact}\n"))
+        && result.as_object().is_some_and(|o| o.len() == 2)
+        && result["status"] == "NATIVE_PLAN"
+        && d.as_object().is_some_and(|o| o.len() == 12)
+        && d["body"] == body
+        && serde_json::to_string(&body).ok().as_deref() == d["body_json"].as_str()
+        && d["tenant_id"] == p["selected_tenant_id"]
+        && d["organization_id"].as_str().is_some_and(|s| bounded(s,256))
+        && ["case_revision","comments_revision","build_revision","registry_revision","identity_binding","relation_revision","analysis_sha256","inventory_sha256"]
+            .iter().all(|k| d[*k].as_str().is_some_and(revision))
+        && ["relation_revision","analysis_sha256","inventory_sha256"].iter().all(|k| d[*k] == p[*k])
+}
+
 pub(crate) fn validate_inspection(
     site: &Site,
     page: &str,
@@ -2861,6 +2891,10 @@ pub(crate) fn validate_inspection(
         (Some("internal.query.saved.test" | "internal.ath.query.preview"), Some("UNCHANGED")) => {
             false
         }
+        (Some("internal.soc.case_comment.plan"), Some("NATIVE_PLAN")) => {
+            exact_page() && valid_case_comment_plan(site, &input["parameters"], body)
+        }
+        (Some("internal.soc.case_comment.plan"), Some("OK" | "UNCHANGED")) => false,
         (Some("internal.query.rename.plan"), Some("NATIVE_PLAN")) => {
             exact_page() && valid_rename_plan(site, &input["parameters"], body)
         }
@@ -2939,6 +2973,39 @@ mod tests {
     use reach_gateway::sites::Kind;
     use reach_state::{native_intent::Admission, StateStore};
 
+    #[test]
+    fn case_comment_plan_rejects_forged_scope_body_and_receipt() {
+        let site = site(
+            "fixture",
+            "https://fixture.invalid",
+            Kind::Dp,
+            Some("fixture"),
+        );
+        let rev = "a".repeat(64);
+        let p = json!({"id":"case-1","selected_tenant_id":"tenant-a",
+            "comment":format!("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: {rev}\nSummary"),
+            "relation_revision":rev,"analysis_sha256":rev,"inventory_sha256":rev});
+        let body = json!({"comment":p["comment"]});
+        let result = json!({"status":"NATIVE_PLAN","data":{"body":body,"body_json":serde_json::to_string(&body).unwrap(),
+            "tenant_id":"tenant-a","organization_id":"org-a","case_revision":rev,"comments_revision":rev,
+            "build_revision":rev,"registry_revision":rev,"identity_binding":rev,"relation_revision":rev,
+            "analysis_sha256":rev,"inventory_sha256":rev}});
+        assert!(valid_case_comment_plan(&site, &p, &result));
+        for (field, value) in [
+            ("tenant_id", json!("tenant-b")),
+            ("body_json", json!("{}")),
+            ("analysis_sha256", json!("b".repeat(64))),
+            ("inventory_sha256", json!("c".repeat(64))),
+            ("relation_revision", json!("d".repeat(64))),
+            ("comments_revision", json!("bad")),
+            ("identity_binding", json!("bad")),
+            ("organization_id", json!("")),
+        ] {
+            let mut bad = result.clone();
+            bad["data"][field] = value;
+            assert!(!valid_case_comment_plan(&site, &p, &bad), "{field}");
+        }
+    }
     #[test]
     fn selected_query_review_rejects_forged_scope_dependencies_and_preview() {
         let entries: Value = serde_json::from_str(include_str!(

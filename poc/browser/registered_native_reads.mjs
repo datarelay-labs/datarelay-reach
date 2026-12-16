@@ -1,5 +1,5 @@
 // Optional native carrier in the existing registered browser. Public reads remain read-only.
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
 import {browserRead,buildDigest,createReadProof} from "./read_catalog.mjs";
 import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
@@ -17,6 +17,7 @@ const {createAthReadEngine,createQueryReadEngine,createSocReadEngine}=composeRea
 const allowed=new Set(["query.saved.test","ath.query.preview"]);
 const planOperation="internal.ath.schedule.plan",recoveryOperation="internal.ath.schedule.reconcile";
 const manualPlanOperation="internal.ath.manual.plan",manualOperation="ath.run.manual";
+const commentPlanOperation="internal.soc.case_comment.plan";
 const renameOperation="query.saved.rename",renamePlan="internal.query.rename.plan",renameReconcile="internal.query.rename.reconcile";
 const creationOperations=Object.freeze({"internal.ath.create.plan":"ath.definition.create","internal.query.create.plan":"query.saved.create"});
 const creationReconciliations=Object.freeze({"internal.ath.create.reconcile":"ath.definition.create","internal.query.create.reconcile":"query.saved.create"});
@@ -53,6 +54,20 @@ const plain=value=>value!==null&&typeof value==="object"&&Object.getPrototypeOf(
 const nativeScope=value=>hex(value?.build_revision)&&identifier(value?.tenant_id)&&
  typeof value?.organization_id==="string"&&value.organization_id.length>0&&value.organization_id.length<=256&&
  !/[\x00-\x1f\x7f-\x9f]/u.test(value.organization_id);
+// All inventory schema keys are fixed ASCII. Match Core's sorted JSON
+// encoding; any representation disagreement fails closed.
+const canonicalInventory=v=>Array.isArray(v)?v.map(canonicalInventory):plain(v)?
+ Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonicalInventory(v[k])])):v;
+const inventoryDigest=v=>createHash("sha256").update(JSON.stringify(canonicalInventory(v))).digest("hex");
+function commentInput(p){
+ const keys=["id","comment","selected_tenant_id","relation_revision","analysis_sha256","inventory_sha256"];
+ return plain(p)&&Reflect.ownKeys(p).length===keys.length&&keys.every(k=>Object.hasOwn(p,k))&&
+   identifier(p.id)&&identifier(p.selected_tenant_id)&&!["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())&&
+   [p.relation_revision,p.analysis_sha256,p.inventory_sha256].every(hex)&&typeof p.comment==="string"&&
+   Buffer.byteLength(p.comment)<=4000&&!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(p.comment)&&
+   p.comment.startsWith("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: "+p.analysis_sha256+"\n")?
+   Object.freeze(structuredClone(p)):null;
+}
 function renameInput(p){
  const name=s=>typeof s==="string"&&/^[A-Za-z0-9_. -]{1,256}$/u.test(s)&&s.trim()===s&&s.length>0;
  return plain(p)&&Reflect.ownKeys(p).length===4&&identifier(p.id)&&name(p.expected)&&name(p.name)&&p.name!==p.expected&&hex(p.definition_revision)?Object.freeze(structuredClone(p)):null;
@@ -474,10 +489,13 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     }else renameParameters=renameInput(input.parameters);
     if(!renameParameters)return fail("INVALID_INPUT");
   }
+  const commentPlan=input.operation===commentPlanOperation;
+  const commentParameters=commentPlan?commentInput(input.parameters):null;
+  if(commentPlan&&!commentParameters)return fail("INVALID_INPUT");
   const manual=input.operation===manualPlanOperation;
   const m=input.parameters;
   if(manual&&!manualInput(m))return fail("INVALID_INPUT");
-  if(!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  if(!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
@@ -489,6 +507,31 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    let result;
    if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
    else if(socRead)result=await active.socReads.execute(input.operation,input.parameters,socReadRegistry.revision);
+   else if(commentPlan){
+    // A fresh relation witness on the exact registered allocation is
+    // independent of the raw evaluator's case and comment-list revisions.
+    const p=commentParameters,scope={selected_tenant_id:p.selected_tenant_id,id:p.id};
+    const inventory=()=>active.socReads.execute("internal.soc.selected_case_inventory",scope,socReadRegistry.revision);
+    const first=await inventory();
+    if(first?.status!=="OK")return readFailure(first);
+    if(first.data.relation_revision!==p.relation_revision||inventoryDigest(first)!==p.inventory_sha256)return fail("REVISION_CHANGED");
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const value=await page.evaluate(browserRead,{origin,op:{id:"case.comment.create",path:"/api/cases",method:"POST"},
+      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
+      parameters:{id:p.id,comment:p.comment},nativeCaseCommentPlan:{tenant_id:p.selected_tenant_id,analysis_sha256:p.analysis_sha256}});
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    if(value?.status!=="NATIVE_PLAN")return readFailure(value);
+    const d=value.data;
+    if(!plain(d)||Reflect.ownKeys(d).length!==6||!nativeScope(d)||d.tenant_id!==p.selected_tenant_id||
+       ![d.case_revision,d.comments_revision].every(hex)||!isDeepStrictEqual(d.body,{comment:p.comment}))return fail("UPSTREAM_ERROR");
+    const last=await inventory();
+    if(last?.status!=="OK")return readFailure(last);
+    if(!isDeepStrictEqual(first,last))return fail("REVISION_CHANGED");
+    // Read-only contract: no active.plan cache and no effect grant yet.
+    result={status:"NATIVE_PLAN",data:{...d,body_json:JSON.stringify(d.body),identity_binding:active.pin,
+      registry_revision:nativeOperationRegistry.revision,relation_revision:p.relation_revision,
+      analysis_sha256:p.analysis_sha256,inventory_sha256:p.inventory_sha256}};
+   }
    else if(rename){
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(renameRecovery&&(renameScope.identity_binding!==active.pin||renameScope.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");

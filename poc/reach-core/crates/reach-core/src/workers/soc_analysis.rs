@@ -25,6 +25,36 @@ impl Workers {
         source: &AnalysisSource<'_>,
         bounds: crate::pages::Bounds,
     ) -> Value {
+        self.native_soc_case_comment_preflight(member, site, page, tenant, source, bounds, false)
+            .await
+    }
+
+    /// Read-only Worker plan with bound actor and current comment-list revision.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_case_comment_write_plan(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        source: &AnalysisSource<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        self.native_soc_case_comment_preflight(member, site, page, tenant, source, bounds, true)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn native_soc_case_comment_preflight(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        source: &AnalysisSource<'_>,
+        bounds: crate::pages::Bounds,
+        worker_plan: bool,
+    ) -> Value {
         let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
@@ -115,6 +145,54 @@ impl Workers {
                 if pages.iter().any(|p| p == page) && body["status"] == "OK" =>
             {
                 match plan.verify_current(&body) {
+                    Ok(data) if worker_plan => {
+                        let request = json!({"operation":"internal.soc.case_comment.plan","parameters":{
+                            "id":data["parameters"]["id"],"comment":data["parameters"]["comment"],
+                            "selected_tenant_id":tenant,"relation_revision":data["relation_revision"],
+                            "analysis_sha256":data["analysis_artifact"]["sha256"],"inventory_sha256":data["inventory_sha256"]}});
+                        let remaining = bounds
+                            .deadline
+                            .saturating_duration_since(Instant::now())
+                            .as_millis() as u64;
+                        if remaining <= 1100 {
+                            return crate::tools::status("DEADLINE_REACHED");
+                        }
+                        let outcome = Self::call_on_worker(
+                            worker.clone(),
+                            control.clone(),
+                            PageCall {
+                                operation: "native_read".into(),
+                                page: page.into(),
+                                input: request.clone(),
+                                deadline_ms: remaining - 1100,
+                                cancellation: bounds.cancellation.clone(),
+                            },
+                        )
+                        .await;
+                        if let Err(code) = check() {
+                            return crate::tools::status(code);
+                        }
+                        match crate::native::validate_inspection(&record, page, &request, outcome) {
+                            PageOutcome::Done { body, pages }
+                                if pages.iter().any(|p| p == page)
+                                    && body["status"] == "NATIVE_PLAN" =>
+                            {
+                                json!({"status":"OK","data":{"preview":data,"worker_plan":body["data"],"effect":"none"}})
+                            }
+                            PageOutcome::Done { body, .. } | PageOutcome::Bare(body)
+                                if body["status"] != "OK" && body["status"] != "NATIVE_PLAN" =>
+                            {
+                                crate::tools::status(
+                                    body["status"].as_str().unwrap_or("UPSTREAM_ERROR"),
+                                )
+                            }
+                            PageOutcome::Timeout | PageOutcome::Cancelled => {
+                                crate::tools::status("DEADLINE_REACHED")
+                            }
+                            PageOutcome::Busy => crate::tools::status("BROWSER_BUSY"),
+                            _ => crate::tools::status("ROUTE_UNAVAILABLE"),
+                        }
+                    }
                     Ok(data) => json!({"status":"OK","data":data}),
                     Err(code) => crate::tools::status(code),
                 }

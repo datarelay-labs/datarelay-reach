@@ -6511,3 +6511,54 @@ test("selected case alert inventory verifies every retained SER and stable case 
   assert.equal(mutations,0);
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+
+test("private SOC comment plan validates scope, existing comments and drift without a POST",async()=>{
+ const origin="https://fixture.invalid",detail="/api/cases/case-1",target=detail+"/comments";
+ const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const row={_id:"case-1",cust_id:"tenant-a",org_id:"org-a",status:"New"};
+ const digest=createHash("sha256").update("fixture-build").digest("hex");
+ const pin=createHash("sha256").update(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,identity.cust_id])).digest("hex");
+ const artifact="a".repeat(64),comment="DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: "+artifact+"\nSummary";
+ const request={origin,op:{id:"case.comment.create",path:"/api/cases",method:"POST"},field:"trusted_binding",
+  expected:"fixture",denial:false,buildDigest:digest,binding:pin,parameters:{id:"case-1",comment},
+  nativeCaseCommentPlan:{tenant_id:"tenant-a",analysis_sha256:artifact}};
+ const savedLocation=globalThis.location,savedFetch=globalThis.fetch;
+ let mode,caseReads,commentReads,writes=0;
+ const item={_id:"existing",case_id:"case-1",user:"other-user",comment:"Analyst note"};
+ const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  if(options.method!=="GET"){writes++;throw Error("Unexpected effect");}
+  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return response({data:identity});
+  if(url===detail){caseReads++;return response({data:mode==="foreign"?{...row,cust_id:"tenant-b"}:
+    mode==="case-drift"&&caseReads>1?{...row,status:"Resolved"}:row});}
+  assert.equal(url,target);commentReads++;
+  if(mode==="hidden")return response({},403);
+  if(mode==="duplicate")return response({data:[{...item,comment}]});
+  if(mode==="malformed")return response({data:[item,item]});
+  return response({data:[mode==="comment-drift"&&commentReads>1?{...item,comment:"changed"}:item]});
+ };
+ try{
+  for(const [scenario,status] of [["ok","NATIVE_PLAN"],["foreign","FORBIDDEN"],["hidden","FORBIDDEN"],
+    ["duplicate","CONFLICT"],["malformed","UPSTREAM_ERROR"],["case-drift","REVISION_CHANGED"],["comment-drift","REVISION_CHANGED"]]){
+    [mode,caseReads,commentReads]=[scenario,0,0];
+    const result=await browserRead(request);
+    assert.equal(result.status,status,scenario);
+    if(status==="NATIVE_PLAN"){assert.deepEqual(result.data.body,{comment});assert.equal(result.data.tenant_id,"tenant-a");
+      assert.match(result.data.case_revision,/^[a-f0-9]{64}$/);assert.match(result.data.comments_revision,/^[a-f0-9]{64}$/);
+      assert.equal(Object.hasOwn(result.data,"comments"),false);}
+  }
+  mode="ok";
+  for(const bad of [{...request,nativeEffect:"fake"},{...request,nativeCaseCommentPlan:{...request.nativeCaseCommentPlan,tenant_id:"tenant-b"}},
+   {...request,parameters:{id:"case-1",comment:"wrong receipt"}}]){
+   assert.notEqual((await browserRead(bad)).status,"NATIVE_PLAN");
+  }
+  assert.equal(writes,0);
+ }finally{
+  globalThis.fetch=savedFetch;
+  if(savedLocation===undefined)delete globalThis.location;else globalThis.location=savedLocation;
+ }
+});

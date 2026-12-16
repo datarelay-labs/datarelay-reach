@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {createRegisteredNativeReads} from "./registered_native_reads.mjs";
 const origin="https://fixture.invalid",pin="a".repeat(64);
 function fixture(){
@@ -474,4 +475,48 @@ test("case inventory composes pinned pages and refuses cross-page gaps, drift an
  for(const m of ["duplicate","case-drift","revision-drift"]){const r=await run(m);assert.notEqual(r.status,"OK",m);assert.equal(r.data,undefined);}
  assert.deepEqual(await run("denied"),{status:"FORBIDDEN"});
  assert.deepEqual(await carrier.execute(page,{operation:"internal.soc.selected_case_inventory",parameters:{...input,selected_tenant_id:"all-tenants"}}),{status:"INVALID_INPUT"});
+});
+
+
+test("SOC comment plan binds the same inventory and never arms the effect transport",async()=>{
+ const tenant="tenant-a",id="case-1",artifact="b".repeat(64);
+ const comment="DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: "+artifact+"\nSummary";
+ const p={id,comment,selected_tenant_id:tenant,relation_revision:pin,analysis_sha256:artifact,inventory_sha256:"c".repeat(64)};
+ let phase="VERIFYING",mode="ok",reads=0,plans=0;
+ const page={url:()=>origin,evaluate:async(_fn,args)=>{
+   plans++;assert.equal(args.op.id,"case.comment.create");
+   assert.deepEqual(args.nativeCaseCommentPlan,{tenant_id:tenant,analysis_sha256:artifact});
+   assert.deepEqual(args.parameters,{id,comment});assert.equal(args.nativeEffect,undefined);
+   return {status:"NATIVE_PLAN",data:{body:{comment},case_revision:pin,comments_revision:pin,
+     tenant_id:mode==="foreign"?"tenant-b":tenant,organization_id:"org-a",build_revision:pin}};
+ }};
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:x=>x===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({status:async()=>({authenticated:true}),inspectInventoryCandidate:async(op,args)=>{
+   reads++;assert.equal(op,"case.detail");assert.equal(args.include_alerts,true);
+   const alert={id:"alert-1",index:"aella-ser-fixture",timestamp:mode==="drift"&&reads===2?1001:1000,tenantid:tenant,selected_tenant_id:tenant,execution_authority:"unverified"};
+   return {status:"OK",data:{id,cust_id:tenant,status:"New",severity:"High",alert_count:1,selected_tenant_id:tenant,
+     organization_evidence:"matched",execution_authority:"unverified",associated_alerts:[alert],observed_association_count:1,
+     association_coverage:"count_matched",offset:0,relation_revision:pin,next_offset:null,snapshot:"non_atomic",completeness:"unverified"}};
+  }})});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const inventory=await carrier.execute(page,{operation:"internal.soc.selected_case_inventory",parameters:{id,selected_tenant_id:tenant}});
+ assert.equal(inventory.status,"OK");
+ const sorted=v=>Array.isArray(v)?v.map(sorted):v&&typeof v==="object"?
+   Object.fromEntries(Object.keys(v).sort().map(k=>[k,sorted(v[k])])):v;
+ p.inventory_sha256=createHash("sha256").update(JSON.stringify(sorted(inventory))).digest("hex");
+ reads=0;
+ const run=(parameters=p)=>carrier.execute(page,{operation:"internal.soc.case_comment.plan",parameters});
+ const good=await run();assert.equal(good.status,"NATIVE_PLAN",JSON.stringify(good));
+ assert.equal(good.data.analysis_sha256,artifact);assert.equal(good.data.identity_binding,pin);
+ assert.equal(good.data.inventory_sha256,p.inventory_sha256);assert.equal(reads,2);assert.equal(plans,1);
+ assert.equal((await carrier.executeEffect(page,{operation:"case.comment.create",parameters:p,plan:good.data})).status,"INVALID_INPUT");
+ assert.equal((await carrier.execute(page,{operation:"case.comment.create",parameters:p})).status,"UNVERIFIED_OPERATION");
+ for(const [m,status] of [["drift","REVISION_CHANGED"],["foreign","UPSTREAM_ERROR"]]){
+   mode=m;reads=0;assert.equal((await run()).status,status,m);
+ }
+ assert.equal((await run({...p,relation_revision:"d".repeat(64)})).status,"REVISION_CHANGED");
+ assert.equal((await run({...p,inventory_sha256:"d".repeat(64)})).status,"REVISION_CHANGED");
+ assert.equal((await run({...p,analysis_sha256:"d".repeat(64)})).status,"INVALID_INPUT");
+ phase="HUMAN";assert.equal((await run()).status,"AUTH_REQUIRED");
 });
