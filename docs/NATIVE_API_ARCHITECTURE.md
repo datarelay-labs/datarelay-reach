@@ -369,3 +369,17 @@ LoadedHistory now returns both validated records and workflow rows from the same
 | 50,000 | 2,370.6 | 14,751.0 | 7,615.0 | 5,025.8 |
 
 Single run per size, same host/profile, variable host load and UUID bucket occupancy. The write path improved, but read latency at 50k was worse than baseline and 5-concurrent wall remained approximately 14.7 s. Do not claim uniform speedup or close performance remediation. Next remove redundant complete JSON cloning/repartition during authenticated read validation using one shared placement algorithm, preserve exact partition checks and all retained history, then remeasure. Whole-tree locking/publication remains a separate potential bottleneck.
+
+### WP1 direct authenticated archive placement validation
+
+The v9 reader and writer share ArchivePlacements: expected hot or one exact SHA-256 bucket for each standalone record and parent/child group. Reader verifies root MAC, exact inventory, every bucket digest and shape, cold terminal-only constraint, cumulative size/count limits and compares expected placement with actual source membership while moving parsed rows into a single reconstruction. It no longer builds an original cloned archive tree plus another reconstructed partition solely for equality. Empty buckets are explicitly invalid; order within each bucket is preserved. Existing typed record/workflow validation, global duplicate/ownership checks and all write/publish append-only checks remain. No v9 format changes, weaker authentication, cache or new storage. New signed fixture re-authenticates deliberately wrong parent/child placements (child separately, parent hot, entire group wrong bucket) and extra empty bucket inside an uncommitted isolated transaction; all are refused, original receipt stays valid.
+
+Release reach-state 36/36 PASS; opt-in identical release benchmark 1/1 PASS in 49.10 s (already-built executable). Single run per size; same shared host/profile, not a latency SLA.
+
+| Retained records | Median receipt ms | Five concurrent wall ms | Derive ms | Reserve ms | Cancel ms |
+|---:|---:|---:|---:|---:|---:|
+| 1,000 | 37.2 | 299.5 | 37.6 | 431.8 | 385.4 |
+| 10,000 | 358.8 | 1,902.1 | 256.6 | 1,801.5 | 1,170.6 |
+| 50,000 | 1,359.8 | 9,534.1 | 1,308.6 | 7,062.4 | 4,000.1 |
+
+50k archive bytes unchanged (30,457,168). Compared with the immediately preceding already-built benchmark, maximum RSS of cargo command decreased from 504,708 to 325,560 KiB; runtime from 67.59 to 49.10 s. Compared with initial baseline, 50k median lookup down ~29.5%, five concurrent wall ~35.3%, reserve ~15.4%, cancellation ~38.8%; 1k reserve and 10k reserve relative to preceding pass were slower. Persistent write amplification and exclusive whole-tree lock remain unacceptable at large history sizes. Next share a single prepared archive partition/encoded bytes for capacity computation and publication; avoid computing prior admission usage unless needed for existing legacy child debt, preserve exact budgets and append-only invariants; remeasure before considering changes to StateStore transaction publication.

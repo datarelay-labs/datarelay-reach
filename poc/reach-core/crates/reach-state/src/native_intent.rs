@@ -97,69 +97,78 @@ fn workflow_headroom(rows: &[Value]) -> usize {
 // permanently consumes the parent and both child IDs; a pending/manual-ack
 // record never becomes cold. Retain exact encrypted inputs and receipts so
 // recovery still performs current readback rather than trusting stale success.
-fn archive_partition(
-    data: &Value,
-) -> io::Result<(Value, std::collections::BTreeMap<String, Value>)> {
-    use std::collections::{BTreeMap, HashMap};
-    let rows = data["records"]
-        .as_array()
-        .ok_or_else(|| invalid("invalid history rows"))?;
-    let workflows = workflow_rows(data)?;
+// A shared placement plan is used by both the reader and writer. The
+// reader checks source membership without cloning every JSON row or building
+// a second archive tree just to compare equality.
+struct ArchivePlacements {
+    records: Vec<Option<u8>>,
+    workflows: Vec<Option<u8>>,
+}
+fn archive_bucket(id: &str) -> io::Result<u8> {
+    use sha2::Digest;
+    let id = Uuid::parse_str(id).map_err(|_| invalid("invalid archive id"))?;
+    Ok(Sha256::digest(id.as_bytes())[0])
+}
+fn archive_name(bucket: u8) -> String {
+    format!("{ARCHIVE_PREFIX}{bucket:02x}.json")
+}
+fn archive_placements(rows: &[Value], workflows: &[Value]) -> io::Result<ArchivePlacements> {
+    use std::collections::HashMap;
     let by_id: HashMap<_, _> = rows
         .iter()
         .map(|r| (r["request"].as_str().unwrap_or(""), r))
         .collect();
     let mut groups = HashMap::new();
-    let mut hot_workflows = vec![];
-    let mut cold: BTreeMap<String, Value> = BTreeMap::new();
-    let bucket = |id: &str| -> io::Result<String> {
-        use sha2::Digest;
-        let id = Uuid::parse_str(id).map_err(|_| invalid("invalid archive id"))?;
-        Ok(format!(
-            "{ARCHIVE_PREFIX}{:02x}.json",
-            Sha256::digest(id.as_bytes())[0]
-        ))
-    };
-    let entry = |cold: &mut BTreeMap<String, Value>, name: String| {
-        cold.entry(name)
-            .or_insert_with(|| json!({"records":[],"workflows":[]}));
-    };
+    let mut workflow_buckets = Vec::with_capacity(workflows.len());
     for row in workflows {
-        let create = field(&row, "create")?;
-        let replace = field(&row, "replace")?;
-        let c = by_id.get(create).map(|r| &r["phase"]);
-        let r = by_id.get(replace).map(|r| &r["phase"]);
-        let terminal = (c == Some(&json!("cancelled")) && r.is_none())
-            || (c == Some(&json!("verified"))
-                && matches!(r.and_then(Value::as_str), Some("verified" | "cancelled")));
-        if terminal {
-            let name = bucket(field(&row, "request")?)?;
-            groups.insert(create.to_owned(), Some(name.clone()));
-            groups.insert(replace.to_owned(), Some(name.clone()));
-            entry(&mut cold, name.clone());
-            cold.get_mut(&name).unwrap()["workflows"]
-                .as_array_mut()
-                .unwrap()
-                .push(row);
+        let create = field(row, "create")?;
+        let replace = field(row, "replace")?;
+        let c = by_id.get(create).and_then(|r| r["phase"].as_str());
+        let r = by_id.get(replace).and_then(|r| r["phase"].as_str());
+        let terminal = (c == Some("cancelled") && !by_id.contains_key(replace))
+            || (c == Some("verified") && matches!(r, Some("verified" | "cancelled")));
+        let bucket = if terminal {
+            Some(archive_bucket(field(row, "request")?)?)
         } else {
-            groups.insert(create.to_owned(), None);
-            groups.insert(replace.to_owned(), None);
-            hot_workflows.push(row);
-        }
+            None
+        };
+        groups.insert(create, bucket);
+        groups.insert(replace, bucket);
+        workflow_buckets.push(bucket);
     }
-    let mut hot_records = vec![];
+    let mut record_buckets = Vec::with_capacity(rows.len());
     for row in rows {
         let id = field(row, "request")?;
         let dest = match groups.get(id) {
-            Some(name) => name.clone(),
+            Some(bucket) => *bucket,
             None if matches!(row["phase"].as_str(), Some("verified" | "cancelled")) => {
-                Some(bucket(id)?)
+                Some(archive_bucket(id)?)
             }
             _ => None,
         };
-        if let Some(name) = dest {
-            entry(&mut cold, name.clone());
-            cold.get_mut(&name).unwrap()["records"]
+        record_buckets.push(dest);
+    }
+    Ok(ArchivePlacements {
+        records: record_buckets,
+        workflows: workflow_buckets,
+    })
+}
+fn archive_partition(
+    data: &Value,
+) -> io::Result<(Value, std::collections::BTreeMap<String, Value>)> {
+    use std::collections::BTreeMap;
+    let rows = data["records"]
+        .as_array()
+        .ok_or_else(|| invalid("invalid history rows"))?;
+    let workflows = workflow_rows(data)?;
+    let places = archive_placements(rows, &workflows)?;
+    let mut hot_records = vec![];
+    let mut hot_workflows = vec![];
+    let mut cold: BTreeMap<u8, Value> = BTreeMap::new();
+    for (row, dest) in rows.iter().zip(places.records) {
+        if let Some(bucket) = dest {
+            cold.entry(bucket)
+                .or_insert_with(|| json!({"records":[],"workflows":[]}))["records"]
                 .as_array_mut()
                 .unwrap()
                 .push(row.clone());
@@ -167,9 +176,22 @@ fn archive_partition(
             hot_records.push(row.clone());
         }
     }
+    for (row, dest) in workflows.into_iter().zip(places.workflows) {
+        if let Some(bucket) = dest {
+            cold.entry(bucket)
+                .or_insert_with(|| json!({"records":[],"workflows":[]}))["workflows"]
+                .as_array_mut()
+                .unwrap()
+                .push(row);
+        } else {
+            hot_workflows.push(row);
+        }
+    }
     Ok((
         json!({"version":9,"records":hot_records,"workflows":hot_workflows,"archive":{}}),
-        cold,
+        cold.into_iter()
+            .map(|(bucket, part)| (archive_name(bucket), part))
+            .collect(),
     ))
 }
 
@@ -213,12 +235,16 @@ fn history_data(txn: &Txn) -> io::Result<Value> {
     {
         return Err(invalid("invalid native active history"));
     }
-    let original_hot = root.clone();
-    let mut original_cold = std::collections::BTreeMap::new();
-    let manifest = root["archive"]
+    let mut record_sources = vec![None; root["records"].as_array().unwrap().len()];
+    let mut workflow_sources = vec![None; root["workflows"].as_array().unwrap().len()];
+    let manifest_value = root
+        .as_object_mut()
+        .unwrap()
+        .remove("archive")
+        .ok_or_else(|| invalid("invalid native archive manifest"))?;
+    let manifest = manifest_value
         .as_object()
-        .ok_or_else(|| invalid("invalid native archive manifest"))?
-        .clone();
+        .ok_or_else(|| invalid("invalid native archive manifest"))?;
     if manifest.len() > 256
         || archive_files.len() != manifest.len()
         || !archive_files.iter().all(|k| manifest.contains_key(k))
@@ -226,7 +252,7 @@ fn history_data(txn: &Txn) -> io::Result<Value> {
         return Err(invalid("native archive inventory mismatch"));
     }
     let mut total = bytes.len();
-    for (name, hash) in &manifest {
+    for (name, hash) in manifest {
         if name.len() != 15
             || !name.starts_with(ARCHIVE_PREFIX)
             || !name.ends_with(".json")
@@ -246,14 +272,19 @@ fn history_data(txn: &Txn) -> io::Result<Value> {
         {
             return Err(invalid("native archive authentication failed"));
         }
-        let segment: Value = serde_json::from_slice(part)?;
+        let bucket = u8::from_str_radix(&name[8..10], 16)
+            .map_err(|_| invalid("invalid native archive name"))?;
+        let mut segment: Value = serde_json::from_slice(part)?;
         if segment.as_object().is_none_or(|o| o.len() != 2) {
             return Err(invalid("invalid native archive segment"));
         }
-        original_cold.insert(name.clone(), segment.clone());
-        for field in ["records", "workflows"] {
+        let mut populated = false;
+        for (field, sources, limit) in [
+            ("records", &mut record_sources, MAX_HISTORY_RECORDS),
+            ("workflows", &mut workflow_sources, MAX_HISTORY_WORKFLOWS),
+        ] {
             let rows = segment[field]
-                .as_array()
+                .as_array_mut()
                 .ok_or_else(|| invalid("invalid native archive rows"))?;
             if field == "records"
                 && rows
@@ -262,10 +293,15 @@ fn history_data(txn: &Txn) -> io::Result<Value> {
             {
                 return Err(invalid("unresolved native archive record"));
             }
-            root[field]
-                .as_array_mut()
-                .unwrap()
-                .extend(rows.iter().cloned());
+            if sources.len().saturating_add(rows.len()) > limit {
+                return Err(invalid("native retained history capacity"));
+            }
+            populated |= !rows.is_empty();
+            sources.extend(std::iter::repeat_n(Some(bucket), rows.len()));
+            root[field].as_array_mut().unwrap().append(rows);
+        }
+        if !populated {
+            return Err(invalid("invalid native history partition"));
         }
     }
     if root["records"].as_array().unwrap().len() > MAX_HISTORY_RECORDS
@@ -273,16 +309,15 @@ fn history_data(txn: &Txn) -> io::Result<Value> {
     {
         return Err(invalid("native retained history capacity"));
     }
-    root.as_object_mut().unwrap().remove("archive");
     if root["workflows"].as_array().unwrap().is_empty() {
         root.as_object_mut().unwrap().remove("workflows");
         root["version"] = json!(7);
     } else {
         root["version"] = json!(8);
     }
-    let (mut expected_hot, expected_cold) = archive_partition(&root)?;
-    expected_hot["archive"] = original_hot["archive"].clone();
-    if expected_hot != original_hot || expected_cold != original_cold {
+    let placements =
+        archive_placements(root["records"].as_array().unwrap(), &workflow_rows(&root)?)?;
+    if placements.records != record_sources || placements.workflows != workflow_sources {
         return Err(invalid("invalid native history partition"));
     }
     Ok(root)
@@ -2770,6 +2805,103 @@ mod tests {
               "derive_ms":derive_ms,"reserve_ms":reserve_ms,"cancel_ms":cancel_ms})
             );
         }
+    }
+
+    #[test]
+    fn authenticated_archive_rejects_wrong_placement_and_empty_buckets() {
+        use hmac::Mac;
+        use sha2::Digest;
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let owner = ("member-a", "site-a");
+        let tag = key.owner_tag(owner).unwrap();
+        let parent = Uuid::new_v4();
+        let parent_bucket = archive_bucket(&parent.to_string()).unwrap();
+        let child = std::iter::repeat_with(Uuid::new_v4)
+            .find(|id| archive_bucket(&id.to_string()).unwrap() != parent_bucket)
+            .unwrap();
+        let checkpoint = WorkflowCheckpoint {
+            create: child,
+            replace: Uuid::new_v4(),
+            sequence: 0,
+            input: json!({"name":"fixture"}),
+            preview: None,
+        };
+        let records = vec![seed_terminal_record(child, tag, Phase::Cancelled)];
+        let workflows = vec![key.seal_workflow(parent, owner, &checkpoint).unwrap()];
+        let bytes = with_workflows(encode(&records).unwrap(), &workflows).unwrap();
+        write_history(store.begin().unwrap(), bytes, Some(&key), || Ok(())).unwrap();
+        assert_eq!(
+            key.recover_workflow(&store, parent, owner, |_| Ok(()))
+                .unwrap(),
+            Some(checkpoint)
+        );
+        let original = archive_name(parent_bucket);
+        let other = archive_name(archive_bucket(&child.to_string()).unwrap());
+        for mode in 0..4 {
+            let mut txn = store.begin().unwrap();
+            let mut root: Value =
+                serde_json::from_slice(txn.get(NS, FILE).unwrap().unwrap()).unwrap();
+            let mut part: Value =
+                serde_json::from_slice(txn.get(NS, &original).unwrap().unwrap()).unwrap();
+            match mode {
+                0 => {
+                    // Valid terminal record moved away from its parent bucket.
+                    let moved = part["records"].as_array_mut().unwrap().pop().unwrap();
+                    let bytes =
+                        serde_json::to_vec(&json!({"records":[moved],"workflows":[]})).unwrap();
+                    root["archive"][&other] = json!(format!("{:x}", Sha256::digest(&bytes)));
+                    txn.put(NS, &other, bytes).unwrap();
+                }
+                1 => {
+                    // Valid terminal parent moved into the hot ledger.
+                    root["workflows"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(part["workflows"].as_array_mut().unwrap().pop().unwrap());
+                }
+                2 => {
+                    // Extra empty bucket, despite a matching authenticated manifest.
+                    let bytes = serde_json::to_vec(&json!({"records":[],"workflows":[]})).unwrap();
+                    root["archive"][&other] = json!(format!("{:x}", Sha256::digest(&bytes)));
+                    txn.put(NS, &other, bytes).unwrap();
+                }
+                _ => {
+                    // Both terminal members moved together to the wrong bucket.
+                    let bytes = serde_json::to_vec(&part).unwrap();
+                    root["archive"][&other] = json!(format!("{:x}", Sha256::digest(&bytes)));
+                    txn.put(NS, &other, bytes).unwrap();
+                    root["archive"].as_object_mut().unwrap().remove(&original);
+                    txn.delete(NS, &original).unwrap();
+                }
+            }
+            if mode != 3 {
+                let bytes = serde_json::to_vec(&part).unwrap();
+                root["archive"][&original] = json!(format!("{:x}", Sha256::digest(&bytes)));
+                txn.put(NS, &original, bytes).unwrap();
+            }
+            // Re-sign within the test to exercise the independent placement
+            // invariant, not merely a rejected outer authentication tag.
+            let bytes = serde_json::to_vec(&root).unwrap();
+            let mut mac = key.mac(b"reach/native-intent/history/v1");
+            mac.update(&bytes);
+            txn.put(NS, HISTORY_MAC, mac.finalize().into_bytes().to_vec())
+                .unwrap();
+            txn.put(NS, FILE, bytes).unwrap();
+            let error = key.verify(&txn).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "invalid native history partition",
+                "mode {mode}"
+            );
+        }
+        assert_eq!(
+            key.terminal_receipt(&store, child, owner, |_| Ok(()))
+                .unwrap(),
+            Some(TerminalReceipt::Cancelled)
+        );
     }
 
     #[test]
