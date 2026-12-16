@@ -48,8 +48,8 @@ const selectedDefinition={oneOf:[
 const selectedScope={selected_tenant_id:id,execution_authority:{const:"unverified"}};
 const selectedSnapshot={...selectedScope,snapshot:{const:"non_atomic"},completeness:{const:"unverified"}};
 const selectedLeaf=object({...leaf.properties,caseSensitive:{type:"boolean"}},Object.keys(leaf.properties));
-const selectedTree=object({...tree.properties,conditions:{...tree.properties.conditions,
- items:object({...branch.properties,conditions:{...branch.properties.conditions,items:selectedLeaf}})}});
+const selectedBranch=object({...branch.properties,conditions:{...branch.properties.conditions,items:selectedLeaf}});
+const selectedTree={oneOf:[object({...tree.properties,conditions:{...tree.properties.conditions,items:selectedBranch}}),selectedBranch]};
 const selectedQueryDefinition=object({...selectedScope,id,name,scope:{enum:["selected","shared"]},
  conditions:selectedTree,definition_revision:revision,build_revision:revision,
  execution_shape:{enum:["bare_conditions","extended_definition"]},semantics:{const:"unverified"}});
@@ -124,8 +124,9 @@ const actionEvidence=v=>!v||(v.email_action_count<=v.action_count&&v.action_cond
  v.total_hits_gte.length<=v.action_condition_count&&v.total_hits_gte.every((n,i)=>i===0||v.total_hits_gte[i-1]<=n));
 const watcherEvidence=w=>row(w)&&w.name.trim().length>0&&w.logical_id===w.logical_id.trim()&&
  (w.definition_kind!=="single_query_threshold_actionless"||w.query_ids.length===1)&&actionEvidence(w.configuration_evidence);
-const selectedQueryEvidence=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&detail(a,d)&&conditionEvidence(d)&&
-  (d.execution_shape!=="bare_conditions"||d.conditions.conditions.every(b=>b.conditions.every(l=>!Object.hasOwn(l,"caseSensitive"))));
+const selectedQueryEvidence=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&detail(a,d)&&
+  conditionEvidence(d.conditions.modifier==="and"?{conditions:{conditions:[d.conditions]}}:d)&&
+  (d.execution_shape!=="bare_conditions"||d.conditions.modifier==="or"&&d.conditions.conditions.every(b=>b.conditions.every(l=>!Object.hasOwn(l,"caseSensitive"))));
 const pinnedResult=(a,d)=>d.id===a.id&&d.window_start===a.start&&d.window_end===a.end&&d.query_revision===a.query_revision&&d.profile_revision===a.profile_revision&&d.match_observed===(d.reported_total>0);
 export const athReadHandlers=Object.freeze({
  "internal.query.selected_definition":Object.freeze({checkInput:validSelection,checkResult:selectedQueryEvidence}),

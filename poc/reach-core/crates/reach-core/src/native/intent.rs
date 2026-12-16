@@ -3579,11 +3579,17 @@ fn selected_condition_evidence(tree: &Value, bare: bool) -> bool {
     let Some(groups) = tree["conditions"].as_array() else {
         return false;
     };
+    let flat = !bare && tree["modifier"] == "and";
+    let branches = if flat {
+        std::slice::from_ref(tree)
+    } else {
+        groups.as_slice()
+    };
     let mut count = 0;
     tree.as_object().is_some_and(|o| o.len() == 2)
-        && tree["modifier"] == "or"
-        && (1..=128).contains(&groups.len())
-        && groups.iter().all(|g| {
+        && (flat || tree["modifier"] == "or")
+        && (1..=128).contains(&branches.len())
+        && branches.iter().all(|g| {
             let Some(leaves) = g["conditions"].as_array() else {
                 return false;
             };
@@ -4387,6 +4393,16 @@ mod tests {
     use crate::tools::tests::site;
     use reach_gateway::sites::Kind;
     use reach_state::{native_intent::Admission, StateStore};
+
+    #[test]
+    fn selected_lab_flat_conditions_remain_extended_unqualified_evidence() {
+        let tree = json!({"modifier":"and","conditions":[{"caseSensitive":false,"field":"event_type","op":"==","type":"string","value":["lab-a","lab-b"]}]});
+        assert!(selected_condition_evidence(&tree, false));
+        assert!(!selected_condition_evidence(&tree, true));
+        let mut bad = tree.clone();
+        bad["conditions"][0]["unknown"] = json!(true);
+        assert!(!selected_condition_evidence(&bad, false));
+    }
 
     #[test]
     fn case_comment_plan_rejects_forged_scope_body_and_receipt() {

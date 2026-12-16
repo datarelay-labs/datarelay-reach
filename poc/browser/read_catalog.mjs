@@ -1961,13 +1961,26 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(roster.status!=="OK")return {status:roster.status};
           return {status:roster.seen.has(tenant)?"OK":"NOT_OBSERVED"};
         };
-        const projectSelectedQueries=rows=>{
+        const projectSelectedQueries=async rows=>{
           if(!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
           if(rows.length>1000)return {status:"LIMIT_EXCEEDED"};
           const items=[],seen=new Set();
+          let ownerVerified=false;
           for(const row of rows){
-            if(!row||row.org_id!==scopedOrganization||![selected,"all-tenants"].includes(row.cust_id))
+            if(!row||![selected,"all-tenants"].includes(row.cust_id))
               return {status:"FORBIDDEN"};
+            if(row.org_id!==scopedOrganization){
+              if(row.org_id!==undefined||row.cust_id!==selected)return {status:"FORBIDDEN"};
+              if(!ownerVerified){
+                const owner=await read("/api/tenants/"+encodeURIComponent(selected),262144);
+                if(!await sameIdentity()||owner.status===401)return {status:"AUTH_REQUIRED"};
+                if(owner.status===403)return {status:"FORBIDDEN"};
+                if(owner.status===404)return {status:"NOT_OBSERVED"};
+                if(owner.status!==200||owner.body?.data?.cust_id!==selected)return {status:"UPSTREAM_ERROR"};
+                if(owner.body.data.org_id!==scopedOrganization)return {status:"FORBIDDEN"};
+                ownerVerified=true;
+              }
+            }
             if(row.type!=="query"||typeof row.id!=="string"||! /^[A-Za-z0-9_-]{1,128}$/.test(row.id)||
                seen.has(row.id)||typeof row.name!=="string"||!row.name.trim()||
                new TextEncoder().encode(row.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(row.name))
@@ -1982,14 +1995,17 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           const only=(v,keys)=>v!==null&&typeof v==="object"&&Object.getPrototypeOf(v)===Object.prototype&&
             Object.keys(v).length===keys.length&&keys.every(key=>Object.hasOwn(v,key));
           if(d.metadata?.legacy===true||d.metadata?.expressions!=null||d.expressions!=null||
-             ["aggregations","data"].some(k=>d[k]!=null&&(!only(d[k],[])))||
+             ["aggregations","data"].some(k=>d[k]!=null&&!only(d[k],[])&&
+               !(selectedDefinition&&k==="data"&&only(d[k],["description"])&&typeof d[k].description==="string"&&
+                 new TextEncoder().encode(d[k].description).length<=4096))||
              (d.data_source!==undefined&&(!Array.isArray(d.data_source)||d.data_source.length!==1||d.data_source[0]!=="aella-ser-*")))
             return null;
           const group=d.conditions;
-          if(!only(group,["modifier","conditions"])||group.modifier!=="or"||!Array.isArray(group.conditions)||
-             !group.conditions.length||group.conditions.length>128)return null;
+          const flat=selectedDefinition&&group?.modifier==="and";
+          if(!only(group,["modifier","conditions"])||(!flat&&group.modifier!=="or")||!Array.isArray(group.conditions)||
+             !group.conditions.length||group.conditions.length>(flat?1024:128))return null;
           let count=0;
-          for(const branch of group.conditions){
+          for(const branch of flat?[group]:group.conditions){
             if(!only(branch,["modifier","conditions"])||branch.modifier!=="and"||!Array.isArray(branch.conditions)||
                !branch.conditions.length||(count+=branch.conditions.length)>1024)return null;
             for(const leaf of branch.conditions){
@@ -2146,7 +2162,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                 const result=await read("/api/queries?cust_id="+encodeURIComponent(selected),262144);
                 const verified=await check(result);
                 if(verified.status!=="OK")return verified;
-                const projection=projectSelectedQueries(result.body?.data);
+                const projection=await projectSelectedQueries(result.body?.data);
                 return projection;
               };
               const first=await queryInventory();
@@ -2157,7 +2173,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                 if(verified.status!=="OK")return verified;
                 const q=result.body?.data;
                 if(q?.id!==id)return {status:"UPSTREAM_ERROR"};
-                const p=projectSelectedQueries([q]);
+                const p=await projectSelectedQueries([q]);
                 if(p.status!=="OK")return p;
                 if(JSON.stringify(p.items[0])!==JSON.stringify(observed))return {status:"REVISION_CHANGED"};
                 // The saved query may change while a watcher still embeds an
@@ -6318,7 +6334,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(!await sameIdentity()||list.status===401)return {status:"AUTH_REQUIRED"};
           if(list.status===403)return {status:"FORBIDDEN"};
           if(list.status!==200||!Array.isArray(list.body?.data))return {status:"UPSTREAM_ERROR"};
-          const projected=projectSelectedQueries(list.body.data);
+          const projected=await projectSelectedQueries(list.body.data);
           if(projected.status!=="OK")return {status:projected.status};
           selectedListing=list.body.data.find(row=>row.id===detailId);
           if(!selectedListing)return {status:"NOT_OBSERVED"};
@@ -6335,7 +6351,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(membership.status!=="OK")return membership;
           if(detailId&&r.status===404)return {status:"NOT_OBSERVED"};
           if(r.status!==200||(detailId?d?.id!==detailId:!Array.isArray(d)))return {status:"UPSTREAM_ERROR"};
-          const projected=projectSelectedQueries(detailId?[d]:d);
+          const projected=await projectSelectedQueries(detailId?[d]:d);
           if(projected.status!=="OK")return {status:projected.status};
           if(detailId&&(d.cust_id!==selectedListing.cust_id||d.org_id!==selectedListing.org_id||
              d.name!==selectedListing.name||d.type!==selectedListing.type))return {status:"REVISION_CHANGED"};
@@ -6349,7 +6365,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             // A condition projection is not a complete executable query.
             // Do not strip case sensitivity, cached DSL, lookup/time metadata
             // or otherwise turn a recognized structure into authority.
-            const execution_shape=d.metadata==null&&
+            const execution_shape=d.metadata==null&&conditions.modifier==="or"&&
               conditions.conditions.every(b=>b.conditions.every(l=>!Object.hasOwn(l,"caseSensitive")))?
               "bare_conditions":"extended_definition";
             // Pin the exact full detail and the selected listing on both sides.
@@ -6358,14 +6374,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(last.status===403)return {status:"FORBIDDEN"};
             if(last.status===404)return {status:"REVISION_CHANGED"};
             if(last.status!==200)return {status:"UPSTREAM_ERROR"};
-            const lastProjection=projectSelectedQueries([last.body?.data]);
+            const lastProjection=await projectSelectedQueries([last.body?.data]);
             if(lastProjection.status!=="OK")return {status:lastProjection.status};
             if(await definitionDigest(last.body.data)!==definition_revision)return {status:"REVISION_CHANGED"};
             const listedAgain=await read("/api/queries?cust_id="+encodeURIComponent(selected),262144);
             if(listedAgain.status===401||!await sameIdentity())return {status:"AUTH_REQUIRED"};
             if(listedAgain.status===403)return {status:"FORBIDDEN"};
             if(listedAgain.status!==200)return {status:"UPSTREAM_ERROR"};
-            const listing=projectSelectedQueries(listedAgain.body?.data);
+            const listing=await projectSelectedQueries(listedAgain.body?.data);
             if(listing.status!=="OK")return {status:listing.status};
             if(JSON.stringify(listing.items.find(q=>q.id===detailId))!==JSON.stringify(projected.items[0]))return {status:"REVISION_CHANGED"};
             const lastListed=listedAgain.body.data.find(q=>q.id===detailId);

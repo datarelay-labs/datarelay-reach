@@ -6435,6 +6435,38 @@ test("root selected query inventory classifies shared and selected rows, refuses
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 
+test("selected lab query preserves flat AND, multivalue and tenant detail ownership",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const tenant="tenant-a",path="/api/queries",conditions={modifier:"and",conditions:[{caseSensitive:false,field:"event_type",op:"==",type:"string",value:["lab-a","lab-b"]}]};
+ const query={id:"q1",name:"Lab",cust_id:tenant,type:"query",conditions,data:{description:"Lab only"},
+  metadata:{data_source:["aella-ser-*"],lookups:[],query:"fixture DSL"}};
+ let mode="ok",ownerReads=0;
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ globalThis.location={origin};
+ const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ globalThis.fetch=async(url,opts)=>{
+   assert.equal(opts.method,"GET");
+   if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+   if(url==="/auth/getcurrentuser")return reply({data:identity});
+   if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[{cust_id:tenant,cust_name:"Lab"}]});
+   if(url==="/api/tenants/"+tenant){ownerReads++;return reply({data:{cust_id:tenant,org_id:mode==="foreign"||mode==="drift"&&ownerReads>1?"org-b":"org-a"}});}
+   if(url===path+"?cust_id="+tenant)return reply({data:[query]});
+   assert.equal(url,path+"/q1");return reply({data:mode==="unknown-data"?{...query,data:{description:"Lab only",other:true}}:query});
+ };
+ const run=()=>browserRead({origin,op:{id:"query.saved.detail",path,method:"GET"},field:"trusted_binding",expected:identity.name,
+  denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,null])),
+  strictAthInventory:true,nativeDefinitionRead:true,parameters:{id:"q1",selected_tenant_id:tenant}});
+ try{
+  const good=await run();assert.equal(good.status,"OK",JSON.stringify(good));assert.deepEqual(good.data.conditions,conditions);
+  assert.equal(good.data.execution_shape,"extended_definition");assert.equal(good.data.execution_authority,"unverified");
+  mode="foreign";ownerReads=0;assert.equal((await run()).status,"FORBIDDEN");
+  mode="drift";ownerReads=0;assert.equal((await run()).status,"FORBIDDEN");
+  mode="unknown-data";ownerReads=0;assert.notEqual((await run()).status,"OK");
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
+
 test("selected case alert inventory verifies every retained SER and stable case relationships",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
