@@ -154,7 +154,11 @@ fn digest(value: &Value) -> Option<String> {
 // operation must match this exact parameter shape. Asset context is not a
 // document reference and does not imply a relationship to an alert.
 fn supplemental_operation(input: &Value) -> Option<&'static str> {
-    if input.get("end_exclusive").is_some() {
+    if input.get("case_id").is_some() && input.get("alert").is_some() {
+        Some("internal.soc.selected_investigation")
+    } else if input.get("id").is_some() && input.get("index").is_some() {
+        Some("internal.soc.selected_alert")
+    } else if input.get("end_exclusive").is_some() {
         Some("internal.soc.selected_report")
     } else if input.get("start").is_some() {
         Some("internal.soc.selected_collection")
@@ -237,6 +241,21 @@ fn package(
     let mut source_digests = HashSet::new();
     let mut asset_ids = HashSet::new();
     let mut asset_context = Vec::new();
+    let mut alert_observations = Vec::new();
+    let mut alert_sources = HashSet::new();
+    // Only the original observed Case membership grants admission of a
+    // supplemental alert. A search result alone is never a Case relation.
+    let associated = |reference: &EvidenceRef| -> Option<u64> {
+        if target_operation != "internal.soc.selected_case_inventory" {
+            return None;
+        }
+        data["pages"]
+            .as_array()?
+            .iter()
+            .flat_map(|page| page["associated_alerts"].as_array().into_iter().flatten())
+            .find(|row| evidence_ref(row).as_ref() == Some(reference))?["timestamp"]
+            .as_u64()
+    };
     for (input, result) in collections {
         let op = supplemental_operation(input)?;
         if input["selected_tenant_id"] != tenant || !valid_result(op, input, result) {
@@ -259,7 +278,45 @@ fn package(
             );
             continue;
         }
-        let windows = if op == "internal.soc.selected_report" {
+        let windows = if matches!(
+            op,
+            "internal.soc.selected_alert" | "internal.soc.selected_investigation"
+        ) {
+            let investigation = op == "internal.soc.selected_investigation";
+            let alert = if investigation { &d["alert"] } else { d };
+            let reference = evidence_ref(alert)?;
+            let timestamp = associated(&reference)?;
+            if alert["timestamp"].as_u64() != Some(timestamp)
+                || timestamp > analysis.analysis_timestamp_ms
+                || !alert_sources.insert((op, reference.clone()))
+            {
+                return None;
+            }
+            if investigation {
+                let first = data["pages"].as_array()?.first()?;
+                if input["case_id"] != target_input["id"]
+                    || d["case"]["id"] != target_input["id"]
+                    || d["case"]["alert_count"] != data["reported_alert_count"]
+                    || ["status", "severity", "cust_id"]
+                        .iter()
+                        .any(|k| d["case"][*k] != first[*k])
+                    || input["end"].as_u64()? > analysis.analysis_timestamp_ms
+                {
+                    return None;
+                }
+            }
+            alert_observations.push(json!({"alert":reference,"timestamp":timestamp,
+                "operation":op,"source_result_sha256":hash,"relationship":"observed",
+                "completeness":"unverified"}));
+            if !investigation {
+                sources.push(
+                    json!({"operation":op,"parameters":input,"result_sha256":hash,
+                    "relationship":"observed","completeness":"unverified"}),
+                );
+                continue;
+            }
+            vec![&d["collection"]]
+        } else if op == "internal.soc.selected_report" {
             if input["end_exclusive"].as_u64()?.checked_sub(1)? > analysis.analysis_timestamp_ms {
                 return None;
             }
@@ -279,10 +336,17 @@ fn package(
                 }
             }
         }
-        sources.push(
-            json!({"operation":op,"parameters":input,"result_sha256":hash,
-            "coverage":d["coverage"],"completeness":d["completeness"],"unkeyed":unkeyed}),
-        );
+        let coverage = if op == "internal.soc.selected_investigation" {
+            &d["collection"]["coverage"]
+        } else {
+            &d["coverage"]
+        };
+        let mut source = json!({"operation":op,"parameters":input,"result_sha256":hash,
+            "coverage":coverage,"completeness":d["completeness"],"unkeyed":unkeyed});
+        if op == "internal.soc.selected_investigation" {
+            source["relationship"] = json!("observed");
+        }
+        sources.push(source);
     }
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
     for r in &available {
@@ -324,7 +388,7 @@ fn package(
             "completeness":"unverified"},
         "provenance":sources,"evidence_inventory":{"indexes":indexes,"unique_document_count":available.len(),
             "index_family":"aella-ser","completeness":"unverified",
-            "asset_context":asset_context,"unqualified_domains":["interflow","user_activity","threat_intelligence_ioc"]},
+            "asset_context":asset_context,"associated_alert_observations":alert_observations,"unqualified_domains":["interflow","user_activity","threat_intelligence_ioc"]},
         "execution_authority":"unverified"}),
     )
 }
@@ -1071,6 +1135,67 @@ mod tests {
         bad["data"]["tenantid"] = json!("foreign");
         assert!(run(&[(&cp, &cr), (&ap, &bad)]).is_none());
         assert!(run(&[(&cp, &cr), (&ap, &ar), (&ap, &ar)]).is_none());
+    }
+    #[test]
+    fn associated_alert_receipts_bind_original_case_and_investigation_evidence() {
+        let (p, r, mut a) = fixture();
+        let ap = json!({"selected_tenant_id":"tenant-a","id":"a","index":"aella-ser-fixture"});
+        let ar = json!({"status":"OK","data":{"id":"a","index":"aella-ser-fixture","timestamp":1000,"score":80,
+            "selected_tenant_id":"tenant-a","tenantid":"tenant-a","execution_authority":"unverified"}});
+        let ip = json!({"selected_tenant_id":"tenant-a","case_id":"case-1","alert":reference("b"),"start":0,"end":2000});
+        let ir = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","relationship":"observed",
+            "snapshot":"non_atomic","completeness":"unverified","execution_authority":"unverified",
+            "case":{"id":"case-1","cust_id":"tenant-a","status":"New","severity":"High","alert_count":2,
+                "selected_tenant_id":"tenant-a","organization_evidence":"matched","execution_authority":"unverified",
+                "related_alert":reference("b")},
+            "alert":{"id":"b","index":"aella-ser-fixture","timestamp":1000,"score":80,
+                "tenantid":"tenant-a","selected_tenant_id":"tenant-a","execution_authority":"unverified"},
+            "collection":{"selected_tenant_id":"tenant-a","execution_authority":"unverified","timeline_basis":"retained_rows",
+                "items":[{"timestamp":1500,"tenantid":"tenant-a","score":80,"alert":reference("c")}],
+                "window_start":0,"window_end":2000,"completeness":"unverified","collected":1,"pages":1,"duplicates":0,"unkeyed":0,
+                "coverage":"unverified","reason":"coverage_unproven","pagination":"unstable_snapshot",
+                "timeline":{"items":[{"minute_start":0,"event_count":1}],"window_start":0,"window_end":2000,"completeness":"unverified"}}}});
+        a["alerts"][1]["assessment"]["supporting_evidence"] = json!([reference("c")]);
+        let run = |supp: &[(&Value, &Value)]| {
+            package(
+                "tenant-a",
+                "internal.soc.selected_case_inventory",
+                &p,
+                &r,
+                supp,
+                &serde_json::to_vec(&a).unwrap(),
+                3000,
+            )
+        };
+        let good = run(&[(&ap, &ar), (&ip, &ir)]).unwrap();
+        assert_eq!(good["evidence_inventory"]["unique_document_count"], 3);
+        assert_eq!(
+            good["evidence_inventory"]["associated_alert_observations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(good["provenance"][2]["relationship"], "observed");
+        assert_eq!(good["execution_authority"], "unverified");
+        assert!(run(&[(&ap, &ar)]).is_none());
+        assert!(run(&[(&ap, &ar), (&ap, &ar), (&ip, &ir)]).is_none());
+        let mut bad = ir.clone();
+        bad["data"]["case"]["alert_count"] = json!(3);
+        assert!(run(&[(&ap, &ar), (&ip, &bad)]).is_none());
+        let mut bad = ar.clone();
+        bad["data"]["timestamp"] = json!(1001);
+        assert!(run(&[(&ap, &bad), (&ip, &ir)]).is_none());
+        let mut foreign = ip.clone();
+        foreign["case_id"] = json!("other");
+        let mut bad = ir.clone();
+        bad["data"]["case"]["id"] = json!("other");
+        assert!(run(&[(&ap, &ar), (&foreign, &bad)]).is_none());
+        let mut foreign = ap.clone();
+        foreign["id"] = json!("c");
+        let mut bad = ar.clone();
+        bad["data"]["id"] = json!("c");
+        assert!(run(&[(&foreign, &bad), (&ip, &ir)]).is_none());
     }
     #[test]
     fn standalone_and_selected_event_evidence_are_bound_without_claiming_full_coverage() {
