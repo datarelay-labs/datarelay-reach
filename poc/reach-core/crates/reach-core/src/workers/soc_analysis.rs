@@ -25,8 +25,10 @@ impl Workers {
         source: &AnalysisSource<'_>,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        self.native_soc_case_comment_preflight(member, site, page, tenant, source, bounds, false)
-            .await
+        self.native_soc_case_comment_preflight(
+            member, site, page, tenant, source, bounds, false, None,
+        )
+        .await
     }
 
     /// Read-only Worker plan with bound actor and current comment-list revision.
@@ -40,8 +42,35 @@ impl Workers {
         source: &AnalysisSource<'_>,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        self.native_soc_case_comment_preflight(member, site, page, tenant, source, bounds, true)
-            .await
+        self.native_soc_case_comment_preflight(
+            member, site, page, tenant, source, bounds, true, None,
+        )
+        .await
+    }
+
+    /// Private lab execution candidate. No public MCP write registration.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn execute_native_soc_case_comment(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        source: &AnalysisSource<'_>,
+        request: Uuid,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        self.native_soc_case_comment_preflight(
+            member,
+            site,
+            page,
+            tenant,
+            source,
+            bounds,
+            false,
+            Some(request),
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -54,6 +83,7 @@ impl Workers {
         source: &AnalysisSource<'_>,
         bounds: crate::pages::Bounds,
         worker_plan: bool,
+        execute: Option<Uuid>,
     ) -> Value {
         let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
@@ -145,6 +175,41 @@ impl Workers {
                 if pages.iter().any(|p| p == page) && body["status"] == "OK" =>
             {
                 match plan.verify_current(&body) {
+                    Ok(data) if execute.is_some() => {
+                        let parameters = json!({"id":data["parameters"]["id"],"comment":data["parameters"]["comment"],
+                            "selected_tenant_id":tenant,"relation_revision":data["relation_revision"],
+                            "analysis_sha256":data["analysis_artifact"]["sha256"],"inventory_sha256":data["inventory_sha256"]});
+                        if let Err(code) = check() {
+                            return crate::tools::status(code);
+                        }
+                        let generation = worker.generation();
+                        let transport = PinnedNative {
+                            workers: self,
+                            member,
+                            site,
+                            worker,
+                            control,
+                            lease,
+                            record,
+                            generation,
+                        };
+                        let key = reach_state::native_intent::NativeIntentKey::from_state_key(
+                            &self.settings.state_key,
+                        );
+                        crate::native::ScheduleExecution {
+                            store: &self.settings.store,
+                            leases: &self.settings.leases,
+                            key: &key,
+                            lease: &transport.lease,
+                            site: &transport.record,
+                            page,
+                            request: execute.expect("checked"),
+                            parameters,
+                            bounds,
+                        }
+                        .run_case_comment(&transport)
+                        .await
+                    }
                     Ok(data) if worker_plan => {
                         let request = json!({"operation":"internal.soc.case_comment.plan","parameters":{
                             "id":data["parameters"]["id"],"comment":data["parameters"]["comment"],

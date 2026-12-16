@@ -593,12 +593,20 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       // The registered carrier may inspect a Case comment without enabling
       // the legacy create path. This mode always returns before any POST.
       if(nativeCaseCommentPlan!==null){
-        const m=nativeCaseCommentPlan;
+        const m=nativeCaseCommentPlan,mode=m?.mode??"plan";
+        const keys=["tenant_id","analysis_sha256",...(Object.hasOwn(m??{},"mode")?["mode"]:[]),
+          ...(mode!=="plan"?["build_revision","organization_id","case_revision","comments_revision"]:[]),
+          ...(mode==="reconcile"?["assigned_id"]:[])];
+        const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
         if(op.id!=="case.comment.create"||!m||Object.getPrototypeOf(m)!==Object.prototype||
-           Reflect.ownKeys(m).length!==2||typeof m.tenant_id!=="string"||
+           !["plan","effect","reconcile"].includes(mode)||Reflect.ownKeys(m).length!==keys.length||
+           !keys.every(k=>Object.hasOwn(m,k))||typeof m.tenant_id!=="string"||
            !/^[A-Za-z0-9_-]{1,128}$/.test(m.tenant_id)||["all","all-tenants","all_tenants","root"].includes(m.tenant_id.toLowerCase())||
-           typeof m.analysis_sha256!=="string"||!/^[a-f0-9]{64}$/.test(m.analysis_sha256)||
-           nativeEffect!==null||nativePlan||nativeCreateId!==null||nativeAthQueryRevision!==null||
+           !hex(m.analysis_sha256)||(mode==="effect"?typeof nativeEffect!=="string"||!nativeEffect:nativeEffect!==null)||
+           (mode!=="plan"&&(![m.build_revision,m.case_revision,m.comments_revision].every(hex)||
+             typeof m.organization_id!=="string"||!m.organization_id||m.organization_id.length>256))||
+           (mode==="reconcile"&&(typeof m.assigned_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(m.assigned_id)))||
+           nativePlan||nativeCreateId!==null||nativeAthQueryRevision!==null||
            nativeAthReconcile||nativeCreationInspection||nativeCreation!==null||nativeManualInspection||
            nativeManualEffect!==null||nativePinnedPreview||nativeHistoricalQuery!==null||nativeQueryRename!==null)
           return {status:"INVALID_INPUT"};
@@ -3308,26 +3316,48 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           const ownedComment=row=>row?.case_id===id&&row.user===author;
           const sameComment=row=>ownedComment(row)&&row.comment===comment;
           if(nativeCaseCommentPlan!==null){
-            const m=nativeCaseCommentPlan,marker="Artifact SHA-256: "+m.analysis_sha256;
+            const m=nativeCaseCommentPlan,mode=m.mode??"plan",marker="Artifact SHA-256: "+m.analysis_sha256;
             if(tenant!==m.tenant_id||!explicitOrganization||before.body.data.org_id!==scopedOrganization)
               return {status:"FORBIDDEN"};
+            if(mode!=="plan"&&(m.build_revision!==hash||m.organization_id!==scopedOrganization))
+              return {status:"REVISION_CHANGED"};
             if(new TextEncoder().encode(comment).length>4000||
                !comment.startsWith("DataRelay Reach | External AI assessment (not native AI verdict)\n"+marker+"\n"))
               return {status:"INVALID_INPUT"};
+            const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?
+              Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+            const digest=async v=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+              new TextEncoder().encode(JSON.stringify(canonical(v)))))).map(x=>x.toString(16).padStart(2,"0")).join("");
+            const order=rows=>[...rows].sort((a,b)=>a._id<b._id?-1:a._id>b._id?1:0);
             const rows=existing.body.data,seen=new Set();
             for(const row of rows){
               if(!row||typeof row._id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(row._id)||
                  row.case_id!==id||typeof row.user!=="string"||!row.user||row.user.length>256||
                  typeof row.comment!=="string"||seen.has(row._id))return {status:"UPSTREAM_ERROR"};
               seen.add(row._id);
-              if(row.comment.split("\n")[1]===marker||row.comment===comment)return {status:"CONFLICT"};
+              if((row.comment.split("\n")[1]===marker||row.comment===comment)&&
+                 !(mode==="reconcile"&&row._id===m.assigned_id&&sameComment(row)))return {status:"CONFLICT"};
             }
-            const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?
-              Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
-            const digest=async v=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
-              new TextEncoder().encode(JSON.stringify(canonical(v)))))).map(x=>x.toString(16).padStart(2,"0")).join("");
-            const order=rows=>[...rows].sort((a,b)=>a._id<b._id?-1:a._id>b._id?1:0);
+            if(mode==="reconcile"){
+              const found=rows.filter(row=>row._id===m.assigned_id&&sameComment(row));
+              if(found.length!==1)return {status:"NOT_OBSERVED"};
+              // Existing analyst comments must be preserved. A concurrent
+              // change means the original effect cannot be positively settled.
+              if(await digest(order(rows.filter(row=>row._id!==m.assigned_id)))!==m.comments_revision)
+                return {status:"REVISION_CHANGED"};
+              const last=await read(detail,262144),lastComments=await read(target,262144);
+              if(!await sameIdentity()||last.status===401||lastComments.status===401)return {status:"AUTH_REQUIRED"};
+              if(last.status===403||lastComments.status===403)return {status:"FORBIDDEN"};
+              if(last.status!==200||lastComments.status!==200||!sameCase(last.body?.data)||
+                 last.body.data.org_id!==scopedOrganization||!Array.isArray(lastComments.body?.data)||
+                 await digest(last.body.data)!==await digest(before.body.data)||
+                 await digest(order(lastComments.body.data))!==await digest(order(rows)))return {status:"REVISION_CHANGED"};
+              return {status:"OK",data:{id,assigned_id:m.assigned_id,tenant_id:tenant,organization_id:scopedOrganization,
+                build_revision:hash,analysis_sha256:m.analysis_sha256,comments_revision:m.comments_revision}};
+            }
             const case_revision=await digest(before.body.data),comments_revision=await digest(order(rows));
+            if(mode==="effect"&&(case_revision!==m.case_revision||comments_revision!==m.comments_revision))
+              return {status:"REVISION_CHANGED"};
             const last=await read(detail,262144),lastComments=await read(target,262144);
             if(!await sameIdentity()||last.status===401||lastComments.status===401)return {status:"AUTH_REQUIRED"};
             if(last.status===403||lastComments.status===403)return {status:"FORBIDDEN"};
@@ -3335,8 +3365,17 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               return {status:"REVISION_CHANGED"};
             if(await digest(last.body.data)!==case_revision||await digest(order(lastComments.body.data))!==comments_revision)
               return {status:"REVISION_CHANGED"};
-            return {status:"NATIVE_PLAN",data:{body:{comment},case_revision,comments_revision,
+            if(mode==="plan")return {status:"NATIVE_PLAN",data:{body:{comment},case_revision,comments_revision,
               tenant_id:tenant,organization_id:scopedOrganization,build_revision:hash}};
+            try{
+              const created=await read(target,262144,{comment}),item=created.body?.data;
+              if(!await sameIdentity()||![200,201].includes(created.status)||typeof item?._id!=="string"||
+                 !/^[A-Za-z0-9_-]{1,128}$/.test(item._id)||seen.has(item._id)||!sameComment(item))
+                return {status:"OUTCOME_UNKNOWN"};
+              // Commit the assigned ID to the existing durable creation
+              // receipt path, then perform separate independent readback.
+              return {status:"NATIVE_CREATION_RECEIPT",data:{id:item._id}};
+            }catch{return {status:"OUTCOME_UNKNOWN"};}
           }
           if(existingId){
             const previous=existing.body.data.filter(row=>row?._id===existingId);

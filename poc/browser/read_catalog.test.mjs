@@ -6524,12 +6524,17 @@ test("private SOC comment plan validates scope, existing comments and drift with
   expected:"fixture",denial:false,buildDigest:digest,binding:pin,parameters:{id:"case-1",comment},
   nativeCaseCommentPlan:{tenant_id:"tenant-a",analysis_sha256:artifact}};
  const savedLocation=globalThis.location,savedFetch=globalThis.fetch;
- let mode,caseReads,commentReads,writes=0;
+ let mode,caseReads,commentReads,writes=0,created=null;
  const item={_id:"existing",case_id:"case-1",user:"other-user",comment:"Analyst note"};
  const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-  if(options.method!=="GET"){writes++;throw Error("Unexpected effect");}
+  if(options.method!=="GET"){
+    writes++;assert.equal(mode,"effect");assert.equal(url,target);assert.equal(options.method,"POST");
+    assert.deepEqual(JSON.parse(options.body),{comment});
+    created={_id:"assigned-comment",case_id:"case-1",user:identity.user_id,comment};
+    return response({data:created},201);
+  }
   if(url==="/auth/build_hash")return response({data:"fixture-build"});
   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return response({data:identity});
@@ -6539,7 +6544,7 @@ test("private SOC comment plan validates scope, existing comments and drift with
   if(mode==="hidden")return response({},403);
   if(mode==="duplicate")return response({data:[{...item,comment}]});
   if(mode==="malformed")return response({data:[item,item]});
-  return response({data:[mode==="comment-drift"&&commentReads>1?{...item,comment:"changed"}:item]});
+  return response({data:[mode==="comment-drift"&&commentReads>1||mode==="analyst-changed"?{...item,comment:"changed"}:item,...(created?[mode==="wrong-author"?{...created,user:"other-user"}:created]:[])]});
  };
  try{
   for(const [scenario,status] of [["ok","NATIVE_PLAN"],["foreign","FORBIDDEN"],["hidden","FORBIDDEN"],
@@ -6557,6 +6562,20 @@ test("private SOC comment plan validates scope, existing comments and drift with
    assert.notEqual((await browserRead(bad)).status,"NATIVE_PLAN");
   }
   assert.equal(writes,0);
+  const baseline=await browserRead(request);
+  const {case_revision,comments_revision,build_revision,organization_id}=baseline.data;
+  const scope={...request.nativeCaseCommentPlan,case_revision,comments_revision,build_revision,organization_id};
+  const effect={...request,nativeEffect:"fixture-permit",nativeCaseCommentPlan:{...scope,mode:"effect"}};
+  mode="effect";caseReads=commentReads=0;
+  assert.deepEqual(await browserRead(effect),{status:"NATIVE_CREATION_RECEIPT",data:{id:"assigned-comment"}});
+  assert.equal(writes,1);
+  assert.deepEqual(await browserRead(effect),{status:"CONFLICT"});assert.equal(writes,1);
+  const reconcile={...request,nativeCaseCommentPlan:{...scope,mode:"reconcile",assigned_id:"assigned-comment"}};
+  const witness=await browserRead(reconcile);
+  assert.equal(witness.status,"OK");assert.equal(witness.data.assigned_id,"assigned-comment");
+  mode="analyst-changed";assert.equal((await browserRead(reconcile)).status,"REVISION_CHANGED");
+  mode="wrong-author";assert.notEqual((await browserRead(reconcile)).status,"OK");
+  assert.equal(writes,1);
  }finally{
   globalThis.fetch=savedFetch;
   if(savedLocation===undefined)delete globalThis.location;else globalThis.location=savedLocation;

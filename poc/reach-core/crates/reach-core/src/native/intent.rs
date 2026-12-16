@@ -410,6 +410,7 @@ enum WriteKind {
     QueryCreate,
     Manual,
     QueryRename,
+    CaseComment,
 }
 impl WriteKind {
     fn from_effect(op: &str) -> Option<Self> {
@@ -419,6 +420,7 @@ impl WriteKind {
             "query.saved.create" => Some(Self::QueryCreate),
             "ath.run.manual" => Some(Self::Manual),
             "query.saved.rename" => Some(Self::QueryRename),
+            "case.comment.create" => Some(Self::CaseComment),
             _ => None,
         }
     }
@@ -429,6 +431,7 @@ impl WriteKind {
             Self::QueryCreate => CREATE_QUERY_PLAN,
             Self::Manual => "internal.ath.manual.plan",
             Self::QueryRename => "internal.query.rename.plan",
+            Self::CaseComment => "internal.soc.case_comment.plan",
         }
     }
     fn valid(self, parameters: &Value) -> bool {
@@ -437,6 +440,7 @@ impl WriteKind {
                 .is_ok_and(|p| p.valid() && p.changed()),
             Self::Manual => valid_manual_input(parameters),
             Self::QueryRename => valid_rename_input(parameters),
+            Self::CaseComment => valid_case_comment_input(parameters),
             _ => valid_creation_input(self.plan(), parameters),
         }
     }
@@ -446,6 +450,7 @@ enum WritePlan {
     Creation(CreationPlan),
     Manual(PinnedDefinitionPlan),
     QueryRename(PinnedDefinitionPlan),
+    CaseComment(PinnedDefinitionPlan),
 }
 impl WritePlan {
     fn parse(kind: WriteKind, site: &Site, parameters: &Value, body: &Value) -> io::Result<Self> {
@@ -456,6 +461,9 @@ impl WritePlan {
             }
             WriteKind::QueryRename => {
                 PinnedDefinitionPlan::parse(kind, site, parameters, body).map(Self::QueryRename)
+            }
+            WriteKind::CaseComment => {
+                PinnedDefinitionPlan::parse(kind, site, parameters, body).map(Self::CaseComment)
             }
             _ => CreationPlan::parse(site, kind.plan(), parameters, body).map(Self::Creation),
         }
@@ -475,6 +483,9 @@ impl WritePlan {
             Some(kind @ WriteKind::QueryRename) => {
                 PinnedDefinitionPlan::restore(kind, site, lease, recovered).map(Self::QueryRename)
             }
+            Some(kind @ WriteKind::CaseComment) => {
+                PinnedDefinitionPlan::restore(kind, site, lease, recovered).map(Self::CaseComment)
+            }
             Some(_) => CreationPlan::restore(site, lease, recovered).map(Self::Creation),
             None => Err(denied()),
         }
@@ -490,13 +501,14 @@ impl WritePlan {
             }
             Self::Manual(p) => kind == WriteKind::Manual && &p.parameters == parameters,
             Self::QueryRename(p) => kind == WriteKind::QueryRename && &p.parameters == parameters,
+            Self::CaseComment(p) => kind == WriteKind::CaseComment && &p.parameters == parameters,
         }
     }
     fn reserve(&self, e: &ScheduleExecution<'_>) -> io::Result<(KeyedNativeIntent, Admission)> {
         match self {
             Self::Schedule(p) => p.reserve(e.store, e.leases, e.lease, e.key, e.request),
             Self::Creation(p) => p.reserve(e.store, e.leases, e.lease, e.key, e.request),
-            Self::Manual(p) | Self::QueryRename(p) => p.reserve(e),
+            Self::Manual(p) | Self::QueryRename(p) | Self::CaseComment(p) => p.reserve(e),
         }
     }
     fn workflow_scope(&self) -> Option<Value> {
@@ -537,13 +549,32 @@ impl WritePlan {
             Self::Creation(p) => {
                 json!({"operation":p.operation,"parameters":p.parameters,"plan":p.evidence})
             }
-            Self::Manual(p) | Self::QueryRename(p) => {
+            Self::Manual(p) | Self::QueryRename(p) | Self::CaseComment(p) => {
                 json!({"operation":p.operation,"parameters":p.parameters,"plan":p.evidence})
             }
         }
     }
     fn readback(&self, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::CaseComment(p) => {
+                let id = assigned_id.filter(|id| valid_id(id)).ok_or_else(denied)?;
+                let mut parameters = p.parameters.clone();
+                let map = parameters.as_object_mut().ok_or_else(denied)?;
+                for k in [
+                    "build_revision",
+                    "organization_id",
+                    "case_revision",
+                    "comments_revision",
+                    "identity_binding",
+                    "registry_revision",
+                ] {
+                    map.insert(k.into(), p.evidence[k].clone());
+                }
+                map.insert("assigned_id".into(), json!(id));
+                Ok(
+                    json!({"operation":"internal.soc.case_comment.reconcile","parameters":parameters}),
+                )
+            }
             Self::QueryRename(p) if assigned_id.is_none() => {
                 let mut parameters = p.parameters.clone();
                 parameters
@@ -579,6 +610,18 @@ impl WritePlan {
     }
     fn witness(&self, result: &Value, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::CaseComment(p) => {
+                let id = assigned_id.filter(|id| valid_id(id)).ok_or_else(denied)?;
+                let d = &p.evidence;
+                let expected = json!({"id":p.parameters["id"],"assigned_id":id,"tenant_id":d["tenant_id"],
+                    "organization_id":d["organization_id"],"build_revision":d["build_revision"],
+                    "analysis_sha256":d["analysis_sha256"],"comments_revision":d["comments_revision"],
+                    "identity_binding":d["identity_binding"],"registry_revision":d["registry_revision"]});
+                if *result != json!({"status":"OK","data":expected}) {
+                    return Err(denied());
+                }
+                Ok(result["data"].clone())
+            }
             Self::QueryRename(p) if assigned_id.is_none() => {
                 let mut expected = p.rename_scope()?;
                 expected.insert("id".into(), p.parameters["id"].clone());
@@ -1164,6 +1207,9 @@ impl ScheduleExecution<'_> {
     pub(crate) async fn run_manual(self, transport: &dyn NativeScheduleTransport) -> Value {
         self.run_kind(transport, WriteKind::Manual).await
     }
+    pub(crate) async fn run_case_comment(self, transport: &dyn NativeScheduleTransport) -> Value {
+        self.run_kind(transport, WriteKind::CaseComment).await
+    }
     async fn run_kind(self, transport: &dyn NativeScheduleTransport, kind: WriteKind) -> Value {
         self.run_kind_scoped(transport, kind, None).await
     }
@@ -1332,6 +1378,15 @@ impl ScheduleExecution<'_> {
                     ) =>
             {
                 None
+            }
+            WritePlan::CaseComment(_)
+                if data.as_object().is_some_and(|o| o.len() == 3)
+                    && data["evaluator_status"] == "NATIVE_CREATION_RECEIPT" =>
+            {
+                let Some(id) = data["assigned_id"].as_str().filter(|id| valid_id(id)) else {
+                    return status("PENDING");
+                };
+                Some(id)
             }
             WritePlan::Creation(p)
                 if data.as_object().is_some_and(|o| o.len() == 3)
@@ -1942,6 +1997,11 @@ impl PinnedDefinitionPlan {
                 "query.definition",
                 valid_rename_plan(site, parameters, result),
             ),
+            WriteKind::CaseComment => (
+                "case.comment.create",
+                "case",
+                valid_case_comment_plan(site, parameters, result),
+            ),
             _ => return Err(denied()),
         };
         if result["status"] != "NATIVE_PLAN" || !valid {
@@ -1974,6 +2034,26 @@ impl PinnedDefinitionPlan {
         let field = |k: &str| d[k].as_str().ok_or_else(denied);
         let canonical =
             serde_json::to_vec(&json!({"parameters":self.parameters,"evidence":self.evidence}))?;
+        if self.operation == "case.comment.create" {
+            return f(&IntentMaterial {
+                origin: &self.origin,
+                actor: field("identity_binding")?,
+                partition: &[field("tenant_id")?],
+                resource_kind: self.resource_kind,
+                resource_id: self.parameters["id"].as_str().ok_or_else(denied)?,
+                operation: self.operation,
+                revisions: &[
+                    field("build_revision")?,
+                    field("registry_revision")?,
+                    field("case_revision")?,
+                    field("comments_revision")?,
+                    field("relation_revision")?,
+                    field("inventory_sha256")?,
+                    field("analysis_sha256")?,
+                ],
+                canonical_input: &canonical,
+            });
+        }
         f(&IntentMaterial {
             origin: &self.origin,
             actor: field("identity_binding")?,
@@ -2011,7 +2091,13 @@ impl PinnedDefinitionPlan {
         lease: &Lease,
         recovered: &RecoveredIntent,
     ) -> io::Result<Self> {
-        if lease.site != site.site_id.to_string() || recovered.assigned_id.is_some() {
+        if lease.site != site.site_id.to_string()
+            || (kind != WriteKind::CaseComment && recovered.assigned_id.is_some())
+            || recovered
+                .assigned_id
+                .as_deref()
+                .is_some_and(|id| !valid_id(id))
+        {
             return Err(denied());
         }
         let material = &recovered.material;
@@ -2774,34 +2860,89 @@ fn valid_selected_query_review(p: &Value, body: &Value) -> bool {
         )
 }
 
-// Exact private read-only Case comment plan. This is not a reservation
-// or an effect grant; the existing write executor does not admit it yet.
-fn valid_case_comment_plan(site: &Site, p: &Value, result: &Value) -> bool {
-    let d = &result["data"];
+// Private, exact Case comment input; only trusted Artifact admission can
+// enter the effect executor. This parser alone confers no authority.
+fn valid_case_comment_input(p: &Value) -> bool {
     let Some(comment) = p["comment"].as_str() else {
         return false;
     };
     let Some(artifact) = p["analysis_sha256"].as_str().filter(|s| revision(s)) else {
         return false;
     };
-    let body = json!({"comment":comment});
-    eligible(site)
-        && p.as_object().is_some_and(|o| o.len() == 6)
+    p.as_object().is_some_and(|o|o.len()==6)
         && p["id"].as_str().is_some_and(valid_id)
         && p["selected_tenant_id"].as_str().is_some_and(super::valid_selected_tenant)
-        && comment.len() <= 4000
-        && !comment.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+        && ["relation_revision","inventory_sha256"].iter().all(|k|p[*k].as_str().is_some_and(revision))
+        && comment.len()<=4000
+        && !comment.chars().any(|c| c.is_control() && c!='\n' && c!='\t')
         && comment.starts_with(&format!("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: {artifact}\n"))
+}
+fn valid_case_comment_plan(site: &Site, p: &Value, result: &Value) -> bool {
+    let d = &result["data"];
+    let body = json!({"comment":p["comment"]});
+    eligible(site)
+        && valid_case_comment_input(p)
         && result.as_object().is_some_and(|o| o.len() == 2)
         && result["status"] == "NATIVE_PLAN"
         && d.as_object().is_some_and(|o| o.len() == 12)
         && d["body"] == body
         && serde_json::to_string(&body).ok().as_deref() == d["body_json"].as_str()
         && d["tenant_id"] == p["selected_tenant_id"]
-        && d["organization_id"].as_str().is_some_and(|s| bounded(s,256))
-        && ["case_revision","comments_revision","build_revision","registry_revision","identity_binding","relation_revision","analysis_sha256","inventory_sha256"]
-            .iter().all(|k| d[*k].as_str().is_some_and(revision))
-        && ["relation_revision","analysis_sha256","inventory_sha256"].iter().all(|k| d[*k] == p[*k])
+        && d["organization_id"]
+            .as_str()
+            .is_some_and(|s| bounded(s, 256))
+        && [
+            "case_revision",
+            "comments_revision",
+            "build_revision",
+            "registry_revision",
+            "identity_binding",
+            "relation_revision",
+            "analysis_sha256",
+            "inventory_sha256",
+        ]
+        .iter()
+        .all(|k| d[*k].as_str().is_some_and(revision))
+        && ["relation_revision", "analysis_sha256", "inventory_sha256"]
+            .iter()
+            .all(|k| d[*k] == p[*k])
+}
+fn valid_case_comment_reconcile(site: &Site, p: &Value, result: &Value) -> bool {
+    let mut input = p.clone();
+    let Some(map) = input.as_object_mut() else {
+        return false;
+    };
+    for k in [
+        "assigned_id",
+        "build_revision",
+        "organization_id",
+        "case_revision",
+        "comments_revision",
+        "identity_binding",
+        "registry_revision",
+    ] {
+        map.remove(k);
+    }
+    eligible(site)
+        && valid_case_comment_input(&input)
+        && p.as_object().is_some_and(|o| o.len() == 13)
+        && p["assigned_id"].as_str().is_some_and(valid_id)
+        && p["organization_id"]
+            .as_str()
+            .is_some_and(|s| bounded(s, 256))
+        && [
+            "build_revision",
+            "case_revision",
+            "comments_revision",
+            "identity_binding",
+            "registry_revision",
+        ]
+        .iter()
+        .all(|k| p[*k].as_str().is_some_and(revision))
+        && *result
+            == json!({"status":"OK","data":{"id":p["id"],"assigned_id":p["assigned_id"],"tenant_id":p["selected_tenant_id"],
+         "organization_id":p["organization_id"],"build_revision":p["build_revision"],"analysis_sha256":p["analysis_sha256"],
+         "comments_revision":p["comments_revision"],"identity_binding":p["identity_binding"],"registry_revision":p["registry_revision"]}})
 }
 
 pub(crate) fn validate_inspection(
@@ -2895,6 +3036,10 @@ pub(crate) fn validate_inspection(
             exact_page() && valid_case_comment_plan(site, &input["parameters"], body)
         }
         (Some("internal.soc.case_comment.plan"), Some("OK" | "UNCHANGED")) => false,
+        (Some("internal.soc.case_comment.reconcile"), Some("OK")) => {
+            exact_page() && valid_case_comment_reconcile(site, &input["parameters"], body)
+        }
+        (Some("internal.soc.case_comment.reconcile"), Some("UNCHANGED")) => false,
         (Some("internal.query.rename.plan"), Some("NATIVE_PLAN")) => {
             exact_page() && valid_rename_plan(site, &input["parameters"], body)
         }

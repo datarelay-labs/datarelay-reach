@@ -478,7 +478,7 @@ test("case inventory composes pinned pages and refuses cross-page gaps, drift an
 });
 
 
-test("SOC comment plan binds the same inventory and never arms the effect transport",async()=>{
+test("SOC comment plan binds inventory and rejects an unbound effect",async()=>{
  const tenant="tenant-a",id="case-1",artifact="b".repeat(64);
  const comment="DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: "+artifact+"\nSummary";
  const p={id,comment,selected_tenant_id:tenant,relation_revision:pin,analysis_sha256:artifact,inventory_sha256:"c".repeat(64)};
@@ -510,7 +510,7 @@ test("SOC comment plan binds the same inventory and never arms the effect transp
  const good=await run();assert.equal(good.status,"NATIVE_PLAN",JSON.stringify(good));
  assert.equal(good.data.analysis_sha256,artifact);assert.equal(good.data.identity_binding,pin);
  assert.equal(good.data.inventory_sha256,p.inventory_sha256);assert.equal(reads,2);assert.equal(plans,1);
- assert.equal((await carrier.executeEffect(page,{operation:"case.comment.create",parameters:p,plan:good.data})).status,"INVALID_INPUT");
+ assert.equal((await carrier.executeEffect(page,{operation:"case.comment.create",parameters:p,plan:{...good.data,comments_revision:"f".repeat(64)}})).status,"CONFLICT");
  assert.equal((await carrier.execute(page,{operation:"case.comment.create",parameters:p})).status,"UNVERIFIED_OPERATION");
  for(const [m,status] of [["drift","REVISION_CHANGED"],["foreign","UPSTREAM_ERROR"]]){
    mode=m;reads=0;assert.equal((await run()).status,status,m);

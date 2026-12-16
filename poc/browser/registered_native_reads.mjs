@@ -17,7 +17,7 @@ const {createAthReadEngine,createQueryReadEngine,createSocReadEngine}=composeRea
 const allowed=new Set(["query.saved.test","ath.query.preview"]);
 const planOperation="internal.ath.schedule.plan",recoveryOperation="internal.ath.schedule.reconcile";
 const manualPlanOperation="internal.ath.manual.plan",manualOperation="ath.run.manual";
-const commentPlanOperation="internal.soc.case_comment.plan";
+const commentPlanOperation="internal.soc.case_comment.plan",commentOperation="case.comment.create",commentReconcile="internal.soc.case_comment.reconcile";
 const renameOperation="query.saved.rename",renamePlan="internal.query.rename.plan",renameReconcile="internal.query.rename.reconcile";
 const creationOperations=Object.freeze({"internal.ath.create.plan":"ath.definition.create","internal.query.create.plan":"query.saved.create"});
 const creationReconciliations=Object.freeze({"internal.ath.create.reconcile":"ath.definition.create","internal.query.create.reconcile":"query.saved.create"});
@@ -68,6 +68,9 @@ function commentInput(p){
    p.comment.startsWith("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: "+p.analysis_sha256+"\n")?
    Object.freeze(structuredClone(p)):null;
 }
+const commentScope=(p,d,mode,assigned_id)=>({mode,tenant_id:p.selected_tenant_id,analysis_sha256:p.analysis_sha256,
+ build_revision:d.build_revision,organization_id:d.organization_id,case_revision:d.case_revision,comments_revision:d.comments_revision,
+ ...(mode==="reconcile"?{assigned_id}:{})});
 function renameInput(p){
  const name=s=>typeof s==="string"&&/^[A-Za-z0-9_. -]{1,256}$/u.test(s)&&s.trim()===s&&s.length>0;
  return plain(p)&&Reflect.ownKeys(p).length===4&&identifier(p.id)&&name(p.expected)&&name(p.name)&&p.name!==p.expected&&hex(p.definition_revision)?Object.freeze(structuredClone(p)):null;
@@ -489,24 +492,46 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     }else renameParameters=renameInput(input.parameters);
     if(!renameParameters)return fail("INVALID_INPUT");
   }
-  const commentPlan=input.operation===commentPlanOperation;
-  const commentParameters=commentPlan?commentInput(input.parameters):null;
+  const commentPlan=input.operation===commentPlanOperation,commentRecovery=input.operation===commentReconcile;
+  let commentParameters=commentPlan?commentInput(input.parameters):null,commentEvidence=null;
+  if(commentRecovery){
+    if(!plain(input.parameters))return fail("INVALID_INPUT");
+    const {assigned_id,build_revision,organization_id,case_revision,comments_revision,identity_binding,registry_revision,...parameters}=input.parameters;
+    commentEvidence={assigned_id,build_revision,organization_id,case_revision,comments_revision,identity_binding,registry_revision};
+    commentParameters=commentInput(parameters);
+    if(!commentParameters||!identifier(assigned_id)||![build_revision,case_revision,comments_revision,identity_binding,registry_revision].every(hex)||
+       !nativeScope({...commentEvidence,tenant_id:commentParameters.selected_tenant_id}))return fail("INVALID_INPUT");
+  }
   if(commentPlan&&!commentParameters)return fail("INVALID_INPUT");
   const manual=input.operation===manualPlanOperation;
   const m=input.parameters;
   if(manual&&!manualInput(m))return fail("INVALID_INPUT");
-  if(!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  if(!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
   if(!active||active.page!==page||!active.live()||phase()!=="AI")return fail("AUTH_REQUIRED");
   if(busy)return fail("BROWSER_BUSY");
   busy=true;
-  if(input.operation===planOperation||creation||manual||rename&&!renameRecovery)active.plan=null;
+  if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery)active.plan=null;
   try{
    let result;
    if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
    else if(socRead)result=await active.socReads.execute(input.operation,input.parameters,socReadRegistry.revision);
+   else if(commentRecovery){
+    const p=commentParameters,d=commentEvidence;
+    if(d.identity_binding!==active.pin||d.registry_revision!==nativeOperationRegistry.revision)return fail("REVISION_CHANGED");
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const value=await page.evaluate(browserRead,{origin,op:{id:commentOperation,path:"/api/cases",method:"POST"},
+      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters:{id:p.id,comment:p.comment},
+      nativeCaseCommentPlan:commentScope(p,d,"reconcile",d.assigned_id)});
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    if(value?.status!=="OK")return readFailure(value);
+    const expected={id:p.id,assigned_id:d.assigned_id,tenant_id:p.selected_tenant_id,organization_id:d.organization_id,
+      build_revision:d.build_revision,analysis_sha256:p.analysis_sha256,comments_revision:d.comments_revision};
+    if(!isDeepStrictEqual(value.data,expected))return fail("UPSTREAM_ERROR");
+    result={status:"OK",data:{...expected,identity_binding:active.pin,registry_revision:d.registry_revision}};
+   }
    else if(commentPlan){
     // A fresh relation witness on the exact registered allocation is
     // independent of the raw evaluator's case and comment-list revisions.
@@ -527,7 +552,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const last=await inventory();
     if(last?.status!=="OK")return readFailure(last);
     if(!isDeepStrictEqual(first,last))return fail("REVISION_CHANGED");
-    // Read-only contract: no active.plan cache and no effect grant yet.
+    // Only the exact fenced private effect may consume this plan.
     result={status:"NATIVE_PLAN",data:{...d,body_json:JSON.stringify(d.body),identity_binding:active.pin,
       registry_revision:nativeOperationRegistry.revision,relation_revision:p.relation_revision,
       analysis_sha256:p.analysis_sha256,inventory_sha256:p.inventory_sha256}};
@@ -636,6 +661,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     // supersedes it; recovery and public previews never create a grant.
     active.plan={operation:scheduleOperation,parameters:structuredClone(inspection.parameters),data:structuredClone(result.data)};
    }
+   if(commentPlan&&result.status==="NATIVE_PLAN")active.plan={operation:commentOperation,parameters:structuredClone(commentParameters),data:structuredClone(result.data)};
    if(rename&&!renameRecovery&&result.status==="NATIVE_PLAN")active.plan={operation:renameOperation,parameters:structuredClone(renameParameters),data:structuredClone(result.data)};
    if(manual&&result.status==="NATIVE_PLAN")active.plan={operation:manualOperation,parameters:structuredClone(m),data:structuredClone(result.data)};
    if(creation&&result.status==="NATIVE_PLAN")
@@ -646,12 +672,13 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
  }
  // Private Core IPC only; never reachable from execute()/native_read.
  async function executeEffect(page,input,signal){
-  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||input.operation===manualOperation||input.operation===renameOperation||creationPath(input.operation))||
+  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||input.operation===manualOperation||input.operation===renameOperation||input.operation===commentOperation||creationPath(input.operation))||
      !Object.hasOwn(input,"parameters")||!Object.hasOwn(input,"plan"))return fail("INVALID_INPUT");
   const creation=creationPath(input.operation);
   const manual=input.operation===manualOperation;
   const rename=input.operation===renameOperation;
-  const parametersInput=rename?renameInput(input.parameters):manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
+  const comment=input.operation===commentOperation;
+  const parametersInput=comment?commentInput(input.parameters):rename?renameInput(input.parameters):manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
   if(!parametersInput||!plain(input.plan))return fail("INVALID_INPUT");
   const active=current;
   const live=()=>current===active&&active?.page===page&&active.live()&&phase()==="AI";
@@ -664,6 +691,20 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   try{
    if((await active.bound.status()).authenticated!==true||!live()||signal?.aborted)return fail("AUTH_REQUIRED");
    const data=planned.data,parameters=planned.parameters;
+   if(comment){
+    const inventory=await active.socReads.execute("internal.soc.selected_case_inventory",{selected_tenant_id:parameters.selected_tenant_id,id:parameters.id},socReadRegistry.revision);
+    if(inventory?.status!=="OK")return readFailure(inventory);
+    if(inventory.data.relation_revision!==parameters.relation_revision||inventoryDigest(inventory)!==parameters.inventory_sha256)
+      return fail("REVISION_CHANGED");
+    if(!live()||signal?.aborted)return fail("AUTH_REQUIRED");
+    return await runExactEffect(page,{
+      url:origin+"/api/cases/"+encodeURIComponent(parameters.id)+"/comments",method:"POST",bodyJson:data.body_json,live,signal,
+      run:marker=>page.evaluate(browserRead,{origin,op:{id:commentOperation,path:"/api/cases",method:"POST"},
+        field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
+        parameters:{id:parameters.id,comment:parameters.comment},nativeEffect:marker,
+        nativeCaseCommentPlan:commentScope(parameters,data,"effect")})
+    });
+   }
    if(rename){
     const {desired_revision,build_revision,tenant_id,organization_id}=data;
     return await runExactEffect(page,{

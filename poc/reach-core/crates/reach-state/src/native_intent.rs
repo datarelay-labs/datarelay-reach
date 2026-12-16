@@ -1851,7 +1851,7 @@ impl NativeIntentKey {
         let material: Value = serde_json::from_slice(&intent.recovery)?;
         Ok(matches!(
             field(&material, "operation")?,
-            "ath.definition.create" | "query.saved.create"
+            "ath.definition.create" | "query.saved.create" | "case.comment.create"
         ))
     }
 
@@ -4322,7 +4322,11 @@ mod tests {
         let key = NativeIntentKey::from_state_key(&[42; 32]);
         key.provision_new(&store).unwrap();
         let owner = ("member-a", "site-a");
-        for operation in ["ath.definition.create", "query.saved.create"] {
+        for operation in [
+            "ath.definition.create",
+            "query.saved.create",
+            "case.comment.create",
+        ] {
             let request = Uuid::new_v4();
             let intent = key
                 .derive(
