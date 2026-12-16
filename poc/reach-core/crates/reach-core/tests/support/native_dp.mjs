@@ -8,7 +8,7 @@ const build="reach-private-native-process-fixture-v1";
 const selectedMode=process.argv.includes("--selected-query-read");
 const primaryIdentity={name:"fixture",user_id:"fixture-user",user_role:selectedMode?"root":"tenant",
  ...(selectedMode?{}:{cust_id:"tenant-fixture"}),org_id:"org-fixture"};
-let selectedForeign=false,selectedRequests=[],selectedEffects=0;
+let selectedForeign=false,selectedRequests=[],selectedEffects=0,selectedDetails=[],selectedCaseReads=0;
 const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
 ]}]};
@@ -70,6 +70,19 @@ const server=https.createServer({key,cert},async(req,res)=>{
      selectedRequests.push(id);
      return json({data:[{id:"q-"+id,name:"Own",type:"query",cust_id:selectedForeign?"foreign":id,org_id:identity.org_id},
        {id:"q-shared",name:"Shared",type:"query",cust_id:"all-tenants",org_id:identity.org_id}]});
+   }
+   if(req.url==="/api/queries/q-shared"){
+     selectedDetails.push("q-shared");
+     return json({data:{id:"q-shared",name:"Shared",type:"query",cust_id:selectedForeign?"foreign":"all-tenants",org_id:identity.org_id}});
+   }
+   const caseRow=tenant=>({_id:"case-"+tenant,name:"Fixture case",status:"New",severity:"Low",score:30,created_at:1000,size:1,cust_id:tenant});
+   if(req.url==="/api/cases?limit=50&include_details=false"){
+     selectedCaseReads++;
+     return json({data:{cases:[caseRow("tenant-a"),{...caseRow("tenant-b"),org_id:selectedForeign?"foreign-org":identity.org_id}],total:123}});
+   }
+   if(req.url==="/api/cases/case-tenant-a"||req.url==="/api/cases/case-tenant-b"){
+     selectedCaseReads++;
+     return json({data:caseRow(req.url.slice("/api/cases/case-".length))});
    }
    return json({},404);
  }
@@ -239,7 +252,7 @@ server.listen(0,"127.0.0.1",()=>process.stdout.write(JSON.stringify({port:server
 const commands=createInterface({input:process.stdin});
 commands.on("line",line=>{
  if(line==="selected-foreign"){selectedForeign=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
- if(line==="selected-count")process.stdout.write(JSON.stringify({requests:selectedRequests,effects:selectedEffects})+"\n");
+ if(line==="selected-count")process.stdout.write(JSON.stringify({requests:selectedRequests,effects:selectedEffects,details:selectedDetails,caseReads:selectedCaseReads})+"\n");
  if(["soc-full","soc-foreign","soc-report","soc-report-foreign"].includes(line)){socMode=line.slice(4);socOffsets=[];process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="soc-offsets")process.stdout.write(JSON.stringify({offsets:socOffsets})+"\n");
 

@@ -512,6 +512,8 @@ scenarios:
       - "Root same-login registered Core/Worker with exact per-call selected roster ID; two tenants sequentially, no global tenant switch"
       - "Selected and same-organization shared definitions classified separately; foreign rows, absent/sentinel selection refused; exact request sequence and zero native effects"
       - "Independent Core validates returned selection and unique row identities, completeness and execution_authority remain unverified; no new public operation"
+      - "Exact selected query detail requires a witnessed matching scoped inventory row; case list projects selected cust_id from the root-wide first page without global total, case detail refuses other tenant; absent org_id explicitly marked not_returned, mismatching org_id refused"
+      - "Independent Core validates selected case result row scope and refuses inferred organization evidence; no case-alert association or shared effect authority inferred"
     release_gate: false
 
   - id: POC-NATIVE-ATH-LIFECYCLE-001

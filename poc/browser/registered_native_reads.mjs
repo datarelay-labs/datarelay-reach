@@ -288,6 +288,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       return value;
     }
     if(id==="internal.query.selected_inventory")return bound.inspectInventoryCandidate("query.saved.list",args);
+    if(id==="internal.query.selected_detail")return bound.inspectInventoryCandidate("query.saved.detail",args);
     if(!["query.saved.definition","ath.definition.read"].includes(id))return bound.inspectInventoryCandidate(id,args);
     if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await raw.inspectAthDefinition(id,account,pin,args);
@@ -321,6 +322,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       return {status:"OK",data:{items,pages,duplicates,unkeyed,coverage,reason,collected:items.length,
         window_start:args.start,window_end:args.end,pagination:"unstable_snapshot",completeness:"unverified",timeline:timeline.data}};
     }
+    if(id==="internal.soc.selected_cases"||id==="internal.soc.selected_case")
+      return bound.inspectInventoryCandidate(id==="internal.soc.selected_cases"?"case.list":"case.detail",args);
     if(id!=="internal.soc.investigation"){
       const value=await bound.inspectInventoryCandidate(id,args);
       // The list endpoint's total is not independently tenant-scoped.

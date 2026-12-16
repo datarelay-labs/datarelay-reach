@@ -56,6 +56,10 @@ fn valid_preview_window(start: u64, end: u64) -> bool {
 pub(crate) enum AthRead<'a> {
     SavedQueries,
     SelectedQueries(&'a str),
+    SelectedQuery {
+        tenant: &'a str,
+        id: &'a str,
+    },
     PlanSavedQuery {
         name: &'a str,
         event_type: &'a str,
@@ -197,6 +201,12 @@ impl AthRead<'_> {
                 (
                     "internal.query.dependencies",
                     json!({"id":id,"query_revision":query_revision}),
+                )
+            }
+            Self::SelectedQuery { tenant, id } if valid_selected_tenant(tenant) && valid_id(id) => {
+                (
+                    "internal.query.selected_detail",
+                    json!({"selected_tenant_id":tenant,"id":id}),
                 )
             }
             Self::SavedQuery(id) if valid_id(id) => ("query.saved.detail", json!({"id":id})),

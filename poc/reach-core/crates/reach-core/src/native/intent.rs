@@ -2320,11 +2320,13 @@ fn valid_ath_lifecycle(p: &Value, body: &Value) -> bool {
     })
 }
 
-fn valid_selected_inventory(p: &Value, body: &Value) -> bool {
+fn valid_selected_inventory(p: &Value, body: &Value, detail: bool) -> bool {
     let d = &body["data"];
     let mut seen = std::collections::HashSet::new();
     body.as_object().is_some_and(|o| o.len() == 2)
-        && p.as_object().is_some_and(|o| o.len() == 1)
+        && p.as_object()
+            .is_some_and(|o| o.len() == if detail { 2 } else { 1 })
+        && (!detail || p["id"].as_str().is_some_and(valid_id))
         && p["selected_tenant_id"]
             .as_str()
             .is_some_and(super::valid_selected_tenant)
@@ -2334,6 +2336,7 @@ fn valid_selected_inventory(p: &Value, body: &Value) -> bool {
         && d["execution_authority"] == "unverified"
         && d["items"].as_array().is_some_and(|rows| {
             rows.len() <= 1000
+                && (!detail || (rows.len() == 1 && rows[0]["id"] == p["id"]))
                 && rows.iter().all(|row| {
                     row.as_object().is_some_and(|o| o.len() == 3)
                         && row["id"]
@@ -2444,10 +2447,22 @@ pub(crate) fn validate_inspection(
             exact_page() && eligible(site) && valid_ath_lifecycle(&input["parameters"], body)
         }
         (Some("internal.ath.lifecycle"), Some("UNCHANGED")) => false,
-        (Some("internal.query.selected_inventory"), Some("OK")) => {
-            exact_page() && eligible(site) && valid_selected_inventory(&input["parameters"], body)
+        (
+            Some(op @ ("internal.query.selected_inventory" | "internal.query.selected_detail")),
+            Some("OK"),
+        ) => {
+            exact_page()
+                && eligible(site)
+                && valid_selected_inventory(
+                    &input["parameters"],
+                    body,
+                    op == "internal.query.selected_detail",
+                )
         }
-        (Some("internal.query.selected_inventory"), Some("UNCHANGED")) => false,
+        (
+            Some("internal.query.selected_inventory" | "internal.query.selected_detail"),
+            Some("UNCHANGED"),
+        ) => false,
         (Some("internal.query.dependencies"), Some("OK")) => {
             exact_page() && eligible(site) && valid_query_dependencies(&input["parameters"], body)
         }
@@ -2487,15 +2502,15 @@ mod tests {
         let p = &input["parameters"];
         let mut body = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a",
             "items":[{"id":"q","name":"Shared","scope":"shared"}],"completeness":"unverified","execution_authority":"unverified"}});
-        assert!(valid_selected_inventory(p, &body));
+        assert!(valid_selected_inventory(p, &body, false));
         body["data"]["selected_tenant_id"] = json!("tenant-b");
-        assert!(!valid_selected_inventory(p, &body));
+        assert!(!valid_selected_inventory(p, &body, false));
         body["data"]["selected_tenant_id"] = json!("tenant-a");
         body["data"]["execution_authority"] = json!("granted");
-        assert!(!valid_selected_inventory(p, &body));
+        assert!(!valid_selected_inventory(p, &body, false));
         body["data"]["execution_authority"] = json!("unverified");
         body["data"]["items"][0]["scope"] = json!("foreign");
-        assert!(!valid_selected_inventory(p, &body));
+        assert!(!valid_selected_inventory(p, &body, false));
     }
 
     #[test]

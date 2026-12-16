@@ -223,3 +223,21 @@ test("private selected query inventory pins per-call tenant and rejects substitu
  mode="foreign";assert.equal((await run("tenant-a")).status,"NOT_OBSERVED");
  mode="grant";assert.equal((await run("tenant-a")).status,"UPSTREAM_ERROR");
 });
+
+test("selected case evidence rejects substituted tenant and completeness claims",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="ok";
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({inspectInventoryCandidate:async(op,args)=>{
+   assert.equal(op,"case.list");
+   const tenant=args.selected_tenant_id;
+   return {status:"OK",data:{selected_tenant_id:tenant,items:[{_id:"case",name:"Case",status:"New",severity:"Low",
+    score:10,created_at:1000,cust_id:mode==="foreign"?"other":tenant,organization_evidence:"not_returned"}],
+    observed_count:1,coverage:"root_page_projection",completeness:mode==="complete"?"complete":"unverified",execution_authority:"unverified"}};
+  }})});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const run=()=>carrier.execute(page,{operation:"internal.soc.selected_cases",parameters:{selected_tenant_id:"tenant-a"}});
+ assert.equal((await run()).status,"OK");
+ mode="foreign";assert.equal((await run()).status,"NOT_OBSERVED");
+ mode="complete";assert.equal((await run()).status,"UPSTREAM_ERROR");
+});

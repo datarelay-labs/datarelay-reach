@@ -717,8 +717,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         search={...p};
       }else if(["receiver.detail","query.saved.detail","alert.watcher.detail","dashboard.custom.detail","sensor.profile.assigned","case.detail","watchlist.detail"].includes(op.id)){
         const hasAlert=op.id==="case.detail"&&Object.hasOwn(parameters??{},"alert");
+        const selectedDetail=Object.hasOwn(parameters??{},"selected_tenant_id")&&
+          (op.id==="query.saved.detail"&&strictAthInventory&&!nativeDefinitionRead||op.id==="case.detail"&&strictSocInventory&&!hasAlert);
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
-           Reflect.ownKeys(parameters).length!==(hasAlert?2:1)||!Object.hasOwn(parameters,"id"))return {status:"INVALID_INPUT"};
+           Reflect.ownKeys(parameters).length!==(hasAlert||selectedDetail?2:1)||!Object.hasOwn(parameters,"id")||
+           (selectedDetail&&(typeof parameters.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(parameters.selected_tenant_id)||
+             ["all","all-tenants","all_tenants","root"].includes(parameters.selected_tenant_id.toLowerCase()))))return {status:"INVALID_INPUT"};
         detailId=parameters.id;
         if(typeof detailId!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(detailId))return {status:"INVALID_INPUT"};
         if(hasAlert){
@@ -1572,7 +1576,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !Object.hasOwn(p,"expected")||!Object.hasOwn(p,"value")||!Number.isFinite(p.expected)||!Number.isFinite(p.value))
           return {status:"INVALID_INPUT"};
         leaseUpdate={expected:p.expected,value:p.value};
-      }else if((op.id==="tenant.list"||op.id==="query.saved.list"&&strictAthInventory)&&parameters!==null){
+      }else if((op.id==="tenant.list"||op.id==="query.saved.list"&&strictAthInventory||op.id==="case.list"&&strictSocInventory)&&parameters!==null){
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||
            !Object.hasOwn(parameters,"selected_tenant_id")||typeof parameters.selected_tenant_id!=="string"||
            !/^[A-Za-z0-9_-]{1,128}$/.test(parameters.selected_tenant_id)||
@@ -1680,8 +1684,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
         // Invocation-local selection; never change the account-bound scope.
-        const selectedQuery=op.id==="query.saved.list"&&strictAthInventory&&parameters!==null;
-        const selected=selectedQuery?parameters.selected_tenant_id:null;
+        const selectedQuery=strictAthInventory&&["query.saved.list","query.saved.detail"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
+        const selectedCase=strictSocInventory&&["case.list","case.detail"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
+        const selected=selectedQuery||selectedCase?parameters.selected_tenant_id:null;
         const parseRoster=r=>{
           if(r.status===401)return {status:"AUTH_REQUIRED"};
           if(r.status===403)return {status:"FORBIDDEN"};
@@ -1703,7 +1708,23 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(roster.status!=="OK")return {status:roster.status};
           return {status:roster.seen.has(selected)?"OK":"NOT_OBSERVED"};
         };
-        if(selectedQuery){
+        const projectSelectedQueries=rows=>{
+          if(!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
+          if(rows.length>1000)return {status:"LIMIT_EXCEEDED"};
+          const items=[],seen=new Set();
+          for(const row of rows){
+            if(!row||row.org_id!==scopedOrganization||![selected,"all-tenants"].includes(row.cust_id))
+              return {status:"FORBIDDEN"};
+            if(row.type!=="query"||typeof row.id!=="string"||! /^[A-Za-z0-9_-]{1,128}$/.test(row.id)||
+               seen.has(row.id)||typeof row.name!=="string"||!row.name.trim()||
+               new TextEncoder().encode(row.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(row.name))
+              return {status:"UPSTREAM_ERROR"};
+            seen.add(row.id);
+            items.push({id:row.id,name:row.name,scope:row.cust_id===selected?"selected":"shared"});
+          }
+          return {status:"OK",items};
+        };
+        if(selected){
           // Root wire contract witnessed. Other roles retain existing strict paths.
           if(nativeRole!=="root"||!explicitOrganization)return {status:"FORBIDDEN"};
           const membership=await selectedRoster();
@@ -1712,7 +1733,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(op.id==="tenant.list"&&parameters!==null&&
            (nativeRole==="tenant"?scopedTenant!==parameters.selected_tenant_id:!explicitOrganization))
           return {status:"FORBIDDEN"};
-        if(strictSocInventory&&["case.list","case.detail","alert.detail","event.search","event.count_by_minute"].includes(op.id)&&(!scopedTenant||scopedTenant==="all-tenants"))
+        if(strictSocInventory&&["case.list","case.detail","alert.detail","event.search","event.count_by_minute"].includes(op.id)&&(!scopedTenant||scopedTenant==="all-tenants")&&!selectedCase)
           return {status:"FORBIDDEN"};
         if(nativeCreation&&(nativeCreation.build_revision!==hash||nativeCreation.tenant_id!==scopedTenant||
            nativeCreation.organization_id!==scopedOrganization))return {status:"REVISION_CHANGED"};
@@ -2856,7 +2877,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(response.status===404)return {status:"NOT_OBSERVED"};
           if(response.status!==200||row?._id!==detailId||typeof row.cust_id!=="string"||!row.cust_id)
             return {status:"UPSTREAM_ERROR"};
-          if((nativeRole==="tenant"&&row.cust_id!==scopedTenant)||
+          if((nativeRole==="tenant"&&row.cust_id!==scopedTenant)||(selectedCase&&row.cust_id!==selected)||
              (row.org_id!==undefined&&row.org_id!==scopedOrganization))return {status:"FORBIDDEN"};
           if(!["New","In Progress","Escalated","Resolved","Cancelled"].includes(row.status)||
              !["Low","Medium","High","Critical"].includes(row.severity)||!Number.isSafeInteger(row.size)||row.size<0)
@@ -2873,6 +2894,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             const verified=await readScopedAlert(alertRef);
             if(verified.status!=="OK")return verified;
             projected.related_alert=alertRef;
+          }
+          if(selectedCase){
+            const membership=await selectedRoster();
+            if(membership.status!=="OK")return membership;
+            return {status:"OK",data:{...projected,selected_tenant_id:selected,organization_evidence:row.org_id===undefined?"not_returned":"matched",
+              execution_authority:"unverified"}};
           }
           return {status:"OK",data:projected};
         }
@@ -5015,13 +5042,26 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         // Use the already reviewed list scoping and detail routes. Watcher
         // list may contain other scopes; verify every returned row rather
         // than assume a new query parameter is supported.
-        const requestTenant=selectedQuery?selected:tenantScopedRead?scopedTenant:null;
+        const requestTenant=selectedQuery&&op.id==="query.saved.list"?selected:tenantScopedRead?scopedTenant:null;
         if(["system.dhcp_lease_period","ingestion.port.list"].includes(op.id)&&!requestTenant)return {status:"FORBIDDEN"};
         if(op.id==="watchlist.detail"&&nativeRole==="tenant"&&!scopedTenant)return {status:"FORBIDDEN"};
         if(tenantScopedRead&&nativeRole==="tenant"&&!requestTenant)return {status:"FORBIDDEN"};
         if(["query.saved.detail","storage.external.list","sensor.profile.assigned"].includes(op.id)&&nativeRole==="tenant"&&!scopedTenant)return {status:"FORBIDDEN"};
         const requestPath=detailId?path+"/"+encodeURIComponent(detailId):path;
         const scopedPath=requestTenant?requestPath+"?cust_id="+encodeURIComponent(requestTenant):requestPath;
+        // A selected detail must have been observed in the same scoped list;
+        // never treat an arbitrary shared object ID as a selected resource.
+        let selectedListing=null;
+        if(selectedQuery&&detailId){
+          const list=await read("/api/queries?cust_id="+encodeURIComponent(selected),262144);
+          if(!await sameIdentity()||list.status===401)return {status:"AUTH_REQUIRED"};
+          if(list.status===403)return {status:"FORBIDDEN"};
+          if(list.status!==200||!Array.isArray(list.body?.data))return {status:"UPSTREAM_ERROR"};
+          const projected=projectSelectedQueries(list.body.data);
+          if(projected.status!=="OK")return {status:projected.status};
+          selectedListing=list.body.data.find(row=>row.id===detailId);
+          if(!selectedListing)return {status:"NOT_OBSERVED"};
+        }
         const r=await read(scopedPath,262144,eventBody);
         // Recheck final auth and the same account after the candidate read.
         const after=await read("/auth/is_authenticated",65536);
@@ -5032,20 +5072,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(selectedQuery){
           const membership=await selectedRoster();
           if(membership.status!=="OK")return membership;
-          if(r.status!==200||!Array.isArray(d))return {status:"UPSTREAM_ERROR"};
-          if(d.length>1000)return {status:"LIMIT_EXCEEDED"};
-          const items=[],seen=new Set();
-          for(const row of d){
-            if(!row||row.org_id!==scopedOrganization||
-               ![selected,"all-tenants"].includes(row.cust_id))return {status:"FORBIDDEN"};
-            if(row.type!=="query"||typeof row.id!=="string"||! /^[A-Za-z0-9_-]{1,128}$/.test(row.id)||
-               seen.has(row.id)||typeof row.name!=="string"||!row.name.trim()||
-               new TextEncoder().encode(row.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(row.name))
-              return {status:"UPSTREAM_ERROR"};
-            seen.add(row.id);
-            items.push({id:row.id,name:row.name,scope:row.cust_id===selected?"selected":"shared"});
-          }
-          return {status:"OK",data:{selected_tenant_id:selected,items,completeness:"unverified",
+          if(detailId&&r.status===404)return {status:"NOT_OBSERVED"};
+          if(r.status!==200||(detailId?d?.id!==detailId:!Array.isArray(d)))return {status:"UPSTREAM_ERROR"};
+          const projected=projectSelectedQueries(detailId?[d]:d);
+          if(projected.status!=="OK")return {status:projected.status};
+          if(detailId&&(d.cust_id!==selectedListing.cust_id||d.org_id!==selectedListing.org_id||
+             d.name!==selectedListing.name||d.type!==selectedListing.type))return {status:"REVISION_CHANGED"};
+          return {status:"OK",data:{selected_tenant_id:selected,items:projected.items,completeness:"unverified",
             execution_authority:"unverified"}};
         }
         if(["watchlist.list","watchlist.detail"].includes(op.id)){
@@ -5387,6 +5420,10 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         }
         if(["case.list","report.config.list"].includes(op.id)){
           const isCase=op.id==="case.list",rows=isCase?d?.cases:d,total=isCase?d?.total:r.body?.total;
+          if(selectedCase){
+            const membership=await selectedRoster();
+            if(membership.status!=="OK")return membership;
+          }
           if(r.status!==200||!Array.isArray(rows)||!Number.isSafeInteger(total)||total<rows.length)return {status:"UPSTREAM_ERROR"};
           if(rows.length>(isCase?50:100))return {status:"LIMIT_EXCEEDED"};
           const text=v=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
@@ -5395,13 +5432,20 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           for(const row of rows){
             if(!row||typeof row!=="object"||Array.isArray(row)||!text(row.name))return {status:"UPSTREAM_ERROR"};
             if(isCase){
-              if(strictSocInventory&&(row.cust_id!==scopedTenant||(row.org_id!==undefined&&row.org_id!==scopedOrganization)))
+              if(selectedCase){
+                if(!ident(row.cust_id))return {status:"UPSTREAM_ERROR"};
+                // The witnessed endpoint is a root-wide first page, not a
+                // server-side selected inventory. Never project other rows.
+                if(row.cust_id!==selected)continue;
+              }
+              if(strictSocInventory&&(row.cust_id!==(selectedCase?selected:scopedTenant)||(row.org_id!==undefined&&row.org_id!==scopedOrganization)))
                 return {status:"FORBIDDEN"};
               if(!ident(row._id)||seen.has(row._id)||!["Escalated","New","In Progress","Resolved","Cancelled"].includes(row.status)||
                 !["Low","Medium","High","Critical"].includes(row.severity)||!Number.isFinite(row.score)||
                 Math.abs(row.score)>Number.MAX_SAFE_INTEGER||!Number.isSafeInteger(row.created_at)||row.created_at<0)return {status:"UPSTREAM_ERROR"};
               seen.add(row._id);
-              items.push({_id:row._id,name:row.name,status:row.status,severity:row.severity,score:row.score,created_at:row.created_at});
+              items.push({_id:row._id,name:row.name,status:row.status,severity:row.severity,score:row.score,created_at:row.created_at,
+                ...(selectedCase?{cust_id:row.cust_id,organization_evidence:row.org_id===undefined?"not_returned":"matched"}:{})});
             }else{
               const out={name:row.name};
               if(Object.hasOwn(row,"_id")){if(!ident(row._id)||seen.has(row._id))return {status:"UPSTREAM_ERROR"};seen.add(row._id);out._id=row._id;}
@@ -5413,6 +5457,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               items.push(out);
             }
           }
+          // Root-wide total is never exposed for selected queries.
+          if(selectedCase)return {status:"OK",data:{selected_tenant_id:selected,items,observed_count:items.length,
+            coverage:"root_page_projection",completeness:"unverified",execution_authority:"unverified"}};
           // Total is the upstream-reported count, not proof of a full inventory.
           return {status:"OK",data:{items,reported_total:total,completeness:"unverified"}};
         }

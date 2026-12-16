@@ -1,11 +1,16 @@
 //! Private tenant-bound SOC reads, shared registered Worker transport.
-use super::{valid_id, valid_preview_window};
+use super::{valid_id, valid_preview_window, valid_selected_tenant};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
 #[allow(dead_code)]
 pub(crate) enum SocRead<'a> {
     Cases,
+    SelectedCases(&'a str),
+    SelectedCase {
+        tenant: &'a str,
+        id: &'a str,
+    },
     Case {
         id: &'a str,
         alert: Option<(&'a str, &'a str)>,
@@ -121,6 +126,19 @@ fn page(p: &Value) -> bool {
 }
 fn input_ok(op: &str, p: &Value) -> bool {
     match op {
+        "internal.soc.selected_cases" => {
+            fields(p, &["selected_tenant_id"], &[])
+                && p["selected_tenant_id"]
+                    .as_str()
+                    .is_some_and(valid_selected_tenant)
+        }
+        "internal.soc.selected_case" => {
+            fields(p, &["selected_tenant_id", "id"], &[])
+                && p["selected_tenant_id"]
+                    .as_str()
+                    .is_some_and(valid_selected_tenant)
+                && id(&p["id"])
+        }
         "case.list" => fields(p, &[], &[]),
         "case.detail" => {
             fields(p, &["id"], &["alert"]) && id(&p["id"]) && p.get("alert").is_none_or(reference)
@@ -150,6 +168,8 @@ pub(super) fn operation(op: &str) -> bool {
     matches!(
         op,
         "case.list"
+            | "internal.soc.selected_cases"
+            | "internal.soc.selected_case"
             | "case.detail"
             | "alert.detail"
             | "event.search"
@@ -164,6 +184,16 @@ impl SocRead<'_> {
     pub(crate) fn input(self) -> Option<Value> {
         let (op, mut p, score) = match self {
             Self::Cases => ("case.list", json!({}), None),
+            Self::SelectedCases(tenant) => (
+                "internal.soc.selected_cases",
+                json!({"selected_tenant_id":tenant}),
+                None,
+            ),
+            Self::SelectedCase { tenant, id } => (
+                "internal.soc.selected_case",
+                json!({"selected_tenant_id":tenant,"id":id}),
+                None,
+            ),
             Self::Case { id, alert } => {
                 let mut p = json!({"id":id});
                 if let Some((id, index)) = alert {
@@ -499,6 +529,81 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
     }
     let d = &body["data"];
     match op {
+        "internal.soc.selected_cases" => {
+            let mut ids = HashSet::new();
+            fields(
+                d,
+                &[
+                    "selected_tenant_id",
+                    "items",
+                    "observed_count",
+                    "coverage",
+                    "completeness",
+                    "execution_authority",
+                ],
+                &[],
+            ) && d["selected_tenant_id"] == p["selected_tenant_id"]
+                && d["coverage"] == "root_page_projection"
+                && d["completeness"] == "unverified"
+                && d["execution_authority"] == "unverified"
+                && d["items"].as_array().is_some_and(|rows| {
+                    rows.len() <= 50
+                        && d["observed_count"] == json!(rows.len())
+                        && rows.iter().all(|r| {
+                            fields(
+                                r,
+                                &[
+                                    "_id",
+                                    "name",
+                                    "status",
+                                    "severity",
+                                    "score",
+                                    "created_at",
+                                    "cust_id",
+                                    "organization_evidence",
+                                ],
+                                &[],
+                            ) && id(&r["_id"])
+                                && ids.insert(r["_id"].as_str().unwrap())
+                                && text(&r["name"])
+                                && state(&r["status"])
+                                && severity(&r["severity"])
+                                && num(&r["score"])
+                                && time(&r["created_at"])
+                                && r["cust_id"] == p["selected_tenant_id"]
+                                && matches!(
+                                    r["organization_evidence"].as_str(),
+                                    Some("matched" | "not_returned")
+                                )
+                        })
+                })
+        }
+        "internal.soc.selected_case" => {
+            fields(
+                d,
+                &[
+                    "id",
+                    "cust_id",
+                    "status",
+                    "severity",
+                    "alert_count",
+                    "selected_tenant_id",
+                    "organization_evidence",
+                    "execution_authority",
+                ],
+                &[],
+            ) && d["selected_tenant_id"] == p["selected_tenant_id"]
+                && d["cust_id"] == p["selected_tenant_id"]
+                && d["id"] == p["id"]
+                && state(&d["status"])
+                && severity(&d["severity"])
+                && time(&d["alert_count"])
+                && matches!(
+                    d["organization_evidence"].as_str(),
+                    Some("matched" | "not_returned")
+                )
+                && d["execution_authority"] == "unverified"
+        }
         "case.list" => {
             let mut ids = HashSet::new();
             fields(d, &["items", "observed_count", "completeness"], &[])
@@ -558,6 +663,40 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn selected_case_scope_is_independently_checked() {
+        let input = SocRead::SelectedCase {
+            tenant: "tenant-a",
+            id: "case-1",
+        }
+        .input()
+        .unwrap();
+        let p = &input["parameters"];
+        let mut body = json!({"status":"OK","data":{"id":"case-1","cust_id":"tenant-a","status":"New","severity":"Low","alert_count":1,
+            "selected_tenant_id":"tenant-a","organization_evidence":"not_returned","execution_authority":"unverified"}});
+        assert!(valid_result("internal.soc.selected_case", p, &body));
+        body["data"]["cust_id"] = json!("tenant-b");
+        assert!(!valid_result("internal.soc.selected_case", p, &body));
+        body["data"]["cust_id"] = json!("tenant-a");
+        body["data"]["organization_evidence"] = json!("inferred");
+        assert!(!valid_result("internal.soc.selected_case", p, &body));
+        let input = SocRead::SelectedCases("tenant-a").input().unwrap();
+        let p = &input["parameters"];
+        let mut body = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","items":[{"_id":"case-1","name":"Case","status":"New","severity":"Low",
+            "score":30,"created_at":1000,"cust_id":"tenant-a","organization_evidence":"not_returned"}],"observed_count":1,
+            "coverage":"root_page_projection","completeness":"unverified","execution_authority":"unverified"}});
+        assert!(valid_result("internal.soc.selected_cases", p, &body));
+        body["data"]["reported_total"] = json!(500);
+        assert!(!valid_result("internal.soc.selected_cases", p, &body));
+        body["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("reported_total");
+        body["data"]["items"][0]["cust_id"] = json!("tenant-b");
+        assert!(!valid_result("internal.soc.selected_cases", p, &body));
+        assert!(SocRead::SelectedCases("ALL-TENANTS").input().is_none());
+    }
+
     use super::*;
     #[test]
     fn report_recomputes_disjoint_evidence_and_exact_statistics() {

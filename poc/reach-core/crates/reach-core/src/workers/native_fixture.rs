@@ -980,6 +980,62 @@ async fn run_fixture(mode: Fault) {
             }
             assert_eq!(run("all-tenants").await["status"], "INVALID_INPUT");
             assert_eq!(run("missing").await["status"], "NOT_OBSERVED");
+            use crate::native::SocRead;
+            let query = |tenant, q| {
+                workers.read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::SelectedQuery { tenant, id: q },
+                    bounds(),
+                )
+            };
+            let detail = query("tenant-a", "q-shared").await;
+            assert_eq!(detail["status"], "OK", "{detail}");
+            assert_eq!(
+                detail["data"]["items"],
+                json!([{"id":"q-shared","name":"Shared","scope":"shared"}])
+            );
+            assert_eq!(
+                query("tenant-b", "q-tenant-a").await["status"],
+                "NOT_OBSERVED"
+            );
+            let cases = |tenant| {
+                workers.read_native_soc(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::SelectedCases(tenant),
+                    bounds(),
+                )
+            };
+            let case = |tenant, c| {
+                workers.read_native_soc(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::SelectedCase { tenant, id: c },
+                    bounds(),
+                )
+            };
+            for (tenant, org) in [("tenant-a", "not_returned"), ("tenant-b", "matched")] {
+                let result = cases(tenant).await;
+                assert_eq!(result["status"], "OK", "{result}");
+                assert_eq!(result["data"]["observed_count"], 1);
+                assert_eq!(result["data"]["coverage"], "root_page_projection");
+                assert_eq!(result["data"]["items"][0]["cust_id"], tenant);
+                assert_eq!(result["data"]["items"][0]["organization_evidence"], org);
+                assert!(result["data"].get("reported_total").is_none());
+            }
+            let a = case("tenant-a", "case-tenant-a").await;
+            assert_eq!(a["status"], "OK", "{a}");
+            assert_eq!(a["data"]["organization_evidence"], "not_returned");
+            assert_eq!(
+                case("tenant-b", "case-tenant-a").await["status"],
+                "FORBIDDEN"
+            );
+            assert_eq!(cases("all-tenants").await["status"], "INVALID_INPUT");
+            assert_eq!(cases("missing").await["status"], "NOT_OBSERVED");
             fixture
                 .0
                 .stdin
@@ -991,6 +1047,7 @@ async fn run_fixture(mode: Fault) {
             output.read_line(&mut line).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
             assert_eq!(run("tenant-a").await["status"], "FORBIDDEN");
+            assert_eq!(cases("tenant-b").await["status"], "FORBIDDEN");
             fixture
                 .0
                 .stdin
@@ -1003,8 +1060,10 @@ async fn run_fixture(mode: Fault) {
             let counts: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(
                 counts["requests"],
-                json!(["tenant-a", "tenant-b", "tenant-a"])
+                json!(["tenant-a", "tenant-b", "tenant-a", "tenant-b", "tenant-a"])
             );
+            assert_eq!(counts["details"], json!(["q-shared"]));
+            assert_eq!(counts["caseReads"], 5);
             assert_eq!(counts["effects"], 0);
             return;
         }
