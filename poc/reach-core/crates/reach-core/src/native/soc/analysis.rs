@@ -9,6 +9,11 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashSet};
 
 const MAX_ANALYSIS_BYTES: usize = 512 * 1024;
+// The reviewed inventory admits at most 1000 associations. A full source
+// page contains four records; context receipts keep their previous bound.
+const MAX_CASE_SOURCE_PAGES: usize = 250;
+const MAX_CONTEXT_RECEIPTS: usize = 4;
+const MAX_SUPPLEMENTAL_RECEIPTS: usize = MAX_CASE_SOURCE_PAGES + MAX_CONTEXT_RECEIPTS;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(deny_unknown_fields)]
@@ -173,6 +178,7 @@ fn supplemental_operation(input: &Value) -> Option<&'static str> {
         None
     }
 }
+#[cfg(test)]
 fn package(
     tenant: &str,
     target_operation: &str,
@@ -182,8 +188,31 @@ fn package(
     analysis_json: &[u8],
     now_ms: u64,
 ) -> Option<Value> {
+    if collections.len() > MAX_SUPPLEMENTAL_RECEIPTS {
+        return None;
+    }
+    package_iter(
+        tenant,
+        target_operation,
+        target_input,
+        target_result,
+        collections
+            .iter()
+            .map(|(p, r)| Some(((*p).clone(), (*r).clone()))),
+        analysis_json,
+        now_ms,
+    )
+}
+fn package_iter(
+    tenant: &str,
+    target_operation: &str,
+    target_input: &Value,
+    target_result: &Value,
+    collections: impl Iterator<Item = Option<(Value, Value)>>,
+    analysis_json: &[u8],
+    now_ms: u64,
+) -> Option<Value> {
     if analysis_json.len() > MAX_ANALYSIS_BYTES
-        || collections.len() > 4
         || target_input["selected_tenant_id"] != tenant
         || !matches!(
             target_operation,
@@ -266,8 +295,23 @@ fn package(
             .find(|row| evidence_ref(row).as_ref() == Some(reference))?["timestamp"]
             .as_u64()
     };
-    for (input, result) in collections {
+    let mut source_pages = 0;
+    let mut context_receipts = 0;
+    for receipt in collections {
+        let (input, result) = receipt?;
+        let (input, result) = (&input, &result);
         let op = supplemental_operation(input)?;
+        if op == "internal.soc.selected_case_alerts" {
+            source_pages += 1;
+            if source_pages > MAX_CASE_SOURCE_PAGES {
+                return None;
+            }
+        } else {
+            context_receipts += 1;
+            if context_receipts > MAX_CONTEXT_RECEIPTS {
+                return None;
+            }
+        }
         if input["selected_tenant_id"] != tenant || !valid_result(op, input, result) {
             return None;
         }
@@ -277,7 +321,7 @@ fn package(
         }
         let d = &result["data"];
         if op == "internal.soc.selected_asset_context" {
-            if !asset_ids.insert(input["id"].as_str()?) {
+            if !asset_ids.insert(input["id"].as_str()?.to_owned()) {
                 return None;
             }
             asset_context.push(json!({"id":d["id"],"tags":d["tags"],"tenantid":tenant,
@@ -494,6 +538,58 @@ fn verified_core_json(
     }
     serde_json::from_slice(bytes).ok()
 }
+// Validate a bundle independently of its producing worker. Every page
+// carries the original pinned relation revision and exact next offset.
+fn valid_source_bundle(v: &Value) -> bool {
+    if !v.as_object().is_some_and(|o| o.len() == 9)
+        || v["operation"] != "internal.soc.selected_case_alerts"
+        || v["parameters"]["include_source"] != true
+    {
+        return false;
+    }
+    let Some(pages) = v["pages"].as_array() else {
+        return false;
+    };
+    if pages.is_empty() || pages.len() > 32 {
+        return false;
+    }
+    let Some(mut offset) = v["parameters"]["offset"].as_u64() else {
+        return false;
+    };
+    let mut prior_time = 0;
+    let mut next = Value::Null;
+    for (i, page) in pages.iter().enumerate() {
+        let mut expected = v["parameters"].clone();
+        expected["offset"] = json!(offset);
+        let Some(time) = page["observed_at_ms"].as_u64() else {
+            return false;
+        };
+        if !page.as_object().is_some_and(|o| o.len() == 3)
+            || time == 0
+            || time < prior_time
+            || page["parameters"] != expected
+            || !valid_result(
+                "internal.soc.selected_case_alerts",
+                &expected,
+                &page["result"],
+            )
+        {
+            return false;
+        }
+        prior_time = time;
+        next = page["result"]["data"]["next_offset"].clone();
+        if i + 1 < pages.len() {
+            let Some(n) = next.as_u64() else {
+                return false;
+            };
+            if n <= offset {
+                return false;
+            }
+            offset = n;
+        }
+    }
+    v["observed_at_ms"] == json!(prior_time) && v["next_offset"] == next
+}
 fn receipt_value(
     source: &AnalysisSource<'_>,
     metadata: &Value,
@@ -504,18 +600,23 @@ fn receipt_value(
     now_ms: u64,
 ) -> Option<Value> {
     let v = verified_core_json(source, metadata, bytes)?;
-    if v["format"] != "reach-native-soc-report-v1"
-        || v["site_id"] != site
+    if v["site_id"] != site
         || v["page_id"] != page
         || v["allocation_sha256"] != allocation
         || !v["observed_at_ms"]
             .as_u64()
             .is_some_and(|n| n > 0 && n <= now_ms)
-        || !valid_result(v["operation"].as_str()?, &v["parameters"], &v["result"])
     {
         return None;
     }
-    Some(v)
+    let valid = match v["format"].as_str() {
+        Some("reach-native-soc-report-v1") => {
+            valid_result(v["operation"].as_str()?, &v["parameters"], &v["result"])
+        }
+        Some("reach-native-soc-source-bundle-v1") => valid_source_bundle(&v),
+        _ => false,
+    };
+    valid.then_some(v)
 }
 
 /// Read only within the caller's pinned member/site artifact store.
@@ -532,15 +633,14 @@ pub(crate) fn package_from_receipts<E: reach_artifact::Env>(
     now_ms: u64,
     check: impl Fn() -> Result<(), &'static str>,
 ) -> Result<Value, &'static str> {
-    if collections.len() > 4 || analysis.len() > MAX_ANALYSIS_BYTES {
+    if collections.len() > MAX_SUPPLEMENTAL_RECEIPTS || analysis.len() > MAX_ANALYSIS_BYTES {
         return Err("INVALID_INPUT");
     }
     let mut ids = HashSet::new();
     let mut receipts = Vec::new();
-    let mut values = Vec::new();
-    for source in std::iter::once(target).chain(collections) {
+    let mut load = |source: &AnalysisSource<'_>| -> Result<Value, &'static str> {
         check()?;
-        if !ids.insert(source.id) {
+        if !ids.insert(source.id.to_owned()) {
             return Err("INVALID_INPUT");
         }
         let outcome = store.read(
@@ -562,36 +662,68 @@ pub(crate) fn package_from_receipts<E: reach_artifact::Env>(
         };
         let v = receipt_value(source, &metadata, &bytes, site, page, allocation, now_ms)
             .ok_or("ARTIFACT_UNAVAILABLE")?;
-        receipts.push(
-            json!({"id":source.id,"sha256":source.sha256,"observed_at_ms":v["observed_at_ms"]}),
-        );
-        values.push(v);
-    }
-    let (first, rest) = values.split_first().ok_or("INVALID_INPUT")?;
-    if rest
-        .iter()
-        .any(|v| supplemental_operation(&v["parameters"]) != v["operation"].as_str())
-    {
+        let mut receipt =
+            json!({"id":source.id,"sha256":source.sha256,"observed_at_ms":v["observed_at_ms"]});
+        if v["format"] == "reach-native-soc-source-bundle-v1" {
+            let pages=v["pages"].as_array().ok_or("INVALID_INPUT")?.iter().map(|p|
+                Ok(json!({"offset":p["parameters"]["offset"],"result_sha256":digest(&p["result"]).ok_or("INVALID_INPUT")?})))
+                .collect::<Result<Vec<Value>,&'static str>>()?;
+            receipt["pages"] = json!(pages);
+        }
+        receipts.push(receipt);
+        Ok(v)
+    };
+    let first = load(target)?;
+    if first["format"] != "reach-native-soc-report-v1" {
         return Err("INVALID_INPUT");
     }
-    let rows: Vec<_> = rest
-        .iter()
-        .map(|v| (&v["parameters"], &v["result"]))
-        .collect();
-    let mut output = package(
+    let mut read_error = None;
+    // Load a single receipt (ordinary or bounded source bundle) at a time.
+    // No raw source from a completed bundle is accumulated in memory.
+    let rows = collections.iter().flat_map(|source| {
+        let mut v = match load(source) {
+            Ok(v) => v,
+            Err(code) => {
+                read_error = Some(code);
+                return vec![None];
+            }
+        };
+        if supplemental_operation(&v["parameters"]) != v["operation"].as_str() {
+            return vec![None];
+        }
+        if v["format"] == "reach-native-soc-source-bundle-v1" {
+            let Some(pages) = v["pages"].as_array_mut() else {
+                return vec![None];
+            };
+            return std::mem::take(pages)
+                .into_iter()
+                .map(|mut p| {
+                    Some((
+                        std::mem::take(&mut p["parameters"]),
+                        std::mem::take(&mut p["result"]),
+                    ))
+                })
+                .collect();
+        }
+        vec![Some((
+            std::mem::take(&mut v["parameters"]),
+            std::mem::take(&mut v["result"]),
+        ))]
+    });
+    let result = package_iter(
         tenant,
         first["operation"].as_str().ok_or("INVALID_INPUT")?,
         &first["parameters"],
         &first["result"],
-        &rows,
+        rows,
         analysis,
         now_ms,
-    )
-    .ok_or("INVALID_INPUT")?;
+    );
+    let mut output = result.ok_or(read_error.unwrap_or("INVALID_INPUT"))?;
     let time = output["analysis"]["analysis_timestamp_ms"]
         .as_u64()
         .ok_or("INVALID_INPUT")?;
-    if values
+    if receipts
         .iter()
         .any(|v| v["observed_at_ms"].as_u64().is_none_or(|n| n > time))
     {
@@ -1212,6 +1344,122 @@ mod tests {
         assert!(run(&[(&cp, &cr), (&ap, &bad)]).is_none());
         assert!(run(&[(&cp, &cr), (&ap, &ar), (&ap, &ar)]).is_none());
     }
+    #[test]
+    fn large_case_source_pages_stream_through_existing_inventory_bounds() {
+        let (p, mut r, mut a) = fixture();
+        let template = r["data"]["pages"][0].clone();
+        let rows=(0..1000).map(|i|json!({"id":format!("a{i:04}"),"index":"aella-ser-fixture",
+            "timestamp":1000,"tenantid":"tenant-a","selected_tenant_id":"tenant-a","execution_authority":"unverified"}))
+            .collect::<Vec<_>>();
+        let make_page = |offset: usize, count: usize, source: bool| {
+            let mut page = template.clone();
+            page["alert_count"] = json!(1000);
+            page["observed_association_count"] = json!(1000);
+            page["association_coverage"] = json!("partial");
+            page["offset"] = json!(offset);
+            page["next_offset"] = if offset + count < 1000 {
+                json!(offset + count)
+            } else {
+                Value::Null
+            };
+            let mut records = rows[offset..offset + count].to_vec();
+            if source {
+                for row in &mut records {
+                    row["source_fidelity"] = json!("native_json");
+                    row["source"] =
+                        json!({"tenantid":"tenant-a","timestamp":1000,"event_type":"fixture"});
+                }
+            }
+            page["associated_alerts"] = json!(records);
+            page
+        };
+        r["data"]["pages"] = json!((0..1000)
+            .step_by(20)
+            .map(|n| make_page(n, 20, false))
+            .collect::<Vec<_>>());
+        for k in [
+            "verified_alert_count",
+            "reported_alert_count",
+            "observed_association_count",
+        ] {
+            r["data"][k] = json!(1000);
+        }
+        a["assessment"] = assessment("a0000");
+        a["alerts"] = json!([]);
+        let receipt = |n: usize| {
+            Some((
+                json!({"selected_tenant_id":"tenant-a","id":"case-1","include_source":true,"offset":n,"expected_revision":"a".repeat(64)}),
+                json!({"status":"OK","data":make_page(n,4,true)}),
+            ))
+        };
+        let (first_p, first_r) = receipt(0).unwrap();
+        let (second_p, second_r) = receipt(4).unwrap();
+        let bundle = json!({"format":"reach-native-soc-source-bundle-v1","operation":"internal.soc.selected_case_alerts",
+        "site_id":"site","page_id":"page","observed_at_ms":1501,"parameters":first_p,
+        "allocation_sha256":"allocation","next_offset":8,"pages":[
+            {"parameters":first_p,"result":first_r,"observed_at_ms":1500},
+            {"parameters":second_p,"result":second_r,"observed_at_ms":1501}
+        ]});
+        assert!(valid_source_bundle(&bundle));
+        let mut bad = bundle.clone();
+        bad["pages"][1]["parameters"]["offset"] = json!(8);
+        assert!(!valid_source_bundle(&bad));
+        let mut bad = bundle.clone();
+        bad["pages"][1]["parameters"]["expected_revision"] = json!("b".repeat(64));
+        assert!(!valid_source_bundle(&bad));
+        let mut bad = bundle.clone();
+        bad["pages"][0]["observed_at_ms"] = json!(1502);
+        assert!(!valid_source_bundle(&bad));
+        let mut bad = bundle.clone();
+        bad["next_offset"] = Value::Null;
+        assert!(!valid_source_bundle(&bad));
+        let run = |iter: &mut dyn Iterator<Item = Option<(Value, Value)>>| {
+            package_iter(
+                "tenant-a",
+                "internal.soc.selected_case_inventory",
+                &p,
+                &r,
+                iter,
+                &serde_json::to_vec(&a).unwrap(),
+                3000,
+            )
+        };
+        let mut count = 0;
+        let out = run(&mut (0..1000).step_by(4).map(|n| {
+            count += 1;
+            receipt(n)
+        }))
+        .unwrap();
+        assert_eq!(count, 250);
+        assert_eq!(out["coverage"]["native_source_alert_count"], 1000);
+        assert_eq!(out["coverage"]["native_source_coverage"], "count_matched");
+        assert_eq!(out["coverage"]["assessment_coverage"], "partial");
+        assert_eq!(out["provenance"].as_array().unwrap().len(), 251);
+        assert_eq!(
+            out["evidence_inventory"]["associated_alert_observations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1000
+        );
+        let partial = run(&mut (0..80).step_by(4).map(receipt)).unwrap();
+        assert_eq!(partial["coverage"]["native_source_alert_count"], 80);
+        assert_eq!(partial["coverage"]["native_source_coverage"], "partial");
+        assert!(run(&mut [receipt(0), receipt(0)].into_iter()).is_none());
+        // A failure stops the iterator rather than reading subsequent receipts.
+        let mut consumed = 0;
+        assert!(run(&mut (0..3).map(|i| {
+            consumed += 1;
+            if i == 1 {
+                None
+            } else {
+                receipt(i * 4)
+            }
+        }))
+        .is_none());
+        assert_eq!(consumed, 2);
+    }
+
     #[test]
     fn case_source_page_binds_exact_original_membership_and_refuses_duplicate_sources() {
         let (p, r, a) = fixture();

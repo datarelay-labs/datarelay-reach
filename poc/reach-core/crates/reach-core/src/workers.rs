@@ -1306,33 +1306,43 @@ impl Workers {
         read: crate::native::SocRead<'_>,
         bounds: crate::pages::Bounds,
     ) -> Value {
+        self.native_soc_artifact_inner(member, site, page, read, bounds, 1)
+            .await
+    }
+
+    /// Collect several exact source pages into one bounded existing Artifact.
+    /// Every page uses the same route/lease and original relation revision.
+    #[allow(dead_code)]
+    pub(crate) async fn native_soc_case_source_bundle_artifact(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        read: crate::native::SocRead<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        if !matches!(read, crate::native::SocRead::SelectedCaseSourcePage { .. }) {
+            return crate::tools::status("INVALID_INPUT");
+        }
+        self.native_soc_artifact_inner(member, site, page, read, bounds, 32)
+            .await
+    }
+
+    async fn native_soc_artifact_inner(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        read: crate::native::SocRead<'_>,
+        bounds: crate::pages::Bounds,
+        max_pages: usize,
+    ) -> Value {
         let Some(input) = read.input() else {
             return crate::tools::status("INVALID_INPUT");
         };
         let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
-        let remaining = bounds
-            .deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis() as u64;
-        if remaining <= 1100 || bounds.cancellation.is_cancelled() {
-            return crate::tools::status("DEADLINE_REACHED");
-        }
-        // Pin the actual read to this allocation, and use the same independent
-        // Core inspection validator as page_call. No second browser route.
-        let outcome = Self::call_on_worker(
-            worker.clone(),
-            control.clone(),
-            PageCall {
-                operation: "native_read".into(),
-                page: page.into(),
-                input: input.clone(),
-                deadline_ms: remaining - 1100,
-                cancellation: bounds.cancellation.clone(),
-            },
-        )
-        .await;
         let current = || {
             self.connection_current(member)
                 && control.ready.load(Ordering::Acquire)
@@ -1345,25 +1355,94 @@ impl Workers {
                     .list(member)
                     .is_ok_and(|sites| sites.contains(&record))
         };
-        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
-            return crate::tools::status("DEADLINE_REACHED");
-        }
-        if !current() {
-            return crate::tools::status("ROUTE_UNAVAILABLE");
-        }
-        let body = match crate::native::validate_inspection(&record, page, &input, outcome) {
-            PageOutcome::Done { body, pages } if pages.iter().any(|p| p == page) => body,
-            PageOutcome::Bare(body) if body["status"] != "OK" => {
-                return crate::tools::status(body["status"].as_str().unwrap_or("UPSTREAM_ERROR"))
+        let mut next = input.clone();
+        let mut pages = Vec::new();
+        let mut encoded_bytes = 0usize;
+        let mut continuation = Value::Null;
+        let mut observed_at = 0u64;
+        let mut last_page_ms = 0u64;
+        for _ in 0..max_pages {
+            let remaining = bounds
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis() as u64;
+            if remaining <= 1100 || bounds.cancellation.is_cancelled() {
+                return crate::tools::status("DEADLINE_REACHED");
             }
-            PageOutcome::Timeout | PageOutcome::Cancelled => {
-                return crate::tools::status("DEADLINE_REACHED")
+            if !current() {
+                return crate::tools::status("ROUTE_UNAVAILABLE");
             }
-            PageOutcome::Busy => return crate::tools::status("BROWSER_BUSY"),
-            _ => return crate::tools::status("ROUTE_UNAVAILABLE"),
-        };
-        if body["status"] != "OK" {
-            return crate::tools::status(body["status"].as_str().unwrap_or("UPSTREAM_ERROR"));
+            // Return the already observed prefix before starting another
+            // page when its measured cost would threaten the store budget.
+            if max_pages > 1
+                && !pages.is_empty()
+                && remaining <= last_page_ms.saturating_mul(2).saturating_add(2100)
+            {
+                break;
+            }
+            let page_started = Instant::now();
+            let outcome = Self::call_on_worker(
+                worker.clone(),
+                control.clone(),
+                PageCall {
+                    operation: "native_read".into(),
+                    page: page.into(),
+                    input: next.clone(),
+                    deadline_ms: remaining - 1100,
+                    cancellation: bounds.cancellation.clone(),
+                },
+            )
+            .await;
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                return crate::tools::status("DEADLINE_REACHED");
+            }
+            if !current() {
+                return crate::tools::status("ROUTE_UNAVAILABLE");
+            }
+            let body = match crate::native::validate_inspection(&record, page, &next, outcome) {
+                PageOutcome::Done { body, pages } if pages.iter().any(|p| p == page) => body,
+                PageOutcome::Bare(body) if body["status"] != "OK" => {
+                    return crate::tools::status(
+                        body["status"].as_str().unwrap_or("UPSTREAM_ERROR"),
+                    )
+                }
+                PageOutcome::Timeout | PageOutcome::Cancelled => {
+                    return crate::tools::status("DEADLINE_REACHED")
+                }
+                PageOutcome::Busy => return crate::tools::status("BROWSER_BUSY"),
+                _ => return crate::tools::status("ROUTE_UNAVAILABLE"),
+            };
+            if body["status"] != "OK" {
+                return crate::tools::status(body["status"].as_str().unwrap_or("UPSTREAM_ERROR"));
+            }
+            last_page_ms = page_started.elapsed().as_millis() as u64;
+            let entry =
+                json!({"parameters":next["parameters"],"result":body,"observed_at_ms":now()});
+            let size = serde_json::to_vec(&entry).map_or(usize::MAX, |v| v.len());
+            // Reserve envelope overhead, and do not include a page that
+            // would overflow the existing generated-JSON file limit.
+            if max_pages > 1
+                && encoded_bytes.saturating_add(size).saturating_add(4096) > 4 * 1024 * 1024
+            {
+                if pages.is_empty() {
+                    return crate::tools::status("FILE_TOO_LARGE");
+                }
+                break;
+            }
+            encoded_bytes += size + 1;
+            observed_at = entry["observed_at_ms"].as_u64().unwrap_or(0);
+            continuation = entry["result"]["data"]["next_offset"].clone();
+            pages.push(entry);
+            if max_pages == 1 || continuation.is_null() {
+                break;
+            }
+            let Some(offset) = continuation.as_u64() else {
+                return crate::tools::status("UPSTREAM_ERROR");
+            };
+            next["parameters"]["offset"] = json!(offset);
+        }
+        if pages.is_empty() {
+            return crate::tools::status("NOT_OBSERVED");
         }
         let artifacts = {
             let live = self.live.lock().await;
@@ -1379,9 +1458,16 @@ impl Workers {
         let Some(artifacts) = artifacts else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
-        let evidence = json!({"format":"reach-native-soc-report-v1","operation":input["operation"],
-            "site_id":site,"page_id":page,"observed_at_ms":now(),"parameters":input["parameters"],
-            "allocation_sha256":soc_analysis::allocation_digest(&lease, &record),"result":body});
+        let evidence = if max_pages == 1 {
+            let entry = pages.pop().expect("nonempty");
+            json!({"format":"reach-native-soc-report-v1","operation":input["operation"],
+                "site_id":site,"page_id":page,"observed_at_ms":observed_at,"parameters":input["parameters"],
+                "allocation_sha256":soc_analysis::allocation_digest(&lease,&record),"result":entry["result"]})
+        } else {
+            json!({"format":"reach-native-soc-source-bundle-v1","operation":input["operation"],
+                "site_id":site,"page_id":page,"observed_at_ms":observed_at,"parameters":input["parameters"],
+                "allocation_sha256":soc_analysis::allocation_digest(&lease,&record),"pages":pages,"next_offset":continuation})
+        };
         let reply = tokio::task::block_in_place(|| {
             let mut store = artifacts.lock().unwrap();
             let check = || {
@@ -1399,7 +1485,12 @@ impl Workers {
             store.store_generated_json(&evidence, check)
         });
         match reply.data {
-            Some(data) if reply.status == "OK" => {
+            Some(mut data) if reply.status == "OK" => {
+                if max_pages > 1 {
+                    data["next_offset"] = continuation;
+                    data["source_page_count"] =
+                        json!(evidence["pages"].as_array().map_or(0, Vec::len));
+                }
                 crate::pages::annotate(json!({"status":"OK","data":data}), site, Some(page))
             }
             _ => crate::tools::status(reply.status),
