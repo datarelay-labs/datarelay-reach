@@ -6707,3 +6707,47 @@ test("private watchlist plans preserve values and scope across rename add remove
   saved.org_id="foreign";assert.equal((await inspect()).status,"FORBIDDEN");
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("private sensor assignment pins destination and recovers saved assignment without replay",async()=>{
+ const origin="https://fixture.invalid",path="/api/devices/_assign_policy_to_engine";
+ const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const expected={profile_id:"old",policy_group:"group-old"},assignment={profile_id:"new",policy_group:"group-new"};
+ const parameters={id:"sensor-1",expected,assignment};
+ const args={origin,op:{id:"sensor.profile.assign",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
+   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"])),parameters};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ let saved=expected,writes=0,lost=true;
+ let profile={id:"new",cust_id:"tenant-a",org_id:"org-a",dev_conf:"fixture"};
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  if(url==="/auth/build_hash")return json({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return json({data:identity});
+  if(url==="/api/devices/sensor-1")return json({data:{engid:"sensor-1",hostname:"fixture-sensor",cust_id:"tenant-a",org_id:"org-a",
+   sifter_policy_id:saved.profile_id,sifter_policy:saved.policy_group}});
+  if(url==="/api/sifter_policies/new?cust_id=tenant-a")return json({data:profile});
+  assert.equal(url,path);assert.equal(options.method,"PUT");writes++;
+  assert.deepEqual(JSON.parse(options.body),{policy_grp:"group-new",entities:[{engid:"sensor-1",name:"fixture-sensor",data:{
+    cust_id:"tenant-a",sifter_policy_id:"new",sifter_policy:"group-new"}}]});
+  saved=assignment;if(lost)throw Error("lost response after commit");return json({});
+ };
+ try{
+  const plan=await browserRead({...args,nativeSensorAssignment:{mode:"plan"}});
+  assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));assert.equal(writes,0);
+  const {body,...scope}=plan.data;
+  const effect={...args,nativeEffect:"fixture-permit",nativeSensorAssignment:{mode:"effect",...scope}};
+  const recovery={...args,nativeSensorAssignment:{mode:"reconcile",...scope}};
+  const prior=structuredClone(profile);
+  profile={...profile,dev_conf:"changed"};
+  assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,0);
+  profile=prior;assert.equal((await browserRead(recovery)).status,"NOT_OBSERVED");
+  assert.equal((await browserRead(effect)).status,"OUTCOME_UNKNOWN");
+  const result=await browserRead(recovery);
+  assert.equal(result.status,"OK",JSON.stringify(result));assert.equal(result.data.profile_id,"new");
+  assert.equal(result.data.propagation,"NOT_VERIFIED");assert.equal(writes,1);
+  lost=false;assert.equal((await browserRead(effect)).status,"CONFLICT");assert.equal(writes,1);
+  profile={...profile,org_id:"other"};assert.equal((await browserRead(recovery)).status,"UPSTREAM_ERROR");
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

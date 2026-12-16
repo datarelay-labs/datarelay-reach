@@ -447,6 +447,7 @@ enum WriteKind {
     QueryRename,
     CaseComment,
     WatchlistUpdate,
+    SensorAssignment,
 }
 impl WriteKind {
     fn from_effect(op: &str) -> Option<Self> {
@@ -458,6 +459,7 @@ impl WriteKind {
             "query.saved.rename" => Some(Self::QueryRename),
             "case.comment.create" => Some(Self::CaseComment),
             "watchlist.definition.update" => Some(Self::WatchlistUpdate),
+            "sensor.profile.assign" => Some(Self::SensorAssignment),
             _ => None,
         }
     }
@@ -470,6 +472,7 @@ impl WriteKind {
             Self::QueryRename => "internal.query.rename.plan",
             Self::CaseComment => "internal.soc.case_comment.plan",
             Self::WatchlistUpdate => "internal.config.watchlist.plan",
+            Self::SensorAssignment => "internal.config.sensor_assignment.plan",
         }
     }
     fn valid(self, parameters: &Value) -> bool {
@@ -480,6 +483,7 @@ impl WriteKind {
             Self::QueryRename => valid_rename_input(parameters),
             Self::CaseComment => valid_case_comment_input(parameters),
             Self::WatchlistUpdate => valid_watchlist_input(parameters),
+            Self::SensorAssignment => valid_sensor_assignment_input(parameters),
             _ => valid_creation_input(self.plan(), parameters),
         }
     }
@@ -491,6 +495,7 @@ enum WritePlan {
     QueryRename(PinnedDefinitionPlan),
     CaseComment(PinnedDefinitionPlan),
     WatchlistUpdate(PinnedDefinitionPlan),
+    SensorAssignment(PinnedDefinitionPlan),
 }
 impl WritePlan {
     fn parse(kind: WriteKind, site: &Site, parameters: &Value, body: &Value) -> io::Result<Self> {
@@ -507,6 +512,10 @@ impl WritePlan {
             }
             WriteKind::WatchlistUpdate => {
                 PinnedDefinitionPlan::parse(kind, site, parameters, body).map(Self::WatchlistUpdate)
+            }
+            WriteKind::SensorAssignment => {
+                PinnedDefinitionPlan::parse(kind, site, parameters, body)
+                    .map(Self::SensorAssignment)
             }
             _ => CreationPlan::parse(site, kind.plan(), parameters, body).map(Self::Creation),
         }
@@ -533,6 +542,10 @@ impl WritePlan {
                 PinnedDefinitionPlan::restore(kind, site, lease, recovered)
                     .map(Self::WatchlistUpdate)
             }
+            Some(kind @ WriteKind::SensorAssignment) => {
+                PinnedDefinitionPlan::restore(kind, site, lease, recovered)
+                    .map(Self::SensorAssignment)
+            }
             Some(_) => CreationPlan::restore(site, lease, recovered).map(Self::Creation),
             None => Err(denied()),
         }
@@ -552,6 +565,9 @@ impl WritePlan {
             Self::WatchlistUpdate(p) => {
                 kind == WriteKind::WatchlistUpdate && &p.parameters == parameters
             }
+            Self::SensorAssignment(p) => {
+                kind == WriteKind::SensorAssignment && &p.parameters == parameters
+            }
         }
     }
     fn reserve(&self, e: &ScheduleExecution<'_>) -> io::Result<(KeyedNativeIntent, Admission)> {
@@ -561,7 +577,8 @@ impl WritePlan {
             Self::Manual(p)
             | Self::QueryRename(p)
             | Self::CaseComment(p)
-            | Self::WatchlistUpdate(p) => p.reserve(e),
+            | Self::WatchlistUpdate(p)
+            | Self::SensorAssignment(p) => p.reserve(e),
         }
     }
     fn workflow_scope(&self) -> Option<Value> {
@@ -605,13 +622,24 @@ impl WritePlan {
             Self::Manual(p)
             | Self::QueryRename(p)
             | Self::CaseComment(p)
-            | Self::WatchlistUpdate(p) => {
+            | Self::WatchlistUpdate(p)
+            | Self::SensorAssignment(p) => {
                 json!({"operation":p.operation,"parameters":p.parameters,"plan":p.evidence})
             }
         }
     }
     fn readback(&self, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::SensorAssignment(p) if assigned_id.is_none() => {
+                let mut params = p.parameters.clone();
+                params
+                    .as_object_mut()
+                    .ok_or_else(denied)?
+                    .extend(p.sensor_scope()?);
+                Ok(
+                    json!({"operation":"internal.config.sensor_assignment.reconcile","parameters":params}),
+                )
+            }
             Self::WatchlistUpdate(p) if assigned_id.is_none() => Ok(
                 json!({"operation":"internal.config.watchlist.reconcile","parameters":p.watchlist_witness()?}),
             ),
@@ -669,6 +697,13 @@ impl WritePlan {
     }
     fn witness(&self, result: &Value, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::SensorAssignment(p) if assigned_id.is_none() => {
+                let expected = sensor_witness(&p.parameters, p.sensor_scope()?);
+                if *result != json!({"status":"OK","data":expected}) {
+                    return Err(denied());
+                }
+                Ok(result["data"].clone())
+            }
             Self::WatchlistUpdate(p) if assigned_id.is_none() => {
                 let expected = p.watchlist_witness()?;
                 if *result != json!({"status":"OK","data":expected}) {
@@ -1279,6 +1314,12 @@ impl ScheduleExecution<'_> {
     pub(crate) async fn run_watchlist(self, transport: &dyn NativeScheduleTransport) -> Value {
         self.run_kind(transport, WriteKind::WatchlistUpdate).await
     }
+    pub(crate) async fn run_sensor_assignment(
+        self,
+        transport: &dyn NativeScheduleTransport,
+    ) -> Value {
+        self.run_kind(transport, WriteKind::SensorAssignment).await
+    }
     async fn run_kind(self, transport: &dyn NativeScheduleTransport, kind: WriteKind) -> Value {
         self.run_kind_scoped(transport, kind, None).await
     }
@@ -1439,7 +1480,10 @@ impl ScheduleExecution<'_> {
             return status("PENDING");
         }
         let assigned_id = match &plan {
-            WritePlan::Schedule(_) | WritePlan::QueryRename(_) | WritePlan::WatchlistUpdate(_)
+            WritePlan::Schedule(_)
+            | WritePlan::QueryRename(_)
+            | WritePlan::WatchlistUpdate(_)
+            | WritePlan::SensorAssignment(_)
                 if data.as_object().is_some_and(|o| o.len() == 2)
                     && matches!(
                         data["evaluator_status"].as_str(),
@@ -2076,6 +2120,11 @@ impl PinnedDefinitionPlan {
                 "watchlist.definition",
                 valid_watchlist_plan(site, parameters, result),
             ),
+            WriteKind::SensorAssignment => (
+                "sensor.profile.assign",
+                "sensor.assignment",
+                valid_sensor_assignment_plan(site, parameters, result),
+            ),
             _ => return Err(denied()),
         };
         if result["status"] != "NATIVE_PLAN" || !valid {
@@ -2089,6 +2138,15 @@ impl PinnedDefinitionPlan {
             parameters: parameters.clone(),
             evidence: result["data"].clone(),
         })
+    }
+    fn sensor_scope(&self) -> io::Result<serde_json::Map<String, Value>> {
+        if self.operation != "sensor.profile.assign" {
+            return Err(denied());
+        }
+        let mut map = self.evidence.as_object().ok_or_else(denied)?.clone();
+        map.remove("body");
+        map.remove("body_json");
+        Ok(map)
     }
     fn watchlist_witness(&self) -> io::Result<Value> {
         if self.operation != "watchlist.definition.update" {
@@ -2120,6 +2178,24 @@ impl PinnedDefinitionPlan {
         let field = |k: &str| d[k].as_str().ok_or_else(denied);
         let canonical =
             serde_json::to_vec(&json!({"parameters":self.parameters,"evidence":self.evidence}))?;
+        if self.operation == "sensor.profile.assign" {
+            return f(&IntentMaterial {
+                origin: &self.origin,
+                actor: field("identity_binding")?,
+                partition: &[field("tenant_id")?],
+                resource_kind: self.resource_kind,
+                resource_id: self.parameters["id"].as_str().ok_or_else(denied)?,
+                operation: self.operation,
+                revisions: &[
+                    field("build_revision")?,
+                    field("registry_revision")?,
+                    field("definition_revision")?,
+                    field("desired_revision")?,
+                    field("profile_revision")?,
+                ],
+                canonical_input: &canonical,
+            });
+        }
         if self.operation == "case.comment.create" {
             return f(&IntentMaterial {
                 origin: &self.origin,
@@ -2205,6 +2281,94 @@ impl PinnedDefinitionPlan {
     }
 }
 
+fn sensor_ref(v: &Value) -> bool {
+    v.as_object().is_some_and(|m| m.len() == 2)
+        && v["profile_id"].as_str().is_some_and(valid_id)
+        && v["policy_group"]
+            .as_str()
+            .is_some_and(|s| bounded(s, 256) && !s.trim().is_empty())
+}
+fn valid_sensor_assignment_input(p: &Value) -> bool {
+    p.as_object().is_some_and(|m| m.len() == 3)
+        && p["id"].as_str().is_some_and(valid_id)
+        && sensor_ref(&p["expected"])
+        && sensor_ref(&p["assignment"])
+        && p["expected"] != p["assignment"]
+}
+fn sensor_scope_valid(d: &Value) -> bool {
+    d["tenant_id"]
+        .as_str()
+        .is_some_and(super::valid_selected_tenant)
+        && d["organization_id"]
+            .as_str()
+            .is_some_and(|s| bounded(s, 256))
+        && [
+            "build_revision",
+            "definition_revision",
+            "desired_revision",
+            "profile_revision",
+            "identity_binding",
+            "registry_revision",
+        ]
+        .iter()
+        .all(|k| d[*k].as_str().is_some_and(revision))
+        && d["definition_revision"] != d["desired_revision"]
+}
+fn valid_sensor_assignment_plan(site: &Site, p: &Value, result: &Value) -> bool {
+    let d = &result["data"];
+    let host = &d["body"]["entities"][0]["name"];
+    if !eligible(site)
+        || !valid_sensor_assignment_input(p)
+        || result["status"] != "NATIVE_PLAN"
+        || !result.as_object().is_some_and(|m| m.len() == 2)
+        || !d.as_object().is_some_and(|m| m.len() == 10)
+        || !sensor_scope_valid(d)
+        || !host.as_str().is_some_and(|s| bounded(s, 256))
+    {
+        return false;
+    }
+    let project = |r: &Value| {
+        json!({"id":p["id"],"hostname":host,"tenant_id":d["tenant_id"],"organization_id":d["organization_id"],
+        "profile_id":r["profile_id"],"policy_group":r["policy_group"]})
+    };
+    let a = &p["assignment"];
+    let body = json!({"policy_grp":a["policy_group"],"entities":[{"engid":p["id"],"name":host,"data":{
+        "cust_id":d["tenant_id"],"sifter_policy_id":a["profile_id"],"sifter_policy":a["policy_group"]}}]});
+    watchlist_digest(&project(&p["expected"])).as_deref() == d["definition_revision"].as_str()
+        && watchlist_digest(&project(a)).as_deref() == d["desired_revision"].as_str()
+        && d["body"] == body
+        && d["body_json"].as_str().is_some_and(|s| {
+            s.len() <= 8192 && serde_json::from_str::<Value>(s).is_ok_and(|v| v == body)
+        })
+}
+fn sensor_witness(p: &Value, mut scope: serde_json::Map<String, Value>) -> Value {
+    scope.insert("engid".into(), p["id"].clone());
+    scope.insert("profile_id".into(), p["assignment"]["profile_id"].clone());
+    scope.insert(
+        "policy_group".into(),
+        p["assignment"]["policy_group"].clone(),
+    );
+    scope.insert("propagation".into(), json!("NOT_VERIFIED"));
+    Value::Object(scope)
+}
+fn valid_sensor_assignment_reconcile(site: &Site, p: &Value, result: &Value) -> bool {
+    let Some(mut scope) = p.as_object().cloned() else {
+        return false;
+    };
+    let mut original = serde_json::Map::new();
+    for k in ["id", "expected", "assignment"] {
+        let Some(v) = scope.remove(k) else {
+            return false;
+        };
+        original.insert(k.into(), v);
+    }
+    let original = Value::Object(original);
+    eligible(site)
+        && valid_sensor_assignment_input(&original)
+        && scope.len() == 8
+        && sensor_scope_valid(&Value::Object(scope.clone()))
+        && *result == json!({"status":"OK","data":sensor_witness(&original,scope)})
+}
 fn watchlist_name(v: &Value) -> bool {
     v.as_str().is_some_and(|s| {
         valid_name(s)
@@ -3250,6 +3414,19 @@ pub(crate) fn validate_inspection(
             exact_page() && valid_case_comment_reconcile(site, &input["parameters"], body)
         }
         (Some("internal.soc.case_comment.reconcile"), Some("UNCHANGED")) => false,
+        (Some("internal.config.sensor_assignment.plan"), Some("NATIVE_PLAN")) => {
+            exact_page() && valid_sensor_assignment_plan(site, &input["parameters"], body)
+        }
+        (Some("internal.config.sensor_assignment.reconcile"), Some("OK")) => {
+            exact_page() && valid_sensor_assignment_reconcile(site, &input["parameters"], body)
+        }
+        (
+            Some(
+                "internal.config.sensor_assignment.plan"
+                | "internal.config.sensor_assignment.reconcile",
+            ),
+            Some("OK" | "UNCHANGED" | "NATIVE_PLAN"),
+        ) => false,
         (Some("internal.config.watchlist.inspect"), Some("OK")) => {
             let p = &input["parameters"];
             let d = &body["data"];
@@ -3890,6 +4067,41 @@ mod tests {
         let mut other = params();
         other["expected_minutes"] = json!(8);
         assert!(AthPlan::parse(&dp, &other, &result).is_err());
+    }
+
+    #[test]
+    fn sensor_assignment_plan_checks_exact_device_and_destination_scope() {
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let p = json!({"id":"sensor-1","expected":{"profile_id":"old","policy_group":"group-old"},
+            "assignment":{"profile_id":"new","policy_group":"group-new"}});
+        let project = |v: &Value| {
+            json!({"id":"sensor-1","hostname":"fixture-sensor","tenant_id":"tenant-a",
+            "organization_id":"org-a","profile_id":v["profile_id"],"policy_group":v["policy_group"]})
+        };
+        let body = json!({"policy_grp":"group-new","entities":[{"engid":"sensor-1","name":"fixture-sensor","data":{
+            "cust_id":"tenant-a","sifter_policy_id":"new","sifter_policy":"group-new"}}]});
+        let plan = json!({"status":"NATIVE_PLAN","data":{"body":body,"body_json":body.to_string(),
+            "definition_revision":watchlist_digest(&project(&p["expected"])).unwrap(),
+            "desired_revision":watchlist_digest(&project(&p["assignment"])).unwrap(),"profile_revision":"a".repeat(64),
+            "build_revision":"b".repeat(64),"registry_revision":"c".repeat(64),"identity_binding":"d".repeat(64),
+            "tenant_id":"tenant-a","organization_id":"org-a"}});
+        let parsed = WritePlan::parse(WriteKind::SensorAssignment, &dp, &p, &plan).unwrap();
+        let read = parsed.readback(None).unwrap();
+        let params = &read["parameters"];
+        let mut scope = params.as_object().unwrap().clone();
+        for key in ["id", "expected", "assignment"] {
+            scope.remove(key);
+        }
+        let witness = json!({"status":"OK","data":sensor_witness(&p,scope)});
+        assert!(valid_sensor_assignment_reconcile(&dp, params, &witness));
+        assert!(parsed.witness(&witness, None).is_ok());
+        let mut forged = witness.clone();
+        forged["data"]["profile_revision"] = json!("f".repeat(64));
+        assert!(parsed.witness(&forged, None).is_err());
+        let mut bad = plan.clone();
+        bad["data"]["body"]["entities"][0]["engid"] = json!("foreign");
+        bad["data"]["body_json"] = json!(bad["data"]["body"].to_string());
+        assert!(WritePlan::parse(WriteKind::SensorAssignment, &dp, &p, &bad).is_err());
     }
 
     #[test]

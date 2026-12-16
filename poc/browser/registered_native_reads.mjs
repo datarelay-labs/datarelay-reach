@@ -18,6 +18,7 @@ const allowed=new Set(["query.saved.test","ath.query.preview"]);
 const planOperation="internal.ath.schedule.plan",recoveryOperation="internal.ath.schedule.reconcile";
 const manualPlanOperation="internal.ath.manual.plan",manualOperation="ath.run.manual";
 const commentPlanOperation="internal.soc.case_comment.plan",commentOperation="case.comment.create",commentReconcile="internal.soc.case_comment.reconcile";
+const sensorOperation="sensor.profile.assign",sensorPlan="internal.config.sensor_assignment.plan",sensorReconcile="internal.config.sensor_assignment.reconcile";
 const watchlistOperation="watchlist.definition.update",watchlistInspect="internal.config.watchlist.inspect",watchlistPlan="internal.config.watchlist.plan",watchlistReconcile="internal.config.watchlist.reconcile";
 const renameOperation="query.saved.rename",renamePlan="internal.query.rename.plan",renameReconcile="internal.query.rename.reconcile";
 const creationOperations=Object.freeze({"internal.ath.create.plan":"ath.definition.create","internal.query.create.plan":"query.saved.create"});
@@ -77,6 +78,19 @@ const watchlistType=v=>["number","string","ip","date"].includes(v);
 const watchlistValues=(type,v)=>Array.isArray(v)&&v.length>0&&v.length<=2000&&new Set(v).size===v.length&&
  Buffer.byteLength(JSON.stringify(v))<=8192&&v.every(x=>type==="number"?Number.isFinite(x)&&Math.abs(x)<=Number.MAX_SAFE_INTEGER:
   typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x));
+const profileRef=v=>plain(v)&&Reflect.ownKeys(v).length===2&&identifier(v.profile_id)&&
+ typeof v.policy_group==="string"&&v.policy_group.trim().length>0&&Buffer.byteLength(v.policy_group)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v.policy_group);
+const sensorInput=p=>plain(p)&&Reflect.ownKeys(p).length===3&&identifier(p.id)&&profileRef(p.expected)&&profileRef(p.assignment)&&!isDeepStrictEqual(p.expected,p.assignment);
+function sensorPlanValid(p,d){
+ if(!plain(d)||Reflect.ownKeys(d).length!==7||!nativeScope(d)||![d.definition_revision,d.desired_revision,d.profile_revision].every(hex)||
+   d.definition_revision===d.desired_revision||!plain(d.body)||!Array.isArray(d.body.entities)||d.body.entities.length!==1)return false;
+ const hostname=d.body.entities[0]?.name;
+ if(typeof hostname!=="string"||!hostname||Buffer.byteLength(hostname)>256||/[\x00-\x1f\x7f-\x9f]/u.test(hostname))return false;
+ const base={id:p.id,hostname,tenant_id:d.tenant_id,organization_id:d.organization_id};
+ return inventoryDigest({...base,...p.expected})===d.definition_revision&&inventoryDigest({...base,...p.assignment})===d.desired_revision&&
+  isDeepStrictEqual(d.body,{policy_grp:p.assignment.policy_group,entities:[{engid:p.id,name:hostname,data:{cust_id:d.tenant_id,
+   sifter_policy_id:p.assignment.profile_id,sifter_policy:p.assignment.policy_group}}]});
+}
 function watchlistInput(p){
  if(!plain(p)||Reflect.ownKeys(p).length!==5||!identifier(p.id)||!watchlistName(p.expected_name)||!watchlistType(p.type)||
    !hex(p.definition_revision)||!plain(p.change)||Reflect.ownKeys(p.change).length!==2)return null;
@@ -511,6 +525,17 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   }
   const creationParameters=creation?creationInput(creation,input.parameters):null;
   if(creation&&!creationParameters)return fail("INVALID_INPUT");
+  const sensor=input.operation===sensorPlan||input.operation===sensorReconcile;
+  const sensorRecovery=input.operation===sensorReconcile;
+  let sp=input.parameters,ss=null;
+  if(sensorRecovery){
+   if(!plain(sp))return fail("INVALID_INPUT");
+   const {build_revision,tenant_id,organization_id,definition_revision,desired_revision,profile_revision,identity_binding,registry_revision,...parameters}=sp;
+   ss={build_revision,tenant_id,organization_id,definition_revision,desired_revision,profile_revision,identity_binding,registry_revision};
+   sp=parameters;
+   if(!nativeScope(ss)||![definition_revision,desired_revision,profile_revision,identity_binding,registry_revision].every(hex))return fail("INVALID_INPUT");
+  }
+  if(sensor&&!sensorInput(sp))return fail("INVALID_INPUT");
   const watchlist=[watchlistInspect,watchlistPlan,watchlistReconcile].includes(input.operation);
   const wp=input.parameters;
   if(watchlist){
@@ -550,18 +575,37 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const manual=input.operation===manualPlanOperation;
   const m=input.parameters;
   if(manual&&!manualInput(m))return fail("INVALID_INPUT");
-  if(!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  if(!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!sensor&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
   if(!active||active.page!==page||!active.live()||phase()!=="AI")return fail("AUTH_REQUIRED");
   if(busy)return fail("BROWSER_BUSY");
   busy=true;
-  if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan)active.plan=null;
+  if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan)active.plan=null;
   try{
    let result;
    if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
    else if(socRead)result=await active.socReads.execute(input.operation,input.parameters,socReadRegistry.revision);
+   else if(sensor){
+    if(sensorRecovery&&(ss.identity_binding!==active.pin||ss.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const scope=sensorRecovery?Object.fromEntries(Object.entries(ss).filter(([k])=>!["identity_binding","registry_revision"].includes(k))):{};
+    const value=await page.evaluate(browserRead,{origin,op:{id:sensorOperation,path:"/api/devices/_assign_policy_to_engine",method:"PUT"},
+      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters:sp,
+      nativeSensorAssignment:{mode:sensorRecovery?"reconcile":"plan",...scope}});
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    if(sensorRecovery){
+     if(value?.status!=="OK")return readFailure(value);
+     const expected={engid:sp.id,...sp.assignment,propagation:"NOT_VERIFIED",...scope};
+     if(!isDeepStrictEqual(value.data,expected))return fail("UPSTREAM_ERROR");
+     result={status:"OK",data:{...expected,identity_binding:active.pin,registry_revision:ss.registry_revision}};
+    }else{
+     if(value?.status!=="NATIVE_PLAN")return readFailure(value);
+     if(!sensorPlanValid(sp,value.data))return fail("UPSTREAM_ERROR");
+     result={status:"NATIVE_PLAN",data:{...value.data,body_json:JSON.stringify(value.data.body),identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
+    }
+   }
    else if(watchlist){
     const recovery=input.operation===watchlistReconcile,plan=input.operation===watchlistPlan;
     if(recovery&&(wp.identity_binding!==active.pin||wp.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
@@ -733,6 +777,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     // supersedes it; recovery and public previews never create a grant.
     active.plan={operation:scheduleOperation,parameters:structuredClone(inspection.parameters),data:structuredClone(result.data)};
    }
+   if(input.operation===sensorPlan&&result.status==="NATIVE_PLAN")active.plan={operation:sensorOperation,parameters:structuredClone(sp),data:structuredClone(result.data)};
    if(input.operation===watchlistPlan&&result.status==="NATIVE_PLAN")active.plan={operation:watchlistOperation,parameters:structuredClone(wp),data:structuredClone(result.data)};
    if(commentPlan&&result.status==="NATIVE_PLAN")active.plan={operation:commentOperation,parameters:structuredClone(commentParameters),data:structuredClone(result.data)};
    if(rename&&!renameRecovery&&result.status==="NATIVE_PLAN")active.plan={operation:renameOperation,parameters:structuredClone(renameParameters),data:structuredClone(result.data)};
@@ -745,14 +790,15 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
  }
  // Private Core IPC only; never reachable from execute()/native_read.
  async function executeEffect(page,input,signal){
-  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||input.operation===manualOperation||input.operation===renameOperation||input.operation===commentOperation||input.operation===watchlistOperation||creationPath(input.operation))||
+  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||input.operation===manualOperation||input.operation===renameOperation||input.operation===commentOperation||input.operation===watchlistOperation||input.operation===sensorOperation||creationPath(input.operation))||
      !Object.hasOwn(input,"parameters")||!Object.hasOwn(input,"plan"))return fail("INVALID_INPUT");
   const creation=creationPath(input.operation);
   const manual=input.operation===manualOperation;
   const rename=input.operation===renameOperation;
   const comment=input.operation===commentOperation;
   const watchlist=input.operation===watchlistOperation;
-  const parametersInput=watchlist?watchlistInput(input.parameters):comment?commentInput(input.parameters):rename?renameInput(input.parameters):manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
+  const sensor=input.operation===sensorOperation;
+  const parametersInput=sensor?(sensorInput(input.parameters)?structuredClone(input.parameters):null):watchlist?watchlistInput(input.parameters):comment?commentInput(input.parameters):rename?renameInput(input.parameters):manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
   if(!parametersInput||!plain(input.plan))return fail("INVALID_INPUT");
   const active=current;
   const live=()=>current===active&&active?.page===page&&active.live()&&phase()==="AI";
@@ -765,6 +811,13 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   try{
    if((await active.bound.status()).authenticated!==true||!live()||signal?.aborted)return fail("AUTH_REQUIRED");
    const data=planned.data,parameters=planned.parameters;
+   if(sensor){
+    const {build_revision,tenant_id,organization_id,definition_revision,desired_revision,profile_revision}=data;
+    return await runExactEffect(page,{url:origin+"/api/devices/_assign_policy_to_engine",bodyJson:data.body_json,live,signal,
+      run:marker=>page.evaluate(browserRead,{origin,op:{id:sensorOperation,path:"/api/devices/_assign_policy_to_engine",method:"PUT"},
+        field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,nativeEffect:marker,
+        nativeSensorAssignment:{mode:"effect",build_revision,tenant_id,organization_id,definition_revision,desired_revision,profile_revision}})});
+   }
    if(watchlist){
     const {desired_revision,build_revision,tenant_id,organization_id}=data;
     return await runExactEffect(page,{url:origin+"/api/lookups/"+encodeURIComponent(parameters.id),bodyJson:data.body_json,live,signal,

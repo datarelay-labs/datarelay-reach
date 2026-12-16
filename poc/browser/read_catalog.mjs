@@ -576,7 +576,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null}) {
+export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null}) {
       const validPrivateIpCidr=value=>{
         if(typeof value!=="string"||!/^\d{1,3}(?:\.\d{1,3}){3}\/(?:[0-9]|[12][0-9]|3[0-2])$/u.test(value))return false;
         return value.split("/")[0].split(".").every(octet=>String(Number(octet))===octet&&Number(octet)<=255);
@@ -610,6 +610,18 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            nativeAthReconcile||nativeCreationInspection||nativeCreation!==null||nativeManualInspection||
            nativeManualEffect!==null||nativePinnedPreview||nativeHistoricalQuery!==null||nativeQueryRename!==null)
           return {status:"INVALID_INPUT"};
+      }
+      if(nativeSensorAssignment!==null){
+        const m=nativeSensorAssignment,hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+        if(op.id!=="sensor.profile.assign"||!m||Object.getPrototypeOf(m)!==Object.prototype||
+           !["plan","effect","reconcile"].includes(m.mode)||Reflect.ownKeys(m).length!==(m.mode==="plan"?1:7)||
+           (m.mode==="effect"?typeof nativeEffect!=="string"||!nativeEffect:nativeEffect!==null)||
+           (m.mode!=="plan"&&(![m.build_revision,m.definition_revision,m.desired_revision,m.profile_revision].every(hex)||
+             typeof m.tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(m.tenant_id)||typeof m.organization_id!=="string"||
+             !m.organization_id||m.organization_id.length>256))||
+           nativePlan||nativeCreateId!==null||nativeAthQueryRevision!==null||nativeAthReconcile||nativeCreationInspection||
+           nativeCreation!==null||nativeManualInspection||nativeManualEffect!==null||nativePinnedPreview||nativeHistoricalQuery!==null||
+           nativeQueryRename!==null||nativeCaseCommentPlan!==null||nativeWatchlistPlan!==null)return {status:"INVALID_INPUT"};
       }
       if(nativeWatchlistPlan!==null){
         const m=nativeWatchlistPlan,hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -4588,15 +4600,19 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(r.status===403)return {status:"FORBIDDEN"};
             if(r.status===404)return {status:"NOT_OBSERVED"};
             if(r.status!==200||device?.engid!==id||device.cust_id!==tenant)return {status:"UPSTREAM_ERROR"};
+            if(nativeSensorAssignment&&device.org_id!==scopedOrganization)return {status:"FORBIDDEN"};
             return {status:"OK",device};
           };
           const matches=(device,profile)=>device.sifter_policy_id===profile.profile_id&&device.sifter_policy===profile.policy_group;
           const before=await load();
           if(!await sameSession())return {status:"AUTH_REQUIRED"};
           if(before.status!=="OK")return {status:before.status};
-          if(!matches(before.device,baseline))return {status:"CONFLICT"};
+          const m=nativeSensorAssignment;
+          if(!m||m.mode!=="reconcile"){
+            if(!matches(before.device,baseline))return {status:"CONFLICT"};
+          }
           const data={engid:id,...assignment,propagation:"NOT_VERIFIED"};
-          if(matches(before.device,assignment))return {status:"UNCHANGED",data};
+          if(!m&&matches(before.device,assignment))return {status:"UNCHANGED",data};
           const profile=await read("/api/sifter_policies/"+encodeURIComponent(assignment.profile_id)+
             "?cust_id="+encodeURIComponent(tenant),262144);
           if(!await sameSession())return {status:"AUTH_REQUIRED"};
@@ -4611,6 +4627,31 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           const body={policy_grp:assignment.policy_group,entities:[{engid:id,name:hostname,data:{
             cust_id:tenant,sifter_policy_id:assignment.profile_id,sifter_policy:assignment.policy_group
           }}]};
+          if(m){
+            if(destination.org_id!==scopedOrganization)return {status:"FORBIDDEN"};
+            const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
+            const digest=async v=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical(v)))))).map(x=>x.toString(16).padStart(2,"0")).join("");
+            // Hash only stable assignment fields; live sensor heartbeat and
+            // telemetry are not configuration revisions.
+            const projection=(device,ref)=>({id,hostname:device.hostname,tenant_id:tenant,organization_id:scopedOrganization,...ref});
+            const profile_revision=await digest(destination);
+            const definition_revision=await digest(projection(before.device,baseline));
+            const desired_revision=await digest(projection(before.device,assignment));
+            const scope={build_revision:hash,tenant_id:tenant,organization_id:scopedOrganization,definition_revision,desired_revision,profile_revision};
+            if(m.mode!=="plan"&&Object.keys(scope).some(k=>m[k]!==scope[k]))return {status:"REVISION_CHANGED"};
+            const latest=await load();
+            const again=await read("/api/sifter_policies/"+encodeURIComponent(assignment.profile_id)+"?cust_id="+encodeURIComponent(tenant),262144);
+            if(!await sameSession())return {status:"AUTH_REQUIRED"};
+            if(latest.status!=="OK"||latest.device.hostname!==hostname||again.status!==200||await digest(again.body?.data)!==profile_revision)
+              return {status:"REVISION_CHANGED"};
+            if(m.mode==="reconcile"){
+              if(!matches(before.device,assignment)||!matches(latest.device,assignment))return {status:"NOT_OBSERVED"};
+              return {status:"OK",data:{...data,...scope}};
+            }
+            if(!matches(latest.device,baseline))return {status:"REVISION_CHANGED"};
+            if(definition_revision===desired_revision)return {status:"CONFLICT"};
+            if(m.mode==="plan")return {status:"NATIVE_PLAN",data:{body,...scope}};
+          }
           if(nativePlan)return {status:"NATIVE_PLAN",data:{body}};
           const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
           try{

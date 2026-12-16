@@ -880,3 +880,7 @@ Private actionless single-query activation/deactivation uses the existing schedu
 ### WP-C Watchlist durable configuration candidate
 
 Verify revision-only inspection (no raw values in the summary), rename/add/remove exact old/new array preservation, same tenant and explicit org, stale revision refusal before PUT, one-shot body/route and no replay, positive digest readback and recovery. Existing encrypted intent material carries bounded old and desired arrays internally. No actual DP mutation or public promotion; integrated crash/restart and full tests remain.
+
+### WP-C Sensor Profile assignment candidate
+
+Verify one exact device and destination Profile, source and desired assignment revisions, fixed PUT body, same tenant/org, destination revision drift before dispatch, acknowledgement loss and read-only saved assignment reconciliation without replay. Existing compatibility path retained. Actual Sensor propagation and end-to-end Core/Worker crash recovery remain unqualified.
