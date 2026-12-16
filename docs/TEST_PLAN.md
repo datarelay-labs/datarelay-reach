@@ -928,3 +928,7 @@ Verify organization-only Root scope, exact name POST, duplicate refusal, native 
 ### WP-C Custom Geo candidate
 
 Verify exact tenant/org IP record/absence, coordinate bounds, native country-code catalog, preserved unrelated labels, duplicate refusal, exact scoped upsert, revision drift, positive readback and no replay. Existing coordinate/label compatibility retained; actual DP schema and runtime qualification remain.
+
+### WP-C Traffic object updates candidate
+
+Verify native application criteria and group membership/name changes with explicit Root tenant/org, unassigned-only admission, identity preservation, catalog member validation, fixed exact tenant-scoped PUT, positive readback and no replay. Actual DP qualification remains.

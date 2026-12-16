@@ -5,6 +5,7 @@ mod detection_config;
 mod enrichment_config;
 mod receiver_config;
 mod sensor_config;
+mod traffic_config;
 use super::{eligible, valid_id, AthRead};
 use crate::{
     pages::Bounds,
@@ -460,6 +461,7 @@ enum WriteKind {
     ReceiverConfig,
     DetectionConfig,
     EnrichmentConfig,
+    TrafficConfig,
 }
 impl WriteKind {
     fn from_effect(op: &str) -> Option<Self> {
@@ -479,6 +481,7 @@ impl WriteKind {
             "receiver.configuration.update" => Some(Self::ReceiverConfig),
             "detection.profile.configuration.update" => Some(Self::DetectionConfig),
             "enrichment.list.update" => Some(Self::EnrichmentConfig),
+            "traffic.configuration.update" => Some(Self::TrafficConfig),
             _ => None,
         }
     }
@@ -499,6 +502,7 @@ impl WriteKind {
             Self::ReceiverConfig => "internal.config.receiver.plan",
             Self::DetectionConfig => "internal.config.detection.plan",
             Self::EnrichmentConfig => "internal.config.enrichment.plan",
+            Self::TrafficConfig => "internal.config.traffic.plan",
         }
     }
     fn valid(self, parameters: &Value) -> bool {
@@ -516,6 +520,7 @@ impl WriteKind {
             Self::ReceiverConfig => receiver_config::valid_input(parameters),
             Self::DetectionConfig => detection_config::valid_input(parameters),
             Self::EnrichmentConfig => enrichment_config::valid_input(parameters),
+            Self::TrafficConfig => traffic_config::valid_input(parameters),
             _ => valid_creation_input(self.plan(), parameters),
         }
     }
@@ -534,6 +539,7 @@ enum WritePlan {
     ReceiverConfig(PinnedDefinitionPlan),
     DetectionConfig(PinnedDefinitionPlan),
     EnrichmentConfig(PinnedDefinitionPlan),
+    TrafficConfig(PinnedDefinitionPlan),
 }
 impl WritePlan {
     fn parse(kind: WriteKind, site: &Site, parameters: &Value, body: &Value) -> io::Result<Self> {
@@ -573,6 +579,9 @@ impl WritePlan {
             WriteKind::EnrichmentConfig => {
                 PinnedDefinitionPlan::parse(kind, site, parameters, body)
                     .map(Self::EnrichmentConfig)
+            }
+            WriteKind::TrafficConfig => {
+                PinnedDefinitionPlan::parse(kind, site, parameters, body).map(Self::TrafficConfig)
             }
             _ => CreationPlan::parse(site, kind.plan(), parameters, body).map(Self::Creation),
         }
@@ -626,6 +635,9 @@ impl WritePlan {
                 PinnedDefinitionPlan::restore(kind, site, lease, recovered)
                     .map(Self::EnrichmentConfig)
             }
+            Some(kind @ WriteKind::TrafficConfig) => {
+                PinnedDefinitionPlan::restore(kind, site, lease, recovered).map(Self::TrafficConfig)
+            }
             Some(_) => CreationPlan::restore(site, lease, recovered).map(Self::Creation),
             None => Err(denied()),
         }
@@ -664,6 +676,9 @@ impl WritePlan {
             Self::EnrichmentConfig(p) => {
                 kind == WriteKind::EnrichmentConfig && &p.parameters == parameters
             }
+            Self::TrafficConfig(p) => {
+                kind == WriteKind::TrafficConfig && &p.parameters == parameters
+            }
         }
     }
     fn reserve(&self, e: &ScheduleExecution<'_>) -> io::Result<(KeyedNativeIntent, Admission)> {
@@ -680,7 +695,8 @@ impl WritePlan {
             | Self::ConnectorConfig(p)
             | Self::ReceiverConfig(p)
             | Self::DetectionConfig(p)
-            | Self::EnrichmentConfig(p) => p.reserve(e),
+            | Self::EnrichmentConfig(p)
+            | Self::TrafficConfig(p) => p.reserve(e),
         }
     }
     fn workflow_scope(&self) -> Option<Value> {
@@ -731,13 +747,17 @@ impl WritePlan {
             | Self::ConnectorConfig(p)
             | Self::ReceiverConfig(p)
             | Self::DetectionConfig(p)
-            | Self::EnrichmentConfig(p) => {
+            | Self::EnrichmentConfig(p)
+            | Self::TrafficConfig(p) => {
                 json!({"operation":p.operation,"parameters":p.parameters,"plan":p.evidence})
             }
         }
     }
     fn readback(&self, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::TrafficConfig(p) if assigned_id.is_none() => Ok(
+                json!({"operation":"internal.config.traffic.reconcile","parameters":traffic_config::witness(&p.parameters,&p.evidence)}),
+            ),
             Self::EnrichmentConfig(p) if assigned_id.is_none() => Ok(
                 json!({"operation":"internal.config.enrichment.reconcile","parameters":enrichment_config::witness(&p.parameters,&p.evidence)}),
             ),
@@ -824,6 +844,14 @@ impl WritePlan {
     }
     fn witness(&self, result: &Value, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::TrafficConfig(p) if assigned_id.is_none() => {
+                if *result
+                    != json!({"status":"OK","data":traffic_config::witness(&p.parameters,&p.evidence)})
+                {
+                    return Err(denied());
+                }
+                Ok(result["data"].clone())
+            }
             Self::EnrichmentConfig(p) if assigned_id.is_none() => {
                 if *result
                     != json!({"status":"OK","data":enrichment_config::witness(&p.parameters,&p.evidence)})
@@ -1526,6 +1554,9 @@ impl ScheduleExecution<'_> {
     ) -> Value {
         self.run_kind(transport, WriteKind::EnrichmentConfig).await
     }
+    pub(crate) async fn run_traffic_config(self, transport: &dyn NativeScheduleTransport) -> Value {
+        self.run_kind(transport, WriteKind::TrafficConfig).await
+    }
     async fn run_kind(self, transport: &dyn NativeScheduleTransport, kind: WriteKind) -> Value {
         self.run_kind_scoped(transport, kind, None).await
     }
@@ -1696,6 +1727,7 @@ impl ScheduleExecution<'_> {
             | WritePlan::ReceiverConfig(_)
             | WritePlan::DetectionConfig(_)
             | WritePlan::EnrichmentConfig(_)
+            | WritePlan::TrafficConfig(_)
                 if data.as_object().is_some_and(|o| o.len() == 2)
                     && matches!(
                         data["evaluator_status"].as_str(),
@@ -2387,6 +2419,15 @@ impl PinnedDefinitionPlan {
                 "enrichment.list.update",
                 "enrichment.list",
                 enrichment_config::valid_plan(site, parameters, result),
+            ),
+            WriteKind::TrafficConfig => (
+                "traffic.configuration.update",
+                if parameters["kind"] == "group" {
+                    "traffic.group"
+                } else {
+                    "traffic.application"
+                },
+                traffic_config::valid_plan(site, parameters, result),
             ),
             _ => return Err(denied()),
         };
@@ -3881,6 +3922,43 @@ pub(crate) fn validate_inspection(
             exact_page() && valid_case_comment_reconcile(site, &input["parameters"], body)
         }
         (Some("internal.soc.case_comment.reconcile"), Some("UNCHANGED")) => false,
+        (Some("internal.config.traffic.inspect"), Some("OK")) => {
+            let p = &input["parameters"];
+            let d = &body["data"];
+            exact_page()
+                && eligible(site)
+                && p.as_object().is_some_and(|m| m.len() == 3)
+                && p["id"] == d["id"]
+                && p["kind"] == d["kind"]
+                && p["cust_id"] == d["tenant_id"]
+                && traffic_config::valid_kind(&p["kind"])
+                && body.as_object().is_some_and(|m| m.len() == 2)
+                && d.as_object().is_some_and(|m| m.len() == 7)
+                && sensor_config::valid_projection(d, "definition_revision")
+        }
+        (Some("internal.config.traffic.plan"), Some("NATIVE_PLAN")) => {
+            exact_page() && traffic_config::valid_plan(site, &input["parameters"], body)
+        }
+        (Some("internal.config.traffic.reconcile"), Some("OK")) => {
+            let p = &input["parameters"];
+            exact_page()
+                && eligible(site)
+                && p.as_object().is_some_and(|m| m.len() == 9)
+                && traffic_config::valid_kind(&p["kind"])
+                && sensor_config::valid_projection(p, "desired_revision")
+                && ["identity_binding", "registry_revision"]
+                    .iter()
+                    .all(|k| p[*k].as_str().is_some_and(revision))
+                && *body == json!({"status":"OK","data":p})
+        }
+        (
+            Some(
+                "internal.config.traffic.inspect"
+                | "internal.config.traffic.plan"
+                | "internal.config.traffic.reconcile",
+            ),
+            Some("OK" | "UNCHANGED" | "NATIVE_PLAN"),
+        ) => false,
         (Some("internal.config.enrichment.inspect"), Some("OK")) => {
             let p = &input["parameters"];
             let d = &body["data"];

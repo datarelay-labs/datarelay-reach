@@ -7215,3 +7215,43 @@ test("private Custom Geo creation and update pin exact scoped IP record",async()
   assert.equal(records[0].city,"New city");assert.equal(records[0].countryCode,"KR");assert.equal(records[0].latitude,"37.6");
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("private Traffic application and group edits bind exact unassigned tenant objects",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,field:"trusted_binding",expected:identity.name,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null]))};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ const criteria={proto:"http",is_src:false,src_ip:"any",dst_ip:"any",dst_port:"any",attribute:"server",operate:"contains",pattern:"old.invalid"};
+ const variants=[
+  {kind:"application",op:"traffic.application.update",path:"/api/user_apps",row:{_id:"x1",app_id:20027,app_name:"Lab app",...criteria},delta:{expected:criteria,criteria:{...criteria,pattern:"new.invalid"}}},
+  {kind:"group",op:"traffic.group.update",path:"/api/traffic_filter_tags",row:{_id:"x1",name:"Lab group",apps:["2","1"],system:false},delta:{expected:{name:"Lab group",apps:["1","2"]},name:"New group",apps:["3","1"]}}
+ ];
+ try{
+  for(const v of variants){
+   let saved={...v.row,cust_id:"tenant-a",org_id:"org-a",in_use:[]},writes=0;
+   globalThis.fetch=async(url,options)=>{
+    if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+    if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+    if(url==="/auth/getcurrentuser")return reply({data:identity});
+    if(url==="/api/app_list?cust_id=tenant-a")return reply({data:{"1":"One","2":"Two","3":"Three"}});
+    assert.equal(url,v.path+"/x1?cust_id=tenant-a");
+    if(options.method==="GET")return reply({data:saved});
+    assert.equal(options.method,"PUT");const body=JSON.parse(options.body);
+    assert.deepEqual(body,v.kind==="group"?{cust_id:"tenant-a",name:v.delta.name,apps:v.delta.apps}:{cust_id:"tenant-a",...v.delta.criteria});
+    writes++;saved={...saved,...body};throw Error("lost acknowledgement");
+   };
+   const call={...args,op:{id:v.op,path:v.path,method:"PUT"},parameters:{id:"x1",cust_id:"tenant-a",...v.delta}};
+   const inspect=()=>browserRead({...call,parameters:{id:"x1",cust_id:"tenant-a"},nativeTrafficConfig:{mode:"inspect"}});
+   const prior=await inspect();assert.equal(prior.status,"OK",JSON.stringify(prior));
+   const plan=await browserRead({...call,nativeTrafficConfig:{mode:"plan"}});assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+   const {body,before,...scope}=plan.data;assert.equal(scope.definition_revision,prior.data.definition_revision);
+   const effect={...call,nativeEffect:"fixture-permit",nativeTrafficConfig:{mode:"effect",...scope}};
+   saved.in_use=["assigned"];assert.equal((await browserRead(effect)).status,"FORBIDDEN");assert.equal(writes,0);
+   saved.in_use=[];assert.equal((await browserRead(effect)).status,"OUTCOME_UNKNOWN");assert.equal(writes,1);
+   assert.equal((await inspect()).data.definition_revision,scope.desired_revision);
+   assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,1);
+  }
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

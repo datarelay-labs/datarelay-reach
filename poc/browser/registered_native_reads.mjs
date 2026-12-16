@@ -18,6 +18,7 @@ const allowed=new Set(["query.saved.test","ath.query.preview"]);
 const planOperation="internal.ath.schedule.plan",recoveryOperation="internal.ath.schedule.reconcile";
 const manualPlanOperation="internal.ath.manual.plan",manualOperation="ath.run.manual";
 const commentPlanOperation="internal.soc.case_comment.plan",commentOperation="case.comment.create",commentReconcile="internal.soc.case_comment.reconcile";
+const trafficOperation="traffic.configuration.update",trafficInspect="internal.config.traffic.inspect",trafficPlan="internal.config.traffic.plan",trafficReconcile="internal.config.traffic.reconcile";
 const enrichmentOperation="enrichment.list.update",enrichmentInspect="internal.config.enrichment.inspect",enrichmentPlan="internal.config.enrichment.plan",enrichmentReconcile="internal.config.enrichment.reconcile";
 const detectionOperation="detection.profile.configuration.update",detectionInspect="internal.config.detection.inspect",detectionPlan="internal.config.detection.plan",detectionReconcile="internal.config.detection.reconcile";
 const receiverOperation="receiver.configuration.update",receiverInspect="internal.config.receiver.inspect",receiverPlan="internal.config.receiver.plan",receiverReconcile="internal.config.receiver.reconcile";
@@ -114,6 +115,47 @@ const profileKinds=Object.freeze({ids_networks:["sensor.ids.networks.update","ne
  log_forwarder:["sensor.profile.log_forwarder.update","settings"],traffic_filter:["sensor.profile.traffic_filter.update","settings"],
  network_tuning:["sensor.profile.network_tuning.update","settings"],log_filters:["sensor.profile.log_filters.update","filter_ids"],
  forwarding:["sensor.profile.forwarding.update","settings"]});
+const trafficKinds=["application","group"];
+const trafficApps=v=>Array.isArray(v)&&v.length>0&&v.length<=256&&v.every(x=>typeof x==="string"&&/^[0-9]{1,20}$/.test(x))&&new Set(v).size===v.length;
+function trafficCriteria(v){
+ if(!plain(v)||!["http","https","tcp","udp","any"].includes(v.proto)||typeof v.is_src!=="boolean")return false;
+ const attr=["http","https"].includes(v.proto),required=["proto","is_src","dst_ip","dst_port"],optional=["src_ip",...(attr?["attribute","operate","pattern"]:[])];
+ const range=x=>x==="any"||typeof x==="string"&&/^(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}(?:\/(?:[0-9]|[12][0-9]|3[0-2]))?$/.test(x)&&x.split("/")[0].split(".").every(n=>Number(n)<=255);
+ if(!required.every(k=>Object.hasOwn(v,k))||Reflect.ownKeys(v).some(k=>![...required,...optional].includes(k))||
+  !range(v.dst_ip)||!range(v.src_ip??"any")||!(v.dst_port==="any"||typeof v.dst_port==="string"&&/^[1-9][0-9]{0,4}$/.test(v.dst_port)&&Number(v.dst_port)<=65535))return false;
+ return attr?(v.proto==="http"?["server","uri"]:["common_name","server_name"]).includes(v.attribute)&&
+  ["contains","begins_with","ends_with"].includes(v.operate)&&routeName(v.pattern)&&v.dst_ip==="any"&&v.dst_port==="any"&&(v.src_ip??"any")==="any"&&!v.is_src:
+  v.dst_ip!=="any"||v.dst_port!=="any"||(v.src_ip??"any")!=="any";
+}
+function trafficInput(p){
+ if(!plain(p)||!trafficKinds.includes(p.kind)||!identifier(p.id)||!receiverTenant(p.cust_id))return null;
+ if(p.kind==="group"){
+  return Reflect.ownKeys(p).length===6&&routeName(p.name)&&p.name.trim()===p.name&&trafficApps(p.apps)&&plain(p.expected)&&Reflect.ownKeys(p.expected).length===2&&
+    routeName(p.expected.name)&&trafficApps(p.expected.apps)?Object.freeze(structuredClone(p)):null;
+ }
+ return Reflect.ownKeys(p).length===5&&trafficCriteria(p.expected)&&trafficCriteria(p.criteria)?Object.freeze(structuredClone(p)):null;
+}
+function trafficPlanValid(p,d){
+ if(!plain(d)||Reflect.ownKeys(d).length!==7||!nativeScope(d)||d.tenant_id!==p.cust_id||
+  ![d.definition_revision,d.desired_revision].every(hex)||d.definition_revision===d.desired_revision||!plain(d.before)||!plain(d.body))return false;
+ const b=d.before,base={id:p.id,kind:p.kind,tenant_id:d.tenant_id,organization_id:d.organization_id,in_use:[]};
+ let desired,body;
+ if(p.kind==="group"){
+  if(!isDeepStrictEqual(b,{...base,name:p.expected.name,apps:[...p.expected.apps].sort(),system:false}))return false;
+  desired={...b,name:p.name,apps:[...p.apps].sort()};body={name:p.name,cust_id:p.cust_id,apps:p.apps};
+ }else{
+  const normalize=v=>({...v,src_ip:v.src_ip??"any"});
+  if(!routeName(b.app_name)||!Number.isSafeInteger(b.app_id)||b.app_id<1||
+    !isDeepStrictEqual(b,{...base,app_name:b.app_name,app_id:b.app_id,criteria:normalize(p.expected)}))return false;
+  desired={...b,criteria:normalize(p.criteria)};body={cust_id:p.cust_id,...normalize(p.criteria)};
+ }
+ return inventoryDigest(b)===d.definition_revision&&inventoryDigest(desired)===d.desired_revision&&isDeepStrictEqual(body,d.body);
+}
+function trafficEvaluator(p,mode,scope={}){
+ const {kind,...parameters}=p;
+ return {op:{id:kind==="group"?"traffic.group.update":"traffic.application.update",path:kind==="group"?"/api/traffic_filter_tags":"/api/user_apps",method:"PUT"},
+  parameters:mode==="inspect"?{id:p.id,cust_id:p.cust_id}:parameters,nativeTrafficConfig:{mode,...scope}};
+}
 const enrichmentIds=["private-ip-ranges","dns-tracking","custom-geo"];
 const enrichmentField=id=>id==="private-ip-ranges"?"cidr":"domains";
 function enrichmentValues(id,v,allowEmpty=false){
@@ -804,6 +846,16 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    if(!nativeScope(ss)||![definition_revision,desired_revision,profile_revision,identity_binding,registry_revision].every(hex))return fail("INVALID_INPUT");
   }
   if(sensor&&!sensorInput(sp))return fail("INVALID_INPUT");
+  const traffic=[trafficInspect,trafficPlan,trafficReconcile].includes(input.operation),tp=input.parameters;
+  if(traffic){
+   if(input.operation===trafficPlan&&!trafficInput(tp))return fail("INVALID_INPUT");
+   if(input.operation===trafficInspect&&(!plain(tp)||Reflect.ownKeys(tp).length!==3||!identifier(tp.id)||!trafficKinds.includes(tp.kind)||!receiverTenant(tp.cust_id)))return fail("INVALID_INPUT");
+   if(input.operation===trafficReconcile){
+    if(!plain(tp)||Reflect.ownKeys(tp).length!==9||![tp.identity_binding,tp.registry_revision].every(hex)||!trafficKinds.includes(tp.kind)||!receiverTenant(tp.tenant_id))return fail("INVALID_INPUT");
+    const {desired_revision,identity_binding,registry_revision,kind,...projection}=tp;
+    if(!profileWitness({...projection,definition_revision:desired_revision}))return fail("INVALID_INPUT");
+   }
+  }
   const enrichment=[enrichmentInspect,enrichmentPlan,enrichmentReconcile].includes(input.operation),ep=input.parameters;
   if(enrichment){
    if(input.operation===enrichmentPlan&&!enrichmentInput(ep))return fail("INVALID_INPUT");
@@ -905,14 +957,14 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const manual=input.operation===manualPlanOperation;
   const m=input.parameters;
   if(manual&&!manualInput(m))return fail("INVALID_INPUT");
-  if(!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!sensor&&!logSource&&!profile&&!connector&&!receiver&&!detection&&!enrichment&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  if(!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!sensor&&!logSource&&!profile&&!connector&&!receiver&&!detection&&!enrichment&&!traffic&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
   if(!active||active.page!==page||!active.live()||phase()!=="AI")return fail("AUTH_REQUIRED");
   if(busy)return fail("BROWSER_BUSY");
   busy=true;
-  if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan||input.operation===logSourcePlan||input.operation===profilePlan||input.operation===connectorPlan||input.operation===receiverPlan||input.operation===detectionPlan||input.operation===enrichmentPlan)active.plan=null;
+  if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan||input.operation===logSourcePlan||input.operation===profilePlan||input.operation===connectorPlan||input.operation===receiverPlan||input.operation===detectionPlan||input.operation===enrichmentPlan||input.operation===trafficPlan)active.plan=null;
   try{
    let result;
    if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
@@ -934,6 +986,30 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
      if(value?.status!=="NATIVE_PLAN")return readFailure(value);
      if(!sensorPlanValid(sp,value.data))return fail("UPSTREAM_ERROR");
      result={status:"NATIVE_PLAN",data:{...value.data,body_json:JSON.stringify(value.data.body),identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
+    }
+   }
+   else if(traffic){
+    const recovery=input.operation===trafficReconcile,plan=input.operation===trafficPlan;
+    if(recovery&&(tp.identity_binding!==active.pin||tp.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
+      ...trafficEvaluator(plan?tp:{id:tp.id,kind:tp.kind,cust_id:recovery?tp.tenant_id:tp.cust_id},plan?"plan":"inspect")});
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const d=value?.data;
+    if(plan){
+     if(value?.status!=="NATIVE_PLAN")return readFailure(value);
+     if(!trafficPlanValid(tp,d))return fail("UPSTREAM_ERROR");
+     result={status:"NATIVE_PLAN",data:{...d,body_json:JSON.stringify(d.body),identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
+    }else{
+     if(value?.status!=="OK")return readFailure(value);
+     const {kind,...view}=d??{};
+     if(!profileWitness(view)||kind!==tp.kind||d.id!==tp.id||d.tenant_id!==(recovery?tp.tenant_id:tp.cust_id))return fail("UPSTREAM_ERROR");
+     if(recovery){
+      const {definition_revision,...projection}=d;
+      const witness={...projection,desired_revision:definition_revision,identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision};
+      if(!isDeepStrictEqual(witness,tp))return fail("REVISION_CHANGED");
+      result={status:"OK",data:witness};
+     }else result={status:"OK",data:d};
     }
    }
    else if(receiver){
@@ -1254,6 +1330,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     // supersedes it; recovery and public previews never create a grant.
     active.plan={operation:scheduleOperation,parameters:structuredClone(inspection.parameters),data:structuredClone(result.data)};
    }
+   if(input.operation===trafficPlan&&result.status==="NATIVE_PLAN")active.plan={operation:trafficOperation,parameters:structuredClone(tp),data:structuredClone(result.data)};
    if(input.operation===enrichmentPlan&&result.status==="NATIVE_PLAN")active.plan={operation:enrichmentOperation,parameters:structuredClone(ep),data:structuredClone(result.data)};
    if(input.operation===detectionPlan&&result.status==="NATIVE_PLAN")active.plan={operation:detectionOperation,parameters:structuredClone(dp),data:structuredClone(result.data)};
    if(input.operation===receiverPlan&&result.status==="NATIVE_PLAN")active.plan={operation:receiverOperation,parameters:structuredClone(rp),data:structuredClone(result.data)};
@@ -1273,7 +1350,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
  }
  // Private Core IPC only; never reachable from execute()/native_read.
  async function executeEffect(page,input,signal){
-  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||input.operation===manualOperation||input.operation===renameOperation||input.operation===commentOperation||input.operation===watchlistOperation||input.operation===sensorOperation||input.operation===logSourceOperation||input.operation===profileOperation||input.operation===connectorOperation||input.operation===receiverOperation||input.operation===detectionOperation||input.operation===enrichmentOperation||creationPath(input.operation))||
+  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||input.operation===manualOperation||input.operation===renameOperation||input.operation===commentOperation||input.operation===watchlistOperation||input.operation===sensorOperation||input.operation===logSourceOperation||input.operation===profileOperation||input.operation===connectorOperation||input.operation===receiverOperation||input.operation===detectionOperation||input.operation===enrichmentOperation||input.operation===trafficOperation||creationPath(input.operation))||
      !Object.hasOwn(input,"parameters")||!Object.hasOwn(input,"plan"))return fail("INVALID_INPUT");
   const creation=creationPath(input.operation);
   const manual=input.operation===manualOperation;
@@ -1287,7 +1364,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const receiver=input.operation===receiverOperation;
   const detection=input.operation===detectionOperation;
   const enrichment=input.operation===enrichmentOperation;
-  const parametersInput=enrichment?enrichmentInput(input.parameters):detection?detectionInput(input.parameters):receiver?receiverInput(input.parameters):connector?connectorInput(input.parameters):profile?profileInput(input.parameters):logSource?logSourceInput(input.parameters):sensor?(sensorInput(input.parameters)?structuredClone(input.parameters):null):watchlist?watchlistInput(input.parameters):comment?commentInput(input.parameters):rename?renameInput(input.parameters):manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
+  const traffic=input.operation===trafficOperation;
+  const parametersInput=traffic?trafficInput(input.parameters):enrichment?enrichmentInput(input.parameters):detection?detectionInput(input.parameters):receiver?receiverInput(input.parameters):connector?connectorInput(input.parameters):profile?profileInput(input.parameters):logSource?logSourceInput(input.parameters):sensor?(sensorInput(input.parameters)?structuredClone(input.parameters):null):watchlist?watchlistInput(input.parameters):comment?commentInput(input.parameters):rename?renameInput(input.parameters):manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
   if(!parametersInput||!plain(input.plan))return fail("INVALID_INPUT");
   const active=current;
   const live=()=>current===active&&active?.page===page&&active.live()&&phase()==="AI";
@@ -1300,6 +1378,13 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   try{
    if((await active.bound.status()).authenticated!==true||!live()||signal?.aborted)return fail("AUTH_REQUIRED");
    const data=planned.data,parameters=planned.parameters;
+   if(traffic){
+    const {definition_revision,desired_revision,build_revision,tenant_id,organization_id}=data;
+    const scope={definition_revision,desired_revision,build_revision,tenant_id,organization_id};
+    const evaluator=trafficEvaluator(parameters,"effect",scope);
+    return await runExactEffect(page,{url:origin+evaluator.op.path+"/"+encodeURIComponent(parameters.id)+"?cust_id="+encodeURIComponent(parameters.cust_id),bodyJson:data.body_json,live,signal,
+      run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,nativeEffect:marker,...evaluator})});
+   }
    if(enrichment){
     const {definition_revision,desired_revision,build_revision,tenant_id,organization_id}=data;
     const scope={definition_revision,desired_revision,build_revision,tenant_id,organization_id};
