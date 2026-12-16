@@ -4,7 +4,9 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
 mod analysis;
-pub(crate) use analysis::{load_case_comment_plan, package_from_receipts, AnalysisSource};
+pub(crate) use analysis::{
+    load_alert_comment_plans, load_case_comment_plan, package_from_receipts, AnalysisSource,
+};
 #[allow(dead_code)]
 pub(crate) enum SocRead<'a> {
     Cases,

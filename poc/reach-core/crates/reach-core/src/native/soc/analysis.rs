@@ -523,16 +523,160 @@ fn case_comment_projection(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn load_case_comment_plan<E: reach_artifact::Env>(
-    store: &mut reach_artifact::ArtifactStore<E>,
+/// Per-alert writeback preparation for both a Case assessment and a
+/// standalone assessment. Never convert an external verdict into native
+/// status/resolution, and never infer a native mutation contract.
+pub(crate) struct AlertCommentPlans {
+    tenant: String,
+    operation: &'static str,
+    parameters: Value,
+    expected_result: String,
+    source_id: String,
+    source_sha256: String,
+    analysis: AgentAnalysis,
+}
+impl AlertCommentPlans {
+    pub(crate) fn input(&self) -> Value {
+        json!({"operation":self.operation,"parameters":self.parameters})
+    }
+    pub(crate) fn verify_current(self, result: &Value) -> Result<Value, &'static str> {
+        if !valid_result(self.operation, &self.parameters, result)
+            || digest(result).as_deref() != Some(&self.expected_result)
+        {
+            return Err("REVISION_CHANGED");
+        }
+        let mut assessments = std::collections::BTreeMap::new();
+        let mut observed = BTreeSet::new();
+        let data = &result["data"];
+        match self.analysis.target {
+            Target::Case { .. } => {
+                for page in data["pages"].as_array().ok_or("INVALID_INPUT")? {
+                    for row in page["associated_alerts"]
+                        .as_array()
+                        .ok_or("INVALID_INPUT")?
+                    {
+                        if !observed.insert(evidence_ref(row).ok_or("INVALID_INPUT")?) {
+                            return Err("INVALID_INPUT");
+                        }
+                    }
+                }
+                for row in self.analysis.alerts {
+                    if !observed.contains(&row.alert)
+                        || assessments.insert(row.alert, row.assessment).is_some()
+                    {
+                        return Err("INVALID_INPUT");
+                    }
+                }
+            }
+            Target::Alert { alert } => {
+                if evidence_ref(data).as_ref() != Some(&alert) || !self.analysis.alerts.is_empty() {
+                    return Err("INVALID_INPUT");
+                }
+                observed.insert(alert.clone());
+                assessments.insert(alert, self.analysis.assessment);
+            }
+        }
+        let mut items = Vec::with_capacity(observed.len());
+        let (mut prepared, mut oversize, mut unclassified) = (0, 0, 0);
+        for alert in observed {
+            let Some(a) = assessments.remove(&alert) else {
+                unclassified += 1;
+                items.push(json!({"alert":alert,"status":"UNCLASSIFIED","effect":"none"}));
+                continue;
+            };
+            if !bounded_text(&a.summary, 16384) || a.confidence > 100 {
+                return Err("INVALID_INPUT");
+            }
+            let verdict = serde_json::to_value(&a.verdict).map_err(|_| "INVALID_INPUT")?;
+            let comment=format!("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: {}\nAlert: {}/{}\nVerdict: {} | Confidence: {}/100\nEvidence coverage: unverified\nSummary:\n{}",
+                self.source_sha256,alert.index,alert.id,verdict.as_str().ok_or("INVALID_INPUT")?,a.confidence,a.summary);
+            if comment.len() > 4000 {
+                oversize += 1;
+                items.push(json!({"alert":alert,"status":"COMMENT_TOO_LARGE","effect":"none"}));
+                continue;
+            }
+            prepared += 1;
+            items.push(json!({"alert":alert,"status":"PREPARED","comment":comment,
+                "verdict":verdict,"confidence":a.confidence,"effect":"none"}));
+        }
+        Ok(
+            json!({"format":"reach-native-soc-alert-comment-plans-v1","selected_tenant_id":self.tenant,
+            "source_operation":self.operation,"source_parameters":self.parameters,
+            "source_result_sha256":self.expected_result,
+            "analysis_artifact":{"id":self.source_id,"sha256":self.source_sha256},
+            "items":items,"prepared_count":prepared,"oversize_count":oversize,"unclassified_count":unclassified,
+            "reported_count":if self.operation=="internal.soc.selected_alert"{json!(1)}else{data["reported_alert_count"].clone()},
+            "completeness":"unverified","native_ai_field":false,"execution_authority":"unverified",
+            "wire_contract":"unverified","effect":"none"}),
+        )
+    }
+}
+fn alert_comment_projection(
+    v: &Value,
     source: &AnalysisSource<'_>,
     tenant: &str,
     site: &str,
     page: &str,
     allocation: &str,
     now_ms: u64,
-) -> Result<CaseCommentPlan, &'static str> {
+) -> Result<AlertCommentPlans, &'static str> {
+    if v["format"] != "reach-native-soc-analysis-v1"
+        || v["execution_authority"] != "unverified"
+        || v["site_id"] != site
+        || v["page_id"] != page
+        || v["allocation_sha256"] != allocation
+        || v["coverage"]["completeness"] != "unverified"
+        || !super::super::valid_selected_tenant(tenant)
+        || !super::super::valid_revision(source.sha256)
+    {
+        return Err("INVALID_INPUT");
+    }
+    let analysis: AgentAnalysis =
+        serde_json::from_value(v["analysis"].clone()).map_err(|_| "INVALID_INPUT")?;
+    if analysis.tenant_id != tenant
+        || analysis.analysis_timestamp_ms == 0
+        || analysis.analysis_timestamp_ms > now_ms
+    {
+        return Err("INVALID_INPUT");
+    }
+    let (operation, parameters) = match &analysis.target {
+        Target::Case { id } if super::super::valid_id(id) => (
+            "internal.soc.selected_case_inventory",
+            json!({"selected_tenant_id":tenant,"id":id}),
+        ),
+        Target::Alert { alert }
+            if super::reference(&serde_json::to_value(alert).map_err(|_| "INVALID_INPUT")?) =>
+        {
+            (
+                "internal.soc.selected_alert",
+                json!({"selected_tenant_id":tenant,"id":alert.id,"index":alert.index}),
+            )
+        }
+        _ => return Err("INVALID_INPUT"),
+    };
+    let p = &v["provenance"][0];
+    if p["operation"] != operation || p["parameters"] != parameters {
+        return Err("INVALID_INPUT");
+    }
+    let expected_result = p["result_sha256"]
+        .as_str()
+        .filter(|v| super::super::valid_revision(v))
+        .ok_or("INVALID_INPUT")?
+        .to_owned();
+    Ok(AlertCommentPlans {
+        tenant: tenant.to_owned(),
+        operation,
+        parameters,
+        expected_result,
+        source_id: source.id.to_owned(),
+        source_sha256: source.sha256.to_owned(),
+        analysis,
+    })
+}
+fn read_admitted_analysis<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    source: &AnalysisSource<'_>,
+) -> Result<Value, &'static str> {
     let outcome = store.read(
         source.id,
         &reach_artifact::ReadOptions {
@@ -550,7 +694,33 @@ pub(crate) fn load_case_comment_plan<E: reach_artifact::Env>(
     else {
         return Err("ARTIFACT_UNAVAILABLE");
     };
-    let v = verified_core_json(source, &metadata, &bytes).ok_or("ARTIFACT_UNAVAILABLE")?;
+    verified_core_json(source, &metadata, &bytes).ok_or("ARTIFACT_UNAVAILABLE")
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_alert_comment_plans<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    source: &AnalysisSource<'_>,
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now_ms: u64,
+) -> Result<AlertCommentPlans, &'static str> {
+    let v = read_admitted_analysis(store, source)?;
+    alert_comment_projection(&v, source, tenant, site, page, allocation, now_ms)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_case_comment_plan<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    source: &AnalysisSource<'_>,
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now_ms: u64,
+) -> Result<CaseCommentPlan, &'static str> {
+    let v = read_admitted_analysis(store, source)?;
     case_comment_projection(&v, source, tenant, site, page, allocation, now_ms)
 }
 
@@ -582,6 +752,77 @@ mod tests {
             "analysis_timestamp_ms":2000,"model":"local","model_version":"v1","assessment":assessment("a"),
             "alerts":[{"alert":reference("a"),"assessment":assessment("a")},{"alert":reference("b"),"assessment":assessment("b")}]});
         (p, result, analysis)
+    }
+    #[test]
+    fn alert_comment_plans_bind_exact_case_inventory_and_keep_per_alert_outcomes() {
+        let (p, r, mut a) = fixture();
+        a["alerts"].as_array_mut().unwrap().pop();
+        let mut v = package(
+            "tenant-a",
+            "internal.soc.selected_case_inventory",
+            &p,
+            &r,
+            &[],
+            &serde_json::to_vec(&a).unwrap(),
+            3000,
+        )
+        .unwrap();
+        v["site_id"] = json!("site");
+        v["page_id"] = json!("page");
+        v["allocation_sha256"] = json!("allocation");
+        let hash = "b".repeat(64);
+        let source = AnalysisSource {
+            id: "artifact",
+            sha256: &hash,
+        };
+        let run = |v: &Value| {
+            alert_comment_projection(v, &source, "tenant-a", "site", "page", "allocation", 3000)
+        };
+        let result = run(&v).unwrap().verify_current(&r).unwrap();
+        assert_eq!(result["prepared_count"], 1);
+        assert_eq!(result["unclassified_count"], 1);
+        assert_eq!(result["items"][0]["alert"], reference("a"));
+        assert_eq!(result["items"][1]["status"], "UNCLASSIFIED");
+        assert_eq!(result["effect"], "none");
+        assert_eq!(result["wire_contract"], "unverified");
+        assert_eq!(result["native_ai_field"], false);
+        let mut drift = r.clone();
+        drift["data"]["pages"][0]["associated_alerts"][0]["timestamp"] = json!(1001);
+        assert_eq!(
+            run(&v).unwrap().verify_current(&drift),
+            Err("REVISION_CHANGED")
+        );
+        let mut oversize = v.clone();
+        oversize["analysis"]["alerts"][0]["assessment"]["summary"] = json!("x".repeat(4000));
+        let result = run(&oversize).unwrap().verify_current(&r).unwrap();
+        assert_eq!(result["oversize_count"], 1);
+        assert_eq!(result["unclassified_count"], 1);
+        let mut bad = v.clone();
+        bad["analysis"]["alerts"][0]["alert"]["id"] = json!("foreign");
+        assert_eq!(run(&bad).unwrap().verify_current(&r), Err("INVALID_INPUT"));
+        let p = json!({"selected_tenant_id":"tenant-a","id":"a","index":"aella-ser-fixture"});
+        let r = json!({"status":"OK","data":r["data"]["pages"][0]["associated_alerts"][0]});
+        let a = json!({"tenant_id":"tenant-a","target":{"kind":"alert","alert":reference("a")},"analysis_timestamp_ms":2000,
+            "model":"local","model_version":"v1","assessment":assessment("a"),"alerts":[]});
+        let mut v = package(
+            "tenant-a",
+            "internal.soc.selected_alert",
+            &p,
+            &r,
+            &[],
+            &serde_json::to_vec(&a).unwrap(),
+            3000,
+        )
+        .unwrap();
+        v["site_id"] = json!("site");
+        v["page_id"] = json!("page");
+        v["allocation_sha256"] = json!("allocation");
+        let result = run(&v).unwrap().verify_current(&r).unwrap();
+        assert_eq!(result["prepared_count"], 1);
+        assert_eq!(result["reported_count"], 1);
+        assert_eq!(result["items"][0]["alert"], reference("a"));
+        v["allocation_sha256"] = json!("other");
+        assert!(run(&v).is_err());
     }
     #[test]
     fn case_comment_is_bound_to_the_assessment_and_current_inventory() {

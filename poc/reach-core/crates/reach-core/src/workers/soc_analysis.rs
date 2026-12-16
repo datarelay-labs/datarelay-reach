@@ -1,7 +1,10 @@
 //! Private admission of externally authored analysis against Core-produced
 //! source receipts. No DP write permit or public MCP registration.
 use super::*;
-use crate::native::{load_case_comment_plan, package_from_receipts, AnalysisSource, SocRead};
+use crate::native::{
+    load_alert_comment_plans, load_case_comment_plan, package_from_receipts, AnalysisSource,
+    NativeScheduleTransport, SocRead,
+};
 use sha2::{Digest, Sha256};
 
 pub(super) fn allocation_digest(lease: &Lease, site: &Site) -> String {
@@ -270,6 +273,152 @@ impl Workers {
             }
             PageOutcome::Busy => crate::tools::status("BROWSER_BUSY"),
             _ => crate::tools::status("ROUTE_UNAVAILABLE"),
+        }
+    }
+
+    /// Generate a bounded, per-alert writeback manifest in the existing
+    /// Artifact Engine. The fresh target read and source receipt must belong
+    /// to the same allocation. No unsupported native effect is dispatched.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_alert_comment_plans(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        source: &AnalysisSource<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let artifacts = {
+            let live = self.live.lock().await;
+            live.get(&(member.to_owned(), site.to_owned()))
+                .filter(|entry| {
+                    Arc::ptr_eq(&entry.worker, &worker)
+                        && Arc::ptr_eq(&entry.control, &control)
+                        && entry.lease == lease
+                        && entry.site == record
+                })
+                .map(|e| e.artifacts.clone())
+        };
+        let Some(artifacts) = artifacts else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let generation = worker.generation();
+        let transport = PinnedNative {
+            workers: self,
+            member,
+            site,
+            worker,
+            control,
+            lease,
+            record,
+            generation,
+        };
+        let check = || {
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                return Err("DEADLINE_REACHED");
+            }
+            if !self.connection_current(member)
+                || transport.worker.ended().is_some()
+                || !transport.control.ready.load(Ordering::Acquire)
+                || transport.control.closed.load(Ordering::Acquire)
+                || self
+                    .settings
+                    .leases
+                    .native_lease_current(&transport.lease)
+                    .is_err()
+                || !self
+                    .settings
+                    .registry
+                    .list(member)
+                    .is_ok_and(|sites| sites.contains(&transport.record))
+            {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            Ok(())
+        };
+        let plan = tokio::task::block_in_place(|| {
+            check()?;
+            load_alert_comment_plans(
+                &mut artifacts.lock().unwrap(),
+                source,
+                tenant,
+                site,
+                page,
+                &allocation_digest(&transport.lease, &transport.record),
+                now(),
+            )
+        });
+        let plan = match plan {
+            Ok(v) => v,
+            Err(code) => return crate::tools::status(code),
+        };
+        if !transport.current().await {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        }
+        let input = plan.input();
+        let remaining = bounds
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        if remaining <= 1100 {
+            return crate::tools::status("DEADLINE_REACHED");
+        }
+        let outcome = transport
+            .call(PageCall {
+                operation: "native_read".into(),
+                page: page.into(),
+                input: input.clone(),
+                deadline_ms: remaining - 1100,
+                cancellation: bounds.cancellation.clone(),
+            })
+            .await;
+        if !transport.current().await {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        }
+        if let Err(code) = check() {
+            return crate::tools::status(code);
+        }
+        let body =
+            match crate::native::validate_inspection(&transport.record, page, &input, outcome) {
+                PageOutcome::Done { body, pages }
+                    if pages.iter().any(|p| p == page) && body["status"] == "OK" =>
+                {
+                    body
+                }
+                PageOutcome::Done { body, .. } | PageOutcome::Bare(body)
+                    if body["status"] != "OK" =>
+                {
+                    return crate::tools::status(
+                        body["status"].as_str().unwrap_or("UPSTREAM_ERROR"),
+                    )
+                }
+                PageOutcome::Timeout | PageOutcome::Cancelled => {
+                    return crate::tools::status("DEADLINE_REACHED")
+                }
+                PageOutcome::Busy => return crate::tools::status("BROWSER_BUSY"),
+                _ => return crate::tools::status("ROUTE_UNAVAILABLE"),
+            };
+        let mut manifest = match plan.verify_current(&body) {
+            Ok(v) => v,
+            Err(code) => return crate::tools::status(code),
+        };
+        manifest["site_id"] = json!(site);
+        manifest["page_id"] = json!(page);
+        manifest["allocation_sha256"] =
+            json!(allocation_digest(&transport.lease, &transport.record));
+        let reply = tokio::task::block_in_place(|| {
+            let mut store = artifacts.lock().unwrap();
+            store.store_generated_json(&manifest, check)
+        });
+        match reply.data {
+            Some(data) if reply.status == "OK" => {
+                crate::pages::annotate(json!({"status":"OK","data":data}), site, Some(page))
+            }
+            _ => crate::tools::status(reply.status),
         }
     }
 

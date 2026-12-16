@@ -3,7 +3,10 @@
 mod intent;
 mod soc;
 pub(crate) use intent::{validate_inspection, NativeScheduleTransport, ScheduleExecution};
-pub(crate) use soc::{load_case_comment_plan, package_from_receipts, AnalysisSource, SocRead};
+pub(crate) use soc::{
+    load_alert_comment_plans, load_case_comment_plan, package_from_receipts, AnalysisSource,
+    SocRead,
+};
 
 use crate::{
     pages::{self, Bounds},
