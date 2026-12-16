@@ -6,7 +6,7 @@ use super::{valid_result, MAX_SAFE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const MAX_ANALYSIS_BYTES: usize = 512 * 1024;
 // The reviewed inventory admits at most 1000 associations. A full source
@@ -282,8 +282,12 @@ fn package_iter(
             "source_fidelity":"native_json","relationship":"standalone","completeness":"unverified"}));
     }
     let mut alert_sources = HashSet::new();
-    // Only the original observed Case membership grants admission of a
-    // supplemental alert. A search result alone is never a Case relation.
+    let mut context_rows: BTreeMap<EvidenceRef, (Value, String)> = BTreeMap::new();
+    let mut context_sources = BTreeSet::new();
+    let mut context_observations = Vec::new();
+    // Only original Case membership grants admission as an associated
+    // alert. A preceding scoped search can identify supporting documents,
+    // but can never add Case membership or inflate alert source coverage.
     let associated = |reference: &EvidenceRef| -> Option<u64> {
         if target_operation != "internal.soc.selected_case_inventory" {
             return None;
@@ -392,6 +396,33 @@ fn package_iter(
             let investigation = op == "internal.soc.selected_investigation";
             let alert = if investigation { &d["alert"] } else { d };
             let reference = evidence_ref(alert)?;
+            if !observed.contains(&reference) && !investigation {
+                // Use the existing exact SER source read, only after an
+                // independently admitted search identified the same row.
+                if input["include_source"] != true {
+                    return None;
+                }
+                let (prior, search_hash) = context_rows.get(&reference)?;
+                if alert["timestamp"] != prior["timestamp"]
+                    || ["score", "severity"]
+                        .iter()
+                        .any(|k| prior.get(*k).is_some_and(|v| alert.get(*k) != Some(v)))
+                    || ["event_name", "event_type"].iter().any(|k| {
+                        prior
+                            .get(*k)
+                            .is_some_and(|v| alert["source"].get(*k) != Some(v))
+                    })
+                    || !context_sources.insert(reference.clone())
+                {
+                    return None;
+                }
+                context_observations.push(json!({"document":reference,"timestamp":alert["timestamp"],
+                    "source_result_sha256":hash,"search_result_sha256":search_hash,
+                    "source_fidelity":"native_json","relationship":"supporting_search_row","completeness":"unverified"}));
+                sources.push(json!({"operation":op,"parameters":input,"result_sha256":hash,
+                    "search_result_sha256":search_hash,"relationship":"supporting_search_row","completeness":"unverified"}));
+                continue;
+            }
             let timestamp = associated(&reference)?;
             if alert["timestamp"].as_u64() != Some(timestamp)
                 || timestamp > analysis.analysis_timestamp_ms
@@ -443,7 +474,23 @@ fn package_iter(
             unkeyed = unkeyed.checked_add(window["unkeyed"].as_u64()?)?;
             for row in window["items"].as_array()? {
                 if let Some(reference) = row.get("alert") {
-                    available.insert(evidence_ref(reference)?);
+                    let reference = evidence_ref(reference)?;
+                    if !observed.contains(&reference) {
+                        // Preserve only bounded projected fields, not raw
+                        // source bytes. Refuse inconsistent repeat observations.
+                        match context_rows.entry(reference.clone()) {
+                            std::collections::btree_map::Entry::Vacant(entry) => {
+                                entry.insert((row.clone(), hash.clone()));
+                            }
+                            std::collections::btree_map::Entry::Occupied(entry)
+                                if &entry.get().0 != row =>
+                            {
+                                return None
+                            }
+                            _ => {}
+                        }
+                    }
+                    available.insert(reference);
                 }
             }
         }
@@ -505,7 +552,8 @@ fn package_iter(
             "completeness":"unverified"},
         "provenance":sources,"evidence_inventory":{"indexes":indexes,"unique_document_count":available.len(),
             "index_family":"aella-ser","completeness":"unverified",
-            "asset_context":asset_context,"associated_alert_observations":alert_observations,"unqualified_domains":["interflow","user_activity","threat_intelligence_ioc"]},
+            "asset_context":asset_context,"associated_alert_observations":alert_observations,
+            "supporting_source_observations":context_observations,"supporting_source_count":context_sources.len(),"unqualified_domains":["interflow","user_activity","threat_intelligence_ioc"]},
         "execution_authority":"unverified"}),
     )
 }
@@ -1820,6 +1868,39 @@ mod tests {
         let good = run(&a, &[(&cp, &cr)]).unwrap();
         assert_eq!(good["provenance"].as_array().unwrap().len(), 2);
         assert_eq!(good["coverage"]["classified_alert_count"], 1);
+        let source_p = json!({"selected_tenant_id":"tenant-a","id":"b","index":"aella-ser-fixture","include_source":true});
+        let source_r = json!({"status":"OK","data":{"id":"b","index":"aella-ser-fixture","timestamp":1500,
+            "selected_tenant_id":"tenant-a","tenantid":"tenant-a","execution_authority":"unverified",
+            "source_fidelity":"native_json","source":{"tenantid":"tenant-a","timestamp":1500,"event_type":"fixture"}}});
+        let evidence = run(&a, &[(&cp, &cr), (&source_p, &source_r)]).unwrap();
+        assert_eq!(evidence["coverage"]["native_source_alert_count"], 0);
+        assert_eq!(evidence["evidence_inventory"]["supporting_source_count"], 1);
+        assert_eq!(
+            evidence["evidence_inventory"]["supporting_source_observations"][0]["document"],
+            reference("b")
+        );
+        assert_eq!(
+            evidence["provenance"][2]["search_result_sha256"],
+            evidence["provenance"][1]["result_sha256"]
+        );
+        assert_eq!(evidence["evidence_inventory"]["unique_document_count"], 2);
+        assert!(run(&a, &[(&source_p, &source_r)]).is_none());
+        assert!(run(&a, &[(&source_p, &source_r), (&cp, &cr)]).is_none());
+        assert!(run(
+            &a,
+            &[(&cp, &cr), (&source_p, &source_r), (&source_p, &source_r)]
+        )
+        .is_none());
+        let mut drift = source_r.clone();
+        drift["data"]["timestamp"] = json!(1501);
+        drift["data"]["source"]["timestamp"] = json!(1501);
+        assert!(run(&a, &[(&cp, &cr), (&source_p, &drift)]).is_none());
+        let mut observed = cr.clone();
+        observed["data"]["items"][0]["event_type"] = json!("different");
+        assert!(run(&a, &[(&cp, &observed), (&source_p, &source_r)]).is_none());
+        let mut drift = cr.clone();
+        drift["data"]["items"][0]["timestamp"] = json!(1501);
+        assert!(run(&a, &[(&cp, &cr), (&source_p, &source_r), (&cp, &drift)]).is_none());
         assert!(run(&a, &[(&cp, &cr), (&cp, &cr)]).is_none());
         let mut bad = cr.clone();
         bad["data"]["items"][0]["tenantid"] = json!("foreign");
