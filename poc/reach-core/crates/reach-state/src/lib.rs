@@ -81,6 +81,10 @@ pub struct Txn {
     // The complete tree was validated under the same exclusive lock at begin.
     // Only put/delete can change entries; no mutable bytes escape the Txn.
     changed: BTreeSet<PathBuf>,
+    // Only opted-in native transactions retain the exact parsed JSON from
+    // begin validation. Values are consumed on demand, never shared between
+    // transactions, and invalidated on every mutation of their source.
+    native_json: std::sync::Mutex<BTreeMap<PathBuf, serde_json::Value>>,
 }
 
 /// A validated immutable snapshot under a shared file lock. It only exposes
@@ -297,7 +301,7 @@ impl StateStore {
     }
 
     pub fn begin(&self) -> io::Result<Txn> {
-        self.begin_locked(libc::LOCK_EX)
+        self.begin_locked(libc::LOCK_EX, false)
     }
 
     /// Concurrent readers see a complete committed snapshot. Writers and
@@ -310,18 +314,31 @@ impl StateStore {
     /// # Ok(()) }
     /// ```
     pub fn begin_read(&self) -> io::Result<ReadTxn> {
-        self.begin_locked(libc::LOCK_SH).map(ReadTxn)
+        self.begin_locked(libc::LOCK_SH, false).map(ReadTxn)
     }
 
-    fn begin_locked(&self, mode: libc::c_int) -> io::Result<Txn> {
+    fn begin_native(&self) -> io::Result<Txn> {
+        self.begin_locked(libc::LOCK_EX, true)
+    }
+
+    fn begin_native_read(&self) -> io::Result<ReadTxn> {
+        self.begin_locked(libc::LOCK_SH, true).map(ReadTxn)
+    }
+
+    fn begin_locked(&self, mode: libc::c_int, retain_native: bool) -> io::Result<Txn> {
         let lock = sizing_phase!("lock_wait", self.lock_mode(mode))?;
         let tree = sizing_phase!("read_tree", read_tree(&self.root))?;
-        sizing_phase!("validate_read", validate(&tree))?;
+        let mut native_json = BTreeMap::new();
+        sizing_phase!(
+            "validate_read",
+            validate_contents(&tree, None, retain_native.then_some(&mut native_json))
+        )?;
         Ok(Txn {
             store: self.clone(),
             _lock: lock,
             tree,
             changed: BTreeSet::new(),
+            native_json: std::sync::Mutex::new(native_json),
         })
     }
 
@@ -331,7 +348,7 @@ impl StateStore {
         changed: Option<&BTreeSet<PathBuf>>,
         before_rename: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
-        sizing_phase!("validate_publish", validate_contents(tree, changed))?;
+        sizing_phase!("validate_publish", validate_contents(tree, changed, None))?;
         let parent = self.root.parent().expect("open resolves a parent");
         let dir = File::open(parent)?;
         let stage = Stage(parent.join(format!(".reach-stage-{}", Uuid::new_v4())));
@@ -578,6 +595,32 @@ impl Txn {
         }
     }
 
+    // The caller still authenticates the original bytes before using the
+    // parsed value. A second decode or non-native snapshot parses normally.
+    fn decode_native_json(&self, namespace: &str, key: &str) -> io::Result<serde_json::Value> {
+        let bytes = self
+            .get(namespace, key)?
+            .ok_or_else(|| invalid("native JSON file missing"))?;
+        let path = relative(namespace, key)?;
+        if let Some(value) = self
+            .native_json
+            .lock()
+            .map_err(|_| invalid("native JSON snapshot unavailable"))?
+            .remove(&path)
+        {
+            return Ok(value);
+        }
+        Ok(serde_json::from_slice(bytes)?)
+    }
+
+    fn invalidate_native_json(&mut self, path: &Path) -> io::Result<()> {
+        self.native_json
+            .get_mut()
+            .map_err(|_| invalid("native JSON snapshot unavailable"))?
+            .remove(path);
+        Ok(())
+    }
+
     /// The keys of the files under `namespace`, nested ones written with `/`, in order.
     pub fn keys(&self, namespace: &str) -> io::Result<Vec<String>> {
         let root = relative(namespace, "-")?
@@ -607,6 +650,7 @@ impl Txn {
         {
             return Err(invalid("state file conflicts with directory"));
         }
+        self.invalidate_native_json(&path)?;
         for parent in path.ancestors().skip(1) {
             self.tree.entry(parent.to_owned()).or_insert(Entry {
                 mode: 0o700,
@@ -633,6 +677,7 @@ impl Txn {
         {
             return Err(invalid("state key is a directory"));
         }
+        self.invalidate_native_json(&path)?;
         if self.tree.remove(&path).is_some() {
             self.changed.insert(path);
         }
@@ -653,10 +698,14 @@ impl Txn {
 }
 
 fn validate(tree: &Tree) -> io::Result<()> {
-    validate_contents(tree, None)
+    validate_contents(tree, None, None)
 }
 
-fn validate_contents(tree: &Tree, changed: Option<&BTreeSet<PathBuf>>) -> io::Result<()> {
+fn validate_contents(
+    tree: &Tree,
+    changed: Option<&BTreeSet<PathBuf>>,
+    mut native_json: Option<&mut BTreeMap<PathBuf, serde_json::Value>>,
+) -> io::Result<()> {
     for (path, entry) in tree {
         if let Some(bytes) = &entry.bytes {
             // File-local syntax/shape depends only on the path and exact bytes.
@@ -664,7 +713,12 @@ fn validate_contents(tree: &Tree, changed: Option<&BTreeSet<PathBuf>>) -> io::Re
             // transactions or for restored state. Cross-file and mode checks
             // below still run for every entry, including unchanged ciphertext.
             if changed.is_none_or(|paths| paths.contains(path)) {
-                legacy::validate_file(path, bytes)?;
+                let parsed = legacy::validate_file(path, bytes)?;
+                if let (Some(values), Some(value)) = (native_json.as_deref_mut(), parsed) {
+                    if native_intent::is_history_json(path) {
+                        values.insert(path.clone(), value);
+                    }
+                }
             }
             if legacy::private_file(path)
                 && (entry.mode != 0o600
@@ -945,6 +999,61 @@ mod tests {
         let txn = dir.store().begin().unwrap();
         assert_eq!(txn.get("", "one.json").unwrap(), Some(b"1".as_slice()));
         assert_eq!(txn.get("", "two.json").unwrap(), Some(b"1".as_slice()));
+    }
+
+    #[test]
+    fn parsed_native_snapshot_is_transaction_local_and_invalidated_by_mutation() {
+        let dir = Directory::new();
+        let store = dir.store();
+        let mut txn = store.begin().unwrap();
+        txn.put("native-intents", "ledger.json", b"1".to_vec())
+            .unwrap();
+        txn.put("native-intents", "archive-00.json", b"2".to_vec())
+            .unwrap();
+        txn.put("lease", "state.json", b"3".to_vec()).unwrap();
+        txn.commit().unwrap();
+        let mut txn = store.begin_native().unwrap();
+        assert_eq!(txn.native_json.lock().unwrap().len(), 2);
+        assert_eq!(
+            txn.decode_native_json("native-intents", "ledger.json")
+                .unwrap(),
+            serde_json::json!(1)
+        );
+        assert_eq!(txn.native_json.lock().unwrap().len(), 1);
+        txn.put("native-intents", "archive-00.json", b"4".to_vec())
+            .unwrap();
+        assert!(txn.native_json.lock().unwrap().is_empty());
+        assert_eq!(
+            txn.decode_native_json("native-intents", "archive-00.json")
+                .unwrap(),
+            serde_json::json!(4)
+        );
+        txn.put("native-intents", "ledger.json", b"{".to_vec())
+            .unwrap();
+        assert!(txn
+            .decode_native_json("native-intents", "ledger.json")
+            .is_err());
+        assert!(txn.commit().is_err());
+        let mut txn = store.begin_native().unwrap();
+        txn.delete("native-intents", "archive-00.json").unwrap();
+        assert!(txn
+            .decode_native_json("native-intents", "archive-00.json")
+            .is_err());
+        drop(txn);
+        let txn = store.begin_native_read().unwrap();
+        assert_eq!(
+            txn.decode_native_json("native-intents", "archive-00.json")
+                .unwrap(),
+            serde_json::json!(2)
+        );
+        assert_eq!(
+            txn.decode_native_json("native-intents", "archive-00.json")
+                .unwrap(),
+            serde_json::json!(2)
+        );
+        drop(txn);
+        fs::write(store.root.join("native-intents/archive-00.json"), b"{").unwrap();
+        assert!(store.begin_native_read().is_err());
     }
 
     #[test]

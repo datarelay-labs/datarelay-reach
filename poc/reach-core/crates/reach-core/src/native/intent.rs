@@ -339,7 +339,7 @@ impl AthPlan {
         if lease.site != self.site_id.to_string() {
             return Err(denied());
         }
-        let intent = self.derive(key, &store.begin()?, request)?;
+        let intent = self.with_material(|m| key.derive_from_store(store, request, m))?;
         let admission = manager
             .reserve_native(key, lease, &intent)
             .map_err(io::Error::other)?;
@@ -516,7 +516,7 @@ impl WritePlan {
         e: &ScheduleExecution<'_>,
         parent: Uuid,
     ) -> io::Result<(KeyedNativeIntent, Admission)> {
-        let derive = |m: &IntentMaterial<'_>| e.key.derive(&e.store.begin()?, e.request, m);
+        let derive = |m: &IntentMaterial<'_>| e.key.derive_from_store(e.store, e.request, m);
         let intent = match self {
             Self::Schedule(p) => p.with_material(derive)?,
             Self::Creation(p) => p.with_material(derive)?,
@@ -1848,7 +1848,7 @@ impl CreationPlan {
         if lease.site != self.site_id.to_string() {
             return Err(denied());
         }
-        let intent = self.with_material(|m| key.derive(&store.begin()?, request, m))?;
+        let intent = self.with_material(|m| key.derive_from_store(store, request, m))?;
         let admission = manager
             .reserve_native(key, lease, &intent)
             .map_err(io::Error::other)?;
@@ -1993,7 +1993,7 @@ impl PinnedDefinitionPlan {
         if e.lease.site != self.site_id.to_string() {
             return Err(denied());
         }
-        let intent = self.with_material(|m| e.key.derive(&e.store.begin()?, e.request, m))?;
+        let intent = self.with_material(|m| e.key.derive_from_store(e.store, e.request, m))?;
         let admission = e
             .leases
             .reserve_native(e.key, e.lease, &intent)

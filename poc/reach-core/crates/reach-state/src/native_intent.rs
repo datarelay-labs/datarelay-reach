@@ -201,12 +201,22 @@ fn archive_partition(
     ))
 }
 
+pub(super) fn is_history_json(path: &std::path::Path) -> bool {
+    path.parent() == Some(std::path::Path::new(NS))
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| {
+                name == FILE || (name.starts_with(ARCHIVE_PREFIX) && name.ends_with(".json"))
+            })
+}
+
 fn history_data(txn: &Txn) -> io::Result<Value> {
     use sha2::Digest;
     let Some(bytes) = txn.get(NS, FILE)? else {
         return Ok(json!({"version":5,"records":[]}));
     };
-    let mut root: Value = serde_json::from_slice(bytes)?;
+    let mut root = txn.decode_native_json(NS, FILE)?;
     let archive_files: Vec<_> = txn
         .keys(NS)?
         .into_iter()
@@ -280,7 +290,7 @@ fn history_data(txn: &Txn) -> io::Result<Value> {
         }
         let bucket = u8::from_str_radix(&name[8..10], 16)
             .map_err(|_| invalid("invalid native archive name"))?;
-        let mut segment: Value = serde_json::from_slice(part)?;
+        let mut segment = txn.decode_native_json(NS, name)?;
         if segment.as_object().is_none_or(|o| o.len() != 2) {
             return Err(invalid("invalid native archive segment"));
         }
@@ -1086,6 +1096,18 @@ impl NativeIntentKey {
         self.derive_material(request, material)
     }
 
+    /// Derive from a fresh validated immutable native snapshot. Admission
+    /// still rechecks the current lease and authenticated history exclusively.
+    pub fn derive_from_store(
+        &self,
+        store: &StateStore,
+        request: Uuid,
+        material: &IntentMaterial<'_>,
+    ) -> io::Result<KeyedNativeIntent> {
+        let txn = store.begin_native_read()?;
+        self.derive(&txn, request, material)
+    }
+
     fn derive_material(
         &self,
         request: Uuid,
@@ -1297,7 +1319,7 @@ impl NativeIntentKey {
         if request.is_nil() {
             return Err(invalid("invalid native workflow request"));
         }
-        let txn = store.begin()?;
+        let txn = store.begin_native()?;
         check(&txn)?;
         let LoadedHistory {
             records,
@@ -1361,7 +1383,7 @@ impl NativeIntentKey {
         owner: (&str, &str),
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<WorkflowCheckpoint>> {
-        let txn = store.begin_read()?;
+        let txn = store.begin_native_read()?;
         check(&txn)?;
         self.verified_history(&txn)?
             .workflows
@@ -1382,7 +1404,7 @@ impl NativeIntentKey {
         preview: &Value,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<WorkflowCheckpoint> {
-        let txn = store.begin()?;
+        let txn = store.begin_native()?;
         check(&txn)?;
         let LoadedHistory {
             records,
@@ -1434,7 +1456,7 @@ impl NativeIntentKey {
         owner: (&str, &str),
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Vec<PendingIntent>> {
-        let txn = store.begin_read()?;
+        let txn = store.begin_native_read()?;
         check(&txn)?;
         let records = self.verified_records(&txn)?;
         let tag = self.owner_tag(owner)?;
@@ -1458,7 +1480,7 @@ impl NativeIntentKey {
         owner: (&str, &str),
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<TerminalReceipt>> {
-        let txn = store.begin_read()?;
+        let txn = store.begin_native_read()?;
         check(&txn)?;
         let records = self.verified_records(&txn)?;
         let tag = self.owner_tag(owner)?;
@@ -1524,7 +1546,7 @@ impl NativeIntentKey {
         owner: (&str, &str),
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<RecoveredIntent>> {
-        let txn = store.begin_read()?;
+        let txn = store.begin_native_read()?;
         check(&txn)?;
         let records = self.verified_records(&txn)?;
         let Some(record) = records
@@ -1679,7 +1701,7 @@ impl NativeIntentKey {
     ) -> io::Result<bool> {
         let bound = self.bind_owner(intent, owner)?;
         let tag = self.lease_tag(owner, lease)?;
-        let txn = store.begin()?;
+        let txn = store.begin_native()?;
         check(&txn)?;
         let LoadedHistory {
             mut records,
@@ -1762,7 +1784,7 @@ impl NativeIntentKey {
         }
         let bound = self.bind_owner(intent, owner)?;
         let tag = self.lease_tag(owner, lease)?;
-        let txn = store.begin()?;
+        let txn = store.begin_native()?;
         check(&txn)?;
         let LoadedHistory {
             mut records,
@@ -1811,7 +1833,7 @@ impl NativeIntentKey {
         }
         let bound = self.bind_owner(intent, owner)?;
         let tag = self.lease_tag(owner, lease)?;
-        let txn = store.begin()?;
+        let txn = store.begin_native()?;
         check(&txn)?;
         let LoadedHistory {
             mut records,
@@ -1844,7 +1866,7 @@ impl NativeIntentKey {
         owner: (&str, &str),
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<String>> {
-        let txn = store.begin_read()?;
+        let txn = store.begin_native_read()?;
         check(&txn)?;
         let tag = self.owner_tag(owner)?;
         let records = self.verified_records(&txn)?;
@@ -1870,7 +1892,7 @@ impl NativeIntentKey {
         check_retired: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<usize> {
         let tag = self.lease_tag(owner, original_lease)?;
-        let txn = store.begin()?;
+        let txn = store.begin_native()?;
         check_retired(&txn)?;
         // Normal browser close does not provision an experimental ledger.
         if txn.keys(NS)?.is_empty() {
@@ -1915,7 +1937,7 @@ impl NativeIntentKey {
         current_leases: impl FnOnce(&Txn) -> io::Result<Vec<String>>,
     ) -> io::Result<Cancellation> {
         let bound = self.bind_owner(intent, owner)?;
-        let txn = store.begin()?;
+        let txn = store.begin_native()?;
         let LoadedHistory {
             mut records,
             workflows,
@@ -2060,7 +2082,7 @@ fn reserve_inner(
     if lease.is_empty() || lease.len() > 128 {
         return Err(invalid("invalid native intent lease"));
     }
-    let txn = store.begin()?;
+    let txn = store.begin_native()?;
     check(&txn)?;
     let LoadedHistory {
         mut records,
@@ -2213,7 +2235,7 @@ fn dispatch_inner(
     if store.root != permit.root || permit.lease != lease {
         return Ok(false);
     }
-    let txn = store.begin()?;
+    let txn = store.begin_native()?;
     check(&txn)?;
     let LoadedHistory {
         mut records,
@@ -2271,7 +2293,7 @@ fn cancel_inner(
     check: impl FnOnce(&Txn) -> io::Result<()>,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<Cancellation> {
-    let txn = store.begin()?;
+    let txn = store.begin_native()?;
     check(&txn)?;
     let LoadedHistory {
         mut records,
@@ -2348,7 +2370,7 @@ fn confirm_inner(
     if !digest(evidence) {
         return Err(invalid("invalid native intent evidence"));
     }
-    let txn = store.begin()?;
+    let txn = store.begin_native()?;
     check(&txn)?;
     let LoadedHistory {
         mut records,
@@ -2869,7 +2891,7 @@ mod tests {
             let material = keyed_material("actor-one", &["build-1", "registry-1"], b"input-1");
             let started = Instant::now();
             let intent = key
-                .derive(&reopened.begin().unwrap(), request, &material)
+                .derive_from_store(&reopened, request, &material)
                 .unwrap();
             let derive_ms = ms(started.elapsed());
             crate::sizing_profile::start();

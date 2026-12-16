@@ -217,7 +217,7 @@ pub(crate) fn private_file(path: &Path) -> bool {
             })
 }
 
-pub(crate) fn validate_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn validate_file(path: &Path, bytes: &[u8]) -> io::Result<Option<Value>> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -256,6 +256,7 @@ pub(crate) fn validate_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         {
             return Err(invalid("invalid member roster shape"));
         }
+        return Ok(Some(value));
     }
-    Ok(())
+    Ok(None)
 }
