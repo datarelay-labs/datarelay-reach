@@ -402,6 +402,14 @@ pub(crate) async fn preview(
     }
 }
 
+/// Scoped target of the private Traffic configuration revision read.
+#[allow(dead_code)]
+pub(crate) struct TrafficConfigTarget<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) kind: &'a str,
+    pub(crate) cust_id: &'a str,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,12 +491,4 @@ mod tests {
         }
         assert!(fake.world.lock().unwrap().page_calls.is_empty());
     }
-}
-
-/// Scoped target of the private Traffic configuration revision read.
-#[allow(dead_code)]
-pub(crate) struct TrafficConfigTarget<'a> {
-    pub(crate) id: &'a str,
-    pub(crate) kind: &'a str,
-    pub(crate) cust_id: &'a str,
 }
