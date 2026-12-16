@@ -420,3 +420,35 @@ fn sealed_files_count_against_the_same_item_limit_as_every_kept_artifact() {
     assert_eq!(keep(&mut live, &mut member, &id), "ARTIFACT_LIMIT");
     assert_eq!(w.files("evidence").len(), MAX_EVIDENCE_ITEMS);
 }
+
+#[test]
+fn a_kept_picture_is_read_whole_like_every_picture_whatever_range_is_asked_and_a_frame_file_is_read_by_range(
+) {
+    let w = world("whole");
+    let mut live = w.session();
+    let mut member = w.evidence();
+    let (picture, picture_bytes) = capture(&mut live, 5);
+    let (big, big_bytes) = frame(&mut live, 9 * MIB, 6);
+    assert_eq!(keep(&mut live, &mut member, &picture), "OK");
+    assert_eq!(keep(&mut live, &mut member, &big), "OK");
+    // A picture is served whole, as the artifact tools expect of one, even when a small range was asked for ...
+    let options = ReadOptions {
+        offset: Some(0),
+        limit: Some(1024),
+        defer_delivery: true,
+    };
+    match member.read(&picture, &options) {
+        ReadOutcome::Data {
+            bytes, range_start, ..
+        } => assert_eq!((bytes, range_start), (picture_bytes, None)),
+        other => panic!("unexpected read {other:?}"),
+    }
+    // ... and the file of a frame still by range.
+    match member.read(&big, &options) {
+        ReadOutcome::Data {
+            bytes, range_start, ..
+        } => assert_eq!((bytes.len(), range_start), (1024, Some(0))),
+        other => panic!("unexpected read {other:?}"),
+    }
+    assert_eq!(read_all(&mut member, &big, big_bytes.len()), big_bytes);
+}

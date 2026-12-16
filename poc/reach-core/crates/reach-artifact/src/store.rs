@@ -1898,7 +1898,43 @@ impl<E: Env> ArtifactStore<E> {
             id: entry.id.clone(),
             serial: entry.serial,
         };
-        if let Some(path) = entry.path.clone() {
+        // A picture that was kept sealed on disk is still a picture: it is served whole, whatever range is asked, exactly as
+        // when it was held in memory. Only a file (an upload, or the frame of a desktop) is served by range.
+        let mut picture = None;
+        if entry.sealed
+            && !matches!(
+                entry
+                    .metadata
+                    .as_ref()
+                    .and_then(|meta| meta.get("kind"))
+                    .and_then(Value::as_str),
+                Some("upload" | "download")
+            )
+        {
+            let (Some(path), Some(sealer)) = (entry.path.clone(), &sealer) else {
+                return ReadOutcome::Status("ARTIFACT_UNAVAILABLE");
+            };
+            let site = entry
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.get("site_id"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let mut bytes = vec![0u8; entry.bytes() as usize];
+            if sealer
+                .read_at(
+                    &path,
+                    &seal_aad(owner.as_deref(), site, &entry.id),
+                    &mut bytes,
+                    0,
+                )
+                .is_err()
+            {
+                return ReadOutcome::Status("ARTIFACT_UNAVAILABLE");
+            }
+            picture = Some(bytes);
+        }
+        if let Some(path) = entry.path.clone().filter(|_| picture.is_none()) {
             let start = options.offset.unwrap_or(0);
             let size = entry.bytes();
             if start < 0 || (start as u64 >= size && start != 0) {
@@ -1946,7 +1982,7 @@ impl<E: Env> ArtifactStore<E> {
                 ticket,
             };
         }
-        let length = entry.data.as_ref().map_or(0, Vec::len) as i64;
+        let length = picture.as_ref().or(entry.data.as_ref()).map_or(0, Vec::len) as i64;
         if options
             .offset
             .is_none_or(|offset| offset >= 0 && offset < length)
@@ -1956,7 +1992,7 @@ impl<E: Env> ArtifactStore<E> {
             refresh(entry, &limits, now);
         }
         let metadata = Value::Object(entry.metadata.clone().unwrap_or_default());
-        let bytes = entry.data.clone().unwrap_or_default();
+        let bytes = picture.or_else(|| entry.data.clone()).unwrap_or_default();
         let mut ticket_out = None;
         if evict_delivered {
             if options.defer_delivery {

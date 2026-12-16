@@ -579,3 +579,95 @@ fn a_vault_without_a_place_on_disk_keeps_a_picture_in_memory_and_no_file_and_has
     let answer = vault.serve::<VaultEnv>(None, "alice", "s", ArtifactOp::List);
     assert!(matches!(answer, Ok(Some(ArtifactAnswer::Reply(_)))));
 }
+
+/// What the artifact tools read from: the vault of the member, with no site open.
+struct Vaulted(Arc<EvidenceVault>);
+
+impl crate::tools::ArtifactSource for Vaulted {
+    fn artifact_op<'a>(
+        &'a self,
+        member: &'a str,
+        site: &'a str,
+        operation: ArtifactOp,
+    ) -> futures_util::future::BoxFuture<'a, Option<ArtifactAnswer>> {
+        Box::pin(async move {
+            self.0
+                .serve::<VaultEnv>(None, member, site, operation)
+                .ok()
+                .flatten()
+        })
+    }
+}
+
+async fn tool(source: &Vaulted, name: &str, input: Value) -> Value {
+    let Value::Object(input) = input else {
+        panic!("an object");
+    };
+    match crate::artifacts::serve(source, "alice", Some("site-a".to_owned()), name, input).await {
+        reach_gateway::mcp::BindingReply::Status(value)
+        | reach_gateway::mcp::BindingReply::Result(value) => value,
+    }
+}
+
+#[tokio::test]
+async fn the_artifact_tools_serve_what_was_kept_after_a_restart_a_picture_whole_and_a_frame_by_range(
+) {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("evidence");
+    let (first, usage) = vault_over(&root);
+    let mut live = session(dir.path(), &usage, "alice");
+    let (picture, picture_bytes) = page(&mut live, 3);
+    let (big, big_bytes) = frame(&mut live, 9 * MIB, 4);
+    for id in [&picture, &big] {
+        assert_eq!(first.keep(&mut live, "alice", "site-a", id).status, "OK");
+    }
+    drop(first);
+    let (second, _) = vault_over(&root);
+    assert_eq!(
+        second.restore(),
+        Restored {
+            kept: 2,
+            discarded: 0
+        }
+    );
+    let source = Vaulted(second);
+
+    // The picture, whole, and a range of it as a caller may ask.
+    for arguments in [
+        json!({"id": picture}),
+        json!({"id": picture, "offset": 0, "limit": 1024}),
+    ] {
+        let result = tool(&source, "artifact_fetch", arguments).await;
+        assert_eq!(result["isError"], false, "{result}");
+        let info = &result["structuredContent"];
+        assert_eq!(
+            info["sha256"],
+            format!("{:x}", Sha256::digest(&picture_bytes))
+        );
+        assert_eq!(info["total_bytes"], picture_bytes.len());
+        let blob = STANDARD
+            .decode(result["content"][0]["resource"]["blob"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(blob, picture_bytes[..blob.len()]);
+    }
+    // The frame, by range, to its end.
+    let mut joined = Vec::new();
+    while joined.len() < big_bytes.len() {
+        let result = tool(
+            &source,
+            "artifact_fetch",
+            json!({"id": big, "offset": joined.len()}),
+        )
+        .await;
+        assert_eq!(result["isError"], false, "{result}");
+        joined.extend(
+            STANDARD
+                .decode(result["content"][0]["resource"]["blob"].as_str().unwrap())
+                .unwrap(),
+        );
+    }
+    assert_eq!(joined, big_bytes);
+    let listed = tool(&source, "artifact_list", json!({})).await;
+    assert_eq!(listed["data"]["artifacts"].as_array().unwrap().len(), 2);
+}
