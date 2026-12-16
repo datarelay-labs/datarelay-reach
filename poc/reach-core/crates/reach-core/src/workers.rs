@@ -1821,6 +1821,68 @@ impl Workers {
         .await
     }
 
+    #[allow(dead_code)]
+    pub(crate) async fn native_receiver_config_revision(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        id: &str,
+        selected_tenant_id: &str,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        self.read_native_candidate(
+            member,
+            site,
+            page,
+            json!({"operation":"internal.config.receiver.inspect","parameters":{"id":id,"selected_tenant_id":selected_tenant_id}}),
+            bounds,
+        )
+        .await
+    }
+
+    /// Private revision-pinned Receiver configuration candidate; no public operation is registered.
+    #[allow(dead_code)]
+    pub(crate) async fn execute_native_receiver_config(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        request: Uuid,
+        parameters: Value,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let generation = worker.generation();
+        let transport = PinnedNative {
+            workers: self,
+            member,
+            site,
+            worker,
+            control,
+            lease,
+            record,
+            generation,
+        };
+        let key =
+            reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
+        crate::native::ScheduleExecution {
+            store: &self.settings.store,
+            leases: &self.settings.leases,
+            key: &key,
+            lease: &transport.lease,
+            site: &transport.record,
+            page,
+            request,
+            parameters,
+            bounds,
+        }
+        .run_receiver_config(&transport)
+        .await
+    }
+
     /// Private revision-pinned saved-query rename candidate; no public operation is registered.
     #[allow(dead_code)]
     pub(crate) async fn execute_native_query_rename(

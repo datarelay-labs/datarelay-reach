@@ -6905,3 +6905,45 @@ test("private connector configuration pins interval and filter changes with read
   assert.equal((await inspect()).status,"FORBIDDEN");assert.equal(writes,2);
  }finally{globalThis.fetch=priorFetch;if(priorLocation===undefined)delete globalThis.location;else globalThis.location=priorLocation;}
 });
+
+test("private receiver configuration requires explicit root tenant and pins direct JSON receiver state",async()=>{
+ const origin="https://fixture.invalid",path="/api/receivers",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,op:{id:"receiver.endpoint.update",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
+  buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null]))};
+ const old={host:"old.example.invalid",port:8088,transport:"http"},endpoint={host:"new.example.invalid",port:8889,transport:"https"};
+ const parameters={id:"r1",selected_tenant_id:"tenant-a",expected:old,endpoint};
+ let saved={id:"r1",name:"Lab",cust_id:"tenant-a",org_id:"org-a",type:"json",dr_name:"",ip:old.host,port:old.port,
+  receiver_conf:JSON.stringify({transport:"http",retained_option:"preserve"})},writes=0;
+ const prev={fetch:globalThis.fetch,location:globalThis.location,document:globalThis.document};
+ const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};globalThis.document={querySelector:()=>({getAttribute:()=>"false"})};
+ globalThis.fetch=async(url,options)=>{
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  assert.equal(url,path+"/r1");
+  if(options.method==="GET")return reply({data:saved});
+  assert.equal(options.method,"PUT");const b=JSON.parse(options.body);
+  assert.deepEqual(b,{cust_id:"tenant-a",type:"json",dr_name:"",ip:endpoint.host,port:endpoint.port,
+    receiver_conf:JSON.stringify({transport:"https",retained_option:"preserve"})});
+  writes++;saved={...saved,...b};throw Error("lost response");
+ };
+ const inspect=(tenant="tenant-a")=>browserRead({...args,parameters:{id:"r1",selected_tenant_id:tenant},nativeReceiverConfig:{mode:"inspect"}});
+ try{
+  const prior=await inspect();assert.equal(prior.status,"OK",JSON.stringify(prior));
+  assert.equal((await inspect("other")).status,"FORBIDDEN");
+  const call={...args,parameters};
+  const plan=await browserRead({...call,nativeReceiverConfig:{mode:"plan"}});
+  assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+  assert.equal(plan.data.definition_revision,prior.data.definition_revision);
+  const {body,before,...scope}=plan.data;
+  const previous=structuredClone(saved);saved.receiver_conf=JSON.stringify({transport:"http",retained_option:"drift"});
+  const effect={...call,nativeEffect:"fixture-permit",nativeReceiverConfig:{mode:"effect",...scope}};
+  assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,0);
+  saved=previous;assert.equal((await browserRead(effect)).status,"OUTCOME_UNKNOWN");
+  assert.equal((await inspect()).data.definition_revision,scope.desired_revision);
+  assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,1);
+  saved.dr_name="managed";assert.equal((await inspect()).status,"NOT_OBSERVED");
+ }finally{for(const [key,value] of Object.entries(prev)){if(value===undefined)delete globalThis[key];else globalThis[key]=value;}}
+});

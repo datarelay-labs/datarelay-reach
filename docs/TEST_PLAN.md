@@ -896,3 +896,7 @@ Six typed changes share one scoped full-profile digest, exact-body permit and in
 ### WP-C Connector configuration candidate
 
 AD interval and ordered filter assignment: verify scope, active state, unique name/category/tenant binding, current schema and preserved fields, explicit refusal of exposed password/encoded fields, drift denial, exact PUT, digest-only readback after lost acknowledgement and no replay. Core independently reconstructs allowed delta. Actual ingestion and end-to-end crash recovery remain unqualified. Receiver and activation contracts remain separate.
+
+### WP-C Direct JSON Receiver configuration candidate
+
+Verify explicit tenant and organization selection, existing Root/non-SaaS gate, preservation of receiver configuration except endpoint/transport, full projection revision drift, exact PUT, positive digest readback after lost acknowledgement and no replay. Managed Analyzer and packet routes are not admitted by this candidate. No actual receiver mutation or delivery qualification.
