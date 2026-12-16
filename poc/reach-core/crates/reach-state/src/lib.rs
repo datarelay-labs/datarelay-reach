@@ -64,6 +64,13 @@ pub mod native_intent;
 mod sqlite_candidate;
 
 const MANIFEST: &str = ".reach-backup.json";
+const CONTINUITY_NAMESPACE: &str = "continuity-candidate";
+
+fn has_continuity_marker(tree: &Tree) -> bool {
+    tree.keys()
+        .any(|path| path.starts_with(CONTINUITY_NAMESPACE))
+}
+
 type Tree = BTreeMap<PathBuf, Entry>;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -501,6 +508,12 @@ impl StateStore {
         };
         #[cfg(test)]
         head_witness_candidate::check_open(&txn)?;
+        // An unsupported continuity format is not legacy state. Production
+        // must refuse it until the independently qualified provider is enabled.
+        #[cfg(not(test))]
+        if has_continuity_marker(&txn.tree) {
+            return Err(invalid("continuity provider required"));
+        }
         Ok(txn)
     }
 
@@ -667,10 +680,12 @@ impl StateStore {
         let restored = verified_backup(&backup)?;
         let current = self.read_snapshot()?;
         #[cfg(test)]
-        if self.head_witness.is_some()
-            || head_witness_candidate::has_marker(&current)
-            || head_witness_candidate::has_marker(&restored)
-        {
+        if self.head_witness.is_some() {
+            return Err(invalid(
+                "witness candidate requires its exact recovery protocol",
+            ));
+        }
+        if has_continuity_marker(&current) || has_continuity_marker(&restored) {
             return Err(invalid(
                 "witness candidate requires its exact recovery protocol",
             ));
@@ -958,8 +973,7 @@ impl Txn {
         if let Some(guard) = self.store.head_witness.clone() {
             return guard.commit(self, before_rename);
         }
-        #[cfg(test)]
-        if head_witness_candidate::has_marker(&self.tree) {
+        if has_continuity_marker(&self.tree) {
             return Err(invalid("witness candidate requires its guard"));
         }
         if !self.changed.is_empty() {

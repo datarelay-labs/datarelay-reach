@@ -384,6 +384,37 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_continuity_format_fences_both_core_startup_modes_before_artifact_creation() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        let state = &fixture.config.state_dir;
+        let metadata = state.join("metadata");
+        let initial = fixture.root.path().join("initial");
+        migrate_state(&fixture.config, &fixture.legacy, &initial).unwrap();
+        let store = StateStore::open_existing(&metadata).unwrap();
+        let key = NativeIntentKey::from_state_key(&[7; 32]);
+        key.provision_new(&store).unwrap();
+        let ledger = metadata.join("native-intents/ledger.json");
+        let before = fs::read(&ledger).unwrap();
+        let backup = fixture.root.path().join("valid");
+        backup_state(&fixture.config, &backup).unwrap();
+        private_dir(&metadata.join("continuity-candidate")).unwrap();
+        assert!(!state.join("artifacts").exists());
+        for mode in [StateStartup::Legacy, StateStartup::ExistingNative] {
+            let mut config = Config::load(&fixture.path).unwrap();
+            config.state_startup = mode;
+            assert!(crate::check_native_history(&config).is_err());
+            assert!(backup_state(&config, &fixture.root.path().join("denied")).is_err());
+            assert!(restore_state(&config, &backup).is_err());
+            assert!(crate::assemble(config, "127.0.0.1:4000".parse().unwrap()).is_err());
+            assert!(!state.join("artifacts").exists());
+            assert!(!fixture.root.path().join("denied").exists());
+            assert_eq!(fs::read(&ledger).unwrap(), before);
+        }
+        assert!(metadata.join("continuity-candidate").is_dir());
+        assert!(lock_state(state).is_ok());
+    }
+
+    #[test]
     fn maintenance_never_provisions_missing_state() {
         let fixture = fixture([7; 32], Some([7; 32]));
         let state = &fixture.config.state_dir;

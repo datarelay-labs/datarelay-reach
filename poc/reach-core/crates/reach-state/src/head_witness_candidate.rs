@@ -19,7 +19,8 @@ use std::{
 };
 use uuid::Uuid;
 
-const NS: &str = "continuity-candidate";
+const NS: &str = crate::CONTINUITY_NAMESPACE;
+mod provider;
 const MARKER: &str = "head.json";
 
 // Candidate-only conservative limits: include genesis, current and all
@@ -149,12 +150,79 @@ trait Witness: Send + Sync {
     fn finalize(&self, step: &Transition) -> io::Result<()>;
 }
 
+fn head_value(h: &Head) -> Value {
+    json!({"id":h.store.to_string(),"seq":h.seq,"digest":h.digest})
+}
+fn parse_id(v: &Value) -> io::Result<Uuid> {
+    let id = Uuid::parse_str(v.as_str().ok_or_else(|| invalid("fixture witness id"))?)
+        .map_err(|_| invalid("fixture witness id"))?;
+    if id.is_nil() {
+        return Err(invalid("fixture witness nil id"));
+    }
+    Ok(id)
+}
+fn parse_head(v: &Value) -> io::Result<Head> {
+    Ok(Head {
+        store: parse_id(&v["id"])?,
+        seq: v["seq"]
+            .as_u64()
+            .ok_or_else(|| invalid("fixture witness sequence"))?,
+        digest: serde_json::from_value(v["digest"].clone())?,
+    })
+}
+fn transition_value(p: &Transition) -> Value {
+    json!({"token":p.token.to_string(),"epoch":p.epoch,
+        "prior":head_value(&p.prior),"next":head_value(&p.next)})
+}
+fn parse_transition(v: &Value) -> io::Result<Transition> {
+    let p = Transition {
+        token: parse_id(&v["token"])?,
+        epoch: v["epoch"]
+            .as_u64()
+            .ok_or_else(|| invalid("fixture transition epoch"))?,
+        prior: parse_head(&v["prior"])?,
+        next: parse_head(&v["next"])?,
+    };
+    if !p.valid() || transition_value(&p) != *v {
+        return Err(invalid("invalid witness transition"));
+    }
+    Ok(p)
+}
+fn snapshot_value(s: &Snapshot) -> Value {
+    json!({"current":head_value(&s.current),"epoch":s.epoch,
+        "pending":s.pending.as_ref().map(transition_value)})
+}
+fn parse_snapshot(v: &Value) -> io::Result<Snapshot> {
+    let current = parse_head(&v["current"])?;
+    let epoch = v["epoch"]
+        .as_u64()
+        .ok_or_else(|| invalid("fixture witness epoch"))?;
+    let pending = if v["pending"].is_null() {
+        None
+    } else {
+        Some(parse_transition(&v["pending"])?)
+    };
+    let s = Snapshot {
+        current,
+        epoch,
+        pending,
+    };
+    if *v != snapshot_value(&s)
+        || s.pending
+            .as_ref()
+            .is_some_and(|p| !p.valid() || p.prior != s.current || p.epoch != s.epoch)
+    {
+        return Err(invalid("invalid fixture witness snapshot"));
+    }
+    Ok(s)
+}
+
 fn marker(id: Uuid, seq: u64) -> Vec<u8> {
     serde_json::to_vec(&json!({"store":id.to_string(),"sequence":seq})).unwrap()
 }
 
 pub(super) fn has_marker(tree: &Tree) -> bool {
-    tree.keys().any(|p| p.starts_with(NS))
+    crate::has_continuity_marker(tree)
 }
 
 fn snapshot_txn(store: &StateStore, lock: &File, tree: Tree) -> io::Result<Txn> {
@@ -213,6 +281,41 @@ pub(super) struct Guard {
 }
 
 impl Guard {
+    // Consume the same Core instance admission before exposing any guarded
+    // StateStore handle. No automatic genesis or pending-state recovery.
+    fn open_bound(self: &Arc<Self>, instance: crate::StateInstance) -> io::Result<StateStore> {
+        self.attach_existing(instance.open_metadata(false)?, false)
+    }
+
+    fn recover_bound(self: &Arc<Self>, instance: crate::StateInstance) -> io::Result<StateStore> {
+        self.attach_existing(instance.open_metadata(false)?, true)
+    }
+
+    #[cfg(feature = "sqlite-candidate")]
+    fn open_bound_sqlite(
+        self: &Arc<Self>,
+        instance: crate::StateInstance,
+        recover: bool,
+    ) -> io::Result<StateStore> {
+        // Explicit candidate selection, never format fallback or conversion.
+        let mut store = StateStore::open_sqlite_candidate(instance.root.join("metadata"), false)?;
+        store._instance = Some(Arc::new(instance));
+        self.attach_existing(store, recover)
+    }
+
+    fn attach_existing(
+        self: &Arc<Self>,
+        mut store: StateStore,
+        recover: bool,
+    ) -> io::Result<StateStore> {
+        if recover {
+            self.recover(&store)?;
+        }
+        store.head_witness = Some(self.clone());
+        store.begin_read()?;
+        Ok(store)
+    }
+
     fn genesis_path(&self) -> PathBuf {
         self.stages.join(format!("genesis-{}", self.id))
     }
@@ -1537,66 +1640,13 @@ mod tests {
         stop: Option<(String, PathBuf)>,
     }
 
-    fn head_value(h: &Head) -> Value {
-        json!({"id":h.store.to_string(),"seq":h.seq,"digest":h.digest})
-    }
-    fn parse_id(v: &Value) -> io::Result<Uuid> {
-        let id = Uuid::parse_str(v.as_str().ok_or_else(|| invalid("fixture witness id"))?)
-            .map_err(|_| invalid("fixture witness id"))?;
-        if id.is_nil() {
-            return Err(invalid("fixture witness nil id"));
-        }
-        Ok(id)
-    }
-    fn parse_head(v: &Value) -> io::Result<Head> {
-        Ok(Head {
-            store: parse_id(&v["id"])?,
-            seq: v["seq"]
-                .as_u64()
-                .ok_or_else(|| invalid("fixture witness sequence"))?,
-            digest: serde_json::from_value(v["digest"].clone())?,
-        })
-    }
-    fn snapshot_value(s: &Snapshot) -> Value {
-        json!({"current":head_value(&s.current),"epoch":s.epoch,"pending":s.pending.as_ref().map(|p|
-            json!({"token":p.token.to_string(),"epoch":p.epoch,"prior":head_value(&p.prior),"next":head_value(&p.next)}))})
-    }
     impl DiskAuthority {
         fn decode(t: &Txn) -> io::Result<Snapshot> {
             let raw = t
                 .get("", "witness.json")?
                 .ok_or_else(|| invalid("fixture witness missing"))?;
             let v: Value = serde_json::from_slice(raw)?;
-            let current = parse_head(&v["current"])?;
-            let epoch = v["epoch"]
-                .as_u64()
-                .ok_or_else(|| invalid("fixture witness epoch"))?;
-            let pending = if v["pending"].is_null() {
-                None
-            } else {
-                let p = &v["pending"];
-                Some(Transition {
-                    token: parse_id(&p["token"])?,
-                    epoch: p["epoch"]
-                        .as_u64()
-                        .ok_or_else(|| invalid("fixture transition epoch"))?,
-                    prior: parse_head(&p["prior"])?,
-                    next: parse_head(&p["next"])?,
-                })
-            };
-            let s = Snapshot {
-                current,
-                epoch,
-                pending,
-            };
-            if v != snapshot_value(&s)
-                || s.pending
-                    .as_ref()
-                    .is_some_and(|p| !p.valid() || p.prior != s.current || p.epoch != s.epoch)
-            {
-                return Err(invalid("invalid fixture witness snapshot"));
-            }
-            Ok(s)
+            parse_snapshot(&v)
         }
         fn open(dir: &std::path::Path, stop: Option<(String, PathBuf)>) -> io::Result<Self> {
             let path = dir.join("witness");
