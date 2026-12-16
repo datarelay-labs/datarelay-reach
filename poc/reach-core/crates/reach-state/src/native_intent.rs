@@ -1099,6 +1099,16 @@ impl NativeIntentKey {
         self.verified_history_selected(txn, |_| false).map(|_| ())
     }
 
+    /// Legacy stores without any native namespace remain compatible.
+    /// A present namespace, even an empty directory or non-directory
+    /// entry, is evidence requiring authentication, never fresh state.
+    pub fn verify_if_present(&self, txn: &Txn) -> io::Result<()> {
+        if txn.tree.keys().any(|path| path.starts_with(NS)) {
+            self.verify(txn)?;
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     fn verified_records(&self, txn: &Txn) -> io::Result<Vec<Record>> {
         Ok(self.verified_history(txn)?.records)

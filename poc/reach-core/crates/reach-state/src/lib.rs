@@ -267,7 +267,17 @@ fn verified_backup(path: &Path) -> io::Result<Tree> {
 
 impl StateStore {
     pub fn open(root: impl AsRef<Path>) -> io::Result<Self> {
-        let root = root.as_ref();
+        Self::open_directory(root.as_ref(), true)
+    }
+
+    /// Maintenance and recovery must never manufacture a new authority at
+    /// a missing canonical state path. Recheck after admission; a vanished
+    /// root is an error, not permission to provision.
+    pub fn open_existing(root: impl AsRef<Path>) -> io::Result<Self> {
+        Self::open_directory(root.as_ref(), false)
+    }
+
+    fn open_directory(root: &Path, create: bool) -> io::Result<Self> {
         let name = root
             .file_name()
             .ok_or_else(|| invalid("state root needs a name"))?;
@@ -286,11 +296,16 @@ impl StateStore {
             #[cfg(all(test, feature = "sqlite-candidate"))]
             sqlite_candidate: false,
         };
+        if !create && !fs::symlink_metadata(&store.root)?.is_dir() {
+            return Err(invalid("state root must be a directory"));
+        }
         let _lock = store.lock()?;
-        match private_dir(&store.root) {
-            Ok(()) => File::open(parent)?.sync_all()?,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(error) => return Err(error),
+        if create {
+            match private_dir(&store.root) {
+                Ok(()) => File::open(parent)?.sync_all()?,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(error) => return Err(error),
+            }
         }
         if !fs::symlink_metadata(&store.root)?.is_dir() {
             return Err(invalid("state root must be a directory"));
@@ -491,12 +506,33 @@ impl StateStore {
     }
 
     pub fn snapshot_backup(&self, dir: impl AsRef<Path>) -> io::Result<()> {
-        let txn = self.begin()?;
+        self.snapshot_backup_checked(dir, |_| Ok(()))
+    }
+
+    /// The caller's authentication check and backup publication observe
+    /// exactly the same immutable, locked snapshot.
+    pub fn snapshot_backup_checked(
+        &self,
+        dir: impl AsRef<Path>,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let txn = self.begin_read()?;
+        check(&txn)?;
         self.backup(dir.as_ref(), &txn.tree)
     }
 
     pub fn restore_backup(&self, dir: impl AsRef<Path>) -> io::Result<()> {
-        let _lock = self.lock()?;
+        self.restore_backup_checked(dir, |_| Ok(()))
+    }
+
+    /// Verify the exact authenticated recovery material under the existing
+    /// exclusive lock, without requiring unrelated damaged state to parse.
+    pub fn restore_backup_checked(
+        &self,
+        dir: impl AsRef<Path>,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let lock = self.lock()?;
         if !fs::symlink_metadata(dir.as_ref())?.is_dir() {
             return Err(invalid("backup root must be a directory"));
         }
@@ -531,7 +567,16 @@ impl StateStore {
         {
             return Err(invalid("backup would change native intent history"));
         }
-        self.publish(&restored, None, || Ok(()))
+        validate(&restored)?;
+        let snapshot = Txn {
+            store: self.clone(),
+            _lock: lock,
+            tree: restored,
+            changed: BTreeSet::new(),
+            native_json: std::sync::Mutex::new(BTreeMap::new()),
+        };
+        check(&snapshot)?;
+        self.publish(&snapshot.tree, None, || Ok(()))
     }
 
     /// Takes over the Node gateway's `oauth`, `registered-sites` and `session-state` directories from `source`
@@ -889,6 +934,95 @@ mod tests {
         txn.put("", "one.json", value.to_vec()).unwrap();
         txn.put("", "two.json", value.to_vec()).unwrap();
         txn.commit().unwrap();
+    }
+
+    #[test]
+    fn existing_open_does_not_create_missing_state_or_follow_other_formats() {
+        let dir = Directory::new();
+        let root = dir.0.join("state");
+        assert_eq!(
+            StateStore::open_existing(&root).err().unwrap().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(!root.exists());
+        assert!(!dir.0.join("state.reach-lock").exists());
+        fs::write(&root, b"not a directory").unwrap();
+        assert!(StateStore::open_existing(&root).is_err());
+        assert_eq!(fs::read(&root).unwrap(), b"not a directory");
+        fs::remove_file(&root).unwrap();
+        let store = dir.store();
+        put(&store, b"1");
+        let alias = dir.0.join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        assert!(StateStore::open_existing(&alias).is_err());
+        let held = store.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = root.clone();
+        let reader =
+            thread::spawn(move || tx.send(StateStore::open_existing(path).is_err()).unwrap());
+        assert!(rx.recv_timeout(Duration::from_millis(80)).is_err());
+        let retired = dir.0.join("retired");
+        fs::rename(&root, &retired).unwrap();
+        drop(held);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        reader.join().unwrap();
+        assert!(!root.exists());
+        assert_eq!(fs::read(retired.join("one.json")).unwrap(), b"1");
+        fs::rename(&retired, &root).unwrap();
+        assert_eq!(
+            StateStore::open_existing(&root)
+                .unwrap()
+                .begin_read()
+                .unwrap()
+                .get("", "one.json")
+                .unwrap(),
+            Some(b"1".as_slice())
+        );
+    }
+
+    #[test]
+    fn checked_backup_and_restore_bind_validation_to_the_published_snapshot() {
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"1");
+        let backup = dir.0.join("backup");
+        let rejected = dir.0.join("rejected");
+        assert!(store
+            .snapshot_backup_checked(&rejected, |_| Err(invalid("fixture rejection")))
+            .is_err());
+        assert!(!rejected.exists());
+        let writer = store.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut task = None;
+        store
+            .snapshot_backup_checked(&backup, |snapshot| {
+                assert_eq!(snapshot.get("", "one.json")?, Some(b"1".as_slice()));
+                task = Some(thread::spawn(move || {
+                    put(&writer, b"2");
+                    tx.send(()).unwrap();
+                }));
+                assert!(rx.recv_timeout(Duration::from_millis(80)).is_err());
+                Ok(())
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        task.unwrap().join().unwrap();
+        assert_eq!(fs::read(backup.join("data/one.json")).unwrap(), b"1");
+        assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"2");
+        assert!(store
+            .restore_backup_checked(&backup, |snapshot| {
+                assert_eq!(snapshot.get("", "one.json")?, Some(b"1".as_slice()));
+                Err(invalid("fixture rejection"))
+            })
+            .is_err());
+        assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"2");
+        store
+            .restore_backup_checked(&backup, |snapshot| {
+                assert_eq!(snapshot.get("", "one.json")?, Some(b"1".as_slice()));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"1");
     }
 
     #[test]

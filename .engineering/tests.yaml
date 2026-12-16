@@ -413,6 +413,7 @@ scenarios:
     invariants:
       - Legacy file bytes and encryption envelopes round trip, and corrupt state fails closed
       - Concurrent transactions serialize, a killed commit leaves the prior tree, and rollback verifies every backup file
+      - "Existing-only maintenance refuses missing canonical state even after lock wait; authenticated Core backup/restore checks the same locked snapshot, refuses wrong key/invalid native MAC or empty namespace, and preserves exact history during unrelated state repair"
       - Single-pass authenticated Native read projection refuses invalid signed JSON, unmatched archive inventory, malformed other state and insecure mode before exposing a snapshot; generic StateStore checks remain intact
       - Test-only monotonic head witness denies stale or divergent whole-state snapshots, conflicting CAS, missing successor and unavailable witness; six fault cases and four actual client process kills preserve native admission and dispatch boundaries; no production provider claim
       - "Native v9 retained archive preserves all parent/child IDs and terminal receipts beyond v8 lifetime limits, fails closed on missing/extra/altered buckets, and refuses history rewind or mutation"

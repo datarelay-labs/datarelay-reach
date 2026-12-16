@@ -31,24 +31,10 @@ pub use migrate::{backup_state, migrate_state, restore_state};
 /// Never provisions, rewrites or restores an intent namespace.
 pub fn check_native_history(config: &Config) -> std::io::Result<()> {
     let metadata = config.state_dir.join("metadata");
-    if !std::fs::symlink_metadata(&metadata)?.is_dir() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "invalid native metadata directory",
-        ));
-    }
-    let store = reach_state::StateStore::open(&metadata)?;
-    let key = config::secret_bytes(&config.state_key_file, 32)?;
-    let mut state_key = zeroize::Zeroizing::new([0u8; 32]);
-    if key.len() != 32 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "invalid state key length",
-        ));
-    }
-    state_key.copy_from_slice(&key);
-    let native = reach_state::native_intent::NativeIntentKey::from_state_key(&state_key);
-    native.verify(&store.begin()?)
+    let store = reach_state::StateStore::open_existing(&metadata)?;
+    let native = migrate::maintenance_key(config)?;
+    let txn = store.begin_read()?;
+    native.verify(&txn)
 }
 use reach_compose::CoreDecisions;
 use reach_gateway::{

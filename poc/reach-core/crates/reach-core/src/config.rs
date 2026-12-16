@@ -454,6 +454,10 @@ pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
         Err(error) => return Err(error),
     }
+    require_private_dir(path)
+}
+
+pub(crate) fn require_private_dir(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir()
         || metadata.uid() != reach_supervisor::current_uid()
