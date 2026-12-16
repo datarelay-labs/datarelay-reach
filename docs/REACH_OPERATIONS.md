@@ -22,6 +22,18 @@ Measured on dev (8 vCPU, 29 GB) with Browser workers (TEST_PLAN, WP-D re-measure
 
 Recommended: 5 users 8 vCPU and 16 GB; 10 users 16 vCPU and 32 GB (about 4 GB headroom for RDP sessions, which are not in the measurement). Disk: the Core state directory plus up to 4 GiB of evidence plus up to 80 MiB of spool per desktop session; keep at least twice the evidence cap free. The service unit limits memory at 6 GB (high) and 7 GB (max); size those from the measured peaks before a bigger deployment. A trial with one or two members would fit in 4 vCPU and 8 GB (an estimate, not measured). Each desktop session may use up to 512 MiB of worker memory by its budget (not measured at that level). These are measurements on one host, not a guarantee for another.
 
+### 2.1 Candidate host prod-atlas (read-only survey, 2026-12-16)
+
+Facts: 4 vCPU (AMD EPYC guest), 7.9 GB RAM without swap (7.1 GB available), 87 GB free disk, Ubuntu 24.04, load average about 0.9. It already runs the DRLink control plane (`drlink-*`, `frps`), `isoc-web` and PostgreSQL, none of them with CPU or memory limits, and it has no node, Chromium or Rust toolchain. Reach is not installed there.
+
+| Option | 5 members (1.94 cores, 1.96 GB PSS, RSS tree up to 5.2 GB) | 10 members (3.24 cores, 3.40 GB PSS) | Verdict |
+|---|---|---|---|
+| Co-located, no limits | about 2.8 of 4 cores on average before bursts; no fence around the control plane; OOM killer without swap | 4.1 cores needed, more than the host has | Not recommended |
+| Co-located with a cgroup limit (about 250 % CPU, about 4.5 GB) | 1.94 cores leaves little headroom in the quota and the cap is below the RSS tree seen in the soak; not measured at these limits | not possible | Trial of 3 to 5 members at most, only after a rehearsal under the same limits on dev; UNVERIFIED |
+| Dedicated server | 8 vCPU and 16 GB | 16 vCPU and 32 GB | Recommended for Production |
+
+The numbers come from dev (8 vCPU Xeon E5-2620); the speed of one EPYC core relative to it was not measured. Raw survey: `/home/aella/reach-work/reports/prod-atlas-survey-20261216.md` on the development host.
+
 ## 3. Packaging
 
 A release is a git SHA. `deploy-core.sh SHA` builds it in a separate worktree and installs: the Core binary (`/home/aella/reach-core-release/reach-core`), the RDP worker binary named by SHA and pinned by its SHA-256 in `core.json` (`rdp.worker_sha256`; a replaced binary is refused before anything starts), and the Node worker script. The host also needs Node, OpenSSL, the Playwright browsers and `curl`. No other service or database is used.
@@ -78,4 +90,4 @@ The Core state key (`state_key_file`, `/etc/reach-core/session-state.key` on dev
 
 ## 10. What is not done
 
-Production deployment and a Production capacity check (UNVERIFIED); a real Windows host for the RW-01 to RW-08 list; the 24 h soak result (running, see TEST_PLAN WP-D); a key rotation command; pruning of old `core.json.pre-*` files.
+Production deployment and a Production capacity check (UNVERIFIED; the host survey of section 2.1 recommends a dedicated server); a real Windows host for the RW-01 to RW-08 list; the 24 h soak result (running, see TEST_PLAN WP-D); a key rotation command; retention of `core.json.pre-<sha>` and of the deploy backups (no pruning exists; the rule waits for the PR #98 deploy-script integration, see TEST_PLAN WP-C); removal of the Node RDP stack (retained with conditions, RUST_TARGET_ARCHITECTURE section 6).
