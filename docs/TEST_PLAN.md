@@ -751,7 +751,7 @@ Gate for c8ea63a: `cargo fmt --check` clean, clippy `-D warnings` clean, full `c
 | RDP-FAULT-03 | L1 | startup sweep removes session spools and evidence files | PASS |
 | AL-LIVE-BIG | L3 | UHD frame (14.4 MB, over 8 MiB) kept, session closed, listed and fetched | PASS at 0a12e0c (05:21 UTC, read-only RDP login): `artifact_retain` answered `preserved:"member"`; the file in the member evidence directory had the same SHA-256 as the capture; after `desktop_close` (`desktop_ended reason=closed`, `desktop_reclaimed clean=true`) `artifact_list` with the desktop `site_id` and `artifact_fetch` still answered and the SHA-256 matched. The first attempt at 05:10 UTC (dev at b163dda) FAILED: retain succeeded but list and fetch were empty because `EvidenceVault::tick` judged a member with only files empty and dropped the store; fixed in 0a12e0c with a regression test that runs the upkeep while the session is open and after it ends. |
 | AL-RESTART | L3 | Kept evidence after a Core restart | PASS for Browser captures (see AL-PERSIST-LIVE); RDP frame live NOT_RUN (needs one RDP login; the 9, 12 and 14.4 MiB frame cases pass at L2) |
-| WP-D-5 / WP-D-10 / WP-D-24H | L3 | 5 and 10 concurrent users re-measure, 24 h soak | NOT_RUN (no approved environment; no Production load) |
+| WP-D-5 / WP-D-10 / WP-D-24H | L3 | 5 and 10 concurrent users re-measure, 24 h soak | 5 and 10 users PASS (2026-12-16 re-measure above); 24 h soak RUNNING since 2026-12-16 11:25 UTC (`soak24h.sh`), result not yet recorded; no Production load |
 | WP-E-WIN | L3 | Click accuracy, keyboard, DPI, multi-session, reconnect on a real Windows host | BLOCKED (no Windows environment) |
 
 Gate for this change: fmt, clippy -D warnings, workspace tests 467 passed and 0 failed, prepush OK.
@@ -766,6 +766,20 @@ Reports in `/home/aella/reach-work/benchmarks/wpd-20261216-five/` and `-ten/` (`
 | 10 x 25 rounds | 1000 | 0 | 841 / 1040 / 1530 | 460 | 1045 | 3.24 | 3.40 GB | 81 | 2010 | none |
 
 Session open median at ten members 3.8 s, close median 4.2 s (workers start together, so they queue on 8 cores). Core event loop p99 13 to 15 ms. Core RSS stayed near 24 MB; Core FDs 95 to 281 and falling back as sessions closed. The recommended sizes stand: 5 users 8 vCPU/16 GB, 10 users 16 vCPU/32 GB (10 members used 3.2 cores and 3.4 GB PSS, about 4 GB with margin for RDP). Not measured here: RDP sessions and a mixed Browser plus RDP run (no Windows target), multi-user artifact create and query under load, a 24 h run. `wpd_run.sh 5 10000 soak24h` is the prepared 24 h profile (about 8.5 s per round at five members); it was not started: it would hold the shared development host for a day and needs an approved window. `prod-atlas` is unreachable, so its sizing is unverified, and no Production load test was made.
+
+### WP-D sealed evidence vault, 2026-12-16 (release build, real AES-256-GCM and real disk, dev-atlas 8 vCPU while the 24 h soak and a build were running, so numbers are a pessimistic floor)
+
+Run: `cargo test --release -p reach-core --lib bench_the_durable_vault -- --ignored --nocapture` (ignored test in `evidence/durable_tests.rs`, written output kept in `/tmp/w16/wpd_vault.out`).
+
+| Case | Result |
+|---|---|
+| Keep one 9 MiB frame (median of 4) | 175.5 ms; read back whole 52.3 ms |
+| Keep one 14.4 MB UHD frame (median of 4) | 280.8 ms; read back whole 73.5 ms |
+| 1 member x 3 x 9 MiB (27 MiB) | keep 1254 ms, read all 178 ms, restore 434 ms (62 MiB/s verified) |
+| 5 members x 3 x 9 MiB (135 MiB) | keep 3074 ms, read all 209 ms, restore 1965 ms (69 MiB/s verified) |
+| 10 members x 3 x 9 MiB (270 MiB) | keep 6231 ms, read all 232 ms, restore 3832 ms (70 MiB/s verified) |
+
+Reading: keep cost grows with bytes, not with members; restore verifies every byte at about 70 MiB/s, so a full 4 GiB vault would take about one minute to verify at start (extrapolated, not measured at that size). The 64 MiB per session evidence limit refuses the fifth 14.4 MB frame with `ARTIFACT_LIMIT`, which is why the bench keeps four. Not measured: kept artifacts while Browser and RDP sessions load the CPU, a 4 GiB vault, and a Windows frame (RW list).
 
 ## WP-A Artifact Engine persistence, 2026-12-16 (second round; dev serves eae67a4)
 

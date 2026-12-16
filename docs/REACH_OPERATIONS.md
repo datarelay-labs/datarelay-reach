@@ -1,0 +1,81 @@
+# DataRelay Reach: operations and deployment readiness
+
+Status: written 2026-12-16 from what was measured and run on the development host (`dev-atlas`). Reach Core has never been deployed to Production; nothing here has been run on `prod-atlas`. Where a statement rests on a test or a live run, the TEST_PLAN row is named. Status words: VERIFIED (run, result recorded), DESIGNED (implemented, not run in the stated setting), UNVERIFIED.
+
+## 1. What is supported and what has been verified
+
+| Area | Supported | Verified on dev |
+|---|---|---|
+| Browser sessions | Per member sites, saved sign-in restore, observe, act, capture, artifacts | VERIFIED (WP3 runs, live use); 5 and 10 member load VERIFIED |
+| Native RDP desktops | Sign-in by the Owner in the native login view, observe, click, keys (71 key vocabulary), text, resize (FHD, QHD, UHD), capture, take over and hand back | VERIFIED live against the customer jumphost (read-only actions) and by the Windows-free suites (496 workspace tests, 51 worker tests, 144 Node tests); real Windows behavior (DPI, layouts, reconnect on drop) UNVERIFIED, TEST_PLAN RW-01 to RW-08 |
+| Artifact Engine | Temporary artifacts (session, memory or spool), explicit `artifact_retain` into sealed persistent evidence (24 h, 4 GiB vault cap) | VERIFIED live for Browser captures across a service restart and an upgrade (AL-PERSIST-LIVE); RDP frame live DESIGNED |
+| Production | Not deployed, not changed | UNVERIFIED |
+
+## 2. Hardware
+
+Measured on dev (8 vCPU, 29 GB) with Browser workers (TEST_PLAN, WP-D re-measure):
+
+| Concurrent members | Average cores | Peak memory (PSS) | Peak processes | Peak FDs |
+|---|---|---|---|---|
+| 5 | 1.94 | 1.96 GB | 41 | 1025 |
+| 10 | 3.24 | 3.40 GB | 81 | 2010 |
+
+Recommended: 5 users 8 vCPU and 16 GB; 10 users 16 vCPU and 32 GB (about 4 GB headroom for RDP sessions, which are not in the measurement). Disk: the Core state directory plus up to 4 GiB of evidence plus up to 80 MiB of spool per desktop session; keep at least twice the evidence cap free. The service unit limits memory at 6 GB (high) and 7 GB (max); size those from the measured peaks before a bigger deployment. A trial with one or two members would fit in 4 vCPU and 8 GB (an estimate, not measured). Each desktop session may use up to 512 MiB of worker memory by its budget (not measured at that level). These are measurements on one host, not a guarantee for another.
+
+## 3. Packaging
+
+A release is a git SHA. `deploy-core.sh SHA` builds it in a separate worktree and installs: the Core binary (`/home/aella/reach-core-release/reach-core`), the RDP worker binary named by SHA and pinned by its SHA-256 in `core.json` (`rdp.worker_sha256`; a replaced binary is refused before anything starts), and the Node worker script. The host also needs Node, OpenSSL, the Playwright browsers and `curl`. No other service or database is used.
+
+## 4. Install and upgrade
+
+1. The development rules: no client connected on the Core port and no E2E marker; the script refuses otherwise (retry when a transient connection ends). A deploy ends every session; Browser sign-ins come back from the saved sign-in when the upstream application session is still valid, RDP desktops must be signed in again.
+2. `deploy-core.sh SHA` as root: builds, writes the configuration, runs `check-config`, makes a verified backup of the Core state (the first run adopts the Node gateway's state by copy and never writes to it), switches the service, waits for readiness and a stability window. A failure after the switch restores the previous release.
+3. Check `systemctl is-active reach-core-dev`, `/health` and the journal line `reach-core <sha> is serving`; after a restart the journal says `evidence_restored kept=N discarded=M`.
+4. Production is a separate approval; no Production deploy script has been run.
+
+## 5. Configuration and data migration
+
+`core.json` (mode 0600, service user): `listen`, `origin`, `state_dir`, `state_key_file`, `members_file`, `node`, `openssl`, `worker_script`, `redirects`, `client_metadata`, `max_workers`, `member_workers`, `member_sites`, `idle_ms`, and `rdp` (worker path and SHA-256, desktop directory, capacity, member capacity). Each deploy keeps the previous file as `core.json.pre-<sha>`; these accumulate and may be pruned by the operator.
+
+State directory (mode 0700): `metadata/` (grants, registered sites, saved sign-ins), `artifacts/` (session spools, swept at start), `evidence/<member sha-256>/<id>/{file, record.rcev}` (kept artifacts, sealed), `core.lock`. Evidence needs no migration step: the directory is created empty at the first start of a version that has it.
+
+## 6. Encryption key management
+
+The Core state key (`state_key_file`, `/etc/reach-core/session-state.key` on dev, 32 bytes, mode 0600, owned by the service user) is the root of the at-rest keys: the saved sign-in store and the evidence store each derive their own key from it by a domain-separated SHA-256, and every evidence file adds a random per-file salt. The key file is outside the state directory, so a copy of the state directory alone (including the deploy backups) cannot be opened.
+
+- Back up the key file separately from the state directory and keep both backups access-restricted. Restoring evidence needs the data and the key from the same installation.
+- Losing the key makes every kept artifact undecryptable: at the next start each is discarded with `evidence_discarded reason=does not open` (tested). Saved sign-ins are derived from the same key and would not decrypt either (not tested). Nothing is recovered by guessing.
+- Changing the key is treated as losing the old one; there is no key rotation command. Plan a rotation as: wait for the 24 h lifetime of kept artifacts or accept their loss, and have members sign in again.
+- The key is never logged or placed in a document.
+
+## 7. Artifact backup and recovery
+
+- Kept artifacts expire 24 h after they were kept, or earlier when the member signs out; a backup older than that holds nothing readable beyond what restore discards as `expired`.
+- Every upgrade makes a verified, byte-for-byte backup of the Core state, evidence included (checked on the 11:53 UTC upgrade: both kept captures were in the backup).
+- A manual backup is a copy of the state directory (any time; an item copied mid-save has no `record.rcev` yet and is discarded on restore) plus the key file.
+- Start time grows with the vault: restore verifies every byte at about 70 MiB/s (measured 62 to 70 MiB/s, TEST_PLAN WP-D), so a vault near its 4 GiB cap needs about one minute at start (extrapolated, not measured at that size). Keeping a 14.4 MB UHD frame took 281 ms and reading it back 74 ms.
+- Recover: stop the service, restore the state directory and the key file with their owner and modes, start the service, and read `evidence_restored kept=N discarded=M` in the journal. Items that fail their size or SHA-256 check, belong to another member, are expired or are not sealed with this key are removed and counted.
+- Limits: 4 GiB of evidence per Core (a save beyond it is refused with `FILE_QUOTA` and the artifact stays with its session), and the per member limits of the artifact store.
+
+## 8. Monitoring
+
+- `/health` (local): `artifacts.evidence` (per member items, files, bytes), `held_bytes`, `file_bytes`, `sessions` and desktops.
+- Journal events to watch: `evidence_restored` (kept and discarded counts at start), `evidence_discarded reason=` (`not a member`, `not an item`, `not its own`, `expired`, `does not open`), `desktop_ended reason=`, `desktop_reclaimed clean=`, `session_restore reason=`.
+- Suggested alerts: a start with `discarded` above 0 that was not an expected expiry; `FILE_QUOTA` refusals; free disk under twice the evidence cap; Core memory near the unit's high limit; a `desktop_reclaimed clean=false`.
+- The tick (every 250 ms) ends idle and over-age sessions: browsers by `idle_ms` (900000 ms in the dev configuration), desktops by 5 min idle and 60 min lifetime, and a desktop session over its budget (512 MiB worker memory, 64 open files, 80 MiB spool) is ended.
+
+## 9. Incident response and rollback
+
+| Situation | Action |
+|---|---|
+| Upgrade fails readiness or stability | The script restores the previous release itself; read its output and the journal |
+| Return to the Node gateway | `rollback-core.sh` as root: stops the Core, verifies the legacy state is untouched, backs up what the Core changed, starts the Node gateway, deletes nothing; sign-ins or grants made while the Core served must be made again |
+| Service does not start | `check-config` output; key file mode or path; state directory owner |
+| Evidence missing after a start | Journal `evidence_discarded` reasons; a wrong or replaced key file; a restore from the wrong backup; the 24 h lifetime |
+| Disk full | `FILE_QUOTA` refusals leave artifacts with their sessions; free space, sign members out (deletes their evidence) or wait for expiry |
+| A desktop session stuck | Close it with `desktop_close`; the Core reclaims its worker, spool and slot (`desktop_reclaimed`) |
+| Account lockout risk | Sign-in attempts are counted per account and survive a restart; wait for the stated retry time |
+
+## 10. What is not done
+
+Production deployment and a Production capacity check (UNVERIFIED); a real Windows host for the RW-01 to RW-08 list; the 24 h soak result (running, see TEST_PLAN WP-D); a key rotation command; pruning of old `core.json.pre-*` files.
