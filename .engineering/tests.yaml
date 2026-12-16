@@ -427,6 +427,27 @@ scenarios:
       - Member Console, registered sites, trusted consent, operation confirmation and CIMD replay Node browser vectors
     release_gate: false
 
+  - id: POC-STATE-RETAINED-BOUNDARY-001
+    cost: medium
+    estimated_seconds: 180
+    timeout_seconds: 600
+    agent_default: false
+    scope: unit
+    name: Exact retained Native Ledger byte and workflow boundaries
+    level: unit
+    domains:
+      - core
+    triggers:
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/reach-core && cargo test --locked --release -p reach-state --lib exact_capacity_and_continuity -- --ignored --test-threads=1 --nocapture"
+    invariants:
+      - Exact 64 MiB serialized cap reads, plus one byte denies, conservative reserved budget prevents new admission without altering retained history
+      - Exactly 32768 terminal workflow parents recover, next new admission returns StorageFull and signed over-cap history fails closed
+      - Independent raw row and namespace file hashes match across reopen and denied admissions; no claim of external anti-rollback authority
+    release_gate: false
+
   - id: POC-STATE-SQLITE-001
     cost: medium
     estimated_seconds: 60

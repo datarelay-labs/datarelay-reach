@@ -1397,10 +1397,8 @@ impl NativeIntentKey {
             records,
             mut workflows,
         } = self.verified_history(&txn)?;
-        if let Some(row) = workflows
-            .iter()
-            .find(|r| r["request"] == request.to_string())
-        {
+        let request_text = request.to_string();
+        if let Some(row) = workflows.iter().find(|r| r["request"] == request_text) {
             let checkpoint = self.open_workflow(row, owner)?;
             if checkpoint.input != *input {
                 return Err(invalid("native workflow input conflict"));
@@ -1408,15 +1406,25 @@ impl NativeIntentKey {
             return Ok(checkpoint);
         }
         let used = |id: Uuid| {
+            let text = id.to_string();
             records.iter().any(|r| r.intent.request == id)
                 || workflows.iter().any(|r| {
                     ["request", "create", "replace"]
                         .iter()
-                        .any(|k| r[*k] == id.to_string())
+                        .any(|k| r[*k] == text)
                 })
         };
         if used(request) {
             return Err(invalid("native workflow capacity or request conflict"));
+        }
+        // Existing checkpoints remain recoverable at the retained limit.
+        // Deny only new admissions, before constructing an unencodable
+        // MAX_HISTORY_WORKFLOWS + 1 history or allocating child identities.
+        if workflows.len() >= MAX_HISTORY_WORKFLOWS {
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "native workflow capacity",
+            ));
         }
         let create = Uuid::new_v4();
         let replace = Uuid::new_v4();
@@ -2940,6 +2948,320 @@ mod tests {
         assert!(key
             .terminal_receipt(&reopened, request, owner, |_| Ok(()))
             .is_err());
+    }
+
+    // Test oracle independent of the production reader/placement algorithm:
+    // hash every raw JSON row by identity, compare against the original
+    // synthetic inputs and across reopen/denied admissions. No selected-only
+    // success can conceal the loss or alteration of an unrelated record.
+    fn row_digests(data: &Value, out: &mut std::collections::BTreeMap<(String, String), String>) {
+        use sha2::Digest;
+        for kind in ["records", "workflows"] {
+            for row in data
+                .get(kind)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let id = row["request"].as_str().unwrap().to_owned();
+                let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(row).unwrap()));
+                assert!(out.insert((kind.to_owned(), id), hash).is_none());
+            }
+        }
+    }
+
+    fn independent_history_snapshot(
+        store: &StateStore,
+    ) -> (
+        usize,
+        std::collections::BTreeMap<(String, String), String>,
+        Value,
+    ) {
+        // Read actual fixture bytes without using visit_history or its placement
+        // algorithm. The state snapshot is locked by the ordinary reader.
+        let txn = store.begin_read().unwrap();
+        let mut rows = std::collections::BTreeMap::new();
+        let mut inventory = serde_json::Map::new();
+        let mut total = 0;
+        use sha2::Digest;
+        for name in txn.keys(NS).unwrap() {
+            let raw = txn.get(NS, &name).unwrap().unwrap();
+            inventory.insert(name.clone(), json!(format!("{:x}", Sha256::digest(raw))));
+            if name == FILE || name.starts_with(ARCHIVE_PREFIX) {
+                total += raw.len();
+                row_digests(&serde_json::from_slice(raw).unwrap(), &mut rows);
+            }
+        }
+        (total, rows, Value::Object(inventory))
+    }
+
+    fn boundary_workflow(
+        key: &NativeIntentKey,
+        owner: (&str, &str),
+        id: Uuid,
+        padding: usize,
+    ) -> (Record, Value, WorkflowCheckpoint) {
+        let checkpoint = WorkflowCheckpoint {
+            create: Uuid::new_v4(),
+            replace: Uuid::new_v4(),
+            sequence: 0,
+            input: json!({"pad":"x".repeat(padding)}),
+            preview: None,
+        };
+        let row = key.seal_workflow(id, owner, &checkpoint).unwrap();
+        let cancelled = seed_terminal_record(
+            checkpoint.create,
+            key.owner_tag(owner).unwrap(),
+            Phase::Cancelled,
+        );
+        (cancelled, row, checkpoint)
+    }
+
+    // Fixture-only authenticated corruption injection. Do not expose a
+    // production signing/mutation interface. Root and part are replaced
+    // within the same ordinary StateStore transaction.
+    fn inject_signed_part(store: &StateStore, key: &NativeIntentKey, name: &str, raw: Vec<u8>) {
+        use hmac::Mac;
+        use sha2::Digest;
+        let mut t = store.begin().unwrap();
+        let mut root: Value = serde_json::from_slice(t.get(NS, FILE).unwrap().unwrap()).unwrap();
+        root["archive"][name] = json!(format!("{:x}", Sha256::digest(&raw)));
+        let encoded = serde_json::to_vec(&root).unwrap();
+        let mut mac = key.mac(b"reach/native-intent/history/v1");
+        mac.update(&encoded);
+        t.put(NS, name, raw).unwrap();
+        t.put(NS, FILE, encoded).unwrap();
+        t.put(NS, HISTORY_MAC, mac.finalize().into_bytes().to_vec())
+            .unwrap();
+        t.commit().unwrap();
+    }
+
+    #[test]
+    #[ignore = "exact retained workflow count; run explicitly in release profile"]
+    fn retained_workflow_exact_capacity_and_continuity() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let owner = ("member-a", "site-a");
+        let mut records = Vec::new();
+        let mut workflows = Vec::new();
+        let mut samples = Vec::new();
+        for i in 0..MAX_HISTORY_WORKFLOWS {
+            let id = Uuid::new_v4();
+            let (record, row, checkpoint) = boundary_workflow(&key, owner, id, 0);
+            if [0, MAX_HISTORY_WORKFLOWS / 2, MAX_HISTORY_WORKFLOWS - 1].contains(&i) {
+                samples.push((id, checkpoint));
+            }
+            records.push(record);
+            workflows.push(row);
+        }
+        let data = encode_data(&records, &workflows).unwrap();
+        let mut expected = std::collections::BTreeMap::new();
+        row_digests(&data, &mut expected);
+        let prepared = PreparedArchive::from_data(data).unwrap();
+        let usage = prepared.usage().unwrap();
+        assert_eq!(usage.total_workflows, MAX_HISTORY_WORKFLOWS);
+        assert!(usage.fits());
+        drop(records);
+        drop(workflows);
+        publish_archive(store.begin().unwrap(), prepared, &key, || Ok(())).unwrap();
+        let reopened = lab.store();
+        let before = independent_history_snapshot(&reopened);
+        assert_eq!(before.1, expected);
+        for (id, checkpoint) in &samples {
+            assert_eq!(
+                key.recover_workflow(&reopened, *id, owner, |_| Ok(()))
+                    .unwrap(),
+                Some(checkpoint.clone())
+            );
+            assert_eq!(
+                key.terminal_receipt(&reopened, checkpoint.create, owner, |_| Ok(()))
+                    .unwrap(),
+                Some(TerminalReceipt::Cancelled)
+            );
+        }
+        let (id, checkpoint) = &samples[0];
+        assert_eq!(
+            key.bind_workflow(&reopened, *id, owner, &checkpoint.input, |_| Ok(()))
+                .unwrap(),
+            *checkpoint
+        );
+        // Existing request conflict remains an error; capacity is a distinct
+        // normal refusal for a genuinely new parent.
+        assert!(key
+            .bind_workflow(
+                &reopened,
+                *id,
+                owner,
+                &json!({"different":true}),
+                |_| Ok(())
+            )
+            .is_err());
+        assert_eq!(
+            key.bind_workflow(&reopened, Uuid::new_v4(), owner, &json!({}), |_| Ok(()))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::StorageFull
+        );
+        assert_eq!(independent_history_snapshot(&reopened), before);
+        // Test independently signed +1 state even if an offline writer bypasses
+        // the admission budget. Keep placement and ownership valid.
+        let extra_id = Uuid::new_v4();
+        let (extra_record, extra_row, _) = boundary_workflow(&key, owner, extra_id, 0);
+        let name = archive_name(archive_bucket(&extra_id.to_string()).unwrap());
+        let t = reopened.begin_read().unwrap();
+        let old = t.get(NS, &name).unwrap().unwrap().to_vec();
+        drop(t);
+        let mut part: Value = serde_json::from_slice(&old).unwrap();
+        let mut extra = encode_data(&[extra_record], &[extra_row]).unwrap();
+        part["records"]
+            .as_array_mut()
+            .unwrap()
+            .append(extra["records"].as_array_mut().unwrap());
+        part["workflows"]
+            .as_array_mut()
+            .unwrap()
+            .append(extra["workflows"].as_array_mut().unwrap());
+        inject_signed_part(&reopened, &key, &name, serde_json::to_vec(&part).unwrap());
+        assert!(key
+            .recover_workflow(&reopened, *id, owner, |_| Ok(()))
+            .is_err());
+        inject_signed_part(&reopened, &key, &name, old);
+        assert_eq!(independent_history_snapshot(&reopened), before);
+        assert_eq!(
+            key.recover_workflow(&reopened, *id, owner, |_| Ok(()))
+                .unwrap(),
+            Some(checkpoint.clone())
+        );
+        eprintln!(
+            "WORKFLOW_BOUNDARY count={} actual_bytes={} budget_bytes={} verified_rows={}",
+            MAX_HISTORY_WORKFLOWS,
+            before.0,
+            usage.total_bytes,
+            expected.len()
+        );
+    }
+
+    #[test]
+    #[ignore = "exact retained byte capacity; run explicitly in release profile"]
+    fn retained_byte_exact_capacity_and_continuity() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let owner = ("member-a", "site-a");
+        let mut records = Vec::new();
+        let mut workflows = Vec::new();
+        let mut checkpoints = Vec::new();
+        // 600 sealed terminal workflow inputs have sufficient variable-length
+        // ciphertext capacity to approach 64 MiB without hitting count limits.
+        for _ in 0..600 {
+            let id = Uuid::new_v4();
+            let (record, row, checkpoint) = boundary_workflow(&key, owner, id, 0);
+            records.push(record);
+            workflows.push(row);
+            checkpoints.push((id, checkpoint));
+        }
+        let base = PreparedArchive::from_data(encode_data(&records, &workflows).unwrap())
+            .unwrap()
+            .usage()
+            .unwrap();
+        // Hex ciphertext grows two bytes per single-byte input character.
+        // Hit the largest representable canonical budget <= cap exactly.
+        let mut remaining = (MAX_HISTORY_BYTES - base.total_bytes) / 2;
+        for (row, (id, checkpoint)) in workflows.iter_mut().zip(&mut checkpoints) {
+            let padding = remaining.min(MAX_WORKFLOW_INPUT - 32);
+            remaining -= padding;
+            checkpoint.input = json!({"pad":"x".repeat(padding)});
+            *row = key.seal_workflow(*id, owner, checkpoint).unwrap();
+        }
+        assert_eq!(remaining, 0);
+        let data = encode_data(&records, &workflows).unwrap();
+        let mut expected = std::collections::BTreeMap::new();
+        row_digests(&data, &mut expected);
+        let prepared = PreparedArchive::from_data(data).unwrap();
+        let budget = prepared.usage().unwrap().total_bytes;
+        assert!(prepared.usage().unwrap().fits());
+        assert!(MAX_HISTORY_BYTES - budget <= 1);
+        // A two-byte growth in a valid sealed row crosses the conservative
+        // admission budget. No fabricated low-cap configuration is used.
+        let index = checkpoints
+            .iter()
+            .position(|(_, c)| c.input["pad"].as_str().unwrap().len() < MAX_WORKFLOW_INPUT - 32)
+            .unwrap();
+        let (id, checkpoint) = &mut checkpoints[index];
+        let mut larger = checkpoint.clone();
+        larger.input["pad"] = json!(format!("{}x", larger.input["pad"].as_str().unwrap()));
+        workflows[index] = key.seal_workflow(*id, owner, &larger).unwrap();
+        let over = PreparedArchive::from_data(encode_data(&records, &workflows).unwrap())
+            .unwrap()
+            .usage()
+            .unwrap();
+        assert_eq!(over.total_bytes, budget + 2);
+        assert!(!over.fits());
+        drop(workflows);
+        drop(records);
+        publish_archive(store.begin().unwrap(), prepared, &key, || Ok(())).unwrap();
+        let reopened = lab.store();
+        let before = independent_history_snapshot(&reopened);
+        assert_eq!(before.1, expected);
+        let (id, checkpoint) = &checkpoints[0];
+        assert_eq!(
+            key.recover_workflow(&reopened, *id, owner, |_| Ok(()))
+                .unwrap(),
+            Some(checkpoint.clone())
+        );
+        let intent = key
+            .derive_from_store(
+                &reopened,
+                Uuid::new_v4(),
+                &keyed_material("actor", &["build"], b"fixture"),
+            )
+            .unwrap();
+        assert_eq!(
+            key.reserve(&reopened, &intent, owner, "lease-a", |_| Ok(()))
+                .unwrap(),
+            Admission::Capacity
+        );
+        assert_eq!(
+            key.bind_workflow(&reopened, Uuid::new_v4(), owner, &json!({}), |_| Ok(()))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::StorageFull
+        );
+        assert_eq!(independent_history_snapshot(&reopened), before);
+
+        // Raw serialized limit is distinct from the conservative budget:
+        // valid JSON trailing whitespace is authenticated and counted.
+        let name = archive_name(archive_bucket(&id.to_string()).unwrap());
+        let t = reopened.begin_read().unwrap();
+        let old = t.get(NS, &name).unwrap().unwrap().to_vec();
+        drop(t);
+        let mut exact = old.clone();
+        exact.resize(old.len() + MAX_HISTORY_BYTES - before.0, b' ');
+        inject_signed_part(&reopened, &key, &name, exact.clone());
+        let at_cap = independent_history_snapshot(&reopened);
+        assert_eq!(at_cap.0, MAX_HISTORY_BYTES);
+        assert_eq!(at_cap.1, expected);
+        assert_eq!(
+            key.recover_workflow(&reopened, *id, owner, |_| Ok(()))
+                .unwrap(),
+            Some(checkpoint.clone())
+        );
+        exact.push(b' ');
+        inject_signed_part(&reopened, &key, &name, exact);
+        assert!(key
+            .recover_workflow(&reopened, *id, owner, |_| Ok(()))
+            .is_err());
+        inject_signed_part(&reopened, &key, &name, old);
+        assert_eq!(independent_history_snapshot(&reopened), before);
+        assert_eq!(
+            key.recover_workflow(&reopened, *id, owner, |_| Ok(()))
+                .unwrap(),
+            Some(checkpoint.clone())
+        );
+        eprintln!("BYTE_BOUNDARY canonical_bytes={} budget_bytes={budget} next_budget={} exact_raw_bytes={} verified_rows={}",before.0,over.total_bytes,at_cap.0,expected.len());
     }
 
     /// Explicit record-cap sizing and writer progress with distinct synthetic owners.
