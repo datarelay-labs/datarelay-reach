@@ -7175,3 +7175,43 @@ test("private detection creation uses organization scope and server assigned rec
   rows[1].tenants=["tenant-a"];assert.equal((await reconcile("created")).status,"NOT_OBSERVED");
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("private Custom Geo creation and update pin exact scoped IP record",async()=>{
+ const origin="https://fixture.invalid",path="/api/enrich/custom_geo",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,field:"trusted_binding",expected:identity.name,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"])),countryCodes:{"South Korea":"KR"}};
+ let records=[],writes=0;
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};globalThis.fetch=async(url,options)=>{
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  if(url===path+"?cust_id=tenant-a")return reply({data:records});
+  assert.equal(url,path);assert.equal(options.method,"PUT");
+  const body=JSON.parse(options.body);assert.equal(body.upsert.length,1);
+  const row=body.upsert[0];assert.equal(row.cust_id,"tenant-a");assert.equal(row.countryCode,"KR");
+  records=[{...row,_id:"geo-1",org_id:"org-a"}];writes++;throw Error("lost response");
+ };
+ const ip="192.0.2.1";
+ const inspect=()=>browserRead({...args,op:{id:"enrichment.custom_geo.create",path,method:"PUT"},parameters:{ip},nativeEnrichmentConfig:{mode:"inspect"}});
+ const calls=[
+  {...args,op:{id:"enrichment.custom_geo.create",path,method:"PUT"},parameters:{ip,latitude:37.5,longitude:127,countryName:"South Korea",city:"Seoul"}},
+  {...args,op:{id:"enrichment.custom_geo.coordinates.update",path,method:"PUT"},parameters:{ip,latitude:37.6,longitude:127.1,expected_latitude:37.5,expected_longitude:127,labels:{city:"New city"},expected_labels:{city:"Seoul"}}}
+ ];
+ try{
+  for(const call of calls){
+   const prior=await inspect();assert.equal(prior.status,"OK",JSON.stringify(prior));
+   const plan=await browserRead({...call,nativeEnrichmentConfig:{mode:"plan"}});assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+   const {body,before,...scope}=plan.data;assert.equal(scope.definition_revision,prior.data.definition_revision);
+   const effect={...call,nativeEffect:"fixture-permit",nativeEnrichmentConfig:{mode:"effect",...scope}};
+   const n=writes;const prev=structuredClone(records);
+   if(records.length)records[0].region="drift";else records=[{...body.upsert[0],org_id:"org-a"}];
+   assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,n);
+   records=prev;assert.equal((await browserRead(effect)).status,"OUTCOME_UNKNOWN");assert.equal(writes,n+1);
+   assert.equal((await inspect()).data.definition_revision,scope.desired_revision);
+   assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,n+1);
+  }
+  assert.equal(records[0].city,"New city");assert.equal(records[0].countryCode,"KR");assert.equal(records[0].latitude,"37.6");
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

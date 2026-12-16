@@ -1,7 +1,7 @@
 // Optional native carrier in the existing registered browser. Public reads remain read-only.
 import {createHash,randomUUID} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
-import {browserRead,buildDigest,createReadProof} from "./read_catalog.mjs";
+import {browserRead,buildDigest,createReadProof,countryCodes} from "./read_catalog.mjs";
 import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {createPublicNativeDispatcher,nativeOperationRegistry} from "../mcp/public_native_operations.mjs";
 import Ajv from "ajv";
@@ -114,7 +114,7 @@ const profileKinds=Object.freeze({ids_networks:["sensor.ids.networks.update","ne
  log_forwarder:["sensor.profile.log_forwarder.update","settings"],traffic_filter:["sensor.profile.traffic_filter.update","settings"],
  network_tuning:["sensor.profile.network_tuning.update","settings"],log_filters:["sensor.profile.log_filters.update","filter_ids"],
  forwarding:["sensor.profile.forwarding.update","settings"]});
-const enrichmentIds=["private-ip-ranges","dns-tracking"];
+const enrichmentIds=["private-ip-ranges","dns-tracking","custom-geo"];
 const enrichmentField=id=>id==="private-ip-ranges"?"cidr":"domains";
 function enrichmentValues(id,v,allowEmpty=false){
  const valid=id==="private-ip-ranges"?s=>typeof s==="string"&&/^\d{1,3}(?:\.\d{1,3}){3}\/(?:[0-9]|[12][0-9]|3[0-2])$/.test(s)&&
@@ -123,12 +123,55 @@ function enrichmentValues(id,v,allowEmpty=false){
     s.replace(/\.$/,"").split(".").every(x=>/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(x));
  return Array.isArray(v)&&(allowEmpty||v.length>0)&&v.length<=256&&v.every(valid)&&new Set(v).size===v.length&&Buffer.byteLength(JSON.stringify(v))<=10000;
 }
+const geoLabels=["countryName","countryCode","city","region"];
+const geoLabel=v=>typeof v==="string"&&Buffer.byteLength(v)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+const geoCoord=(v,limit)=>typeof v==="number"&&Number.isFinite(v)&&Math.abs(v)<=limit;
+const geoCode=n=>n===""?"":Object.hasOwn(countryCodes,n)?countryCodes[n]:undefined;
+function geoInput(p){
+ if(!plain(p)||p.id!=="custom-geo"||!sourceIp(p.ip)||!geoCoord(p.latitude,90)||!geoCoord(p.longitude,180))return false;
+ const base=["id","kind","ip","latitude","longitude"];
+ if(p.kind==="create"){
+  const code=geoCode(p.countryName??"");
+  return code!==undefined&&Reflect.ownKeys(p).every(k=>[...base,...geoLabels].includes(k))&&
+   geoLabels.every(k=>!Object.hasOwn(p,k)||geoLabel(p[k]))&&(!Object.hasOwn(p,"countryCode")||p.countryCode===code);
+ }
+ if(p.kind!=="update"||!geoCoord(p.expected_latitude,90)||!geoCoord(p.expected_longitude,180)||
+   !Reflect.ownKeys(p).every(k=>[...base,"expected_latitude","expected_longitude","labels","expected_labels"].includes(k)))return false;
+ if(!Object.hasOwn(p,"labels")&&!Object.hasOwn(p,"expected_labels"))return true;
+ const l=p.labels,e=p.expected_labels;
+ return plain(l)&&plain(e)&&Object.keys(l).length>0&&Object.keys(l).length===Object.keys(e).length&&
+  Object.keys(l).every(k=>["countryName","city","region"].includes(k)&&geoLabel(l[k])&&geoLabel(e[k]))&&
+  (!Object.hasOwn(l,"countryName")||geoCode(l.countryName)!==undefined);
+}
+function geoPlanValid(p,d){
+ const b=d.before,old=b.record;
+ if(!isDeepStrictEqual(b,{id:p.id,ip:p.ip,tenant_id:d.tenant_id,organization_id:d.organization_id,record:old}))return false;
+ let record;
+ if(p.kind==="create"){
+  if(old!==null)return false;
+  record={ip:p.ip,latitude:String(p.latitude),longitude:String(p.longitude),countryName:p.countryName??"",countryCode:geoCode(p.countryName??""),city:p.city??"",region:p.region??""};
+ }else{
+  if(!plain(old)||sourceIp(old.ip)!==sourceIp(p.ip)||typeof old.latitude!=="string"||!old.latitude.trim()||typeof old.longitude!=="string"||!old.longitude.trim()||
+   Number(old.latitude)!==p.expected_latitude||Number(old.longitude)!==p.expected_longitude||
+   Reflect.ownKeys(old).some(k=>!["ip","latitude","longitude",...geoLabels].includes(k))||
+   geoLabels.some(k=>Object.hasOwn(old,k)&&!geoLabel(old[k])))return false;
+  const l=p.labels??{},e=p.expected_labels??{};
+  if(Object.keys(l).some(k=>(old[k]??"")!==e[k])||
+    (Object.hasOwn(l,"countryName")&&l.countryName===e.countryName&&(old.countryCode??"")!==geoCode(l.countryName)))return false;
+  record={...old,latitude:String(p.latitude),longitude:String(p.longitude),...l};
+  if(Object.hasOwn(l,"countryName"))record.countryCode=geoCode(l.countryName);
+ }
+ return inventoryDigest(b)===d.definition_revision&&inventoryDigest({...b,record})===d.desired_revision&&
+   isDeepStrictEqual(d.body,{upsert:[{...record,cust_id:d.tenant_id}]});
+}
 function enrichmentInput(p){
+ if(p?.id==="custom-geo")return geoInput(p)?Object.freeze(structuredClone(p)):null;
  return plain(p)&&Reflect.ownKeys(p).length===2&&enrichmentIds.includes(p.id)&&enrichmentValues(p.id,p.values)?Object.freeze(structuredClone(p)):null;
 }
 function enrichmentPlanValid(p,d){
  if(!plain(d)||Reflect.ownKeys(d).length!==7||!nativeScope(d)||![d.definition_revision,d.desired_revision].every(hex)||
     d.definition_revision===d.desired_revision||!plain(d.before)||!plain(d.body))return false;
+ if(p.id==="custom-geo")return geoPlanValid(p,d);
  const b=d.before;
  if(!isDeepStrictEqual(b,{id:p.id,tenant_id:d.tenant_id,organization_id:d.organization_id,values:b.values})||
     !enrichmentValues(p.id,b.values,true))return false;
@@ -139,6 +182,11 @@ function enrichmentPlanValid(p,d){
    isDeepStrictEqual(d.body,{upsert:[{cust_id:d.tenant_id,[enrichmentField(p.id)]:merged}]});
 }
 function enrichmentEvaluator(p,mode,scope={}){
+ if(p.id==="custom-geo"){
+  const {id,kind,...parameters}=p;
+  return {op:{id:mode==="inspect"||kind==="create"?"enrichment.custom_geo.create":"enrichment.custom_geo.coordinates.update",path:"/api/enrich/custom_geo",method:"PUT"},
+   parameters:mode==="inspect"?{ip:p.ip}:parameters,nativeEnrichmentConfig:{mode,...scope},countryCodes};
+ }
  const ip=p.id==="private-ip-ranges";
  return {op:{id:ip?"enrichment.private_ip.add":"enrichment.dns_tracking.add",path:ip?"/api/enrich/private_ip_ranges":"/api/enrich/dns_tracking",method:"PUT"},
   parameters:mode==="inspect"?{id:p.id}:{[enrichmentField(p.id)]:p.values},nativeEnrichmentConfig:{mode,...scope}};
@@ -759,10 +807,12 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const enrichment=[enrichmentInspect,enrichmentPlan,enrichmentReconcile].includes(input.operation),ep=input.parameters;
   if(enrichment){
    if(input.operation===enrichmentPlan&&!enrichmentInput(ep))return fail("INVALID_INPUT");
-   if(input.operation===enrichmentInspect&&(!plain(ep)||Reflect.ownKeys(ep).length!==1||!enrichmentIds.includes(ep.id)))return fail("INVALID_INPUT");
+   if(input.operation===enrichmentInspect&&(!plain(ep)||!enrichmentIds.includes(ep.id)||
+     (ep.id==="custom-geo"?Reflect.ownKeys(ep).length!==2||!sourceIp(ep.ip):Reflect.ownKeys(ep).length!==1)))return fail("INVALID_INPUT");
    if(input.operation===enrichmentReconcile){
-    if(!plain(ep)||Reflect.ownKeys(ep).length!==8||![ep.identity_binding,ep.registry_revision].every(hex)||!enrichmentIds.includes(ep.id))return fail("INVALID_INPUT");
-    const {desired_revision,identity_binding,registry_revision,...projection}=ep;
+    if(!plain(ep)||Reflect.ownKeys(ep).length!==(ep.id==="custom-geo"?9:8)||![ep.identity_binding,ep.registry_revision].every(hex)||!enrichmentIds.includes(ep.id)||
+      (ep.id==="custom-geo"&&!sourceIp(ep.ip)))return fail("INVALID_INPUT");
+    const {desired_revision,identity_binding,registry_revision,ip,...projection}=ep;
     if(!profileWitness({...projection,definition_revision:desired_revision}))return fail("INVALID_INPUT");
    }
   }
@@ -938,7 +988,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(recovery&&(ep.identity_binding!==active.pin||ep.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
-      ...enrichmentEvaluator(plan?ep:{id:ep.id},plan?"plan":"inspect")});
+      ...enrichmentEvaluator(plan?ep:{id:ep.id,...(ep.id==="custom-geo"?{ip:ep.ip}:{})},plan?"plan":"inspect")});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const d=value?.data;
     if(plan){
@@ -947,7 +997,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
      result={status:"NATIVE_PLAN",data:{...d,body_json:JSON.stringify(d.body),identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
     }else{
      if(value?.status!=="OK")return readFailure(value);
-     if(!profileWitness(d)||d.id!==ep.id)return fail("UPSTREAM_ERROR");
+     const {ip,...view}=d??{};
+     if(!profileWitness(ep.id==="custom-geo"?view:d)||d.id!==ep.id||(ep.id==="custom-geo"&&ip!==ep.ip))return fail("UPSTREAM_ERROR");
      if(recovery){
       const {definition_revision,...projection}=d;
       const witness={...projection,desired_revision:definition_revision,identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision};

@@ -924,3 +924,7 @@ Verify IPv4 CIDR and DNS domain add-only contracts, explicit scope, old list pre
 ### WP-C Detection Profile creation candidate
 
 Verify organization-only Root scope, exact name POST, duplicate refusal, native assigned-ID receipt, independent exact ID/name/empty membership readback and no name-only recovery. Existing tenant-scoped ATH/Query creation remains compatible. Actual DP creation and full durable fault recovery remain unqualified.
+
+### WP-C Custom Geo candidate
+
+Verify exact tenant/org IP record/absence, coordinate bounds, native country-code catalog, preserved unrelated labels, duplicate refusal, exact scoped upsert, revision drift, positive readback and no replay. Existing coordinate/label compatibility retained; actual DP schema and runtime qualification remain.

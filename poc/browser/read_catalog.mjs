@@ -4,7 +4,7 @@ import {settings} from "./target_settings.mjs";
 
 const raw=JSON.parse(readFileSync(new URL("./operation_catalog.json",import.meta.url),"utf8"));
 const countryOptions=JSON.parse(readFileSync(new URL("./custom_geo_countries.json",import.meta.url),"utf8")).countries;
-const countryCodes=Object.freeze(Object.fromEntries(Object.entries(countryOptions).map(([code,name])=>[name,code])));
+export const countryCodes=Object.freeze(Object.fromEntries(Object.entries(countryOptions).map(([code,name])=>[name,code])));
 const fixed=Object.freeze({"auth.status":"/auth/is_authenticated","user.current":"/auth/getcurrentuser"});
 if(raw.status!=="poc-only"||! /^[a-f0-9]{64}$/.test(raw.build_sha256)||
    raw.operations.length!==2||new Set(raw.operations.map(x=>x.id)).size!==2||
@@ -627,7 +627,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       if(nativeEnrichmentConfig!==null){
         const m=nativeEnrichmentConfig,hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
         if(!m||Object.getPrototypeOf(m)!==Object.prototype||!["inspect","plan","effect"].includes(m.mode)||
-          !["enrichment.private_ip.add","enrichment.dns_tracking.add"].includes(op.id)||
+          !["enrichment.private_ip.add","enrichment.dns_tracking.add","enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update"].includes(op.id)||
           Reflect.ownKeys(m).length!==(m.mode==="effect"?6:1)||
           (m.mode==="effect"?(typeof nativeEffect!=="string"||!nativeEffect||![m.definition_revision,m.desired_revision,m.build_revision].every(hex)||
             typeof m.tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(m.tenant_id)||typeof m.organization_id!=="string"||
@@ -877,6 +877,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
              !/^aella-ser-[a-z0-9_.-]{1,123}$/u.test(alert.index))return {status:"INVALID_INPUT"};
           alertRef={id:alert.id,index:alert.index};
         }
+      }else if(op.id==="enrichment.custom_geo.create"&&nativeEnrichmentConfig?.mode==="inspect"){
+        const p=parameters;
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||!normalizeSourceIp(p.ip))
+          return {status:"INVALID_INPUT"};
+        customGeo={ip:p.ip};
       }else if(["enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update"].includes(op.id)){
         const p=parameters;
         const updating=op.id==="enrichment.custom_geo.coordinates.update";
@@ -2182,13 +2187,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(nativeCreation&&(nativeCreation.build_revision!==hash||nativeCreation.tenant_id!==scopedTenant||
            nativeCreation.organization_id!==scopedOrganization))return {status:"REVISION_CHANGED"};
         if(customGeo){
-          const tenant=scopedTenant;
+          const tenant=scopedTenant,configMode=nativeEnrichmentConfig;
           if(!tenant)return {status:"FORBIDDEN"};
           const target=path+"?cust_id="+encodeURIComponent(tenant);
           const rows=result=>{
             const data=result.body?.data;
             return result.status===200&&Array.isArray(data)&&data.every(row=>row?.cust_id===tenant&&
-              (row.org_id===undefined||row.org_id===scopedOrganization))?data:null;
+              (row.org_id===undefined||row.org_id===scopedOrganization)&&(!configMode||row.org_id===scopedOrganization))?data:null;
           };
           const prior=await read(target,262144),existing=rows(prior);
           if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
@@ -2199,6 +2204,35 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             catch{return false;}
           })());
           const matching=existing.filter(row=>sameIp(row.ip));
+          let geoScope,geoBefore,geoDigest,geoProject;
+          if(configMode){
+            if(!explicitOrganization)return {status:"FORBIDDEN"};
+            const requested=parameters.ip;
+            const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
+            geoDigest=async v=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical(v)))))).map(x=>x.toString(16).padStart(2,"0")).join("");
+            const allowed=["ip","latitude","longitude","countryName","countryCode","city","region"];
+            geoProject=list=>{
+              if(!list)return null;
+              const found=list.filter(row=>sameIp(row.ip));
+              if(found.length>1)return null;
+              let record=null;
+              if(found.length){
+                const x=found[0];
+                if(Object.keys(x).some(k=>!allowed.includes(k)&&!["_id","cust_id","org_id"].includes(k))||
+                  !["latitude","longitude"].every(k=>typeof x[k]==="string"&&x[k].trim()&&Number.isFinite(Number(x[k]))&&Math.abs(Number(x[k]))<=(k==="latitude"?90:180))||
+                  allowed.slice(3).some(k=>Object.hasOwn(x,k)&&(typeof x[k]!=="string"||new TextEncoder().encode(x[k]).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(x[k]))))return null;
+                record=Object.fromEntries(allowed.filter(k=>Object.hasOwn(x,k)).map(k=>[k,x[k]]));
+              }
+              return {id:"custom-geo",ip:requested,tenant_id:tenant,organization_id:scopedOrganization,record};
+            };
+            geoBefore=geoProject(existing);
+            if(!geoBefore)return {status:"NOT_OBSERVED"};
+            geoScope={tenant_id:tenant,organization_id:scopedOrganization,build_revision:hash,definition_revision:await geoDigest(geoBefore)};
+            const auth=await read("/auth/is_authenticated",65536);
+            if(auth.status!==200||auth.body?.isAuthenticated!==true||!await sameIdentity())return {status:"AUTH_REQUIRED"};
+            if(configMode.mode==="inspect")return {status:"OK",data:{id:"custom-geo",ip:requested,...geoScope,propagation:"NOT_VERIFIED"}};
+            if(configMode.mode==="effect"&&Object.keys(geoScope).some(k=>geoScope[k]!==configMode[k]))return {status:"REVISION_CHANGED"};
+          }
           const data={ip:customGeo.ip,latitude:Number(customGeo.latitude),longitude:Number(customGeo.longitude)};
           if(expectedGeo){
             if(!matching.length)return {status:"NOT_OBSERVED"};
@@ -2227,6 +2261,18 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(countryCode!==undefined)customGeo.countryCode=countryCode;
           }else if(matching.length)return {status:"CONFLICT"};
           const geoBody={upsert:[{...customGeo,cust_id:tenant}]};
+          let desiredGeoRevision;
+          if(configMode){
+            if(new TextEncoder().encode(JSON.stringify(geoBody)).length>4096)return {status:"LIMIT_EXCEEDED"};
+            desiredGeoRevision=await geoDigest({...geoBefore,record:customGeo});
+            if(desiredGeoRevision===geoScope.definition_revision)return {status:"CONFLICT"};
+            const latest=await read(target,262144);
+            if(!await sameIdentity()||latest.status===401)return {status:"AUTH_REQUIRED"};
+            const state=geoProject(rows(latest));
+            if(!state||await geoDigest(state)!==geoScope.definition_revision)return {status:"REVISION_CHANGED"};
+            if(configMode.mode==="plan")return {status:"NATIVE_PLAN",data:{body:geoBody,before:geoBefore,...geoScope,desired_revision:desiredGeoRevision}};
+            if(configMode.desired_revision!==desiredGeoRevision)return {status:"REVISION_CHANGED"};
+          }
           if(nativePlan)return {status:"NATIVE_PLAN",data:{body:geoBody,before:expectedGeo?matching[0]:null}};
           try{
             const response=await fetch(path,{method:"PUT",credentials:"same-origin",redirect:"error",cache:"no-store",
@@ -2238,7 +2284,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(response.status===403)return {status:"FORBIDDEN"};
             if(response.status===422)return {status:"INVALID_INPUT"};
             if(response.status!==200)return {status:"OUTCOME_UNKNOWN"};
-            const verified=rows(await read(target,262144))?.filter(row=>sameIp(row.ip));
+            const storedRows=rows(await read(target,262144));
+            if(configMode){
+              const state=geoProject(storedRows);
+              if(!await sameIdentity()||!state||await geoDigest(state)!==desiredGeoRevision)return {status:"OUTCOME_UNKNOWN"};
+              return {status:"OK",data};
+            }
+            const verified=storedRows?.filter(row=>sameIp(row.ip));
             if(!await sameIdentity()||verified?.length!==1||
                Object.entries(customGeo).some(([field,value])=>field!=="ip"&&verified[0][field]!==value))
               return {status:"OUTCOME_UNKNOWN"};

@@ -739,7 +739,7 @@ impl WritePlan {
     fn readback(&self, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
             Self::EnrichmentConfig(p) if assigned_id.is_none() => Ok(
-                json!({"operation":"internal.config.enrichment.reconcile","parameters":sensor_config::witness(&p.parameters,&p.evidence)}),
+                json!({"operation":"internal.config.enrichment.reconcile","parameters":enrichment_config::witness(&p.parameters,&p.evidence)}),
             ),
             Self::DetectionConfig(p) if assigned_id.is_none() => Ok(
                 json!({"operation":"internal.config.detection.reconcile","parameters":detection_config::witness(&p.parameters,&p.evidence)}),
@@ -826,7 +826,7 @@ impl WritePlan {
         match self {
             Self::EnrichmentConfig(p) if assigned_id.is_none() => {
                 if *result
-                    != json!({"status":"OK","data":sensor_config::witness(&p.parameters,&p.evidence)})
+                    != json!({"status":"OK","data":enrichment_config::witness(&p.parameters,&p.evidence)})
                 {
                     return Err(denied());
                 }
@@ -3886,11 +3886,18 @@ pub(crate) fn validate_inspection(
             let d = &body["data"];
             exact_page()
                 && eligible(site)
-                && p.as_object().is_some_and(|m| m.len() == 1)
+                && p.as_object().is_some_and(|m| {
+                    if p["id"] == "custom-geo" {
+                        m.len() == 2 && enrichment_config::valid_ip(&p["ip"]) && p["ip"] == d["ip"]
+                    } else {
+                        m.len() == 1
+                    }
+                })
                 && p["id"] == d["id"]
                 && enrichment_config::valid_id(&p["id"])
                 && body.as_object().is_some_and(|m| m.len() == 2)
-                && d.as_object().is_some_and(|m| m.len() == 6)
+                && d.as_object()
+                    .is_some_and(|m| m.len() == if p["id"] == "custom-geo" { 7 } else { 6 })
                 && sensor_config::valid_projection(d, "definition_revision")
         }
         (Some("internal.config.enrichment.plan"), Some("NATIVE_PLAN")) => {
@@ -3900,7 +3907,13 @@ pub(crate) fn validate_inspection(
             let p = &input["parameters"];
             exact_page()
                 && eligible(site)
-                && p.as_object().is_some_and(|m| m.len() == 8)
+                && p.as_object().is_some_and(|m| {
+                    if p["id"] == "custom-geo" {
+                        m.len() == 9 && enrichment_config::valid_ip(&p["ip"])
+                    } else {
+                        m.len() == 8
+                    }
+                })
                 && enrichment_config::valid_id(&p["id"])
                 && sensor_config::valid_projection(p, "desired_revision")
                 && ["identity_binding", "registry_revision"]
