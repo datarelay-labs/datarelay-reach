@@ -36,15 +36,32 @@ const definitionData=object({id,name,active:{type:"boolean"},query_id:id,interva
 const selectedLifecycleArgs=object({selected_tenant_id:id,id:watcherHandle,desired_active:{type:"boolean"},expected_revision:revision},
  ["selected_tenant_id","id","desired_active"]);
 const selectedDefinitionBase={...selectedWatcherRow.properties,definition_revision:revision,query_ids:{type:"array",maxItems:16,uniqueItems:true,items:id}};
+const selectedDefinition={oneOf:[
+ object({...selectedDefinitionBase,definition_kind:{const:"single_query_threshold_actionless"},interval_minutes:time,minimum_hits:time}),
+ object({...selectedDefinitionBase,definition_kind:{const:"unrecognized"}})]};
+const selectedScope={selected_tenant_id:id,execution_authority:{const:"unverified"}};
+const selectedSnapshot={...selectedScope,snapshot:{const:"non_atomic"},completeness:{const:"unverified"}};
+const selectedLeaf=object({...leaf.properties,caseSensitive:{type:"boolean"}},Object.keys(leaf.properties));
+const selectedTree=object({...tree.properties,conditions:{...tree.properties.conditions,
+ items:object({...branch.properties,conditions:{...branch.properties.conditions,items:selectedLeaf}})}});
+const selectedQueryDefinition=object({...selectedScope,id,name,scope:{enum:["selected","shared"]},
+ conditions:selectedTree,definition_revision:revision,build_revision:revision,
+ execution_shape:{enum:["bare_conditions","extended_definition"]},semantics:{const:"unverified"}});
+const selectedReferences=object({...selectedSnapshot,definition:selectedDefinition});
+const selectedQueryReview=object({...selectedSnapshot,query:selectedQueryDefinition,
+ inventory_count:{type:"integer",minimum:0,maximum:32},
+ references:{type:"array",maxItems:32,items:selectedDefinition},
+ other_observed:{type:"array",maxItems:32,items:selectedDefinition},
+ unresolved:{type:"array",maxItems:32,items:object({...selectedWatcherRow.properties,reason:{enum:["not_observed","upstream_error"]}})},
+ preview:object({state:{const:"not_executed"},reason:{enum:["shared_definition","extended_definition","profile_unqualified","selected_wire_unverified"]},
+  profile_revision:revision},["state","reason"])});
 const selectedRun=object({kind,run_id_sha256:revision,config_token_sha256:revision,start_ts:time,end_ts:time,
  scope_evidence:{enum:["history_row_only","matched"]},stages:stageSchema});
 const selectedHistoryBase={runs:{type:"array",maxItems:33,items:selectedRun},attribution:{const:"unverified"},completeness:{const:"unverified"}};
 const selectedHistory={oneOf:[
  object({...selectedHistoryBase,state:{const:"not_observed"},runs:{type:"array",maxItems:0}}),
  object({...selectedHistoryBase,state:{const:"observed"},scope:{enum:["selected","shared"]}})]};
-const selectedLifecycleData=object({selected_tenant_id:id,definition:{oneOf:[
- object({...selectedDefinitionBase,definition_kind:{const:"single_query_threshold_actionless"},interval_minutes:time,minimum_hits:time}),
- object({...selectedDefinitionBase,definition_kind:{const:"unrecognized"}})]},
+const selectedLifecycleData=object({selected_tenant_id:id,definition:selectedDefinition,
  queries:{type:"array",maxItems:16,items:{oneOf:[
  object({id,state:{const:"not_observed"}}),object({id,name,scope:{enum:["selected","shared"]},definition_revision:revision,state:{const:"observed"}})]}},
  history:selectedHistory,desired_active:{type:"boolean"},change_required:{type:"boolean"},wire_contract:{const:"unverified"},
@@ -60,6 +77,12 @@ export const athReadRegistry=createNativeRegistry([
  spec("internal.query.dependencies","Inspect observed ATH dependencies of a revision-pinned saved query",object({id,query_revision:revision}),impactData),
  spec("internal.query.saved.test","Test a revision-pinned saved query over a bounded historical window",object({...windowArgs,profile_revision:revision},Object.keys(windowArgs)),object({...previewData,profile_revision:revision},Object.keys(previewData))),
  spec("internal.ath.query.preview","Preview a revision-pinned actionless ATH and saved query",object({...windowArgs,definition_revision:revision,profile_revision:revision},[...Object.keys(windowArgs),"definition_revision"]),object({...previewData,definition_revision:revision,query_id:id,minimum_hits:time,threshold_met:{type:"boolean"},profile_revision:revision},[...Object.keys(previewData),"definition_revision","query_id","minimum_hits","threshold_met"])),
+ spec("internal.query.selected_definition","Inspect exact selected or shared condition evidence without execution promotion",
+  object({selected_tenant_id:id,id}),selectedQueryDefinition),
+ spec("internal.ath.selected_references","Inspect explicit ATH query declarations without running queries or reading history",
+  object({selected_tenant_id:id,id:watcherHandle}),selectedReferences),
+ spec("internal.query.selected_review","Review selected query definition, declared ATH dependencies and preview eligibility",
+  object({selected_tenant_id:id,id,profile_revision:revision},["selected_tenant_id","id"]),selectedQueryReview),
  spec("internal.query.selected_inventory","Read selected root tenant inventory, separating shared definitions",
   object({selected_tenant_id:id}),object({selected_tenant_id:id,items:{type:"array",maxItems:1000,
     items:object({id,name,scope:{enum:["selected","shared"]}})},completeness:{const:"unverified"},execution_authority:{const:"unverified"}})),
@@ -86,8 +109,30 @@ const list=(_args,data)=>data.items.every(row)&&new Set(data.items.map(v=>v.id))
 const detail=(args,data)=>data.id===args.id&&row(data);
 const rule=checkResult=>Object.freeze({checkInput:()=>true,checkResult});
 const validWindow=args=>args.end>args.start&&args.end-args.start<=3600000&&args.end<=Date.now();
+const validSelection=a=>!["all","all-tenants","all_tenants","root"].includes(a.selected_tenant_id.toLowerCase());
+const conditionEvidence=data=>data.conditions.conditions.reduce((n,b)=>n+b.conditions.length,0)<=1024&&
+  data.conditions.conditions.every(b=>b.conditions.every(l=>text(l.field)&&text(l.type)&&text(l.op)&&l.value.every(v=>typeof v!=="string"||text(v))));
+const watcherEvidence=w=>row(w)&&w.name.trim().length>0&&w.logical_id===w.logical_id.trim()&&
+ (w.definition_kind!=="single_query_threshold_actionless"||w.query_ids.length===1);
+const selectedQueryEvidence=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&detail(a,d)&&conditionEvidence(d)&&
+  (d.execution_shape!=="bare_conditions"||d.conditions.conditions.every(b=>b.conditions.every(l=>!Object.hasOwn(l,"caseSensitive"))));
 const pinnedResult=(a,d)=>d.id===a.id&&d.window_start===a.start&&d.window_end===a.end&&d.query_revision===a.query_revision&&d.profile_revision===a.profile_revision&&d.match_observed===(d.reported_total>0);
 export const athReadHandlers=Object.freeze({
+ "internal.query.selected_definition":Object.freeze({checkInput:validSelection,checkResult:selectedQueryEvidence}),
+ "internal.ath.selected_references":Object.freeze({checkInput:validSelection,checkResult:(a,d)=>
+   d.selected_tenant_id===a.selected_tenant_id&&d.definition.id===a.id&&watcherEvidence(d.definition)}),
+ "internal.query.selected_review":Object.freeze({checkInput:validSelection,checkResult:(a,d)=>{
+   const rows=[...d.references,...d.other_observed,...d.unresolved];
+   const q=d.query,p=d.preview;
+   return d.selected_tenant_id===a.selected_tenant_id&&selectedQueryEvidence(a,q)&&
+    rows.length===d.inventory_count&&new Set(rows.map(w=>w.id)).size===rows.length&&
+    new Set(rows.map(w=>w.logical_id)).size===rows.length&&rows.every(w=>row(w)&&w.logical_id===w.logical_id.trim())&&
+    d.references.every(w=>watcherEvidence(w)&&w.query_ids.includes(a.id))&&
+    d.other_observed.every(w=>watcherEvidence(w)&&!w.query_ids.includes(a.id))&&
+    p.profile_revision===a.profile_revision&&
+    (q.scope==="shared"?p.reason==="shared_definition":q.execution_shape==="extended_definition"?p.reason==="extended_definition":
+      p.reason==="profile_unqualified"||p.reason==="selected_wire_unverified"&&!!a.profile_revision);
+ }}),
  "internal.ath.selected_lifecycle":Object.freeze({
    checkInput:a=>!["all","all-tenants","all_tenants","root"].includes(a.selected_tenant_id.toLowerCase()),
    checkResult:(a,d)=>{
@@ -141,8 +186,6 @@ export const athReadHandlers=Object.freeze({
  "alert.watcher.list":rule(list),
  "alert.watcher.detail":rule(detail),
  "ath.run.history":rule((args,data)=>data.id===args.id&&data.kind===args.kind&&data.end_ts>=data.start_ts),
- "query.saved.definition":rule((args,data)=>detail(args,data)&&
-  data.conditions.conditions.reduce((n,b)=>n+b.conditions.length,0)<=1024&&
-  data.conditions.conditions.every(b=>b.conditions.every(l=>text(l.field)&&text(l.type)&&text(l.op)&&l.value.every(v=>typeof v!=="string"||text(v))))),
+ "query.saved.definition":rule((args,data)=>detail(args,data)&&conditionEvidence(data)),
  "ath.definition.read":rule(detail)
 });

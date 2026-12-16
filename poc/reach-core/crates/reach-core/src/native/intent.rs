@@ -1508,21 +1508,7 @@ struct CreateQuery {
 // Independently reconstruct the bounded native tree from the original typed
 // input and the same reviewed profile used by the Worker. The fixture entry
 // is compiled into test binaries only, not production Core.
-fn compound_query(parameters: &Value, build: Option<&str>) -> Option<Value> {
-    let p = parameters.as_object()?;
-    if p.len() != 3 || serde_json::to_vec(parameters).ok()?.len() > 8192 {
-        return None;
-    }
-    let name = p.get("name")?.as_str()?;
-    let pin = p.get("profile_revision")?.as_str()?;
-    if !valid_name(name)
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_. -".contains(&b))
-        || !revision(pin)
-    {
-        return None;
-    }
+fn reviewed_query_profile(pin: &str, build: Option<&str>) -> Option<Value> {
     let entries: Vec<Value> = serde_json::from_str(include_str!(
         "../../../../../native-api/query_creation_profiles.json"
     ))
@@ -1541,10 +1527,29 @@ fn compound_query(parameters: &Value, build: Option<&str>) -> Option<Value> {
     let mut matches = entries.iter().filter(|entry| {
         entry["revision"] == pin && build.is_none_or(|b| entry["profile"]["build"] == b)
     });
-    let profile = &matches.next()?["profile"];
+    let profile = matches.next()?["profile"].clone();
     if matches.next().is_some() {
         return None;
     }
+    Some(profile)
+}
+
+fn compound_query(parameters: &Value, build: Option<&str>) -> Option<Value> {
+    let p = parameters.as_object()?;
+    if p.len() != 3 || serde_json::to_vec(parameters).ok()?.len() > 8192 {
+        return None;
+    }
+    let name = p.get("name")?.as_str()?;
+    let pin = p.get("profile_revision")?.as_str()?;
+    if !valid_name(name)
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_. -".contains(&b))
+        || !revision(pin)
+    {
+        return None;
+    }
+    let profile = reviewed_query_profile(pin, build)?;
     let branches = usize::try_from(profile["limits"]["branches"].as_u64()?).ok()?;
     let leaves = usize::try_from(profile["limits"]["leaves"].as_u64()?).ok()?;
     if !(1..=128).contains(&branches) || !(1..=1024).contains(&leaves) {
@@ -2540,6 +2545,235 @@ fn valid_selected_lifecycle(p: &Value, body: &Value) -> bool {
         })
 }
 
+// Independent validation of selected review evidence. This is not a
+// capability grant: all selected historical execution remains unqualified.
+fn selected_condition_evidence(tree: &Value, bare: bool) -> bool {
+    let Some(groups) = tree["conditions"].as_array() else {
+        return false;
+    };
+    let mut count = 0;
+    tree.as_object().is_some_and(|o| o.len() == 2)
+        && tree["modifier"] == "or"
+        && (1..=128).contains(&groups.len())
+        && groups.iter().all(|g| {
+            let Some(leaves) = g["conditions"].as_array() else {
+                return false;
+            };
+            count += leaves.len();
+            g.as_object().is_some_and(|o| o.len() == 2)
+                && g["modifier"] == "and"
+                && !leaves.is_empty()
+                && count <= 1024
+                && leaves.iter().all(|l| {
+                    let extra = l.get("caseSensitive");
+                    l.as_object()
+                        .is_some_and(|o| o.len() == 4 + usize::from(extra.is_some()))
+                        && extra.is_none_or(|v| !bare && v.is_boolean())
+                        && [("field", 256), ("type", 64), ("op", 64)]
+                            .iter()
+                            .all(|(k, max)| l[*k].as_str().is_some_and(|v| bounded(v, *max)))
+                        && l["value"].as_array().is_some_and(|a| {
+                            a.len() <= 64
+                                && a.iter().all(|v| {
+                                    v.is_boolean()
+                                        || v.as_str().is_some_and(|v| bounded(v, 256))
+                                        || v.as_f64().is_some_and(|n| {
+                                            n.is_finite() && n.abs() <= MAX_SAFE as f64
+                                        })
+                                })
+                        })
+                })
+        })
+}
+fn valid_selected_query_definition(p: &Value, d: &Value) -> bool {
+    d.as_object().is_some_and(|o| o.len() == 10)
+        && d["selected_tenant_id"] == p["selected_tenant_id"]
+        && d["id"] == p["id"]
+        && d["name"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty() && bounded(s, 256))
+        && matches!(d["scope"].as_str(), Some("selected" | "shared"))
+        && d["definition_revision"].as_str().is_some_and(revision)
+        && d["build_revision"].as_str().is_some_and(revision)
+        && d["semantics"] == "unverified"
+        && d["execution_authority"] == "unverified"
+        && matches!(
+            d["execution_shape"].as_str(),
+            Some("bare_conditions" | "extended_definition")
+        )
+        && selected_condition_evidence(&d["conditions"], d["execution_shape"] == "bare_conditions")
+}
+// Decode only the historical subset already witnessed by the existing
+// compiler, then independently reconstruct it from the reviewed profile.
+// Do not use this for authorization or invent a selected POST contract.
+fn selected_preview_profile(q: &Value, pin: &str) -> bool {
+    let Some(profile) = reviewed_query_profile(pin, q["build_revision"].as_str()) else {
+        return false;
+    };
+    let Some(groups) = q["conditions"]["conditions"].as_array() else {
+        return false;
+    };
+    let Some(fields) = profile["fields"].as_array() else {
+        return false;
+    };
+    if serde_json::to_vec(&q["conditions"]).map_or(true, |v| v.len() > 16384)
+        || !profile["limits"]["branches"]
+            .as_u64()
+            .is_some_and(|n| groups.len() as u64 <= n)
+        || !profile["limits"]["leaves"].as_u64().is_some_and(|n| {
+            groups
+                .iter()
+                .map(|g| g["conditions"].as_array().map_or(1025, Vec::len))
+                .sum::<usize>() as u64
+                <= n
+        })
+    {
+        return false;
+    }
+    groups.iter().all(|group| {
+        group["conditions"].as_array().is_some_and(|leaves| {
+            leaves.iter().all(|leaf| {
+                let Some(values) = leaf["value"].as_array() else {
+                    return false;
+                };
+                values.len() == 1
+                    && match (
+                        leaf["field"].as_str(),
+                        leaf["type"].as_str(),
+                        leaf["op"].as_str(),
+                    ) {
+                        (Some("event_type"), Some("string"), Some("==")) => {
+                            values[0].as_str().is_some_and(|s| !s.trim().is_empty())
+                        }
+                        (Some("score"), Some("number"), Some(">=")) => values[0].is_number(),
+                        _ => false,
+                    }
+                    && fields.iter().any(|f| {
+                        f["name"] == leaf["field"]
+                            && f["nativeType"] == leaf["type"]
+                            && match f["kind"].as_str() {
+                                Some("string") => values[0].is_string(),
+                                Some("number") => values[0].is_number(),
+                                _ => false,
+                            }
+                            && f["operators"].as_array().is_some_and(|ops| {
+                                ops.iter().any(|op| {
+                                    op["native"] == leaf["op"]
+                                        && op["min"].as_u64().is_some_and(|n| n <= 1)
+                                        && op["max"].as_u64().is_some_and(|n| n >= 1)
+                                })
+                            })
+                    })
+            })
+        })
+    })
+}
+fn valid_selected_query_review(p: &Value, body: &Value) -> bool {
+    let d = &body["data"];
+    let q = &d["query"];
+    let preview = &d["preview"];
+    if !body.as_object().is_some_and(|o| o.len() == 2)
+        || !p
+            .as_object()
+            .is_some_and(|o| o.len() == 2 + usize::from(p.get("profile_revision").is_some()))
+        || !p["id"].as_str().is_some_and(valid_id)
+        || !p["selected_tenant_id"]
+            .as_str()
+            .is_some_and(super::valid_selected_tenant)
+        || !p
+            .get("profile_revision")
+            .is_none_or(|v| v.as_str().is_some_and(revision))
+        || !d.as_object().is_some_and(|o| o.len() == 10)
+        || d["selected_tenant_id"] != p["selected_tenant_id"]
+        || d["snapshot"] != "non_atomic"
+        || d["completeness"] != "unverified"
+        || d["execution_authority"] != "unverified"
+        || !valid_selected_query_definition(p, q)
+        || preview["state"] != "not_executed"
+        || preview.get("profile_revision") != p.get("profile_revision")
+        || !preview
+            .as_object()
+            .is_some_and(|o| o.len() == 2 + usize::from(p.get("profile_revision").is_some()))
+    {
+        return false;
+    }
+    let reason = if q["scope"] == "shared" {
+        "shared_definition"
+    } else if q["execution_shape"] == "extended_definition" {
+        "extended_definition"
+    } else if p["profile_revision"]
+        .as_str()
+        .is_some_and(|pin| selected_preview_profile(q, pin))
+    {
+        "selected_wire_unverified"
+    } else {
+        "profile_unqualified"
+    };
+    if preview["reason"] != reason {
+        return false;
+    }
+    let mut summaries = Vec::new();
+    for category in ["references", "other_observed", "unresolved"] {
+        let Some(rows) = d[category].as_array() else {
+            return false;
+        };
+        if rows.len() > 32 {
+            return false;
+        }
+        for w in rows {
+            let summary = json!({"id":w["id"],"logical_id":w["logical_id"],"name":w["name"],"active":w["active"],
+                "scope":w["scope"],"organization_evidence":w["organization_evidence"]});
+            summaries.push(summary);
+            if category == "unresolved" {
+                if !w.as_object().is_some_and(|o| o.len() == 7)
+                    || !matches!(
+                        w["reason"].as_str(),
+                        Some("not_observed" | "upstream_error")
+                    )
+                {
+                    return false;
+                }
+            } else {
+                let Some(ids) = w["query_ids"].as_array() else {
+                    return false;
+                };
+                let mut seen = std::collections::HashSet::new();
+                let simple = w["definition_kind"] == "single_query_threshold_actionless";
+                if !w
+                    .as_object()
+                    .is_some_and(|o| o.len() == if simple { 11 } else { 9 })
+                    || !w["definition_revision"].as_str().is_some_and(revision)
+                    || ids.len() > 16
+                    || !ids
+                        .iter()
+                        .all(|id| id.as_str().is_some_and(|s| valid_id(s) && seen.insert(s)))
+                    || ids.contains(&p["id"]) != (category == "references")
+                    || if simple {
+                        ids.len() != 1
+                            || !["interval_minutes", "minimum_hits"].iter().all(|k| {
+                                w[*k].as_u64().is_some_and(|n| (1..=MAX_SAFE).contains(&n))
+                            })
+                    } else {
+                        w["definition_kind"] != "unrecognized"
+                            || w.get("interval_minutes").is_some()
+                            || w.get("minimum_hits").is_some()
+                    }
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    summaries.len() <= 32
+        && d["inventory_count"] == json!(summaries.len())
+        && valid_selected_watchers(
+            &json!({"selected_tenant_id":p["selected_tenant_id"]}),
+            &json!({"status":"OK","data":{"selected_tenant_id":p["selected_tenant_id"],"items":summaries,
+            "coverage":"explicit_assignment_projection","completeness":"unverified","execution_authority":"unverified"}}),
+            false,
+        )
+}
+
 pub(crate) fn validate_inspection(
     site: &Site,
     page: &str,
@@ -2631,6 +2865,12 @@ pub(crate) fn validate_inspection(
             exact_page() && valid_rename_plan(site, &input["parameters"], body)
         }
         (Some("internal.query.rename.plan"), Some("OK" | "UNCHANGED")) => false,
+        (Some("internal.query.selected_review"), Some("OK")) => {
+            exact_page()
+                && eligible(site)
+                && valid_selected_query_review(&input["parameters"], body)
+        }
+        (Some("internal.query.selected_review"), Some("UNCHANGED")) => false,
         (Some("internal.ath.selected_lifecycle"), Some("OK")) => {
             exact_page() && eligible(site) && valid_selected_lifecycle(&input["parameters"], body)
         }
@@ -2698,6 +2938,71 @@ mod tests {
     use crate::tools::tests::site;
     use reach_gateway::sites::Kind;
     use reach_state::{native_intent::Admission, StateStore};
+
+    #[test]
+    fn selected_query_review_rejects_forged_scope_dependencies_and_preview() {
+        let entries: Value = serde_json::from_str(include_str!(
+            "../../tests/support/query_creation_profiles.json"
+        ))
+        .unwrap();
+        let profile = &entries[0];
+        let pin = profile["revision"].as_str().unwrap();
+        let p = json!({"id":"q","selected_tenant_id":"tenant-a","profile_revision":pin});
+        let conditions = json!({"modifier":"or","conditions":[{"modifier":"and","conditions":[
+            {"field":"event_type","type":"string","op":"==","value":["dns"]},
+            {"field":"score","type":"number","op":">=","value":[70]}]}]});
+        let watcher = json!({"id":"aaaaaaaaaaaaaaaaaaaaaaaa","logical_id":"Fixture ATH","name":"Fixture ATH","active":false,
+            "scope":"selected","organization_evidence":"matched","definition_revision":"a".repeat(64),
+            "definition_kind":"single_query_threshold_actionless","query_ids":["q"],"interval_minutes":5,"minimum_hits":2});
+        let good = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a",
+            "query":{"selected_tenant_id":"tenant-a","id":"q","name":"Fixture query","scope":"selected","conditions":conditions,
+                "definition_revision":"b".repeat(64),"build_revision":profile["profile"]["build"],"execution_shape":"bare_conditions",
+                "semantics":"unverified","execution_authority":"unverified"},
+            "inventory_count":1,"references":[watcher],"other_observed":[],"unresolved":[],
+            "preview":{"state":"not_executed","reason":"selected_wire_unverified","profile_revision":pin},
+            "snapshot":"non_atomic","completeness":"unverified","execution_authority":"unverified"}});
+        assert!(valid_selected_query_review(&p, &good));
+        for (pointer, replacement) in [
+            ("/data/selected_tenant_id", json!("tenant-b")),
+            ("/data/query/selected_tenant_id", json!("tenant-b")),
+            ("/data/query/id", json!("other")),
+            (
+                "/data/query/conditions/conditions/0/conditions/1/value/0",
+                json!("70"),
+            ),
+            (
+                "/data/query/conditions/conditions/0/conditions/1/op",
+                json!(">"),
+            ),
+            ("/data/query/build_revision", json!("f".repeat(64))),
+            ("/data/query/scope", json!("shared")),
+            ("/data/query/execution_shape", json!("extended_definition")),
+            ("/data/references/0/query_ids/0", json!("other")),
+            ("/data/references/0/minimum_hits", json!(0)),
+            ("/data/inventory_count", json!(2)),
+            ("/data/preview/state", json!("executed")),
+            ("/data/preview/reason", json!("profile_unqualified")),
+            ("/data/preview/profile_revision", json!("f".repeat(64))),
+            ("/data/execution_authority", json!("granted")),
+        ] {
+            let mut bad = good.clone();
+            *bad.pointer_mut(pointer).unwrap() = replacement;
+            assert!(!valid_selected_query_review(&p, &bad), "{pointer}");
+        }
+        let mut bad = good.clone();
+        bad["data"]["query"]["conditions"]["conditions"][0]["conditions"][0]["caseSensitive"] =
+            json!(false);
+        assert!(!valid_selected_query_review(&p, &bad));
+        bad["data"]["query"]["execution_shape"] = json!("extended_definition");
+        bad["data"]["preview"]["reason"] = json!("extended_definition");
+        assert!(valid_selected_query_review(&p, &bad));
+        bad["data"]["query"]["scope"] = json!("shared");
+        bad["data"]["preview"]["reason"] = json!("shared_definition");
+        assert!(valid_selected_query_review(&p, &bad));
+        bad["data"]["other_observed"] = bad["data"]["references"].clone();
+        bad["data"]["inventory_count"] = json!(2);
+        assert!(!valid_selected_query_review(&p, &bad));
+    }
 
     #[test]
     fn selected_lifecycle_checks_pinned_change_and_query_evidence() {

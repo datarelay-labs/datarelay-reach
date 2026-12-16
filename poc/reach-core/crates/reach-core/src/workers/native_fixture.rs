@@ -202,6 +202,12 @@ async fn private_native_selected_investigation_artifact() {
     run_fixture(Fault::SelectedInvestigation).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_selected_query_review() {
+    run_fixture(Fault::SelectedQueryReview).await;
+}
+
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_ath_lifecycle() {
@@ -406,6 +412,7 @@ enum Fault {
     AthLifecycle,
     SelectedQueries,
     SelectedInvestigation,
+    SelectedQueryReview,
     ManualDispatch(bool),
     QueryRename(u8),
 }
@@ -428,7 +435,8 @@ async fn run_fixture(mode: Fault) {
     let soc = mode == Fault::SocRead;
     let lifecycle = mode == Fault::AthLifecycle;
     let investigation = mode == Fault::SelectedInvestigation;
-    let selected = mode == Fault::SelectedQueries || investigation;
+    let review = mode == Fault::SelectedQueryReview;
+    let selected = mode == Fault::SelectedQueries || investigation || review;
     let fault = mode != Fault::None
         && !soc
         && !lifecycle
@@ -487,6 +495,7 @@ async fn run_fixture(mode: Fault) {
     let mut fixture = Fixture(
         Command::new("node")
             .arg(project.join("tests/support/native_dp.mjs"))
+            .args(review.then_some("--selected-query-review"))
             .args(workflow_loss.map(|stage| match stage {
                 0 => "--workflow-hold-create",
                 1 => "--workflow-hold-preview",
@@ -550,7 +559,7 @@ async fn run_fixture(mode: Fault) {
         &root.path().join("runtime"),
         target["build"].as_str().unwrap(),
     );
-    if compound || compound_workflow {
+    if compound || compound_workflow || review {
         fs::copy(
             project.join("tests/support/query_creation_profiles.json"),
             root.path()
@@ -965,6 +974,114 @@ async fn run_fixture(mode: Fault) {
             _ => panic!("fixture worker activation refused"),
         }
         let page = workers.pages(member, &id).await.unwrap().remove(0);
+        if review {
+            use crate::native::AthRead;
+            let profiles: Value = serde_json::from_str(include_str!(
+                "../../tests/support/query_creation_profiles.json"
+            ))
+            .unwrap();
+            let profile = profiles[0]["revision"].as_str().unwrap();
+            let run = |tenant, query, pin| {
+                workers.read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::SelectedQueryReview {
+                        tenant,
+                        id: query,
+                        profile_revision: pin,
+                    },
+                    bounds(),
+                )
+            };
+            for (tenant, q, w) in [
+                ("tenant-a", "q-tenant-a", "dddddddddddddddddddddddd"),
+                ("tenant-b", "q-tenant-b", "eeeeeeeeeeeeeeeeeeeeeeee"),
+            ] {
+                let r = run(tenant, q, Some(profile)).await;
+                assert_eq!(r["status"], "OK", "{r}");
+                let d = &r["data"];
+                assert_eq!(
+                    d["query"]["conditions"]["conditions"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    2
+                );
+                assert_eq!(d["query"]["scope"], "selected");
+                assert_eq!(d["inventory_count"], 3);
+                assert_eq!(d["references"].as_array().unwrap().len(), 1);
+                assert_eq!(d["references"][0]["id"], w);
+                assert_eq!(d["other_observed"].as_array().unwrap().len(), 1);
+                assert_eq!(d["other_observed"][0]["scope"], "shared");
+                assert_eq!(d["unresolved"].as_array().unwrap().len(), 1);
+                assert_eq!(d["preview"]["reason"], "selected_wire_unverified");
+                assert_eq!(d["preview"]["state"], "not_executed");
+            }
+            let shared = run("tenant-a", "q-shared", Some(profile)).await;
+            assert_eq!(shared["status"], "OK", "{shared}");
+            assert_eq!(shared["data"]["query"]["scope"], "shared");
+            assert_eq!(
+                shared["data"]["query"]["conditions"]["conditions"][0]["conditions"][0]
+                    ["caseSensitive"],
+                false
+            );
+            assert_eq!(
+                shared["data"]["query"]["execution_shape"],
+                "extended_definition"
+            );
+            assert_eq!(shared["data"]["references"][0]["scope"], "shared");
+            assert_eq!(shared["data"]["preview"]["reason"], "shared_definition");
+            let unpinned = run("tenant-a", "q-tenant-a", None).await;
+            assert_eq!(unpinned["data"]["preview"]["reason"], "profile_unqualified");
+            assert_eq!(
+                run("tenant-b", "q-tenant-a", Some(profile)).await["status"],
+                "NOT_OBSERVED"
+            );
+            assert_eq!(
+                run("all-tenants", "q-shared", Some(profile)).await["status"],
+                "INVALID_INPUT"
+            );
+            for (variant, expected) in [
+                ("foreign-list", "FORBIDDEN"),
+                ("foreign-detail", "FORBIDDEN"),
+                ("query-drift", "REVISION_CHANGED"),
+                ("unknown-condition", "NOT_OBSERVED"),
+                ("extended", "OK"),
+                ("inventory-drift", "REVISION_CHANGED"),
+                ("watcher-drift", "REVISION_CHANGED"),
+                ("watcher-denied", "FORBIDDEN"),
+            ] {
+                writeln!(fixture.0.stdin.as_mut().unwrap(), "review-mode {variant}").unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"mode":variant})
+                );
+                let r = run("tenant-a", "q-tenant-a", Some(profile)).await;
+                assert_eq!(r["status"], expected, "{variant}: {r}");
+                if expected == "OK" {
+                    assert_eq!(r["data"]["preview"]["reason"], "extended_definition");
+                } else {
+                    assert!(r.get("data").is_none());
+                }
+                fixture
+                    .0
+                    .stdin
+                    .as_mut()
+                    .unwrap()
+                    .write_all(b"review-count\n")
+                    .unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                let counts: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(counts["posts"], 0);
+                assert_eq!(counts["effects"], 0);
+                eprintln!("SELECTED_QUERY_REVIEW {variant}: {expected} {counts}");
+            }
+            return;
+        }
         if investigation {
             use crate::native::SocRead;
             let run = |tenant, case_id, alert_id| {

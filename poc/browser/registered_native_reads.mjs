@@ -224,6 +224,52 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       return {status:"OK",data:{definition:after.data,query:{id:q.data.id,definition_revision:q.data.definition_revision},
         ...history,snapshot:"non_atomic",attribution:"unverified",completeness:"unverified"}};
     }
+    if(id==="internal.query.selected_review"){
+      const leaf=(operation,parameters)=>live()&&phase()==="AI"?athReads.execute(operation,parameters,athReadRegistry.revision):fail("AUTH_REQUIRED");
+      const scope={selected_tenant_id:args.selected_tenant_id};
+      const query=()=>leaf("internal.query.selected_definition",{...scope,id:args.id});
+      const inventory=()=>leaf("internal.ath.selected_inventory",scope);
+      const first=await query();
+      if(first.status!=="OK")return first;
+      const watchers=await inventory();
+      if(watchers.status!=="OK")return watchers;
+      if(watchers.data.items.length>32)return fail("LIMIT_EXCEEDED");
+      const ordered=rows=>[...rows].sort((a,b)=>a.id.localeCompare(b.id));
+      const rows=ordered(watchers.data.items),references=[],other_observed=[],unresolved=[];
+      const inspect=w=>leaf("internal.ath.selected_references",{...scope,id:w.id});
+      const project=w=>Object.fromEntries(["id","logical_id","name","scope","active","organization_evidence"].map(k=>[k,w[k]]));
+      for(const row of rows){
+        const r=await inspect(row);
+        if(r.status!=="OK"){
+          if(!["NOT_OBSERVED","UPSTREAM_ERROR"].includes(r.status))return r;
+          unresolved.push({...row,reason:r.status==="NOT_OBSERVED"?"not_observed":"upstream_error"});
+          continue;
+        }
+        const w=r.data.definition;
+        if(!isDeepStrictEqual(project(w),row))return fail("REVISION_CHANGED");
+        (w.query_ids.includes(args.id)?references:other_observed).push(w);
+      }
+      for(const w of [...references,...other_observed]){
+        const r=await inspect(w);
+        if(r.status!=="OK")return r.status==="NOT_OBSERVED"?fail("REVISION_CHANGED"):r;
+        if(!isDeepStrictEqual(r.data.definition,w))return fail("REVISION_CHANGED");
+      }
+      const lastInventory=await inventory();
+      if(lastInventory.status!=="OK")return lastInventory;
+      if(!isDeepStrictEqual(rows,ordered(lastInventory.data.items)))return fail("REVISION_CHANGED");
+      const last=await query();
+      if(last.status!=="OK")return last.status==="NOT_OBSERVED"?fail("REVISION_CHANGED"):last;
+      if(!isDeepStrictEqual(first.data,last.data))return fail("REVISION_CHANGED");
+      const q=last.data;
+      // A compatible profile is a condition-model observation, never a
+      // qualification of the selected Root POST or shared-query execution.
+      const reason=q.scope==="shared"?"shared_definition":q.execution_shape==="extended_definition"?"extended_definition":
+        args.profile_revision&&q.build_revision===buildDigest&&compileHistoricalQuery(q.conditions,buildDigest,args.profile_revision)?
+          "selected_wire_unverified":"profile_unqualified";
+      return {status:"OK",data:{...scope,query:q,inventory_count:rows.length,references,other_observed,unresolved,
+        preview:{state:"not_executed",reason,...(args.profile_revision?{profile_revision:args.profile_revision}:{})},
+        snapshot:"non_atomic",completeness:"unverified",execution_authority:"unverified"}};
+    }
     if(id==="internal.query.dependencies"){
       const leaf=(operation,parameters)=>athReads.execute(operation,parameters,athReadRegistry.revision);
       const query=()=>leaf("query.saved.definition",{id:args.id});
@@ -291,7 +337,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(id==="internal.query.selected_detail")return bound.inspectInventoryCandidate("query.saved.detail",args);
     if(id==="internal.ath.selected_inventory")return bound.inspectInventoryCandidate("alert.watcher.list",args);
     if(id==="internal.ath.selected_detail")return bound.inspectInventoryCandidate("alert.watcher.detail",args);
-    if(!["query.saved.definition","ath.definition.read","internal.ath.selected_lifecycle"].includes(id))return bound.inspectInventoryCandidate(id,args);
+    if(!["query.saved.definition","ath.definition.read","internal.ath.selected_lifecycle","internal.query.selected_definition","internal.ath.selected_references"].includes(id))return bound.inspectInventoryCandidate(id,args);
     if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await raw.inspectAthDefinition(id,account,pin,args);
     if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");

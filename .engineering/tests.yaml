@@ -570,6 +570,28 @@ scenarios:
       - "Selected history GET uses exact roster selection, explicit shared/selected outer owner and organization, exact logical watcher and bounded unique run/config token digests; foreign history refused, missing row explicit, no causal attribution or tenant-specific execution inferred"
     release_gate: false
 
+  - id: POC-NATIVE-SELECTED-QUERY-REVIEW-001
+    cost: medium
+    estimated_seconds: 80
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Private selected Saved Query definition and ATH dependency review
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_selected_query_review -- --ignored --test-threads=1"
+    invariants:
+      - "Two explicitly selected tenants use compound native conditions and bounded declared watcher impact; shared definitions preserve observed optional caseSensitive and are never promoted to execution"
+      - "Repeated exact definition, inventory and watcher checks deny drift and foreign scope; unresolved declarations remain explicit; Rust independently validates profile, reference partitions and Preview reasons"
+      - "Eight fault and extended-definition cases count zero upstream POST or effect; even a matching fixture profile cannot qualify selected historical wire; production profile registry remains empty"
+    release_gate: false
+
   - id: POC-NATIVE-SELECTED-INVESTIGATION-001
     cost: medium
     estimated_seconds: 55

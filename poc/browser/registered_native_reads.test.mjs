@@ -376,3 +376,47 @@ test("selected investigation binds the relation, retained rows and before/after 
  assert.deepEqual(await run("normal",{selected_tenant_id:"all-tenants"}),{status:"INVALID_INPUT"});
  assert.equal(calls.length,0);
 });
+
+test("selected query review retains full condition evidence and classifies declared references without executing",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="normal",queryReads=0,inventoryReads=0,watcherReads=0;
+ const tenant="tenant-a",id="q-shared",wid="a".repeat(24);
+ const row={id:wid,logical_id:"Shared ATH",name:"Shared ATH",scope:"shared",active:false,organization_evidence:"not_returned"};
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin}),
+    inspectAthDefinition:async(op,account,binding,a)=>{
+     assert.equal(a.selected_tenant_id,tenant);assert.equal(account,"fixture");assert.equal(binding,pin);
+     if(op==="internal.query.selected_definition"){
+       queryReads++;
+       return {status:"OK",data:{selected_tenant_id:tenant,id,name:"Shared query",scope:"shared",execution_shape:"extended_definition",
+         conditions:{modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_name",type:"string",op:"==",
+           value:["fixture"],caseSensitive:mode==="condition-drift"&&queryReads>1?true:false}]}]},
+         definition_revision:pin,build_revision:pin,semantics:"unverified",execution_authority:"unverified"}};
+     }
+     assert.equal(op,"internal.ath.selected_references");assert.equal(a.id,wid);watcherReads++;
+     if(mode==="denied")return {status:"FORBIDDEN"};
+     if(mode==="unresolved")return {status:"NOT_OBSERVED"};
+     return {status:"OK",data:{selected_tenant_id:tenant,definition:{...row,definition_revision:pin,
+       definition_kind:"unrecognized",query_ids:[mode==="reference-drift"&&watcherReads>1?"other":id]},
+       snapshot:"non_atomic",completeness:"unverified",execution_authority:"unverified"}};
+    },
+    inspectPinnedPreview:async()=>assert.fail("must not execute Root preview")}),
+  bindIdentity:()=>({status:async()=>({authenticated:true}),inspectInventoryCandidate:async(op,a)=>{
+    assert.equal(op,"alert.watcher.list");assert.equal(a.selected_tenant_id,tenant);inventoryReads++;
+    return {status:"OK",data:{selected_tenant_id:tenant,items:mode==="inventory-drift"&&inventoryReads>1?[]:[row],
+      coverage:"explicit_assignment_projection",completeness:"unverified",execution_authority:"unverified"}};
+  }})});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const run=async(m,overrides={})=>{mode=m;queryReads=0;inventoryReads=0;watcherReads=0;
+   return carrier.execute(page,{operation:"internal.query.selected_review",parameters:{selected_tenant_id:tenant,id,...overrides}});};
+ const good=await run("normal");assert.equal(good.status,"OK",JSON.stringify(good));
+ assert.equal(good.data.query.conditions.conditions[0].conditions[0].caseSensitive,false);
+ assert.equal(good.data.references.length,1);assert.equal(good.data.references[0].id,wid);
+ assert.deepEqual(good.data.preview,{state:"not_executed",reason:"shared_definition"});
+ assert.deepEqual([queryReads,inventoryReads,watcherReads],[2,2,2]);
+ const unresolved=await run("unresolved");assert.equal(unresolved.status,"OK");
+ assert.deepEqual(unresolved.data.unresolved,[{...row,reason:"not_observed"}]);
+ for(const m of ["condition-drift","reference-drift","inventory-drift"])assert.deepEqual(await run(m),{status:"REVISION_CHANGED"},m);
+ assert.deepEqual(await run("denied"),{status:"FORBIDDEN"});
+ assert.deepEqual(await run("normal",{selected_tenant_id:"all-tenants"}),{status:"INVALID_INPUT"});
+ assert.deepEqual([queryReads,inventoryReads,watcherReads],[0,0,0]);
+});

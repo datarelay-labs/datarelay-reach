@@ -77,6 +77,11 @@ pub(crate) enum AthRead<'a> {
         tenant: &'a str,
         id: &'a str,
     },
+    SelectedQueryReview {
+        tenant: &'a str,
+        id: &'a str,
+        profile_revision: Option<&'a str>,
+    },
     PlanSavedQuery {
         name: &'a str,
         event_type: &'a str,
@@ -253,6 +258,20 @@ impl AthRead<'_> {
                     "internal.query.selected_detail",
                     json!({"selected_tenant_id":tenant,"id":id}),
                 )
+            }
+            Self::SelectedQueryReview {
+                tenant,
+                id,
+                profile_revision,
+            } if valid_selected_tenant(tenant)
+                && valid_id(id)
+                && profile_revision.is_none_or(valid_revision) =>
+            {
+                let mut p = json!({"selected_tenant_id":tenant,"id":id});
+                if let Some(rev) = profile_revision {
+                    p["profile_revision"] = json!(rev);
+                }
+                ("internal.query.selected_review", p)
             }
             Self::SavedQuery(id) if valid_id(id) => ("query.saved.detail", json!({"id":id})),
             Self::SavedDefinition(id) if valid_id(id) => {

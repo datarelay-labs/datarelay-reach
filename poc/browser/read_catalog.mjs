@@ -556,8 +556,8 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativePinnedPreview:true,strictAthInventory:true,nativeHistoricalQuery});
     }}:{}),
     ...(strictAthInventory?{inspectAthDefinition:async(id,expected,binding,parameters)=>{
-      const watcher=id==="ath.definition.read"||id==="internal.ath.selected_lifecycle";
-      if(!watcher&&id!=="query.saved.definition")throw Error("Unknown native definition read");
+      const watcher=["ath.definition.read","internal.ath.selected_lifecycle","internal.ath.selected_references"].includes(id);
+      if(!watcher&&!["query.saved.definition","internal.query.selected_definition"].includes(id))throw Error("Unknown native definition read");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:watcher?"alert.watcher.detail":"query.saved.detail",
         path:watcher?"/api/alert_watchers":"/api/queries",method:"GET"},field:"trusted_binding",
@@ -720,9 +720,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         search={...p};
       }else if(["receiver.detail","query.saved.detail","alert.watcher.detail","dashboard.custom.detail","sensor.profile.assigned","case.detail","watchlist.detail"].includes(op.id)){
         const hasAlert=op.id==="case.detail"&&Object.hasOwn(parameters??{},"alert");
-        const selectedLifecycle=op.id==="alert.watcher.detail"&&strictAthInventory&&nativeDefinitionRead&&Object.hasOwn(parameters??{},"selected_tenant_id");
+        const selectedLifecycle=op.id==="alert.watcher.detail"&&strictAthInventory&&nativeDefinitionRead&&Object.hasOwn(parameters??{},"selected_tenant_id")&&Object.hasOwn(parameters,"desired_active");
         const selectedDetail=Object.hasOwn(parameters??{},"selected_tenant_id")&&
-          (selectedLifecycle||["query.saved.detail","alert.watcher.detail"].includes(op.id)&&strictAthInventory&&!nativeDefinitionRead||op.id==="case.detail"&&strictSocInventory);
+          (["query.saved.detail","alert.watcher.detail"].includes(op.id)&&strictAthInventory||op.id==="case.detail"&&strictSocInventory);
         const pinned=selectedLifecycle&&Object.hasOwn(parameters,"expected_revision");
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
            Reflect.ownKeys(parameters).length!==(selectedLifecycle?(pinned?4:3):1+Number(hasAlert)+Number(selectedDetail))||!Object.hasOwn(parameters,"id")||
@@ -1735,6 +1735,36 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           }
           return {status:"OK",items};
         };
+        const nativeConditions=(d,selectedDefinition=false)=>{
+          const text=(v,max)=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=max&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+          const only=(v,keys)=>v!==null&&typeof v==="object"&&Object.getPrototypeOf(v)===Object.prototype&&
+            Object.keys(v).length===keys.length&&keys.every(key=>Object.hasOwn(v,key));
+          if(d.metadata?.legacy===true||d.metadata?.expressions!=null||d.expressions!=null||
+             ["aggregations","data"].some(k=>d[k]!=null&&(!only(d[k],[])))||
+             (d.data_source!==undefined&&(!Array.isArray(d.data_source)||d.data_source.length!==1||d.data_source[0]!=="aella-ser-*")))
+            return null;
+          const group=d.conditions;
+          if(!only(group,["modifier","conditions"])||group.modifier!=="or"||!Array.isArray(group.conditions)||
+             !group.conditions.length||group.conditions.length>128)return null;
+          let count=0;
+          for(const branch of group.conditions){
+            if(!only(branch,["modifier","conditions"])||branch.modifier!=="and"||!Array.isArray(branch.conditions)||
+               !branch.conditions.length||(count+=branch.conditions.length)>1024)return null;
+            for(const leaf of branch.conditions){
+              const extended=selectedDefinition&&Object.hasOwn(leaf??{},"caseSensitive");
+              if(!only(leaf,["field","type","op","value",...(extended?["caseSensitive"]:[])])||
+                 (extended&&typeof leaf.caseSensitive!=="boolean")||!text(leaf.field,256)||!text(leaf.type,64)||!text(leaf.op,64)||
+                 !Array.isArray(leaf.value)||leaf.value.length>64||!leaf.value.every(v=>text(v,256)||typeof v==="boolean"||
+                   typeof v==="number"&&Number.isFinite(v)&&Math.abs(v)<=Number.MAX_SAFE_INTEGER))
+                return null;
+            }
+          }
+          return group;
+        };
+        const definitionCanonical=value=>Array.isArray(value)?value.map(definitionCanonical):value&&typeof value==="object"?
+          Object.fromEntries(Object.keys(value).sort().map(key=>[key,definitionCanonical(value[key])])):value;
+        const definitionDigest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+          new TextEncoder().encode(JSON.stringify(definitionCanonical(value)))))).map(x=>x.toString(16).padStart(2,"0")).join("");
         if(selected){
           // Root wire contract witnessed. Other roles retain existing strict paths.
           if(nativeRole!=="root"||!explicitOrganization)return {status:"FORBIDDEN"};
@@ -1824,6 +1854,19 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                 ident(query_id)&&[interval_minutes,minimum_hits].every(v=>Number.isSafeInteger(v)&&v>0)&&
                 row.query_ids.length===1&&row.query_ids[0]===query_id&&
                 JSON.stringify(canonical(conf))===JSON.stringify(canonical(athDefinition(row.name,query_id,interval_minutes,minimum_hits)));
+              const definition={...item,definition_revision,
+                definition_kind:simple?"single_query_threshold_actionless":"unrecognized",query_ids:[...row.query_ids],
+                ...(simple?{interval_minutes,minimum_hits}:{})};
+              // Dependency-only inspection needs no history or query execution.
+              if(!Object.hasOwn(parameters,"desired_active")){
+                const last=await read("/api/alert_watchers/"+encodeURIComponent(witness.logical_id),262144),lastCheck=await check(last);
+                if(lastCheck.status!=="OK")return lastCheck.status==="NOT_OBSERVED"?{status:"REVISION_CHANGED"}:lastCheck;
+                if(await digest(last.body?.data??null)!==definition_revision)return {status:"REVISION_CHANGED"};
+                const membership=await selectedRoster();
+                if(membership.status!=="OK")return membership;
+                return {status:"OK",data:{selected_tenant_id:selected,definition,snapshot:"non_atomic",
+                  completeness:"unverified",execution_authority:"unverified"}};
+              }
               const queryInventory=async()=>{
                 const result=await read("/api/queries?cust_id="+encodeURIComponent(selected),262144);
                 const verified=await check(result);
@@ -1907,9 +1950,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               const last=await read("/api/alert_watchers/"+encodeURIComponent(witness.logical_id),262144),lastCheck=await check(last);
               if(lastCheck.status!=="OK")return lastCheck.status==="NOT_OBSERVED"?{status:"REVISION_CHANGED"}:lastCheck;
               if(await digest(last.body?.data??null)!==definition_revision)return {status:"REVISION_CHANGED"};
-              lifecycleData={selected_tenant_id:selected,definition:{...item,definition_revision,
-                definition_kind:simple?"single_query_threshold_actionless":"unrecognized",query_ids:[...row.query_ids],
-                ...(simple?{interval_minutes,minimum_hits}:{})},queries,history,desired_active:parameters.desired_active,
+              lifecycleData={selected_tenant_id:selected,definition,queries,history,desired_active:parameters.desired_active,
                 change_required:item.active!==parameters.desired_active,wire_contract:"unverified",
                 execution_authority:"unverified",snapshot:"non_atomic",completeness:"unverified"};
             }
@@ -5283,6 +5324,44 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(projected.status!=="OK")return {status:projected.status};
           if(detailId&&(d.cust_id!==selectedListing.cust_id||d.org_id!==selectedListing.org_id||
              d.name!==selectedListing.name||d.type!==selectedListing.type))return {status:"REVISION_CHANGED"};
+          if(nativeDefinitionRead){
+            const conditions=nativeConditions(d,true);
+            if(!detailId||!conditions)return {status:"NOT_OBSERVED"};
+            for(const key of ["conditions","metadata","aggregations","data","data_source","expressions"])
+              if(Object.hasOwn(selectedListing,key)&&JSON.stringify(definitionCanonical(selectedListing[key]))!==JSON.stringify(definitionCanonical(d[key])))
+                return {status:"REVISION_CHANGED"};
+            const definition_revision=await definitionDigest(d);
+            // A condition projection is not a complete executable query.
+            // Do not strip case sensitivity, cached DSL, lookup/time metadata
+            // or otherwise turn a recognized structure into authority.
+            const execution_shape=d.metadata==null&&
+              conditions.conditions.every(b=>b.conditions.every(l=>!Object.hasOwn(l,"caseSensitive")))?
+              "bare_conditions":"extended_definition";
+            // Pin the exact full detail and the selected listing on both sides.
+            const last=await read(scopedPath,262144);
+            if(last.status===401||!await sameIdentity())return {status:"AUTH_REQUIRED"};
+            if(last.status===403)return {status:"FORBIDDEN"};
+            if(last.status===404)return {status:"REVISION_CHANGED"};
+            if(last.status!==200)return {status:"UPSTREAM_ERROR"};
+            const lastProjection=projectSelectedQueries([last.body?.data]);
+            if(lastProjection.status!=="OK")return {status:lastProjection.status};
+            if(await definitionDigest(last.body.data)!==definition_revision)return {status:"REVISION_CHANGED"};
+            const listedAgain=await read("/api/queries?cust_id="+encodeURIComponent(selected),262144);
+            if(listedAgain.status===401||!await sameIdentity())return {status:"AUTH_REQUIRED"};
+            if(listedAgain.status===403)return {status:"FORBIDDEN"};
+            if(listedAgain.status!==200)return {status:"UPSTREAM_ERROR"};
+            const listing=projectSelectedQueries(listedAgain.body?.data);
+            if(listing.status!=="OK")return {status:listing.status};
+            if(JSON.stringify(listing.items.find(q=>q.id===detailId))!==JSON.stringify(projected.items[0]))return {status:"REVISION_CHANGED"};
+            const lastListed=listedAgain.body.data.find(q=>q.id===detailId);
+            for(const key of ["conditions","metadata","aggregations","data","data_source","expressions"])
+              if(Object.hasOwn(lastListed,key)&&JSON.stringify(definitionCanonical(lastListed[key]))!==JSON.stringify(definitionCanonical(d[key])))
+                return {status:"REVISION_CHANGED"};
+            const finalMembership=await selectedRoster();
+            if(finalMembership.status!=="OK")return finalMembership;
+            return {status:"OK",data:{selected_tenant_id:selected,...projected.items[0],conditions,definition_revision,
+              build_revision:hash,execution_shape,semantics:"unverified",execution_authority:"unverified"}};
+          }
           return {status:"OK",data:{selected_tenant_id:selected,items:projected.items,completeness:"unverified",
             execution_authority:"unverified"}};
         }
@@ -5421,8 +5500,6 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           }
           if(nativeDefinitionRead){
             const text=(v,max)=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=max&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
-            const only=(v,keys)=>v!==null&&typeof v==="object"&&Object.getPrototypeOf(v)===Object.prototype&&
-              Object.keys(v).length===keys.length&&keys.every(key=>Object.hasOwn(v,key));
             const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?
               Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
             const digest=async v=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical(v)))))).map(x=>x.toString(16).padStart(2,"0")).join("");
@@ -5442,27 +5519,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               return {status:"OK",data:{...items[0],query_id,interval_minutes,minimum_hits,
                 definition_revision:await digest(d),definition_kind:"single_query_threshold_actionless"}};
             }
-            // Only return the complete recognized condition tree, never raw
-            // definition/metadata. Structure is evidence, not authorization
-            // to execute unqualified fields/operators or other query forms.
-            if(d.metadata?.legacy===true||d.metadata?.expressions!=null||d.expressions!=null||
-               ["aggregations","data"].some(k=>d[k]!=null&&(!only(d[k],[])))||
-               (d.data_source!==undefined&&(!Array.isArray(d.data_source)||d.data_source.length!==1||d.data_source[0]!=="aella-ser-*")))
-              return {status:"NOT_OBSERVED"};
-            const group=d.conditions;
-            if(!only(group,["modifier","conditions"])||group.modifier!=="or"||!Array.isArray(group.conditions)||
-               !group.conditions.length||group.conditions.length>128)return {status:"NOT_OBSERVED"};
-            let count=0;
-            for(const branch of group.conditions){
-              if(!only(branch,["modifier","conditions"])||branch.modifier!=="and"||!Array.isArray(branch.conditions)||
-                 !branch.conditions.length||(count+=branch.conditions.length)>1024)return {status:"NOT_OBSERVED"};
-              for(const leaf of branch.conditions){
-                if(!only(leaf,["field","type","op","value"])||!text(leaf.field,256)||!text(leaf.type,64)||!text(leaf.op,64)||
-                   !Array.isArray(leaf.value)||leaf.value.length>64||!leaf.value.every(v=>text(v,256)||typeof v==="boolean"||
-                     typeof v==="number"&&Number.isFinite(v)&&Math.abs(v)<=Number.MAX_SAFE_INTEGER))
-                  return {status:"NOT_OBSERVED"};
-              }
-            }
+            // Structure is evidence, not authority to execute.
+            const group=nativeConditions(d);
+            if(!group)return {status:"NOT_OBSERVED"};
             return {status:"OK",data:{...items[0],conditions:group,definition_revision:await digest(d),semantics:"unverified"}};
           }
           return {status:"OK",data:detailId?items[0]:{items,completeness:"unverified"}};

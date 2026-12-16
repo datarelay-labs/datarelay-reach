@@ -6,6 +6,15 @@ import {createRelayCertificate} from "../../../../../browser/pinned_browser_prox
 const {key,cert,pin}=await createRelayCertificate();
 const build="reach-private-native-process-fixture-v1";
 const selectedMode=process.argv.includes("--selected-query-read");
+const reviewMode=process.argv.includes("--selected-query-review");
+let reviewFault="normal",reviewQueryReads=0,reviewWatcherReads=0,reviewInventoryReads=0,reviewPosts=0;
+const reviewConditions={modifier:"or",conditions:[
+ {modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]},{field:"score",type:"number",op:">=",value:[70]}]},
+ {modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["http"]}]}]};
+const sharedConditions={modifier:"or",conditions:[{modifier:"and",conditions:[
+ {field:"event_name",type:"string",op:"==",value:["ade_outbytes_anomaly"],caseSensitive:false},
+ {field:"mode",type:"string",op:"==",value:["device"],caseSensitive:false}]}]};
+
 let investigationMode="normal",investigationCaseReads=0,investigationRelationReads=0,investigationAlertReads=0;
 const primaryIdentity={name:"fixture",user_id:"fixture-user",user_role:selectedMode?"root":"tenant",
  ...(selectedMode?{}:{cust_id:"tenant-fixture"}),org_id:"org-fixture"};
@@ -64,6 +73,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(!authenticated)return json({},401);
  if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
  if(selectedMode){
+   if(reviewMode&&req.method!=="GET"){reviewPosts++;return json({},403);}
    if(req.method==="POST"&&req.url==="/api/asset_events"){
      const chunks=[];for await(const chunk of req)chunks.push(chunk);
      let q;try{q=JSON.parse(Buffer.concat(chunks)).query;}catch{return json({},400);}
@@ -100,11 +110,28 @@ const server=https.createServer({key,cert},async(req,res)=>{
    const id=new URL(req.url,"https://fixture.invalid").searchParams.get("cust_id");
    if(["tenant-a","tenant-b"].includes(id)&&req.url==="/api/queries?cust_id="+id){
      selectedRequests.push(id);
+     if(reviewMode){
+       const own={id:"q-"+id,name:"Own",type:"query",cust_id:reviewFault==="foreign-list"?"foreign":id,org_id:identity.org_id};
+       return json({data:[own,{id:"q-shared",name:"Shared",type:"query",cust_id:"all-tenants",org_id:identity.org_id,
+         conditions:sharedConditions,metadata:{data_source:["aella-ser-*"],query:"fixture DSL",time_range:{type:"relative",period:"last 24 hours"},lookups:[]}}]});
+     }
      return json({data:[{id:"q-"+id,name:"Own",type:"query",cust_id:selectedForeign?"foreign":id,org_id:identity.org_id},
        {id:"q-shared",name:"Shared",type:"query",cust_id:"all-tenants",org_id:identity.org_id}]});
    }
+   if(reviewMode&&["/api/queries/q-tenant-a","/api/queries/q-tenant-b"].includes(req.url)){
+     const tenant=req.url.slice("/api/queries/q-".length);
+     reviewQueryReads++;
+     const tree=structuredClone(reviewConditions);
+     if(reviewFault==="query-drift"&&reviewQueryReads>=3)tree.conditions[0].conditions[1].value=[71];
+     if(reviewFault==="unknown-condition")tree.conditions[0].conditions[0].unknown=true;
+     const result={id:"q-"+tenant,name:"Own",type:"query",cust_id:reviewFault==="foreign-detail"?"foreign":tenant,org_id:identity.org_id,conditions:tree};
+     if(reviewFault==="extended")result.metadata={data_source:["aella-ser-*"],query:"fixture DSL"};
+     return json({data:result});
+   }
    if(req.url==="/api/queries/q-shared"){
      selectedDetails.push("q-shared");
+     if(reviewMode)return json({data:{id:"q-shared",name:"Shared",type:"query",cust_id:"all-tenants",org_id:identity.org_id,
+       conditions:sharedConditions,metadata:{data_source:["aella-ser-*"],query:"fixture DSL",time_range:{type:"relative",period:"last 24 hours"},lookups:[]}}});
      return json({data:{id:"q-shared",name:"Shared",type:"query",cust_id:selectedForeign?"foreign":"all-tenants",org_id:identity.org_id,
        ...(selectedLifecycleQueryDrift?{conditions:{...conditions,drift:++selectedLifecycleQueryReads}}:{conditions})}});
    }
@@ -115,6 +142,26 @@ const server=https.createServer({key,cert},async(req,res)=>{
    const own={...watcher("bbbbbbbbbbbbbbbbbbbbbbbb","Tenant A ATH","tenant-a",identity.org_id),
      conf:JSON.stringify({...definition(5,"Tenant A ATH","q-shared",2),actions:{fixture_unknown:{}}}),query_ids:["q-shared","q-missing"]};
    const grouped={...watcher("cccccccccccccccccccccccc","Grouped ATH","all-tenants"),tenant_grps:["group"]};
+   if(reviewMode){
+     const ownA={...watcher("dddddddddddddddddddddddd","Tenant A Review","tenant-a",identity.org_id),
+       conf:JSON.stringify(definition(5,"Tenant A Review","q-tenant-a",2)),query_ids:["q-tenant-a"]};
+     const ownB={...watcher("eeeeeeeeeeeeeeeeeeeeeeee","Tenant B Review","tenant-b",identity.org_id),
+       conf:JSON.stringify(definition(5,"Tenant B Review","q-tenant-b",2)),query_ids:["q-tenant-b"]};
+     const unresolved={...watcher("ffffffffffffffffffffffff","Unresolved Review","all-tenants"),conf:"invalid",query_ids:[]};
+     if(req.url==="/api/alert_watchers"){
+       reviewInventoryReads++;
+       const rows=[shared,ownA,ownB,grouped,unresolved];
+       if(reviewFault==="inventory-drift"&&reviewInventoryReads>=2)return json({data:rows.filter(w=>w._id!==ownA._id)});
+       return json({data:rows});
+     }
+     const row=[shared,ownA,ownB,unresolved].find(w=>req.url==="/api/alert_watchers/"+encodeURIComponent(w.id));
+     if(row){
+       reviewWatcherReads++;
+       if(reviewFault==="watcher-drift"&&row._id===ownA._id&&reviewWatcherReads>=7)return json({data:{...row,query_ids:["q-shared"]}});
+       if(reviewFault==="watcher-denied"&&row._id===ownA._id)return json({},403);
+       return json({data:row});
+     }
+   }
    if(req.url==="/api/alert_watchers"){
      selectedWatcherPaths.push("list");
      return json({data:[shared,own,grouped]});
@@ -355,6 +402,14 @@ commands.on("line",line=>{
  }
  if(line==="investigation-count")process.stdout.write(JSON.stringify({cases:investigationCaseReads,relations:investigationRelationReads,
    alerts:investigationAlertReads,pages:selectedReportRequests.length,effects:selectedEffects})+"\n");
+ if(line.startsWith("review-mode ")){
+   const mode=line.slice("review-mode ".length);
+   if(["normal","foreign-list","foreign-detail","query-drift","unknown-condition","extended","inventory-drift","watcher-drift","watcher-denied"].includes(mode)){
+     reviewFault=mode;reviewQueryReads=0;reviewWatcherReads=0;reviewInventoryReads=0;reviewPosts=0;
+     process.stdout.write(JSON.stringify({mode})+"\n");
+   }
+ }
+ if(line==="review-count")process.stdout.write(JSON.stringify({queryReads:reviewQueryReads,watcherReads:reviewWatcherReads,inventoryReads:reviewInventoryReads,posts:reviewPosts,effects:selectedEffects})+"\n");
  if(line==="selected-count")process.stdout.write(JSON.stringify({requests:selectedRequests,effects:selectedEffects,details:selectedDetails,caseReads:selectedCaseReads,watcherPaths:selectedWatcherPaths,eventRequests:selectedEventRequests,reportRequests:selectedReportRequests,historyReads:selectedHistoryReads})+"\n");
  if(["soc-full","soc-foreign","soc-report","soc-report-foreign"].includes(line)){socMode=line.slice(4);socOffsets=[];process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="soc-offsets")process.stdout.write(JSON.stringify({offsets:socOffsets})+"\n");
