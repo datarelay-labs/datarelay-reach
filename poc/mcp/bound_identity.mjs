@@ -162,9 +162,13 @@ export function bindNativeIdentity(proof,expected){
      search=Object.freeze({...p});
    }else if(id==="asset.tags.read"){
      const p=parameters;
-     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||!Object.hasOwn(p,"id"))
+     const selected=Object.hasOwn(p??{},"selected_tenant_id");
+     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(selected?2:1)||!Object.hasOwn(p,"id")||
+       (selected&&(typeof p.id!=="string"||!/^[A-Za-z0-9:._-]{1,200}$/.test(p.id)||[".",".."].includes(p.id)||
+       typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
+       ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase()))))
        return {status:"INVALID_INPUT"};
-     search=Object.freeze({id:p.id});
+     search=Object.freeze({id:p.id,...(selected?{selected_tenant_id:p.selected_tenant_id}:{})});
    }else if(id==="dashboard.counter.render"){
      const p=parameters,keys=["dashboard_id","chart_id","start","end"];
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(key=>![...keys,"density"].includes(key))||
@@ -378,6 +382,13 @@ export function bindNativeIdentity(proof,expected){
        if(v?.status!=="OK"||d?.id!==search.id||!Array.isArray(d.tags)||
           ![...d.tags].every(tag=>typeof tag==="string")||new Set(d.tags).size!==d.tags.length)
          return {status:"UPSTREAM_ERROR"};
+       if(search.selected_tenant_id!==undefined){
+         if(d.selected_tenant_id!==search.selected_tenant_id||d.tenantid!==search.selected_tenant_id||
+           d.execution_authority!=="unverified"||d.completeness!=="unverified"||d.tags.length>100||
+           d.tags.some(t=>!t.trim()||Buffer.byteLength(t)>256||/[\x00-\x1f\x7f-\x9f]/u.test(t)))return {status:"UPSTREAM_ERROR"};
+         return {status:"OK",data:{id:d.id,tags:[...d.tags],selected_tenant_id:d.selected_tenant_id,
+           tenantid:d.tenantid,execution_authority:"unverified",completeness:"unverified"}};
+       }
        return {status:"OK",data:{id:d.id,tags:[...d.tags]}};
      }
      if(id==="dashboard.counter.render"){

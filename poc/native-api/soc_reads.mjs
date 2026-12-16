@@ -5,6 +5,8 @@ const obj=(properties,required=Object.keys(properties))=>({type:"object",propert
 const id={type:"string",pattern:"^[A-Za-z0-9_-]{1,128}$"};
 const index={type:"string",pattern:"^aella-ser-[a-z0-9_.-]{1,123}$"};
 const ref=obj({id,index});
+const assetId={type:"string",pattern:"^[A-Za-z0-9:._-]{1,200}$"};
+const assetContext=obj({id:assetId,tags:{type:"array",maxItems:100,items:{type:"string",minLength:1,maxLength:256}},selected_tenant_id:id,tenantid:id,execution_authority:{const:"unverified"},completeness:{const:"unverified"}});
 const time={type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER};
 const number={type:"number",minimum:-Number.MAX_SAFE_INTEGER,maximum:Number.MAX_SAFE_INTEGER};
 const name={type:"string",minLength:1,maxLength:256};
@@ -84,6 +86,7 @@ export const socReadRegistry=createNativeRegistry([
  spec("internal.soc.selected_case_alerts","Collect bounded verified associated alerts from an exact selected case",caseAlertsInput,selectedCaseAlerts),
  spec("internal.soc.selected_events","Read bounded events using explicit roster selection and row scope",obj({...page,selected_tenant_id:id},["start","end","limit","offset","selected_tenant_id"]),selectedEventPage),
  spec("internal.soc.selected_alert","Read exact SER reference in an explicit selected tenant",obj({id,index,selected_tenant_id:id}),selectedAlertDetail),
+ spec("internal.soc.selected_asset_context","Read exact asset tags from the signed-in tenant, without claiming an event relationship",obj({id:assetId,selected_tenant_id:id}),assetContext),
  spec("internal.soc.selected_collection","Collect bounded selected event pages and derive a retained-row timeline",obj({...window,selected_tenant_id:id},["start","end","selected_tenant_id"]),selectedCollection),
  spec("internal.soc.selected_investigation","Investigate an observed selected case-alert relationship with bounded event evidence",
    obj({selected_tenant_id:id,case_id:id,alert:ref,...window},["selected_tenant_id","case_id","alert","start","end"]),selectedInvestigation),
@@ -250,6 +253,9 @@ export const socReadHandlers=Object.freeze({
  "internal.soc.selected_events":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&events(a,d)&&d.items.every(r=>r.tenantid===a.selected_tenant_id),
    a=>validSelection(a)&&validWindow(a)&&a.offset+a.limit<=500),
  "internal.soc.selected_alert":rule(selectedAlertValid,validSelection),
+ "internal.soc.selected_asset_context":rule((a,d)=>d.id===a.id&&d.selected_tenant_id===a.selected_tenant_id&&
+   d.tenantid===a.selected_tenant_id&&new Set(d.tags).size===d.tags.length&&d.tags.every(t=>t.trim()&&safeText(t)),
+   a=>validSelection(a)&&![".",".."].includes(a.id)),
  "case.list":rule((_a,d)=>d.observed_count===d.items.length&&new Set(d.items.map(r=>r._id)).size===d.items.length&&d.items.every(r=>safeText(r.name))),
  "case.detail":rule(detail),
  "alert.detail":rule(alert),

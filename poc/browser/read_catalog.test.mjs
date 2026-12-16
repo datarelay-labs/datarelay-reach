@@ -6581,3 +6581,33 @@ test("private SOC comment plan validates scope, existing comments and drift with
   if(savedLocation===undefined)delete globalThis.location;else globalThis.location=savedLocation;
  }
 });
+
+
+test("private SOC asset context binds the actual signed-in tenant and exposes only verified tags",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const digest=createHash("sha256").update("fixture-build").digest("hex");
+ const pin=createHash("sha256").update(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,identity.cust_id])).digest("hex");
+ const savedLocation=globalThis.location,savedFetch=globalThis.fetch;
+ let mode="ok",reads=0;
+ const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  assert.equal(options.method,"GET");
+  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return response({data:identity});
+  assert.equal(url,"/api/assets/asset-1");reads++;
+  return response({data:{id:"asset-1",tenantid:mode==="foreign"?"tenant-b":"tenant-a",org_id:"org-a",
+    tag:mode==="oversize"?Array.from({length:101},(_,i)=>String(i)):["server"],unrelated:"not returned"}});
+ };
+ const run=(tenant="tenant-a")=>browserRead({origin,op:{id:"asset.tags.read",path:"/api/assets",method:"GET"},
+   field:"trusted_binding",expected:"fixture",denial:false,buildDigest:digest,binding:pin,strictSocInventory:true,
+   parameters:{id:"asset-1",selected_tenant_id:tenant}});
+ try{
+  assert.deepEqual(await run(),{status:"OK",data:{id:"asset-1",tags:["server"],selected_tenant_id:"tenant-a",
+    tenantid:"tenant-a",execution_authority:"unverified",completeness:"unverified"}});
+  const before=reads;assert.equal((await run("tenant-b")).status,"FORBIDDEN");assert.equal(reads,before);
+  mode="foreign";assert.equal((await run()).status,"FORBIDDEN");
+  mode="oversize";assert.equal((await run()).status,"UPSTREAM_ERROR");
+ }finally{globalThis.fetch=savedFetch;if(savedLocation===undefined)delete globalThis.location;else globalThis.location=savedLocation;}
+});

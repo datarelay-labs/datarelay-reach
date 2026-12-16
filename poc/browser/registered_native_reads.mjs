@@ -413,6 +413,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       return fail("LIMIT_EXCEEDED");
     }
     if(id==="internal.soc.selected_case_alerts")return bound.inspectInventoryCandidate("case.detail",{...args,include_alerts:true});
+    if(id==="internal.soc.selected_asset_context")return bound.inspectInventoryCandidate("asset.tags.read",args);
     if(id==="internal.soc.selected_cases"||id==="internal.soc.selected_case"||id==="internal.soc.selected_events"||id==="internal.soc.selected_alert")
       return bound.inspectInventoryCandidate({"internal.soc.selected_cases":"case.list","internal.soc.selected_case":"case.detail",
         "internal.soc.selected_events":"event.search","internal.soc.selected_alert":"alert.detail"}[id],args);

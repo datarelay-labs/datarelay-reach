@@ -1349,14 +1349,18 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         tipFeed={id:p.id,expected_enabled:p.expected_enabled};
       }else if(["asset.tags.read","asset.tags.update"].includes(op.id)){
         const p=parameters,updating=op.id==="asset.tags.update";
-        const keys=updating?["id","expected","tags"]:["id"];
+        const selectedAsset=strictSocInventory&&!updating&&Object.hasOwn(p??{},"selected_tenant_id");
+        const keys=updating?["id","expected","tags"]:selectedAsset?["id","selected_tenant_id"]:["id"];
         const validList=value=>Array.isArray(value)&&[...value].every(tag=>typeof tag==="string"&&tag.length>0&&
           tag.trim()===tag&&!/[\x00-\x1f\x7f]/u.test(tag))&&new Set(value).size===value.length;
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==keys.length||
            !keys.every(key=>Object.hasOwn(p,key))||typeof p.id!=="string"||!/^[A-Za-z0-9:._-]+$/.test(p.id)||
-           [".",".."].includes(p.id)||(updating&&(!validList(p.expected)||!validList(p.tags))))
+           [".",".."].includes(p.id)||(selectedAsset&&(p.id.length>200||
+             typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
+             ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())))||
+           (updating&&(!validList(p.expected)||!validList(p.tags))))
           return {status:"INVALID_INPUT"};
-        assetTags=updating?{id:p.id,expected:[...p.expected],tags:[...p.tags]}:{id:p.id};
+        assetTags=updating?{id:p.id,expected:[...p.expected],tags:[...p.tags]}:{id:p.id,...(selectedAsset?{selected_tenant_id:p.selected_tenant_id}:{})};
       }else if(op.id==="receiver.endpoint.update"){
         const plain=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
           Reflect.ownKeys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
@@ -2155,7 +2159,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         }
         if(assetTags){
           const tenant=scopedTenant,{id,expected:baseline,tags}=assetTags;
-          if(!tenant)return {status:"FORBIDDEN"};
+          if(!tenant||assetTags.selected_tenant_id!==undefined&&assetTags.selected_tenant_id!==tenant)return {status:"FORBIDDEN"};
           const url=path+"/"+encodeURIComponent(id);
           const load=async()=>{
             const result=await read(url,262144),asset=result.body?.data;
@@ -2172,7 +2176,17 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           };
           const prior=await load();
           if(prior.status!=="OK")return {status:prior.status};
-          if(tags===undefined)return {status:"OK",data:{id,tags:prior.tags}};
+          if(tags===undefined){
+            if(assetTags.selected_tenant_id!==undefined){
+              if(prior.tags.length>100||prior.tags.some(t=>!t.trim()||new TextEncoder().encode(t).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(t)))
+                return {status:"UPSTREAM_ERROR"};
+              const after=await read("/auth/is_authenticated",65536);
+              if(after.status!==200||after.body?.isAuthenticated!==true||!await sameIdentity())return {status:"AUTH_REQUIRED"};
+              return {status:"OK",data:{id,tags:prior.tags,selected_tenant_id:tenant,tenantid:tenant,
+                execution_authority:"unverified",completeness:"unverified"}};
+            }
+            return {status:"OK",data:{id,tags:prior.tags}};
+          }
           const matches=(left,right)=>{
             const set=new Set(left);
             return set.size===right.length&&right.every(tag=>set.has(tag));

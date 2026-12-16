@@ -150,10 +150,20 @@ fn digest(value: &Value) -> Option<String> {
     )
 }
 
-// Only the existing two read contracts and selected event collection are
-// accepted. Coverage and source hashes are computed from actual inputs,
-// never accepted from the external analysis. Unkeyed events cannot be cited
-// as an exact document. Future evidence domains must add verified contracts.
+// Source selection is closed and independently validated; typed receipt
+// operation must match this exact parameter shape. Asset context is not a
+// document reference and does not imply a relationship to an alert.
+fn supplemental_operation(input: &Value) -> Option<&'static str> {
+    if input.get("end_exclusive").is_some() {
+        Some("internal.soc.selected_report")
+    } else if input.get("start").is_some() {
+        Some("internal.soc.selected_collection")
+    } else if input.get("id").is_some() && input.get("index").is_none() {
+        Some("internal.soc.selected_asset_context")
+    } else {
+        None
+    }
+}
 fn package(
     tenant: &str,
     target_operation: &str,
@@ -225,11 +235,11 @@ fn package(
         json!({"operation":target_operation,"parameters":target_input,"result_sha256":digest(target_result)?}),
     ];
     let mut source_digests = HashSet::new();
+    let mut asset_ids = HashSet::new();
+    let mut asset_context = Vec::new();
     for (input, result) in collections {
-        if input["selected_tenant_id"] != tenant
-            || !valid_result("internal.soc.selected_collection", input, result)
-            || input["end"].as_u64()? > analysis.analysis_timestamp_ms
-        {
+        let op = supplemental_operation(input)?;
+        if input["selected_tenant_id"] != tenant || !valid_result(op, input, result) {
             return None;
         }
         let hash = digest(result)?;
@@ -237,14 +247,51 @@ fn package(
             return None;
         }
         let d = &result["data"];
-        for row in d["items"].as_array()? {
-            if let Some(reference) = row.get("alert") {
-                available.insert(evidence_ref(reference)?);
+        if op == "internal.soc.selected_asset_context" {
+            if !asset_ids.insert(input["id"].as_str()?) {
+                return None;
+            }
+            asset_context.push(json!({"id":d["id"],"tags":d["tags"],"tenantid":tenant,
+                "source_result_sha256":hash,"relationship":"unverified","completeness":"unverified"}));
+            sources.push(
+                json!({"operation":op,"parameters":input,"result_sha256":hash,
+                "coverage":"unverified","completeness":"unverified","relationship":"unverified"}),
+            );
+            continue;
+        }
+        let windows = if op == "internal.soc.selected_report" {
+            if input["end_exclusive"].as_u64()?.checked_sub(1)? > analysis.analysis_timestamp_ms {
+                return None;
+            }
+            d["windows"].as_array()?.iter().collect::<Vec<_>>()
+        } else {
+            if input["end"].as_u64()? > analysis.analysis_timestamp_ms {
+                return None;
+            }
+            vec![d]
+        };
+        let mut unkeyed = 0u64;
+        for window in windows {
+            unkeyed = unkeyed.checked_add(window["unkeyed"].as_u64()?)?;
+            for row in window["items"].as_array()? {
+                if let Some(reference) = row.get("alert") {
+                    available.insert(evidence_ref(reference)?);
+                }
             }
         }
-        sources.push(json!({"operation":"internal.soc.selected_collection","parameters":input,"result_sha256":hash,
-            "coverage":d["coverage"],"completeness":d["completeness"],"unkeyed":d["unkeyed"]}));
+        sources.push(
+            json!({"operation":op,"parameters":input,"result_sha256":hash,
+            "coverage":d["coverage"],"completeness":d["completeness"],"unkeyed":unkeyed}),
+        );
     }
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for r in &available {
+        *counts.entry(r.index.clone()).or_default() += 1;
+    }
+    let indexes = counts
+        .into_iter()
+        .map(|(index, count)| json!({"index":index,"unique_document_count":count}))
+        .collect::<Vec<_>>();
     if !assessment_ok(
         &analysis.assessment,
         &available,
@@ -275,7 +322,10 @@ fn package(
             "classified_alert_count":classified_count,"association_coverage":association_coverage,
             "assessment_coverage":if classified_count as u64==reported_count{"count_matched"}else{"partial"},
             "completeness":"unverified"},
-        "provenance":sources,"execution_authority":"unverified"}),
+        "provenance":sources,"evidence_inventory":{"indexes":indexes,"unique_document_count":available.len(),
+            "index_family":"aella-ser","completeness":"unverified",
+            "asset_context":asset_context,"unqualified_domains":["interflow","user_activity","threat_intelligence_ioc"]},
+        "execution_authority":"unverified"}),
     )
 }
 
@@ -383,7 +433,7 @@ pub(crate) fn package_from_receipts<E: reach_artifact::Env>(
     let (first, rest) = values.split_first().ok_or("INVALID_INPUT")?;
     if rest
         .iter()
-        .any(|v| v["operation"] != "internal.soc.selected_collection")
+        .any(|v| supplemental_operation(&v["parameters"]) != v["operation"].as_str())
     {
         return Err("INVALID_INPUT");
     }
@@ -972,6 +1022,55 @@ mod tests {
         let mut extra = a.clone();
         extra["execution_authority"] = json!("granted");
         assert!(run(&extra).is_none());
+    }
+    #[test]
+    fn evidence_package_accepts_report_windows_and_asset_context_without_inventing_links() {
+        let (p, r, a) = fixture();
+        let cp = json!({"selected_tenant_id":"tenant-a","start":0,"end_exclusive":60000});
+        let row = json!({"timestamp":1500,"tenantid":"tenant-a","alert":{"id":"c","index":"aella-ser-other"}});
+        let w = json!({"selected_tenant_id":"tenant-a","execution_authority":"unverified","timeline_basis":"retained_rows",
+            "items":[row],"collected":1,"pages":1,"duplicates":0,"unkeyed":0,"coverage":"unverified","reason":"coverage_unproven",
+            "window_start":0,"window_end":59999,"pagination":"unstable_snapshot","completeness":"unverified",
+            "timeline":{"items":[{"minute_start":0,"event_count":1}],"window_start":0,"window_end":59999,"completeness":"unverified"}});
+        let cr = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","execution_authority":"unverified","timeline_basis":"retained_rows",
+            "start":0,"end_exclusive":60000,"windows":[w],"summary":{"rows_received":1,"rows_retained":1,"duplicates":0,"unkeyed":0,
+            "pages":1,"limited_windows":0,"scored":0,"untyped":1,"other_typed":0,"event_types":[],"observed_histogram_sum":"1"},
+            "coverage":"unverified","snapshot":"non_atomic","completeness":"unverified"}});
+        let ap = json!({"selected_tenant_id":"tenant-a","id":"asset-1"});
+        let ar = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","tenantid":"tenant-a","id":"asset-1","tags":["server"],
+            "execution_authority":"unverified","completeness":"unverified"}});
+        let mut a = a;
+        a["analysis_timestamp_ms"] = json!(60000);
+        a["assessment"]["supporting_evidence"] = json!([{"id":"c","index":"aella-ser-other"}]);
+        let run = |supp: &[(&Value, &Value)]| {
+            package(
+                "tenant-a",
+                "internal.soc.selected_case_inventory",
+                &p,
+                &r,
+                supp,
+                &serde_json::to_vec(&a).unwrap(),
+                70000,
+            )
+        };
+        let result = run(&[(&cp, &cr), (&ap, &ar)]).unwrap();
+        assert_eq!(result["evidence_inventory"]["unique_document_count"], 3);
+        assert_eq!(
+            result["evidence_inventory"]["indexes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            result["evidence_inventory"]["asset_context"][0]["relationship"],
+            "unverified"
+        );
+        assert!(run(&[(&ap, &ar)]).is_none());
+        let mut bad = ar.clone();
+        bad["data"]["tenantid"] = json!("foreign");
+        assert!(run(&[(&cp, &cr), (&ap, &bad)]).is_none());
+        assert!(run(&[(&cp, &cr), (&ap, &ar), (&ap, &ar)]).is_none());
     }
     #[test]
     fn standalone_and_selected_event_evidence_are_bound_without_claiming_full_coverage() {

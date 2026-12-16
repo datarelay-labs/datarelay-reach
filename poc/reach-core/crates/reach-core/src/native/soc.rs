@@ -30,6 +30,10 @@ pub(crate) enum SocRead<'a> {
         offset: u64,
         min_score: Option<f64>,
     },
+    SelectedAssetContext {
+        tenant: &'a str,
+        id: &'a str,
+    },
     SelectedAlert {
         tenant: &'a str,
         id: &'a str,
@@ -121,6 +125,15 @@ fn index(v: &Value) -> bool {
 }
 fn id(v: &Value) -> bool {
     v.as_str().is_some_and(valid_id)
+}
+fn asset_id(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| {
+        !s.is_empty()
+            && s.len() <= 200
+            && !matches!(s, "." | "..")
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'))
+    })
 }
 fn reference(v: &Value) -> bool {
     fields(v, &["id", "index"], &[]) && id(&v["id"]) && index(&v["index"])
@@ -242,6 +255,13 @@ fn input_ok(op: &str, p: &Value) -> bool {
                 && window(p)
                 && page(p)
         }
+        "internal.soc.selected_asset_context" => {
+            fields(p, &["id", "selected_tenant_id"], &[])
+                && asset_id(&p["id"])
+                && p["selected_tenant_id"]
+                    .as_str()
+                    .is_some_and(valid_selected_tenant)
+        }
         "internal.soc.selected_alert" => {
             fields(p, &["selected_tenant_id", "id", "index"], &[])
                 && p["selected_tenant_id"]
@@ -303,6 +323,7 @@ pub(super) fn operation(op: &str) -> bool {
             | "internal.soc.selected_case_inventory"
             | "internal.soc.selected_events"
             | "internal.soc.selected_alert"
+            | "internal.soc.selected_asset_context"
             | "internal.soc.selected_collection"
             | "internal.soc.selected_report"
             | "internal.soc.selected_investigation"
@@ -363,6 +384,11 @@ impl SocRead<'_> {
                 "internal.soc.selected_events",
                 json!({"selected_tenant_id":tenant,"start":start,"end":end,"limit":limit,"offset":offset}),
                 min_score,
+            ),
+            Self::SelectedAssetContext { tenant, id } => (
+                "internal.soc.selected_asset_context",
+                json!({"id":id,"selected_tenant_id":tenant}),
+                None,
             ),
             Self::SelectedAlert { tenant, id, index } => (
                 "internal.soc.selected_alert",
@@ -1034,6 +1060,33 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                 })
         }
         "internal.soc.selected_events" => events(p, d),
+        "internal.soc.selected_asset_context" => {
+            let mut seen = HashSet::new();
+            fields(
+                d,
+                &[
+                    "id",
+                    "tags",
+                    "selected_tenant_id",
+                    "tenantid",
+                    "execution_authority",
+                    "completeness",
+                ],
+                &[],
+            ) && d["id"] == p["id"]
+                && d["selected_tenant_id"] == p["selected_tenant_id"]
+                && d["tenantid"] == p["selected_tenant_id"]
+                && d["execution_authority"] == "unverified"
+                && d["completeness"] == "unverified"
+                && d["tags"].as_array().is_some_and(|tags| {
+                    tags.len() <= 100
+                        && tags.iter().all(|v| {
+                            text(v)
+                                && v.as_str()
+                                    .is_some_and(|s| !s.trim().is_empty() && seen.insert(s))
+                        })
+                })
+        }
         "internal.soc.selected_alert" => {
             if d["selected_tenant_id"] != p["selected_tenant_id"]
                 || d["tenantid"] != p["selected_tenant_id"]
