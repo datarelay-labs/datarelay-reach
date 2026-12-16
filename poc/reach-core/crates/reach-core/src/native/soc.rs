@@ -40,6 +40,16 @@ pub(crate) enum SocRead<'a> {
         min_score: Option<f64>,
     },
     SelectedCases(&'a str),
+    SelectedCaseAlertsPage {
+        tenant: &'a str,
+        id: &'a str,
+        offset: u64,
+        revision: &'a str,
+    },
+    SelectedCaseAlerts {
+        tenant: &'a str,
+        id: &'a str,
+    },
     SelectedCase {
         tenant: &'a str,
         id: &'a str,
@@ -165,6 +175,27 @@ fn input_ok(op: &str, p: &Value) -> bool {
                     .as_str()
                     .is_some_and(valid_selected_tenant)
         }
+        "internal.soc.selected_case_alerts" => {
+            fields(
+                p,
+                &["selected_tenant_id", "id"],
+                &["offset", "expected_revision"],
+            ) && match (p.get("offset"), p.get("expected_revision")) {
+                (None, None) => true,
+                (Some(offset), Some(revision)) => {
+                    offset.as_u64().is_some_and(|n| (1..=999).contains(&n))
+                        && revision.as_str().is_some_and(|s| {
+                            s.len() == 64
+                                && s.bytes()
+                                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                        })
+                }
+                _ => false,
+            } && p["selected_tenant_id"]
+                .as_str()
+                .is_some_and(valid_selected_tenant)
+                && id(&p["id"])
+        }
         "internal.soc.selected_case" => {
             fields(p, &["selected_tenant_id", "id"], &["alert"])
                 && p["selected_tenant_id"]
@@ -253,6 +284,7 @@ pub(super) fn operation(op: &str) -> bool {
         "case.list"
             | "internal.soc.selected_cases"
             | "internal.soc.selected_case"
+            | "internal.soc.selected_case_alerts"
             | "internal.soc.selected_events"
             | "internal.soc.selected_alert"
             | "internal.soc.selected_collection"
@@ -324,6 +356,21 @@ impl SocRead<'_> {
             Self::SelectedCases(tenant) => (
                 "internal.soc.selected_cases",
                 json!({"selected_tenant_id":tenant}),
+                None,
+            ),
+            Self::SelectedCaseAlertsPage {
+                tenant,
+                id,
+                offset,
+                revision,
+            } => (
+                "internal.soc.selected_case_alerts",
+                json!({"selected_tenant_id":tenant,"id":id,"offset":offset,"expected_revision":revision}),
+                None,
+            ),
+            Self::SelectedCaseAlerts { tenant, id } => (
+                "internal.soc.selected_case_alerts",
+                json!({"selected_tenant_id":tenant,"id":id}),
                 None,
             ),
             Self::SelectedCase { tenant, id } => (
@@ -772,6 +819,79 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                         })
                 })
         }
+        "internal.soc.selected_case_alerts" => {
+            let mut base = d.clone();
+            let Some(obj) = base.as_object_mut() else {
+                return false;
+            };
+            for key in [
+                "associated_alerts",
+                "observed_association_count",
+                "association_coverage",
+                "offset",
+                "relation_revision",
+                "next_offset",
+                "snapshot",
+                "completeness",
+            ] {
+                if obj.remove(key).is_none() {
+                    return false;
+                }
+            }
+            if !valid_result(
+                "internal.soc.selected_case",
+                &json!({"id":p["id"],"selected_tenant_id":p["selected_tenant_id"]}),
+                &json!({"status":"OK","data":base}),
+            ) || d["snapshot"] != "non_atomic"
+                || d["completeness"] != "unverified"
+            {
+                return false;
+            }
+            let (Some(count), Some(observed), Some(rows)) = (
+                d["alert_count"].as_u64(),
+                d["observed_association_count"].as_u64(),
+                d["associated_alerts"].as_array(),
+            ) else {
+                return false;
+            };
+            let offset = p["offset"].as_u64().unwrap_or(0);
+            let revision = d["relation_revision"].as_str().unwrap_or("");
+            if observed > 1000
+                || observed > count
+                || d["offset"] != json!(offset)
+                || (offset > 0 && offset >= observed)
+                || revision.len() != 64
+                || !revision
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || p.get("expected_revision")
+                    .is_some_and(|r| r != &d["relation_revision"])
+                || rows.len() as u64 != observed.saturating_sub(offset).min(20)
+                || d["next_offset"]
+                    != if offset + (rows.len() as u64) < observed {
+                        json!(offset + rows.len() as u64)
+                    } else {
+                        Value::Null
+                    }
+                || d["association_coverage"]
+                    != if rows.len() as u64 == count {
+                        "count_matched"
+                    } else {
+                        "partial"
+                    }
+            {
+                return false;
+            }
+            let mut previous = String::new();
+            rows.iter().all(|row| {
+                let input = json!({"id":row["id"],"index":row["index"],"selected_tenant_id":p["selected_tenant_id"]});
+                if !valid_result("internal.soc.selected_alert", &input, &json!({"status":"OK","data":row})) { return false; }
+                let key = format!("{}/{}",row["index"].as_str().unwrap(),row["id"].as_str().unwrap());
+                if key <= previous { return false; }
+                previous = key;
+                true
+            })
+        }
         "internal.soc.selected_case" => {
             fields(
                 d,
@@ -1052,6 +1172,78 @@ mod tests {
             .unwrap()
             .remove("related_alert");
         assert!(!verify(&missing));
+    }
+
+    #[test]
+    fn selected_case_alerts_checks_scope_counts_order_and_coverage() {
+        let input = SocRead::SelectedCaseAlerts {
+            tenant: "tenant-a",
+            id: "case-1",
+        }
+        .input()
+        .unwrap();
+        let p = &input["parameters"];
+        let item = |id: &str| json!({"id":id,"index":"aella-ser-fixture","timestamp":1000,"selected_tenant_id":"tenant-a","tenantid":"tenant-a","execution_authority":"unverified"});
+        let body = json!({"status":"OK","data":{"id":"case-1","cust_id":"tenant-a","status":"New","severity":"Low","alert_count":2,
+            "selected_tenant_id":"tenant-a","organization_evidence":"matched","execution_authority":"unverified",
+            "associated_alerts":[item("a"),item("b")],"observed_association_count":2,"association_coverage":"count_matched",
+            "offset":0,"relation_revision":"a".repeat(64),"next_offset":null,"snapshot":"non_atomic","completeness":"unverified"}});
+        let verify = |value: &Value| valid_result("internal.soc.selected_case_alerts", p, value);
+        assert!(verify(&body));
+        for (path, replacement) in [
+            ("/data/associated_alerts/1/tenantid", json!("tenant-b")),
+            ("/data/associated_alerts/1/id", json!("a")),
+            ("/data/associated_alerts/0/id", json!("z")),
+            ("/data/associated_alerts/1/index", json!("other")),
+            (
+                "/data/associated_alerts/1/execution_authority",
+                json!("granted"),
+            ),
+            ("/data/observed_association_count", json!(1)),
+            ("/data/alert_count", json!(1)),
+            ("/data/completeness", json!("complete")),
+            ("/data/association_coverage", json!("partial")),
+        ] {
+            let mut bad = body.clone();
+            *bad.pointer_mut(path).unwrap() = replacement;
+            assert!(!verify(&bad), "{path}");
+        }
+        let mut partial = body.clone();
+        partial["data"]["alert_count"] = json!(21);
+        partial["data"]["association_coverage"] = json!("partial");
+        assert!(verify(&partial));
+        let revision = "a".repeat(64);
+        let page = SocRead::SelectedCaseAlertsPage {
+            tenant: "tenant-a",
+            id: "case-1",
+            offset: 20,
+            revision: &revision,
+        }
+        .input()
+        .unwrap();
+        let mut last = body.clone();
+        last["data"]["alert_count"] = json!(21);
+        last["data"]["observed_association_count"] = json!(21);
+        last["data"]["offset"] = json!(20);
+        last["data"]["associated_alerts"] = json!([item("last")]);
+        last["data"]["association_coverage"] = json!("partial");
+        assert!(valid_result(
+            "internal.soc.selected_case_alerts",
+            &page["parameters"],
+            &last
+        ));
+        last["data"]["relation_revision"] = json!("b".repeat(64));
+        assert!(!valid_result(
+            "internal.soc.selected_case_alerts",
+            &page["parameters"],
+            &last
+        ));
+        assert!(SocRead::SelectedCaseAlerts {
+            tenant: "all-tenants",
+            id: "case-1"
+        }
+        .input()
+        .is_none());
     }
 
     #[test]

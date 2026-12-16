@@ -720,12 +720,17 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         search={...p};
       }else if(["receiver.detail","query.saved.detail","alert.watcher.detail","dashboard.custom.detail","sensor.profile.assigned","case.detail","watchlist.detail"].includes(op.id)){
         const hasAlert=op.id==="case.detail"&&Object.hasOwn(parameters??{},"alert");
+        const includeAlerts=op.id==="case.detail"&&strictSocInventory&&Object.hasOwn(parameters??{},"include_alerts");
         const selectedLifecycle=op.id==="alert.watcher.detail"&&strictAthInventory&&nativeDefinitionRead&&Object.hasOwn(parameters??{},"selected_tenant_id")&&Object.hasOwn(parameters,"desired_active");
         const selectedDetail=Object.hasOwn(parameters??{},"selected_tenant_id")&&
           (["query.saved.detail","alert.watcher.detail"].includes(op.id)&&strictAthInventory||op.id==="case.detail"&&strictSocInventory);
         const pinned=selectedLifecycle&&Object.hasOwn(parameters,"expected_revision");
+        const alertPage=includeAlerts&&(Object.hasOwn(parameters,"offset")||Object.hasOwn(parameters,"expected_revision"));
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
-           Reflect.ownKeys(parameters).length!==(selectedLifecycle?(pinned?4:3):1+Number(hasAlert)+Number(selectedDetail))||!Object.hasOwn(parameters,"id")||
+           Reflect.ownKeys(parameters).length!==(selectedLifecycle?(pinned?4:3):1+Number(hasAlert)+Number(selectedDetail)+Number(includeAlerts)+2*Number(alertPage))||!Object.hasOwn(parameters,"id")||
+           (includeAlerts&&(!selectedDetail||hasAlert||parameters.include_alerts!==true))||
+           (alertPage&&(!Number.isSafeInteger(parameters.offset)||parameters.offset<1||parameters.offset>999||
+             typeof parameters.expected_revision!=="string"||!/^[a-f0-9]{64}$/.test(parameters.expected_revision)))||
            (selectedLifecycle&&(typeof parameters.desired_active!=="boolean"||
              pinned&&(typeof parameters.expected_revision!=="string"||!/^[a-f0-9]{64}$/.test(parameters.expected_revision))))||
            (selectedDetail&&(typeof parameters.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(parameters.selected_tenant_id)||
@@ -3114,6 +3119,63 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
              !["Low","Medium","High","Critical"].includes(row.severity)||!Number.isSafeInteger(row.size)||row.size<0)
             return {status:"UPSTREAM_ERROR"};
           const projected={id:detailId,cust_id:row.cust_id,status:row.status,severity:row.severity,alert_count:row.size};
+          if(selectedCase&&parameters.include_alerts===true){
+            // Use the existing reviewed relationship GET and scoped SER
+            // lookup, not an inferred pagination or alternate endpoint.
+            const readRelations=async()=>{
+              const response=await read(detail+"/alerts",262144);
+              if(!await sameIdentity()||response.status===401)return {status:"AUTH_REQUIRED"};
+              if(response.status===403)return {status:"FORBIDDEN"};
+              if(response.status===404)return {status:"NOT_OBSERVED"};
+              const rows=response.body?.data;
+              if(response.status!==200||!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
+              if(rows.length>1000)return {status:"LIMIT_EXCEEDED"};
+              if(rows.length>row.size)return {status:"REVISION_CHANGED"};
+              const refs=[],seen=new Set();
+              for(const r of rows){
+                if(typeof r?._id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(r._id)||
+                   typeof r._index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(r._index))return {status:"UPSTREAM_ERROR"};
+                if((r.tenantid!==undefined&&r.tenantid!==selected)||(r.cust_id!==undefined&&r.cust_id!==selected)||
+                   (r.org_id!==undefined&&r.org_id!==scopedOrganization))return {status:"FORBIDDEN"};
+                const key=r._index+"/"+r._id;
+                if(seen.has(key))return {status:"UPSTREAM_ERROR"};
+                seen.add(key);refs.push({id:r._id,index:r._index});
+              }
+              refs.sort((a,b)=>{const x=a.index+"/"+a.id,y=b.index+"/"+b.id;return x<y?-1:x>y?1:0;});
+              return {status:"OK",refs};
+            };
+            const first=await readRelations();
+            if(first.status!=="OK")return first;
+            const offset=parameters.offset??0;
+            const relation_revision=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+              new TextEncoder().encode(JSON.stringify([binding,hash,selected,detailId,row.org_id??null,row.status,row.severity,row.size,first.refs])))))
+                .map(x=>x.toString(16).padStart(2,"0")).join("");
+            if(parameters.expected_revision!==undefined&&relation_revision!==parameters.expected_revision)return {status:"REVISION_CHANGED"};
+            if(offset>0&&offset>=first.refs.length)return {status:"NOT_OBSERVED"};
+            const associated_alerts=[];
+            for(const ref of first.refs.slice(offset,offset+20)){
+              const verified=await readScopedAlert(ref);
+              if(verified.status!=="OK")return verified;
+              associated_alerts.push(verified.data);
+            }
+            const after=await read(detail,262144),last=after.body?.data;
+            if(!await sameIdentity()||after.status===401)return {status:"AUTH_REQUIRED"};
+            if(after.status===403)return {status:"FORBIDDEN"};
+            if(after.status===404)return {status:"NOT_OBSERVED"};
+            if(after.status!==200||!last)return {status:"UPSTREAM_ERROR"};
+            if(["_id","cust_id","org_id","status","severity","size"].some(k=>last[k]!==row[k]))
+              return {status:"REVISION_CHANGED"};
+            const second=await readRelations();
+            if(second.status!=="OK")return second;
+            if(JSON.stringify(first.refs)!==JSON.stringify(second.refs))return {status:"REVISION_CHANGED"};
+            const membership=await selectedRoster();
+            if(membership.status!=="OK")return membership;
+            return {status:"OK",data:{...projected,selected_tenant_id:selected,organization_evidence:row.org_id===undefined?"not_returned":"matched",
+              execution_authority:"unverified",associated_alerts,observed_association_count:first.refs.length,
+              association_coverage:associated_alerts.length===row.size?"count_matched":"partial",offset,relation_revision,
+              next_offset:offset+associated_alerts.length<first.refs.length?offset+associated_alerts.length:null,
+              snapshot:"non_atomic",completeness:"unverified"}};
+          }
           if(alertRef){
             const related=await read(detail+"/alerts",262144);
             if(!await sameIdentity()||related.status===401)return {status:"AUTH_REQUIRED"};

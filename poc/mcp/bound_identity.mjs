@@ -1,4 +1,5 @@
 import {isIP} from "node:net";
+import {selectedCaseAlertsValid} from "../native-api/soc_reads.mjs";
 
 // Trusted operator identity binding around a dedicated native browser adapter.
 // No identity fingerprint, user data or credentials are returned to MCP.
@@ -130,7 +131,12 @@ export function bindNativeIdentity(proof,expected){
    }else if((["query.saved.list","case.list","alert.watcher.list"].includes(id)&&parameters!==null)||
       (["query.saved.detail","case.detail","alert.watcher.detail"].includes(id)&&Object.hasOwn(parameters??{},"selected_tenant_id"))){
      const p=parameters,detail=id.endsWith(".detail"),hasAlert=id==="case.detail"&&Object.hasOwn(p??{},"alert");
-     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1+Number(detail)+Number(hasAlert)||
+     const includeAlerts=id==="case.detail"&&Object.hasOwn(p??{},"include_alerts");
+     const alertPage=includeAlerts&&(Object.hasOwn(p,"offset")||Object.hasOwn(p,"expected_revision"));
+     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1+Number(detail)+Number(hasAlert)+Number(includeAlerts)+2*Number(alertPage)||
+        (includeAlerts&&(hasAlert||p.include_alerts!==true))||
+        (alertPage&&(!Number.isSafeInteger(p.offset)||p.offset<1||p.offset>999||
+          typeof p.expected_revision!=="string"||!/^[a-f0-9]{64}$/.test(p.expected_revision)))||
         (detail&&(typeof p.id!=="string"||!(id==="alert.watcher.detail"?/^[a-f0-9]{24}$/:/^[A-Za-z0-9_-]{1,128}$/).test(p.id)))||
         !Object.hasOwn(p,"selected_tenant_id")||typeof p.selected_tenant_id!=="string"||
         !/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
@@ -142,7 +148,7 @@ export function bindNativeIdentity(proof,expected){
           typeof a.index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(a.index))return {status:"INVALID_INPUT"};
        caseAlert=Object.freeze({id:a.id,index:a.index});
      }
-     search=Object.freeze({selected_tenant_id:p.selected_tenant_id,...(detail?{id:p.id}:{}),...(caseAlert?{alert:caseAlert}:{})});
+     search=Object.freeze({selected_tenant_id:p.selected_tenant_id,...(detail?{id:p.id}:{}),...(caseAlert?{alert:caseAlert}:{}),...(includeAlerts?{include_alerts:true}:{}) ,...(alertPage?{offset:p.offset,expected_revision:p.expected_revision}:{})});
    }else if(id==="tenant.rbac.inventory"){
      const p=parameters;
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||
@@ -272,12 +278,19 @@ export function bindNativeIdentity(proof,expected){
          completeness:"unverified",execution_authority:"unverified"}};
      }
      if(["case.list","case.detail"].includes(id)&&search?.selected_tenant_id){
-       if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
+       if(["NOT_OBSERVED","REVISION_CHANGED"].includes(v?.status))return {status:v.status};
        const d=v?.data,tenant=search.selected_tenant_id;
        const state=row=>["New","In Progress","Escalated","Resolved","Cancelled"].includes(row.status)&&
           ["Low","Medium","High","Critical"].includes(row.severity)&&row.cust_id===tenant&&
           ["matched","not_returned"].includes(row.organization_evidence);
        if(v?.status!=="OK"||!d||d.selected_tenant_id!==tenant||d.execution_authority!=="unverified")return {status:"UPSTREAM_ERROR"};
+       if(id==="case.detail"&&search.include_alerts){
+         // The registered SOC engine independently checks the descriptor;
+         // this boundary also refuses an invalid or unexpected projection.
+         if(!selectedCaseAlertsValid({id:search.id,selected_tenant_id:tenant,...(search.offset!==undefined?{offset:search.offset,expected_revision:search.expected_revision}:{})},d))
+           return {status:"UPSTREAM_ERROR"};
+         return {status:"OK",data:d};
+       }
        if(id==="case.detail"){
          if(Reflect.ownKeys(d).length!==8+Number(Boolean(caseAlert))||d.id!==search.id||!state(d)||!Number.isSafeInteger(d.alert_count)||d.alert_count<0||
             (caseAlert?d.alert_count===0||!d.related_alert||Reflect.ownKeys(d.related_alert).length!==2||

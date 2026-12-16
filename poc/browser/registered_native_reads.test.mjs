@@ -420,3 +420,24 @@ test("selected query review retains full condition evidence and classifies decla
  assert.deepEqual(await run("normal",{selected_tenant_id:"all-tenants"}),{status:"INVALID_INPUT"});
  assert.deepEqual([queryReads,inventoryReads,watcherReads],[0,0,0]);
 });
+
+test("selected case alert inventory uses the private descriptor and exact bound projection",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="normal",calls=0;
+ const tenant="tenant-a",alert={id:"alert-1",index:"aella-ser-fixture",timestamp:1000,tenantid:tenant,selected_tenant_id:tenant,execution_authority:"unverified"};
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({inspectInventoryCandidate:async(op,a)=>{
+   calls++;assert.equal(op,"case.detail");assert.deepEqual(a,{selected_tenant_id:tenant,id:"case-1",include_alerts:true});
+   if(mode==="drift")return {status:"REVISION_CHANGED"};
+   return {status:"OK",data:{id:"case-1",cust_id:tenant,status:"New",severity:"High",alert_count:1,
+     selected_tenant_id:tenant,organization_evidence:"matched",execution_authority:"unverified",
+     associated_alerts:[{...alert,tenantid:mode==="foreign"?"other":tenant}],observed_association_count:1,
+     association_coverage:mode==="coverage"?"partial":"count_matched",offset:0,relation_revision:pin,next_offset:null,snapshot:"non_atomic",completeness:"unverified"}};
+  }})});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const run=()=>carrier.execute(page,{operation:"internal.soc.selected_case_alerts",parameters:{selected_tenant_id:tenant,id:"case-1"}});
+ const good=await run();assert.equal(good.status,"OK",JSON.stringify(good));assert.deepEqual(good.data.associated_alerts,[alert]);
+ for(const m of ["foreign","coverage"]){mode=m;assert.notEqual((await run()).status,"OK");}
+ mode="drift";assert.deepEqual(await run(),{status:"REVISION_CHANGED"});
+ assert.equal(calls,4);
+});

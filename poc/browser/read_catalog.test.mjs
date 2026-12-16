@@ -6434,3 +6434,80 @@ test("root selected query inventory classifies shared and selected rows, refuses
   assert.deepEqual(await browserRead(args("tenant-a")),{status:"AUTH_REQUIRED"});
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("selected case alert inventory verifies every retained SER and stable case relationships",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ let tenant="tenant-a",mode="normal",relations=0,details=0,lookups=0,mutations=0;
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;globalThis.location={origin};
+ const refs=()=>Array.from({length:mode==="cap"?21:mode==="empty"?0:2},(_,i)=>({_id:"alert-"+String(i).padStart(2,"0"),_index:"aella-ser-fixture"})).reverse();
+ globalThis.fetch=async(url,opts)=>{
+  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return response({data:identity});
+  if(url==="/api/tenants?fields=cust_name,cust_id")return response({data:["tenant-a","tenant-b"].map(cust_id=>({cust_id,cust_name:cust_id}))});
+  if(url==="/api/cases/case-1"){
+   details++;assert.equal(opts.method,"GET");
+   return response({data:{_id:"case-1",cust_id:tenant,org_id:"org-a",status:mode==="case-drift"&&details===2?"Resolved":"New",
+     severity:"High",size:mode==="short"?3:refs().length}});
+  }
+  if(url==="/api/cases/case-1/alerts"){
+   relations++;assert.equal(opts.method,"GET");
+   if(mode==="denied")return response({},403);
+   const rows=refs();
+   if(mode==="duplicate")rows[1]=rows[0];
+   if(mode==="foreign")rows[0].tenantid="other";
+   if(mode==="bad-index")rows[0]._index="other";
+   if(mode==="relation-drift"&&relations===2)rows[0]._id="new-id";
+   return response({data:rows});
+  }
+  if(url==="/api/asset_events"){
+   lookups++;assert.equal(opts.method,"POST");
+   const query=JSON.parse(opts.body).query;
+   const must=query.query.constant_score.filter.bool.must;
+   assert.deepEqual(must[0],{term:{"tenantid.keyword":tenant}});
+   assert.deepEqual(must[1],{term:{_index:"aella-ser-fixture"}});
+   const id=must[2].ids.values[0];
+   if(mode==="missing")return response({data:{timed_out:false,_shards:{failed:0},hits:{hits:[]}}});
+   return response({data:{timed_out:false,_shards:{failed:0},hits:{hits:[{_id:id,_index:"aella-ser-fixture",
+      _source:{tenantid:mode==="foreign-hit"?"other":tenant,timestamp:1000,score:80}}]}}});
+  }
+  mutations++;assert.fail("unexpected request "+url);
+ };
+ const run=async(m,overrides={})=>{mode=m;relations=details=lookups=0;
+  return browserRead({origin,op:{id:"case.detail",path:"/api/cases",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,
+    buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,null])),
+    strictSocInventory:true,parameters:{selected_tenant_id:tenant,id:"case-1",include_alerts:true,...overrides}});
+ };
+ try{
+  for(const selected of ["tenant-a","tenant-b"]){
+   tenant=selected;const good=await run("normal");assert.equal(good.status,"OK",JSON.stringify(good));
+   assert.deepEqual(good.data.associated_alerts.map(r=>r.id),["alert-00","alert-01"]);
+   assert.ok(good.data.associated_alerts.every(r=>r.tenantid===tenant));
+   assert.equal(good.data.association_coverage,"count_matched");assert.equal(good.data.completeness,"unverified");
+   assert.deepEqual([details,relations,lookups],[2,2,2]);
+  }
+  const partial=await run("cap");assert.equal(partial.status,"OK",JSON.stringify(partial));
+  assert.equal(partial.data.associated_alerts.length,20);assert.equal(partial.data.observed_association_count,21);
+  assert.equal(partial.data.association_coverage,"partial");assert.equal(lookups,20);
+  assert.equal(partial.data.next_offset,20);
+  const last=await run("cap",{offset:20,expected_revision:partial.data.relation_revision});
+  assert.equal(last.status,"OK",JSON.stringify(last));assert.equal(last.data.offset,20);
+  assert.deepEqual(last.data.associated_alerts.map(r=>r.id),["alert-20"]);assert.equal(last.data.next_offset,null);
+  assert.equal(lookups,1);
+  assert.deepEqual(await run("cap",{offset:20,expected_revision:"f".repeat(64)}),{status:"REVISION_CHANGED"});
+  assert.equal(lookups,0);
+  assert.deepEqual(await run("cap",{offset:20}),{status:"INVALID_INPUT"});
+  const short=await run("short");assert.equal(short.data.association_coverage,"partial");
+  const empty=await run("empty");assert.equal(empty.data.association_coverage,"count_matched");assert.equal(lookups,0);
+  for(const [m,status] of [["duplicate","UPSTREAM_ERROR"],["foreign","FORBIDDEN"],["foreign-hit","FORBIDDEN"],
+    ["bad-index","UPSTREAM_ERROR"],["missing","NOT_OBSERVED"],["denied","FORBIDDEN"],
+    ["relation-drift","REVISION_CHANGED"],["case-drift","REVISION_CHANGED"]]){
+   assert.deepEqual(await run(m),{status},m);
+  }
+  assert.deepEqual(await run("normal",{include_alerts:false}),{status:"INVALID_INPUT"});
+  assert.deepEqual(await run("normal",{selected_tenant_id:"all-tenants"}),{status:"INVALID_INPUT"});
+  assert.equal(mutations,0);
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

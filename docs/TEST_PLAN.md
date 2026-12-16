@@ -5,7 +5,7 @@ In addition to API-T01–08: P0 requires authorized index/field/sample discovery
 
 ### O-18 — independent on-premises AI SOC gate (SOC-T01–06)
 
-All are P0 workflow verification within B1/WP3/N4b; pending, not a claim of implementation or live qualification. Use the normative inventory in NATIVE_API_SCOPE.md. Existing API-T01–08 remain mandatory.
+All are P0 workflow verification within B1/WP3/N4b; pending acceptance, not a claim of live qualification. Use the normative inventory in NATIVE_API_SCOPE.md. Existing API-T01–08 remain mandatory. SOC-T01 implementation evidence (2026-12-16): private selected case-alert paging fixture validates two tenants, 21 associations across 20+1 pages, exact SER reads, empty and short relationship inventory, duplicate/invalid reference/foreign row and hit denial, authorization denial, case and association drift, stale revision and invalid continuation, worker and bound-identity output validation. Final Node catalog 109/109 and carrier/identity 44/44 PASS; Rust independent result regression included in CI, local build/check timed out before completion. Live AIO Case #2490 UI Case Score Breakdown and 3 associated alerts observed, not native wire or AI-field evidence. SOC-T01 remains open; all SOC-T02–06 exit requirements unchanged.
 
 | Test | Required witness |
 |---|---|

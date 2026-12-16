@@ -521,3 +521,28 @@ test("selected case relation is exact and does not widen the bound proof",async(
  const summary=await p.inspectInventoryCandidate("case.detail",{selected_tenant_id:tenant,id:"case-1"});
  assert.equal(summary.status,"OK");assert.equal(Object.hasOwn(summary.data,"related_alert"),false);
 });
+test("bound selected case alerts preserves pinned pages and rejects forged coverage",async()=>{
+ const binding="a".repeat(64),tenant="tenant-a",revision="b".repeat(64);
+ let mode="normal",calls=0;
+ const proof={status:async()=>({authenticated:true}),
+  identityBinding:async(expected,pin)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(pin===null||pin===binding),...(pin===null?{binding}:{})}),
+  inspectInventory:async(op,account,pin,args)=>{
+   calls++;assert.equal(op,"case.detail");assert.equal(account,"fixture");assert.equal(pin,binding);
+   assert.deepEqual(args,{id:"case-1",selected_tenant_id:tenant,include_alerts:true,offset:20,expected_revision:revision});
+   if(mode==="drift")return {status:"REVISION_CHANGED"};
+   return {status:"OK",data:{id:"case-1",cust_id:tenant,status:"New",severity:"High",alert_count:21,
+     selected_tenant_id:tenant,organization_evidence:"matched",execution_authority:"unverified",
+     associated_alerts:[{id:"a20",index:"aella-ser-fixture",timestamp:1000,selected_tenant_id:tenant,tenantid:mode==="foreign"?"other":tenant,execution_authority:"unverified"}],
+     observed_association_count:21,association_coverage:mode==="coverage"?"count_matched":"partial",
+     offset:20,relation_revision:mode==="wrong-revision"?binding:revision,next_offset:null,snapshot:"non_atomic",completeness:"unverified"}};
+  }};
+ const p=bindNativeIdentity(proof,"fixture");
+ const input={id:"case-1",selected_tenant_id:tenant,include_alerts:true,offset:20,expected_revision:revision};
+ assert.equal((await p.inspectInventoryCandidate("case.detail",input)).status,"OK");
+ for(const m of ["foreign","coverage","wrong-revision"]){mode=m;assert.deepEqual(await p.inspectInventoryCandidate("case.detail",input),{status:"UPSTREAM_ERROR"});}
+ mode="drift";assert.deepEqual(await p.inspectInventoryCandidate("case.detail",input),{status:"REVISION_CHANGED"});
+ const before=calls;
+ assert.deepEqual(await p.inspectInventoryCandidate("case.detail",{...input,offset:0}),{status:"INVALID_INPUT"});
+ assert.deepEqual(await p.inspectInventoryCandidate("case.detail",{...input,include_alerts:false}),{status:"INVALID_INPUT"});
+ assert.equal(calls,before);
+});

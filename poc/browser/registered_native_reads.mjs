@@ -378,6 +378,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
         window_start:args.start,window_end:args.end,pagination:"unstable_snapshot",completeness:"unverified",timeline:timeline.data,
         ...(selected?{selected_tenant_id,execution_authority:"unverified",timeline_basis:"retained_rows"}:{})}};
     }
+    if(id==="internal.soc.selected_case_alerts")return bound.inspectInventoryCandidate("case.detail",{...args,include_alerts:true});
     if(id==="internal.soc.selected_cases"||id==="internal.soc.selected_case"||id==="internal.soc.selected_events"||id==="internal.soc.selected_alert")
       return bound.inspectInventoryCandidate({"internal.soc.selected_cases":"case.list","internal.soc.selected_case":"case.detail",
         "internal.soc.selected_events":"event.search","internal.soc.selected_alert":"alert.detail"}[id],args);
