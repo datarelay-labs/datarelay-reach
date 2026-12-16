@@ -35,7 +35,7 @@ export const isFrameRevision = value => integerIn(value, 1, 2 ** 53);
 
 function isKey(value) {
   return typeof value === "string" &&
-    /^(?:Key[A-Z]|Digit[0-9]|Enter|Tab|Escape|Backspace|Delete|Arrow(?:Up|Down|Left|Right)|F(?:[1-9]|1[0-2])|(?:Alt|Control|Meta|Shift)(?:Left|Right))$/u.test(value);
+    /^(?:Key[A-Z]|Digit[0-9]|Enter|Tab|Escape|Backspace|Delete|Space|Home|End|PageUp|PageDown|Insert|Arrow(?:Up|Down|Left|Right)|F(?:[1-9]|1[0-2])|(?:Alt|Control|Meta|Shift)(?:Left|Right))$/u.test(value);
 }
 
 function areModifiers(value) {

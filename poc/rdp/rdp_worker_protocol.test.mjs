@@ -100,7 +100,8 @@ test("input, resize, capture and input results round trip across split and joine
     key, {...key, action: "down", key: "ControlLeft", modifiers: []},
     {...key, action: "up", key: "MetaRight", modifiers: []},
     ...["KeyZ", "Digit0", "Digit9", "Enter", "Tab", "Escape", "Backspace", "Delete",
-      "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "F1", "F12"].map(code => ({...key, key: code})),
+      "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "F1", "F12",
+      "Space", "Home", "End", "PageUp", "PageDown", "Insert"].map(code => ({...key, key: code})),
     ...["한글", "English", typed.text, "😀".repeat(512)].map(text => ({...typed, text})),
     resize, {...resize, height: 480}, {...resize, width: 3840, height: 2160},
     capture, delivered, rejected, unknown

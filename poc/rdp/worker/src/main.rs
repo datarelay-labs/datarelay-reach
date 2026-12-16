@@ -840,9 +840,22 @@ mod tests {
         assert!(!accepted(
             r#"{"type":"input_key","action":"down","key":"Digit10","modifiers":[]}"#
         ));
-        assert!(!accepted(
-            r#"{"type":"input_key","action":"down","key":"Space","modifiers":[]}"#
-        ));
+        for key in ["Space", "Home", "End", "PageUp", "PageDown", "Insert"] {
+            assert!(
+                accepted(&format!(
+                    r#"{{"type":"input_key","action":"down","key":"{key}","modifiers":[]}}"#
+                )),
+                "{key}"
+            );
+        }
+        for key in ["CapsLock", "NumLock", "PrintScreen", "Numpad1", "space", "PageUP"] {
+            assert!(
+                !accepted(&format!(
+                    r#"{{"type":"input_key","action":"down","key":"{key}","modifiers":[]}}"#
+                )),
+                "{key}"
+            );
+        }
         assert!(!accepted(
             r#"{"type":"input_key","action":"press","key":"KeyQ","modifiers":["Shift","Alt"]}"#
         ));

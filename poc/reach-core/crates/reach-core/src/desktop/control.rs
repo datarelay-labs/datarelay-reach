@@ -88,6 +88,12 @@ fn is_key(key: &str) -> bool {
         "ArrowDown",
         "ArrowLeft",
         "ArrowRight",
+        "Space",
+        "Home",
+        "End",
+        "PageUp",
+        "PageDown",
+        "Insert",
     ];
     let bytes = key.as_bytes();
     named.contains(&key)
@@ -504,6 +510,13 @@ mod tests {
             "ControlRight",
             "MetaLeft",
             "ShiftRight",
+            // The editing and navigation keys (added 2026-12-16): a checkbox toggles on Space, not on a typed space.
+            "Space",
+            "Home",
+            "End",
+            "PageUp",
+            "PageDown",
+            "Insert",
         ] {
             assert!(Input::from_json(&key(good, json!([]))).is_some(), "{good}");
         }
@@ -516,10 +529,15 @@ mod tests {
             "F0",
             "F13",
             "F01",
-            "Space",
             "Alt",
-            "Home",
             "ShiftMiddle",
+            "CapsLock",
+            "NumLock",
+            "PrintScreen",
+            "Numpad1",
+            "space",
+            "Spacebar",
+            "PageUP",
             "",
         ] {
             assert!(Input::from_json(&key(bad, json!([]))).is_none(), "{bad}");
