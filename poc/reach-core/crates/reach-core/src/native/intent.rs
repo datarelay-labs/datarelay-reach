@@ -446,6 +446,7 @@ enum WriteKind {
     Manual,
     QueryRename,
     CaseComment,
+    WatchlistUpdate,
 }
 impl WriteKind {
     fn from_effect(op: &str) -> Option<Self> {
@@ -456,6 +457,7 @@ impl WriteKind {
             "ath.run.manual" => Some(Self::Manual),
             "query.saved.rename" => Some(Self::QueryRename),
             "case.comment.create" => Some(Self::CaseComment),
+            "watchlist.definition.update" => Some(Self::WatchlistUpdate),
             _ => None,
         }
     }
@@ -467,6 +469,7 @@ impl WriteKind {
             Self::Manual => "internal.ath.manual.plan",
             Self::QueryRename => "internal.query.rename.plan",
             Self::CaseComment => "internal.soc.case_comment.plan",
+            Self::WatchlistUpdate => "internal.config.watchlist.plan",
         }
     }
     fn valid(self, parameters: &Value) -> bool {
@@ -476,6 +479,7 @@ impl WriteKind {
             Self::Manual => valid_manual_input(parameters),
             Self::QueryRename => valid_rename_input(parameters),
             Self::CaseComment => valid_case_comment_input(parameters),
+            Self::WatchlistUpdate => valid_watchlist_input(parameters),
             _ => valid_creation_input(self.plan(), parameters),
         }
     }
@@ -486,6 +490,7 @@ enum WritePlan {
     Manual(PinnedDefinitionPlan),
     QueryRename(PinnedDefinitionPlan),
     CaseComment(PinnedDefinitionPlan),
+    WatchlistUpdate(PinnedDefinitionPlan),
 }
 impl WritePlan {
     fn parse(kind: WriteKind, site: &Site, parameters: &Value, body: &Value) -> io::Result<Self> {
@@ -499,6 +504,9 @@ impl WritePlan {
             }
             WriteKind::CaseComment => {
                 PinnedDefinitionPlan::parse(kind, site, parameters, body).map(Self::CaseComment)
+            }
+            WriteKind::WatchlistUpdate => {
+                PinnedDefinitionPlan::parse(kind, site, parameters, body).map(Self::WatchlistUpdate)
             }
             _ => CreationPlan::parse(site, kind.plan(), parameters, body).map(Self::Creation),
         }
@@ -521,6 +529,10 @@ impl WritePlan {
             Some(kind @ WriteKind::CaseComment) => {
                 PinnedDefinitionPlan::restore(kind, site, lease, recovered).map(Self::CaseComment)
             }
+            Some(kind @ WriteKind::WatchlistUpdate) => {
+                PinnedDefinitionPlan::restore(kind, site, lease, recovered)
+                    .map(Self::WatchlistUpdate)
+            }
             Some(_) => CreationPlan::restore(site, lease, recovered).map(Self::Creation),
             None => Err(denied()),
         }
@@ -537,13 +549,19 @@ impl WritePlan {
             Self::Manual(p) => kind == WriteKind::Manual && &p.parameters == parameters,
             Self::QueryRename(p) => kind == WriteKind::QueryRename && &p.parameters == parameters,
             Self::CaseComment(p) => kind == WriteKind::CaseComment && &p.parameters == parameters,
+            Self::WatchlistUpdate(p) => {
+                kind == WriteKind::WatchlistUpdate && &p.parameters == parameters
+            }
         }
     }
     fn reserve(&self, e: &ScheduleExecution<'_>) -> io::Result<(KeyedNativeIntent, Admission)> {
         match self {
             Self::Schedule(p) => p.reserve(e.store, e.leases, e.lease, e.key, e.request),
             Self::Creation(p) => p.reserve(e.store, e.leases, e.lease, e.key, e.request),
-            Self::Manual(p) | Self::QueryRename(p) | Self::CaseComment(p) => p.reserve(e),
+            Self::Manual(p)
+            | Self::QueryRename(p)
+            | Self::CaseComment(p)
+            | Self::WatchlistUpdate(p) => p.reserve(e),
         }
     }
     fn workflow_scope(&self) -> Option<Value> {
@@ -584,13 +602,19 @@ impl WritePlan {
             Self::Creation(p) => {
                 json!({"operation":p.operation,"parameters":p.parameters,"plan":p.evidence})
             }
-            Self::Manual(p) | Self::QueryRename(p) | Self::CaseComment(p) => {
+            Self::Manual(p)
+            | Self::QueryRename(p)
+            | Self::CaseComment(p)
+            | Self::WatchlistUpdate(p) => {
                 json!({"operation":p.operation,"parameters":p.parameters,"plan":p.evidence})
             }
         }
     }
     fn readback(&self, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::WatchlistUpdate(p) if assigned_id.is_none() => Ok(
+                json!({"operation":"internal.config.watchlist.reconcile","parameters":p.watchlist_witness()?}),
+            ),
             Self::CaseComment(p) => {
                 let id = assigned_id.filter(|id| valid_id(id)).ok_or_else(denied)?;
                 let mut parameters = p.parameters.clone();
@@ -645,6 +669,13 @@ impl WritePlan {
     }
     fn witness(&self, result: &Value, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::WatchlistUpdate(p) if assigned_id.is_none() => {
+                let expected = p.watchlist_witness()?;
+                if *result != json!({"status":"OK","data":expected}) {
+                    return Err(denied());
+                }
+                Ok(result["data"].clone())
+            }
             Self::CaseComment(p) => {
                 let id = assigned_id.filter(|id| valid_id(id)).ok_or_else(denied)?;
                 let d = &p.evidence;
@@ -1245,6 +1276,9 @@ impl ScheduleExecution<'_> {
     pub(crate) async fn run_case_comment(self, transport: &dyn NativeScheduleTransport) -> Value {
         self.run_kind(transport, WriteKind::CaseComment).await
     }
+    pub(crate) async fn run_watchlist(self, transport: &dyn NativeScheduleTransport) -> Value {
+        self.run_kind(transport, WriteKind::WatchlistUpdate).await
+    }
     async fn run_kind(self, transport: &dyn NativeScheduleTransport, kind: WriteKind) -> Value {
         self.run_kind_scoped(transport, kind, None).await
     }
@@ -1405,7 +1439,7 @@ impl ScheduleExecution<'_> {
             return status("PENDING");
         }
         let assigned_id = match &plan {
-            WritePlan::Schedule(_) | WritePlan::QueryRename(_)
+            WritePlan::Schedule(_) | WritePlan::QueryRename(_) | WritePlan::WatchlistUpdate(_)
                 if data.as_object().is_some_and(|o| o.len() == 2)
                     && matches!(
                         data["evaluator_status"].as_str(),
@@ -2037,6 +2071,11 @@ impl PinnedDefinitionPlan {
                 "case",
                 valid_case_comment_plan(site, parameters, result),
             ),
+            WriteKind::WatchlistUpdate => (
+                "watchlist.definition.update",
+                "watchlist.definition",
+                valid_watchlist_plan(site, parameters, result),
+            ),
             _ => return Err(denied()),
         };
         if result["status"] != "NATIVE_PLAN" || !valid {
@@ -2050,6 +2089,18 @@ impl PinnedDefinitionPlan {
             parameters: parameters.clone(),
             evidence: result["data"].clone(),
         })
+    }
+    fn watchlist_witness(&self) -> io::Result<Value> {
+        if self.operation != "watchlist.definition.update" {
+            return Err(denied());
+        }
+        let d = &self.evidence;
+        let b = &d["body"];
+        Ok(
+            json!({"id":self.parameters["id"],"name":b["name"],"type":b["type"],"value_count":b["values"].as_array().ok_or_else(denied)?.len(),
+          "desired_revision":d["desired_revision"],"build_revision":d["build_revision"],"tenant_id":d["tenant_id"],
+          "organization_id":d["organization_id"],"identity_binding":d["identity_binding"],"registry_revision":d["registry_revision"]}),
+        )
     }
     fn rename_scope(&self) -> io::Result<serde_json::Map<String, Value>> {
         if self.operation != "query.saved.rename" {
@@ -2154,6 +2205,130 @@ impl PinnedDefinitionPlan {
     }
 }
 
+fn watchlist_name(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| {
+        valid_name(s)
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" _.()-".contains(&b))
+    })
+}
+fn watchlist_type(v: &Value) -> bool {
+    matches!(v.as_str(), Some("number" | "string" | "ip" | "date"))
+}
+fn watchlist_values(kind: &Value, v: &Value) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    v.as_array().is_some_and(|items| {
+        !items.is_empty()
+            && items.len() <= 2000
+            && serde_json::to_vec(v).is_ok_and(|b| b.len() <= 8192)
+            && items.iter().all(|x| {
+                let valid = if kind == "number" {
+                    x.as_f64()
+                        .is_some_and(|n| n.is_finite() && n.abs() <= MAX_SAFE as f64)
+                } else {
+                    x.as_str().is_some_and(|s| bounded(s, 256))
+                };
+                valid && seen.insert(x.to_string())
+            })
+    })
+}
+fn watchlist_digest(v: &Value) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    Some(format!("{:x}", Sha256::digest(serde_json::to_vec(v).ok()?)))
+}
+fn valid_watchlist_input(p: &Value) -> bool {
+    let c = &p["change"];
+    p.as_object().is_some_and(|m| m.len() == 5)
+        && p["id"].as_str().is_some_and(valid_id)
+        && watchlist_name(&p["expected_name"])
+        && watchlist_type(&p["type"])
+        && p["definition_revision"].as_str().is_some_and(revision)
+        && c.as_object().is_some_and(|m| m.len() == 2)
+        && match c["kind"].as_str() {
+            Some("rename") => watchlist_name(&c["name"]) && c["name"] != p["expected_name"],
+            Some("add" | "remove") => watchlist_values(&p["type"], &c["values"]),
+            _ => false,
+        }
+}
+fn valid_watchlist_plan(site: &Site, p: &Value, result: &Value) -> bool {
+    let d = &result["data"];
+    let before = &d["before"];
+    if !eligible(site)
+        || !valid_watchlist_input(p)
+        || result["status"] != "NATIVE_PLAN"
+        || !result.as_object().is_some_and(|m| m.len() == 2)
+        || !d.as_object().is_some_and(|m| m.len() == 10)
+        || !d["tenant_id"]
+            .as_str()
+            .is_some_and(super::valid_selected_tenant)
+        || !d["organization_id"]
+            .as_str()
+            .is_some_and(|s| bounded(s, 256))
+        || ![
+            "definition_revision",
+            "desired_revision",
+            "build_revision",
+            "identity_binding",
+            "registry_revision",
+        ]
+        .iter()
+        .all(|k| d[*k].as_str().is_some_and(revision))
+        || d["definition_revision"] != p["definition_revision"]
+        || d["definition_revision"] == d["desired_revision"]
+        || *before
+            != json!({"id":p["id"],"name":p["expected_name"],"type":p["type"],"values":before["values"],
+          "tenant_id":d["tenant_id"],"organization_id":d["organization_id"]})
+        || !watchlist_values(&p["type"], &before["values"])
+        || watchlist_digest(before).as_deref() != d["definition_revision"].as_str()
+    {
+        return false;
+    }
+    let c = &p["change"];
+    let mut values = before["values"].as_array().expect("validated").clone();
+    match c["kind"].as_str() {
+        Some("add") => {
+            for x in c["values"].as_array().expect("validated") {
+                if !values.contains(x) {
+                    values.push(x.clone());
+                }
+            }
+        }
+        Some("remove") => {
+            values.retain(|x| !c["values"].as_array().expect("validated").contains(x))
+        }
+        Some("rename") => {}
+        _ => return false,
+    }
+    let mut desired = before.clone();
+    if c["kind"] == "rename" {
+        desired["name"] = c["name"].clone();
+    }
+    desired["values"] = json!(values);
+    let body = json!({"name":desired["name"],"cust_id":d["tenant_id"],"type":p["type"],"values":desired["values"]});
+    watchlist_values(&p["type"], &desired["values"])
+        && watchlist_digest(&desired).as_deref() == d["desired_revision"].as_str()
+        && d["body"] == body
+        && d["body_json"].as_str().is_some_and(|s| {
+            s.len() <= 12288 && serde_json::from_str::<Value>(s).is_ok_and(|v| v == body)
+        })
+        && serde_json::to_vec(&json!({"parameters":p,"evidence":d})).is_ok_and(|b| b.len() <= 65536)
+}
+fn valid_watchlist_projection(d: &Value, revision_key: &str) -> bool {
+    d["id"].as_str().is_some_and(valid_id)
+        && watchlist_name(&d["name"])
+        && watchlist_type(&d["type"])
+        && d["value_count"]
+            .as_u64()
+            .is_some_and(|n| (1..=2000).contains(&n))
+        && d[revision_key].as_str().is_some_and(revision)
+        && d["build_revision"].as_str().is_some_and(revision)
+        && d["tenant_id"]
+            .as_str()
+            .is_some_and(super::valid_selected_tenant)
+        && d["organization_id"]
+            .as_str()
+            .is_some_and(|s| bounded(s, 256))
+}
 fn valid_rename_input(p: &Value) -> bool {
     let name = |v: &Value| {
         v.as_str().is_some_and(|s| {
@@ -3075,6 +3250,39 @@ pub(crate) fn validate_inspection(
             exact_page() && valid_case_comment_reconcile(site, &input["parameters"], body)
         }
         (Some("internal.soc.case_comment.reconcile"), Some("UNCHANGED")) => false,
+        (Some("internal.config.watchlist.inspect"), Some("OK")) => {
+            let p = &input["parameters"];
+            let d = &body["data"];
+            exact_page()
+                && eligible(site)
+                && p.as_object().is_some_and(|m| m.len() == 1)
+                && p["id"] == d["id"]
+                && body.as_object().is_some_and(|m| m.len() == 2)
+                && d.as_object().is_some_and(|m| m.len() == 8)
+                && valid_watchlist_projection(d, "definition_revision")
+        }
+        (Some("internal.config.watchlist.plan"), Some("NATIVE_PLAN")) => {
+            exact_page() && valid_watchlist_plan(site, &input["parameters"], body)
+        }
+        (Some("internal.config.watchlist.reconcile"), Some("OK")) => {
+            let p = &input["parameters"];
+            exact_page()
+                && eligible(site)
+                && p.as_object().is_some_and(|m| m.len() == 10)
+                && valid_watchlist_projection(p, "desired_revision")
+                && ["identity_binding", "registry_revision"]
+                    .iter()
+                    .all(|k| p[*k].as_str().is_some_and(revision))
+                && *body == json!({"status":"OK","data":p})
+        }
+        (
+            Some(
+                "internal.config.watchlist.inspect"
+                | "internal.config.watchlist.plan"
+                | "internal.config.watchlist.reconcile",
+            ),
+            Some("OK" | "UNCHANGED" | "NATIVE_PLAN"),
+        ) => false,
         (Some("internal.query.rename.plan"), Some("NATIVE_PLAN")) => {
             exact_page() && valid_rename_plan(site, &input["parameters"], body)
         }
@@ -3682,6 +3890,39 @@ mod tests {
         let mut other = params();
         other["expected_minutes"] = json!(8);
         assert!(AthPlan::parse(&dp, &other, &result).is_err());
+    }
+
+    #[test]
+    fn watchlist_plan_independently_checks_delta_body_and_positive_witness() {
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let before = json!({"id":"w1","name":"Watchlist","type":"string","values":["a","b"],"tenant_id":"tenant-a","organization_id":"org-a"});
+        let mut desired = before.clone();
+        desired["values"] = json!(["a", "b", "c"]);
+        let original = watchlist_digest(&before).unwrap();
+        let next = watchlist_digest(&desired).unwrap();
+        let p = json!({"id":"w1","expected_name":"Watchlist","type":"string","definition_revision":original,"change":{"kind":"add","values":["b","c"]}});
+        let body =
+            json!({"name":"Watchlist","cust_id":"tenant-a","type":"string","values":["a","b","c"]});
+        let plan = json!({"status":"NATIVE_PLAN","data":{"before":before,"body":body,"body_json":body.to_string(),"definition_revision":original,
+            "desired_revision":next,"tenant_id":"tenant-a","organization_id":"org-a","build_revision":"b".repeat(64),
+            "identity_binding":"c".repeat(64),"registry_revision":"d".repeat(64)}});
+        let parsed = WritePlan::parse(WriteKind::WatchlistUpdate, &dp, &p, &plan).unwrap();
+        let input = parsed.readback(None).unwrap();
+        assert!(parsed
+            .witness(&json!({"status":"OK","data":input["parameters"]}), None)
+            .is_ok());
+        let mut bad = plan.clone();
+        bad["data"]["body"]["values"] = json!(["b", "c"]);
+        bad["data"]["body_json"] = json!(bad["data"]["body"].to_string());
+        assert!(WritePlan::parse(WriteKind::WatchlistUpdate, &dp, &p, &bad).is_err());
+        let mut bad = plan.clone();
+        bad["data"]["before"]["tenant_id"] = json!("foreign");
+        assert!(WritePlan::parse(WriteKind::WatchlistUpdate, &dp, &p, &bad).is_err());
+        let mut bad = input["parameters"].clone();
+        bad["value_count"] = json!(2);
+        assert!(parsed
+            .witness(&json!({"status":"OK","data":bad}), None)
+            .is_err());
     }
 
     #[test]

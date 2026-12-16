@@ -876,3 +876,7 @@ CI finding of this round (WP-F): the heads 61f5e17 and c0d52b2 failed `affected-
 ### ATH activation candidate (O-20)
 
 Private actionless single-query activation/deactivation uses the existing schedule executor; fixture verifies exact unchanged definition, pinned query revision, explicit state pair, rejection of coupled edits and unqualified actions, and read-only positive reconciliation. Rust independent parser regression added; actual DP authority/effect and integrated restart qualification pending.
+
+### WP-C Watchlist durable configuration candidate
+
+Verify revision-only inspection (no raw values in the summary), rename/add/remove exact old/new array preservation, same tenant and explicit org, stale revision refusal before PUT, one-shot body/route and no replay, positive digest readback and recovery. Existing encrypted intent material carries bounded old and desired arrays internally. No actual DP mutation or public promotion; integrated crash/restart and full tests remain.

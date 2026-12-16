@@ -18,6 +18,7 @@ const allowed=new Set(["query.saved.test","ath.query.preview"]);
 const planOperation="internal.ath.schedule.plan",recoveryOperation="internal.ath.schedule.reconcile";
 const manualPlanOperation="internal.ath.manual.plan",manualOperation="ath.run.manual";
 const commentPlanOperation="internal.soc.case_comment.plan",commentOperation="case.comment.create",commentReconcile="internal.soc.case_comment.reconcile";
+const watchlistOperation="watchlist.definition.update",watchlistInspect="internal.config.watchlist.inspect",watchlistPlan="internal.config.watchlist.plan",watchlistReconcile="internal.config.watchlist.reconcile";
 const renameOperation="query.saved.rename",renamePlan="internal.query.rename.plan",renameReconcile="internal.query.rename.reconcile";
 const creationOperations=Object.freeze({"internal.ath.create.plan":"ath.definition.create","internal.query.create.plan":"query.saved.create"});
 const creationReconciliations=Object.freeze({"internal.ath.create.reconcile":"ath.definition.create","internal.query.create.reconcile":"query.saved.create"});
@@ -71,6 +72,34 @@ function commentInput(p){
 const commentScope=(p,d,mode,assigned_id)=>({mode,tenant_id:p.selected_tenant_id,analysis_sha256:p.analysis_sha256,
  build_revision:d.build_revision,organization_id:d.organization_id,case_revision:d.case_revision,comments_revision:d.comments_revision,
  ...(mode==="reconcile"?{assigned_id}:{})});
+const watchlistName=v=>typeof v==="string"&&v.length<=256&&v.trim()===v&&/^[A-Za-z0-9 _.()-]+$/.test(v);
+const watchlistType=v=>["number","string","ip","date"].includes(v);
+const watchlistValues=(type,v)=>Array.isArray(v)&&v.length>0&&v.length<=2000&&new Set(v).size===v.length&&
+ Buffer.byteLength(JSON.stringify(v))<=8192&&v.every(x=>type==="number"?Number.isFinite(x)&&Math.abs(x)<=Number.MAX_SAFE_INTEGER:
+  typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x));
+function watchlistInput(p){
+ if(!plain(p)||Reflect.ownKeys(p).length!==5||!identifier(p.id)||!watchlistName(p.expected_name)||!watchlistType(p.type)||
+   !hex(p.definition_revision)||!plain(p.change)||Reflect.ownKeys(p.change).length!==2)return null;
+ const c=p.change;
+ return (c.kind==="rename"?watchlistName(c.name)&&c.name!==p.expected_name:
+  ["add","remove"].includes(c.kind)&&watchlistValues(p.type,c.values))?Object.freeze(structuredClone(p)):null;
+}
+function watchlistWitness(d){
+ return plain(d)&&Reflect.ownKeys(d).length===8&&identifier(d.id)&&watchlistName(d.name)&&watchlistType(d.type)&&
+  Number.isSafeInteger(d.value_count)&&d.value_count>=1&&d.value_count<=2000&&hex(d.definition_revision)&&nativeScope(d);
+}
+function watchlistPlanValid(p,d){
+ if(!plain(d)||Reflect.ownKeys(d).length!==7||!nativeScope(d)||!plain(d.before)||!plain(d.body)||
+    d.definition_revision!==p.definition_revision||!hex(d.desired_revision)||d.definition_revision===d.desired_revision)return false;
+ const b=d.before,c=p.change;
+ if(!isDeepStrictEqual(b,{id:p.id,name:p.expected_name,type:p.type,values:b.values,tenant_id:d.tenant_id,organization_id:d.organization_id})||
+   !watchlistValues(p.type,b.values)||inventoryDigest(b)!==d.definition_revision)return false;
+ const old=new Set(b.values),delta=new Set(c.values??[]);
+ const desired={...b,name:c.kind==="rename"?c.name:b.name,values:c.kind==="add"?
+   [...b.values,...c.values.filter(v=>!old.has(v))]:c.kind==="remove"?b.values.filter(v=>!delta.has(v)):b.values};
+ return watchlistValues(p.type,desired.values)&&inventoryDigest(desired)===d.desired_revision&&
+   isDeepStrictEqual(d.body,{name:desired.name,cust_id:d.tenant_id,type:p.type,values:desired.values});
+}
 function renameInput(p){
  const name=s=>typeof s==="string"&&/^[A-Za-z0-9_. -]{1,256}$/u.test(s)&&s.trim()===s&&s.length>0;
  return plain(p)&&Reflect.ownKeys(p).length===4&&identifier(p.id)&&name(p.expected)&&name(p.name)&&p.name!==p.expected&&hex(p.definition_revision)?Object.freeze(structuredClone(p)):null;
@@ -482,6 +511,15 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   }
   const creationParameters=creation?creationInput(creation,input.parameters):null;
   if(creation&&!creationParameters)return fail("INVALID_INPUT");
+  const watchlist=[watchlistInspect,watchlistPlan,watchlistReconcile].includes(input.operation);
+  const wp=input.parameters;
+  if(watchlist){
+   if(input.operation===watchlistPlan&&!watchlistInput(wp))return fail("INVALID_INPUT");
+   if(input.operation===watchlistInspect&&(!plain(wp)||Reflect.ownKeys(wp).length!==1||!identifier(wp.id)))return fail("INVALID_INPUT");
+   if(input.operation===watchlistReconcile&&(!plain(wp)||Reflect.ownKeys(wp).length!==10||!identifier(wp.id)||
+     !watchlistName(wp.name)||!watchlistType(wp.type)||!Number.isSafeInteger(wp.value_count)||wp.value_count<1||wp.value_count>2000||
+     ![wp.desired_revision,wp.identity_binding,wp.registry_revision].every(hex)||!nativeScope(wp)))return fail("INVALID_INPUT");
+  }
   const internal=input.operation===planOperation||input.operation===recoveryOperation;
   const athRead=athReadRegistry.operation(input.operation,athReadRegistry.revision)!==undefined;
   const socRead=socReadRegistry.operation(input.operation,socReadRegistry.revision)!==undefined;
@@ -512,18 +550,42 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const manual=input.operation===manualPlanOperation;
   const m=input.parameters;
   if(manual&&!manualInput(m))return fail("INVALID_INPUT");
-  if(!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  if(!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
   if(!active||active.page!==page||!active.live()||phase()!=="AI")return fail("AUTH_REQUIRED");
   if(busy)return fail("BROWSER_BUSY");
   busy=true;
-  if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery)active.plan=null;
+  if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan)active.plan=null;
   try{
    let result;
    if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
    else if(socRead)result=await active.socReads.execute(input.operation,input.parameters,socReadRegistry.revision);
+   else if(watchlist){
+    const recovery=input.operation===watchlistReconcile,plan=input.operation===watchlistPlan;
+    if(recovery&&(wp.identity_binding!==active.pin||wp.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const value=await page.evaluate(browserRead,{origin,op:{id:"watchlist.rename",path:"/api/lookups",method:"PUT"},
+      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
+      parameters:plan?wp:{id:wp.id},nativeWatchlistPlan:{mode:plan?"plan":"inspect"}});
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const d=value?.data;
+    if(plan){
+     if(value?.status!=="NATIVE_PLAN")return readFailure(value);
+     if(!watchlistPlanValid(wp,d))return fail("UPSTREAM_ERROR");
+     result={status:"NATIVE_PLAN",data:{...d,body_json:JSON.stringify(d.body),identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
+    }else{
+     if(value?.status!=="OK")return readFailure(value);
+     if(!watchlistWitness(d)||d.id!==wp.id)return fail("UPSTREAM_ERROR");
+     if(recovery){
+      const {definition_revision,...projection}=d;
+      const witness={...projection,desired_revision:definition_revision,identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision};
+      if(!isDeepStrictEqual(witness,wp))return fail("REVISION_CHANGED");
+      result={status:"OK",data:witness};
+     }else result={status:"OK",data:d};
+    }
+   }
    else if(commentRecovery){
     const p=commentParameters,d=commentEvidence;
     if(d.identity_binding!==active.pin||d.registry_revision!==nativeOperationRegistry.revision)return fail("REVISION_CHANGED");
@@ -671,6 +733,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     // supersedes it; recovery and public previews never create a grant.
     active.plan={operation:scheduleOperation,parameters:structuredClone(inspection.parameters),data:structuredClone(result.data)};
    }
+   if(input.operation===watchlistPlan&&result.status==="NATIVE_PLAN")active.plan={operation:watchlistOperation,parameters:structuredClone(wp),data:structuredClone(result.data)};
    if(commentPlan&&result.status==="NATIVE_PLAN")active.plan={operation:commentOperation,parameters:structuredClone(commentParameters),data:structuredClone(result.data)};
    if(rename&&!renameRecovery&&result.status==="NATIVE_PLAN")active.plan={operation:renameOperation,parameters:structuredClone(renameParameters),data:structuredClone(result.data)};
    if(manual&&result.status==="NATIVE_PLAN")active.plan={operation:manualOperation,parameters:structuredClone(m),data:structuredClone(result.data)};
@@ -682,13 +745,14 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
  }
  // Private Core IPC only; never reachable from execute()/native_read.
  async function executeEffect(page,input,signal){
-  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||input.operation===manualOperation||input.operation===renameOperation||input.operation===commentOperation||creationPath(input.operation))||
+  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||input.operation===manualOperation||input.operation===renameOperation||input.operation===commentOperation||input.operation===watchlistOperation||creationPath(input.operation))||
      !Object.hasOwn(input,"parameters")||!Object.hasOwn(input,"plan"))return fail("INVALID_INPUT");
   const creation=creationPath(input.operation);
   const manual=input.operation===manualOperation;
   const rename=input.operation===renameOperation;
   const comment=input.operation===commentOperation;
-  const parametersInput=comment?commentInput(input.parameters):rename?renameInput(input.parameters):manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
+  const watchlist=input.operation===watchlistOperation;
+  const parametersInput=watchlist?watchlistInput(input.parameters):comment?commentInput(input.parameters):rename?renameInput(input.parameters):manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
   if(!parametersInput||!plain(input.plan))return fail("INVALID_INPUT");
   const active=current;
   const live=()=>current===active&&active?.page===page&&active.live()&&phase()==="AI";
@@ -701,6 +765,13 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   try{
    if((await active.bound.status()).authenticated!==true||!live()||signal?.aborted)return fail("AUTH_REQUIRED");
    const data=planned.data,parameters=planned.parameters;
+   if(watchlist){
+    const {desired_revision,build_revision,tenant_id,organization_id}=data;
+    return await runExactEffect(page,{url:origin+"/api/lookups/"+encodeURIComponent(parameters.id),bodyJson:data.body_json,live,signal,
+      run:marker=>page.evaluate(browserRead,{origin,op:{id:"watchlist.rename",path:"/api/lookups",method:"PUT"},
+        field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,nativeEffect:marker,
+        nativeWatchlistPlan:{mode:"effect",desired_revision,build_revision,tenant_id,organization_id}})});
+   }
    if(comment){
     const inventory=await active.socReads.execute("internal.soc.selected_case_inventory",{selected_tenant_id:parameters.selected_tenant_id,id:parameters.id},socReadRegistry.revision);
     if(inventory?.status!=="OK")return readFailure(inventory);

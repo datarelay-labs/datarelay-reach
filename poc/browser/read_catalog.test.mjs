@@ -6667,3 +6667,43 @@ test("private ATH activation changes only pinned actionless active state and rec
   assert.equal(writes,2);
  }finally{globalThis.fetch=priorFetch;if(priorLocation===undefined)delete globalThis.location;else globalThis.location=priorLocation;}
 });
+
+test("private watchlist plans preserve values and scope across rename add remove and readback",async()=>{
+ const origin="https://fixture.invalid",path="/api/lookups",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,op:{id:"watchlist.rename",path,method:"PUT"},field:"trusted_binding",expected:identity.name,denial:false,
+  buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"]))};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ let saved={_id:"w1",name:"Lab watchlist",type:"string",values:["one","two"],cust_id:"tenant-a",org_id:"org-a"},writes=0;
+ const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};globalThis.fetch=async(url,options)=>{
+  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return response({data:identity});
+  assert.equal(url,path+"/w1");
+  if(options.method==="GET")return response({data:saved});
+  assert.equal(options.method,"PUT");writes++;
+  const body=JSON.parse(options.body);assert.equal(body.cust_id,"tenant-a");assert.equal(body.type,"string");
+  saved={...saved,...body};return response({});
+ };
+ const inspect=()=>browserRead({...args,parameters:{id:"w1"},nativeWatchlistPlan:{mode:"inspect"}});
+ try{
+  for(const change of [{kind:"rename",name:"Renamed watchlist"},{kind:"add",values:["two","three"]},{kind:"remove",values:["one"]}]){
+   const snapshot=await inspect();assert.equal(snapshot.status,"OK",JSON.stringify(snapshot));
+   assert.equal(Object.hasOwn(snapshot.data,"values"),false);
+   const parameters={id:"w1",expected_name:snapshot.data.name,type:snapshot.data.type,definition_revision:snapshot.data.definition_revision,change};
+   const plan=await browserRead({...args,parameters,nativeWatchlistPlan:{mode:"plan"}});
+   assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+   const {desired_revision,build_revision,tenant_id,organization_id}=plan.data;
+   const previous=structuredClone(saved);saved.values=[...saved.values,"drift"];
+   const n=writes;
+   const effect={...args,parameters,nativeEffect:"fixture-permit",nativeWatchlistPlan:{mode:"effect",desired_revision,build_revision,tenant_id,organization_id}};
+   assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,n);
+   saved=previous;assert.equal((await browserRead(effect)).status,"OK");
+   assert.equal((await inspect()).data.definition_revision,desired_revision);
+   assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,n+1);
+  }
+  assert.equal(writes,3);assert.deepEqual(saved.values,["two","three"]);assert.equal(saved.name,"Renamed watchlist");
+  saved.org_id="foreign";assert.equal((await inspect()).status,"FORBIDDEN");
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
