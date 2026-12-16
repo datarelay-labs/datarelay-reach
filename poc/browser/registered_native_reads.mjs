@@ -324,8 +324,9 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       return {status:"OK",data:{items,pages,duplicates,unkeyed,coverage,reason,collected:items.length,
         window_start:args.start,window_end:args.end,pagination:"unstable_snapshot",completeness:"unverified",timeline:timeline.data}};
     }
-    if(id==="internal.soc.selected_cases"||id==="internal.soc.selected_case")
-      return bound.inspectInventoryCandidate(id==="internal.soc.selected_cases"?"case.list":"case.detail",args);
+    if(id==="internal.soc.selected_cases"||id==="internal.soc.selected_case"||id==="internal.soc.selected_events"||id==="internal.soc.selected_alert")
+      return bound.inspectInventoryCandidate({"internal.soc.selected_cases":"case.list","internal.soc.selected_case":"case.detail",
+        "internal.soc.selected_events":"event.search","internal.soc.selected_alert":"alert.detail"}[id],args);
     if(id!=="internal.soc.investigation"){
       const value=await bound.inspectInventoryCandidate(id,args);
       // The list endpoint's total is not independently tenant-scoped.

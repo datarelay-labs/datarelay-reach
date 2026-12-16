@@ -25,6 +25,10 @@ const selectedCaseList=obj({selected_tenant_id:id,items:{type:"array",maxItems:5
  observed_count:{...time,maximum:50},coverage:{const:"root_page_projection"},completeness:unknown,execution_authority:unknown});
 const alertDetail=obj({id,index,timestamp:time,score:number,severity:number},["id","index","timestamp"]);
 const eventPage=obj({...windowOutput,items:{type:"array",maxItems:50,items:event},offset:page.offset,limit:page.limit,pagination:{const:"unstable_snapshot"}});
+const selectedEvent=obj({...event.properties,tenantid:id},["timestamp","tenantid"]);
+const selectedEventPage=obj({...eventPage.properties,items:{type:"array",maxItems:50,items:selectedEvent},selected_tenant_id:id,execution_authority:unknown});
+const selectedAlertDetail=obj({...alertDetail.properties,selected_tenant_id:id,tenantid:id,execution_authority:unknown},
+ ["id","index","timestamp","selected_tenant_id","tenantid","execution_authority"]);
 const timeline=obj({...windowOutput,items:{type:"array",maxItems:61,items:obj({minute_start:time,event_count:{...time,minimum:1}})}});
 const investigation=obj({case:caseDetail,alert:alertDetail,events:eventPage,timeline,relationship:{const:"observed"},snapshot:{const:"non_atomic"},completeness:unknown});
 const collection=obj({...windowOutput,items:{type:"array",maxItems:500,items:event},
@@ -50,6 +54,8 @@ const spec=(operation_id,summary,parameters,data)=>({operation:{operation_id,sum
 export const socReadRegistry=createNativeRegistry([
  spec("internal.soc.selected_cases","Project selected tenant cases from the observed root-wide first page",obj({selected_tenant_id:id}),selectedCaseList),
  spec("internal.soc.selected_case","Read exact selected tenant case summary",obj({selected_tenant_id:id,id}),selectedCaseDetail),
+ spec("internal.soc.selected_events","Read bounded events using explicit roster selection and row scope",obj({...page,selected_tenant_id:id},["start","end","limit","offset","selected_tenant_id"]),selectedEventPage),
+ spec("internal.soc.selected_alert","Read exact SER reference in an explicit selected tenant",obj({id,index,selected_tenant_id:id}),selectedAlertDetail),
  spec("case.list","List observed cases in the bound tenant",obj({}),obj({items:{type:"array",maxItems:50,items:caseRow},observed_count:{...time,maximum:50},completeness:unknown})),
  spec("case.detail","Read one bound-tenant case and optional verified alert relation",obj({id,alert:ref},["id"]),caseDetail),
  spec("alert.detail","Read an exact bound-tenant SER reference",ref,alertDetail),
@@ -129,6 +135,9 @@ export const socReadHandlers=Object.freeze({
  "internal.soc.selected_cases":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.observed_count===d.items.length&&
    new Set(d.items.map(r=>r._id)).size===d.items.length&&d.items.every(r=>r.cust_id===a.selected_tenant_id&&safeText(r.name)),validSelection),
  "internal.soc.selected_case":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.cust_id===a.selected_tenant_id&&detail(a,d),validSelection),
+ "internal.soc.selected_events":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&events(a,d)&&d.items.every(r=>r.tenantid===a.selected_tenant_id),
+   a=>validSelection(a)&&validWindow(a)&&a.offset+a.limit<=500),
+ "internal.soc.selected_alert":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.tenantid===a.selected_tenant_id&&alert(a,d),validSelection),
  "case.list":rule((_a,d)=>d.observed_count===d.items.length&&new Set(d.items.map(r=>r._id)).size===d.items.length&&d.items.every(r=>safeText(r.name))),
  "case.detail":rule(detail),
  "alert.detail":rule(alert),

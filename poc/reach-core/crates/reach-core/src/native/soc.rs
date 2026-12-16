@@ -6,6 +6,19 @@ const MAX_SAFE: u64 = 9_007_199_254_740_991;
 #[allow(dead_code)]
 pub(crate) enum SocRead<'a> {
     Cases,
+    SelectedEvents {
+        tenant: &'a str,
+        start: u64,
+        end: u64,
+        limit: u64,
+        offset: u64,
+        min_score: Option<f64>,
+    },
+    SelectedAlert {
+        tenant: &'a str,
+        id: &'a str,
+        index: &'a str,
+    },
     SelectedCases(&'a str),
     SelectedCase {
         tenant: &'a str,
@@ -139,6 +152,25 @@ fn input_ok(op: &str, p: &Value) -> bool {
                     .is_some_and(valid_selected_tenant)
                 && id(&p["id"])
         }
+        "internal.soc.selected_events" => {
+            fields(
+                p,
+                &["selected_tenant_id", "start", "end", "limit", "offset"],
+                &["min_score"],
+            ) && p["selected_tenant_id"]
+                .as_str()
+                .is_some_and(valid_selected_tenant)
+                && window(p)
+                && page(p)
+        }
+        "internal.soc.selected_alert" => {
+            fields(p, &["selected_tenant_id", "id", "index"], &[])
+                && p["selected_tenant_id"]
+                    .as_str()
+                    .is_some_and(valid_selected_tenant)
+                && id(&p["id"])
+                && index(&p["index"])
+        }
         "case.list" => fields(p, &[], &[]),
         "case.detail" => {
             fields(p, &["id"], &["alert"]) && id(&p["id"]) && p.get("alert").is_none_or(reference)
@@ -170,6 +202,8 @@ pub(super) fn operation(op: &str) -> bool {
         "case.list"
             | "internal.soc.selected_cases"
             | "internal.soc.selected_case"
+            | "internal.soc.selected_events"
+            | "internal.soc.selected_alert"
             | "case.detail"
             | "alert.detail"
             | "event.search"
@@ -184,6 +218,23 @@ impl SocRead<'_> {
     pub(crate) fn input(self) -> Option<Value> {
         let (op, mut p, score) = match self {
             Self::Cases => ("case.list", json!({}), None),
+            Self::SelectedEvents {
+                tenant,
+                start,
+                end,
+                limit,
+                offset,
+                min_score,
+            } => (
+                "internal.soc.selected_events",
+                json!({"selected_tenant_id":tenant,"start":start,"end":end,"limit":limit,"offset":offset}),
+                min_score,
+            ),
+            Self::SelectedAlert { tenant, id, index } => (
+                "internal.soc.selected_alert",
+                json!({"selected_tenant_id":tenant,"id":id,"index":index}),
+                None,
+            ),
             Self::SelectedCases(tenant) => (
                 "internal.soc.selected_cases",
                 json!({"selected_tenant_id":tenant}),
@@ -626,6 +677,48 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                         })
                 })
         }
+        "internal.soc.selected_events" => {
+            if d["selected_tenant_id"] != p["selected_tenant_id"]
+                || d["execution_authority"] != "unverified"
+            {
+                return false;
+            }
+            let mut projected = d.clone();
+            let Some(object) = projected.as_object_mut() else {
+                return false;
+            };
+            object.remove("selected_tenant_id");
+            object.remove("execution_authority");
+            let Some(rows) = object.get_mut("items").and_then(Value::as_array_mut) else {
+                return false;
+            };
+            for row in rows {
+                if row["tenantid"] != p["selected_tenant_id"] {
+                    return false;
+                }
+                let Some(object) = row.as_object_mut() else {
+                    return false;
+                };
+                object.remove("tenantid");
+            }
+            events(p, &projected)
+        }
+        "internal.soc.selected_alert" => {
+            if d["selected_tenant_id"] != p["selected_tenant_id"]
+                || d["tenantid"] != p["selected_tenant_id"]
+                || d["execution_authority"] != "unverified"
+            {
+                return false;
+            }
+            let mut projected = d.clone();
+            let Some(object) = projected.as_object_mut() else {
+                return false;
+            };
+            for k in ["selected_tenant_id", "tenantid", "execution_authority"] {
+                object.remove(k);
+            }
+            alert(p, &projected)
+        }
         "case.detail" => detail(p, d),
         "alert.detail" => alert(p, d),
         "event.search" => events(p, d),
@@ -663,6 +756,40 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn selected_event_and_alert_scope_is_independently_checked() {
+        let input = SocRead::SelectedEvents {
+            tenant: "tenant-a",
+            start: 1000,
+            end: 2000,
+            limit: 5,
+            offset: 0,
+            min_score: Some(70.0),
+        }
+        .input()
+        .unwrap();
+        let p = &input["parameters"];
+        let mut body = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","execution_authority":"unverified",
+          "items":[{"timestamp":1500,"tenantid":"tenant-a","score":80}],"window_start":1000,"window_end":2000,
+          "offset":0,"limit":5,"pagination":"unstable_snapshot","completeness":"unverified"}});
+        assert!(valid_result("internal.soc.selected_events", p, &body));
+        body["data"]["items"][0]["tenantid"] = json!("tenant-b");
+        assert!(!valid_result("internal.soc.selected_events", p, &body));
+        let input = SocRead::SelectedAlert {
+            tenant: "tenant-a",
+            id: "event-1",
+            index: "aella-ser-fixture",
+        }
+        .input()
+        .unwrap();
+        let p = &input["parameters"];
+        let mut body = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","tenantid":"tenant-a",
+          "execution_authority":"unverified","id":"event-1","index":"aella-ser-fixture","timestamp":1500}});
+        assert!(valid_result("internal.soc.selected_alert", p, &body));
+        body["data"]["tenantid"] = json!("tenant-b");
+        assert!(!valid_result("internal.soc.selected_alert", p, &body));
+    }
+
     #[test]
     fn selected_case_scope_is_independently_checked() {
         let input = SocRead::SelectedCase {

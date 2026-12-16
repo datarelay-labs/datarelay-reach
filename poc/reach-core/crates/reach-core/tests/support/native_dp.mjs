@@ -8,7 +8,7 @@ const build="reach-private-native-process-fixture-v1";
 const selectedMode=process.argv.includes("--selected-query-read");
 const primaryIdentity={name:"fixture",user_id:"fixture-user",user_role:selectedMode?"root":"tenant",
  ...(selectedMode?{}:{cust_id:"tenant-fixture"}),org_id:"org-fixture"};
-let selectedForeign=false,selectedRequests=[],selectedEffects=0,selectedDetails=[],selectedCaseReads=0,selectedWatcherPaths=[],selectedWatcherDrift=false;
+let selectedForeign=false,selectedRequests=[],selectedEffects=0,selectedDetails=[],selectedCaseReads=0,selectedWatcherPaths=[],selectedWatcherDrift=false,selectedEventRequests=[];
 const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
 ]}]};
@@ -62,6 +62,22 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(!authenticated)return json({},401);
  if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
  if(selectedMode){
+   if(req.method==="POST"&&req.url==="/api/asset_events"){
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     let q;try{q=JSON.parse(Buffer.concat(chunks)).query;}catch{return json({},400);}
+     const must=q?.query?.constant_score?.filter?.bool?.must;
+     const tenant=must?.find(r=>Object.hasOwn(r.term??{},"tenantid.keyword"))?.term["tenantid.keyword"];
+     if(!["tenant-a","tenant-b"].includes(tenant)||q.timeout!=="2s"||q.track_total_hits!==false)return json({},400);
+     const ref={_id:"event-"+tenant,_index:"aella-ser-fixture"};
+     const isAlert=q.size===1&&isDeepStrictEqual(must,[
+       {term:{"tenantid.keyword":tenant}},{term:{_index:ref._index}},{ids:{values:[ref._id]}}]);
+     const isPage=q.size===5&&q.from===0&&isDeepStrictEqual(q.sort,[{timestamp:{order:"desc"}}])&&
+       isDeepStrictEqual(must,[{range:{timestamp:{gte:1000,lte:2000}}},{range:{score:{gte:70}}},{term:{"tenantid.keyword":tenant}}]);
+     if(!isAlert&&!isPage)return json({},400);
+     selectedEventRequests.push([tenant,isAlert?"alert":"events"]);
+     const row={...ref,_source:{tenantid:selectedForeign?"foreign":tenant,timestamp:1500,score:80}};
+     return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[row]}}});
+   }
    if(req.method!=="GET"){selectedEffects++;return json({},403);}
    if(req.url==="/api/tenants?fields=cust_name,cust_id")
      return json({data:["tenant-a","tenant-b"].map(id=>({cust_id:id,cust_name:id}))});
@@ -266,7 +282,7 @@ const commands=createInterface({input:process.stdin});
 commands.on("line",line=>{
  if(line==="selected-watcher-drift"){selectedWatcherDrift=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-foreign"){selectedForeign=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
- if(line==="selected-count")process.stdout.write(JSON.stringify({requests:selectedRequests,effects:selectedEffects,details:selectedDetails,caseReads:selectedCaseReads,watcherPaths:selectedWatcherPaths})+"\n");
+ if(line==="selected-count")process.stdout.write(JSON.stringify({requests:selectedRequests,effects:selectedEffects,details:selectedDetails,caseReads:selectedCaseReads,watcherPaths:selectedWatcherPaths,eventRequests:selectedEventRequests})+"\n");
  if(["soc-full","soc-foreign","soc-report","soc-report-foreign"].includes(line)){socMode=line.slice(4);socOffsets=[];process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="soc-offsets")process.stdout.write(JSON.stringify({offsets:socOffsets})+"\n");
 

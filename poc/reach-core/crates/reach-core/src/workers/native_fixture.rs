@@ -1101,6 +1101,49 @@ async fn run_fixture(mode: Fault) {
             );
             assert_eq!(cases("all-tenants").await["status"], "INVALID_INPUT");
             assert_eq!(cases("missing").await["status"], "NOT_OBSERVED");
+            let events = |tenant| {
+                workers.read_native_soc(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::SelectedEvents {
+                        tenant,
+                        start: 1000,
+                        end: 2000,
+                        limit: 5,
+                        offset: 0,
+                        min_score: Some(70.0),
+                    },
+                    bounds(),
+                )
+            };
+            let alert = |tenant, reference| {
+                workers.read_native_soc(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::SelectedAlert {
+                        tenant,
+                        id: reference,
+                        index: "aella-ser-fixture",
+                    },
+                    bounds(),
+                )
+            };
+            for (tenant, reference) in [
+                ("tenant-a", "event-tenant-a"),
+                ("tenant-b", "event-tenant-b"),
+            ] {
+                let e = events(tenant).await;
+                assert_eq!(e["status"], "OK", "{e}");
+                assert_eq!(e["data"]["items"][0]["tenantid"], tenant);
+                assert_eq!(e["data"]["execution_authority"], "unverified");
+                let a = alert(tenant, reference).await;
+                assert_eq!(a["status"], "OK", "{a}");
+                assert_eq!(a["data"]["tenantid"], tenant);
+            }
+            assert_eq!(events("all-tenants").await["status"], "INVALID_INPUT");
+            assert_eq!(events("missing").await["status"], "NOT_OBSERVED");
             fixture
                 .0
                 .stdin
@@ -1113,6 +1156,11 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
             assert_eq!(run("tenant-a").await["status"], "FORBIDDEN");
             assert_eq!(cases("tenant-b").await["status"], "FORBIDDEN");
+            assert_eq!(events("tenant-a").await["status"], "FORBIDDEN");
+            assert_eq!(
+                alert("tenant-b", "event-tenant-b").await["status"],
+                "FORBIDDEN"
+            );
             fixture
                 .0
                 .stdin
@@ -1132,6 +1180,17 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(
                 counts["watcherPaths"],
                 json!(["list", "list", "list", "logical", "list", "list", "list", "logical"])
+            );
+            assert_eq!(
+                counts["eventRequests"],
+                json!([
+                    ["tenant-a", "events"],
+                    ["tenant-a", "alert"],
+                    ["tenant-b", "events"],
+                    ["tenant-b", "alert"],
+                    ["tenant-a", "events"],
+                    ["tenant-b", "alert"]
+                ])
             );
             assert_eq!(counts["effects"], 0);
             return;

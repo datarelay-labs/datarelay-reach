@@ -164,15 +164,20 @@ export function bindNativeIdentity(proof,expected){
         !["manual","scheduled"].includes(p.kind))return {status:"INVALID_INPUT"};
      search=Object.freeze({id:p.id,kind:p.kind});
    }else if(id==="alert.detail"){
-     const p=parameters;
-     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==2||
+     const p=parameters,selected=Object.hasOwn(p??{},"selected_tenant_id");
+     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(selected?3:2)||
+        (selected&&(typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
+         ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())))||
         !Object.hasOwn(p,"id")||!Object.hasOwn(p,"index")||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
         typeof p.index!=="string"||!/^aella-ser-[a-z0-9_.-]+$/u.test(p.index))return {status:"INVALID_INPUT"};
-     search=Object.freeze({id:p.id,index:p.index});
+     search=Object.freeze({id:p.id,index:p.index,...(selected?{selected_tenant_id:p.selected_tenant_id}:{})});
    }else if(["event.search","event.count_by_minute"].includes(id)){
      const p=parameters,list=id==="event.search";
-     const required=list?["start","end","limit","offset"]:["start","end"];
+     const selected=list&&Object.hasOwn(p??{},"selected_tenant_id");
+     const required=list?["start","end","limit","offset",...(selected?["selected_tenant_id"]:[])]:["start","end"];
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>![...required,"min_score"].includes(k))||
+        (selected&&(typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
+         ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())))||
         !required.every(k=>Object.hasOwn(p,k))||
         !Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||p.start<0||p.end<=p.start||
         p.end-p.start>3600000||p.end>Date.now()||
@@ -514,7 +519,10 @@ export function bindNativeIdentity(proof,expected){
        const d=v?.data;
        if(v?.status!=="OK"||d?.id!==search.id||d.index!==search.index||
           !Number.isSafeInteger(d.timestamp)||d.timestamp<0)return {status:"UPSTREAM_ERROR"};
-       const data={...search,timestamp:d.timestamp};
+       if(search.selected_tenant_id&&(d.selected_tenant_id!==search.selected_tenant_id||d.tenantid!==search.selected_tenant_id||
+          d.execution_authority!=="unverified"||Reflect.ownKeys(d).some(k=>!["id","index","timestamp","score","severity","selected_tenant_id","tenantid","execution_authority"].includes(k))))
+         return {status:"UPSTREAM_ERROR"};
+       const data={...search,timestamp:d.timestamp,...(search.selected_tenant_id?{tenantid:d.tenantid,execution_authority:"unverified"}:{})};
        for(const field of ["score","severity"]){
          if(!Object.hasOwn(d,field))continue;
          const n=d[field];
@@ -539,13 +547,18 @@ export function bindNativeIdentity(proof,expected){
      }
      if(["event.recent","event.search"].includes(id)){
        const d=v?.data,start=d?.window_start,end=d?.window_end;
+       if(search?.selected_tenant_id&&v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
+       if(search?.selected_tenant_id&&(d?.selected_tenant_id!==search.selected_tenant_id||d.execution_authority!=="unverified"||
+          Reflect.ownKeys(d).length!==9))return {status:"UPSTREAM_ERROR"};
        if(v?.status!=="OK"||d?.completeness!=="unverified"||!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||(search?(start!==search.start||end!==search.end||d.offset!==search.offset||d.limit!==search.limit||d.pagination!=="unstable_snapshot"):end-start!==15*60*1000)||
          !Array.isArray(d.items)||d.items.length>(search?.limit??50))return {status:"UPSTREAM_ERROR"};
        const items=[],text=x=>typeof x==="string"&&x.length>0&&Buffer.byteLength(x)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
        for(const row of d.items){
          if(!row||!Number.isSafeInteger(row.timestamp)||row.timestamp<start||row.timestamp>end)return {status:"UPSTREAM_ERROR"};
          if(search&&Object.hasOwn(search,"min_score")&&(!Number.isFinite(row.score)||row.score<search.min_score))return {status:"UPSTREAM_ERROR"};
-         const out={timestamp:row.timestamp};
+         if(search?.selected_tenant_id&&(row.tenantid!==search.selected_tenant_id||
+           Reflect.ownKeys(row).some(k=>!["timestamp","tenantid","event_name","event_type","score","severity","alert"].includes(k))))return {status:"UPSTREAM_ERROR"};
+         const out={timestamp:row.timestamp,...(search?.selected_tenant_id?{tenantid:row.tenantid}:{})};
          if(search&&Object.hasOwn(row,"alert")){
            const {alert}=row;
            if(!alert||typeof alert.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/u.test(alert.id)||
@@ -559,7 +572,8 @@ export function bindNativeIdentity(proof,expected){
          }
          items.push(out);
        }
-       return {status:"OK",data:{items,window_start:start,window_end:end,...(search?{offset:search.offset,limit:search.limit,pagination:"unstable_snapshot"}:{}),completeness:"unverified"}};
+       return {status:"OK",data:{items,window_start:start,window_end:end,...(search?{offset:search.offset,limit:search.limit,pagination:"unstable_snapshot"}:{}),completeness:"unverified",
+         ...(search?.selected_tenant_id?{selected_tenant_id:search.selected_tenant_id,execution_authority:"unverified"}:{})}};
      }
      if(["query.saved.list","query.saved.detail","alert.watcher.list","alert.watcher.detail"].includes(id)){
        const watcher=["alert.watcher.list","alert.watcher.detail"].includes(id);

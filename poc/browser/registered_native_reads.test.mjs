@@ -263,3 +263,25 @@ test("selected watcher inventory separates storage handle and logical name witho
  mode="unsafe";assert.equal((await run("internal.ath.selected_inventory",p)).status,"UPSTREAM_ERROR");
  mode="grant";assert.equal((await run("internal.ath.selected_inventory",p)).status,"UPSTREAM_ERROR");
 });
+
+test("selected event and alert readers reject substituted row scope and invented authority",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="ok",calls=[];
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({inspectInventoryCandidate:async(op,args)=>{
+   calls.push(op);
+   const tenant=args.selected_tenant_id,rowTenant=mode==="foreign"?"other":tenant,authority=mode==="grant"?"granted":"unverified";
+   if(op==="alert.detail")return {status:"OK",data:{id:args.id,index:args.index,timestamp:1500,tenantid:rowTenant,
+    selected_tenant_id:tenant,execution_authority:authority}};
+   assert.equal(op,"event.search");
+   return {status:"OK",data:{items:[{timestamp:1500,tenantid:rowTenant,score:80}],window_start:args.start,window_end:args.end,
+    offset:args.offset,limit:args.limit,pagination:"unstable_snapshot",completeness:"unverified",selected_tenant_id:tenant,execution_authority:authority}};
+  }})});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const events=()=>carrier.execute(page,{operation:"internal.soc.selected_events",parameters:{selected_tenant_id:"tenant-a",start:1000,end:2000,limit:5,offset:0,min_score:70}});
+ const alert=()=>carrier.execute(page,{operation:"internal.soc.selected_alert",parameters:{selected_tenant_id:"tenant-a",id:"event-1",index:"aella-ser-fixture"}});
+ assert.equal((await events()).status,"OK");assert.equal((await alert()).status,"OK");
+ mode="foreign";assert.equal((await events()).status,"NOT_OBSERVED");assert.equal((await alert()).status,"NOT_OBSERVED");
+ mode="grant";assert.equal((await events()).status,"UPSTREAM_ERROR");assert.equal((await alert()).status,"UPSTREAM_ERROR");
+ assert.deepEqual(calls,["event.search","alert.detail","event.search","alert.detail","event.search","alert.detail"]);
+});

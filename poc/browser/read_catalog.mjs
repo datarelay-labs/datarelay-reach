@@ -706,8 +706,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         athRunHistory={...p};
       }else if(["event.search","event.count_by_minute"].includes(op.id)){
         const p=parameters,list=op.id==="event.search";
-        const required=list?["start","end","limit","offset"]:["start","end"];
+        const selectedEvent=list&&strictSocInventory&&Object.hasOwn(p??{},"selected_tenant_id");
+        const required=list?["start","end","limit","offset",...(selectedEvent?["selected_tenant_id"]:[])]:["start","end"];
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>![...required,"min_score"].includes(k))||
+           (selectedEvent&&(typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
+             ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())))||
            !required.every(k=>Object.hasOwn(p,k))||
            !Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||p.start<0||p.end<=p.start||
            p.end-p.start>3600000||p.end>Date.now()||
@@ -1235,8 +1238,10 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return {status:"INVALID_INPUT"};
         rbacTenant=p.cust_id;
       }else if(op.id==="alert.detail"){
-        const p=parameters;
-        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==2||
+        const p=parameters,selectedAlert=strictSocInventory&&Object.hasOwn(p??{},"selected_tenant_id");
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(selectedAlert?3:2)||
+           (selectedAlert&&(typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
+             ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())))||
            !Object.hasOwn(p,"id")||!Object.hasOwn(p,"index")||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
            typeof p.index!=="string"||!/^aella-ser-[a-z0-9_.-]+$/u.test(p.index))return {status:"INVALID_INPUT"};
         alertRef={id:p.id,index:p.index};
@@ -1687,7 +1692,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         const selectedQuery=strictAthInventory&&["query.saved.list","query.saved.detail"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
         const selectedCase=strictSocInventory&&["case.list","case.detail"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
         const selectedWatcher=strictAthInventory&&["alert.watcher.list","alert.watcher.detail"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
-        const selected=selectedQuery||selectedCase||selectedWatcher?parameters.selected_tenant_id:null;
+        const selectedEvent=strictSocInventory&&["event.search","alert.detail"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
+        const selected=selectedQuery||selectedCase||selectedWatcher||selectedEvent?parameters.selected_tenant_id:null;
         const parseRoster=r=>{
           if(r.status===401)return {status:"AUTH_REQUIRED"};
           if(r.status===403)return {status:"FORBIDDEN"};
@@ -1794,7 +1800,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(op.id==="tenant.list"&&parameters!==null&&
            (nativeRole==="tenant"?scopedTenant!==parameters.selected_tenant_id:!explicitOrganization))
           return {status:"FORBIDDEN"};
-        if(strictSocInventory&&["case.list","case.detail","alert.detail","event.search","event.count_by_minute"].includes(op.id)&&(!scopedTenant||scopedTenant==="all-tenants")&&!selectedCase)
+        if(strictSocInventory&&["case.list","case.detail","alert.detail","event.search","event.count_by_minute"].includes(op.id)&&(!scopedTenant||scopedTenant==="all-tenants")&&!selectedCase&&!selectedEvent)
           return {status:"FORBIDDEN"};
         if(nativeCreation&&(nativeCreation.build_revision!==hash||nativeCreation.tenant_id!==scopedTenant||
            nativeCreation.organization_id!==scopedOrganization))return {status:"REVISION_CHANGED"};
@@ -2966,7 +2972,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         }
         if(alertRef)return readScopedAlert(alertRef);
         async function readScopedAlert({id,index}){
-          const tenant=scopedTenant;
+          const tenant=selectedEvent?selected:scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
           const query={size:1,timeout:"2s",track_total_hits:false,_source:["tenantid","timestamp","score","severity"],
             query:{constant_score:{filter:{bool:{must:[
@@ -2981,7 +2987,13 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(hits.length!==1||hit?._id!==id||hit?._index!==index||!row||
              !Number.isSafeInteger(row.timestamp)||row.timestamp<0)return {status:"UPSTREAM_ERROR"};
           if(row.tenantid!==tenant)return {status:"FORBIDDEN"};
-          const projected={id,index,timestamp:row.timestamp};
+          if(selectedEvent){
+            const after=await read("/auth/is_authenticated",65536);
+            if(after.status!==200||after.body?.isAuthenticated!==true)return {status:"AUTH_REQUIRED"};
+            const membership=await selectedRoster();
+            if(membership.status!=="OK")return membership;
+          }
+          const projected={id,index,timestamp:row.timestamp,...(selectedEvent?{selected_tenant_id:selected,tenantid:row.tenantid,execution_authority:"unverified"}:{})};
           for(const field of ["score","severity"]){
             if(!Object.hasOwn(row,field))continue;
             const n=row[field];
@@ -5076,15 +5088,17 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         }
 
         // One fixed query template with bounded time, offset and optional score.
-        // No caller-selected index, tenant, sort, script, aggregation or DSL.
+        // No caller-supplied DSL, arbitrary index, sort, script or aggregation.
+        // A private root-selected ID has passed the same authenticated roster fence.
         const end=search?.end??Date.now(),start=search?.start??end-15*60*1000;
         const must=[{range:{timestamp:{gte:start,lte:end}}}];
         if(search&&Object.hasOwn(search,"min_score"))must.push({range:{score:{gte:search.min_score}}});
         const countByMinute=op.id==="event.count_by_minute";
         const eventSearch=op.id==="event.search";
         if(countByMinute||eventSearch){
-          if(!scopedTenant)return {status:"FORBIDDEN"};
-          must.push({term:{"tenantid.keyword":scopedTenant}});
+          const tenant=selectedEvent?selected:scopedTenant;
+          if(!tenant)return {status:"FORBIDDEN"};
+          must.push({term:{"tenantid.keyword":tenant}});
         }
         const eventBody=countByMinute?{query:{size:0,timeout:"2s",track_total_hits:false,
           query:{constant_score:{filter:{bool:{must}}}},
@@ -5223,15 +5237,19 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return {status:"OK",data:{items,window_start:start,window_end:end,completeness:"unverified"}};
         }
         if(["event.recent","event.search"].includes(op.id)){
+          if(selectedEvent){
+            const membership=await selectedRoster();
+            if(membership.status!=="OK")return membership;
+          }
           if(r.status!==200||d?.timed_out!==false||d?._shards?.failed!==0||!Array.isArray(d?.hits?.hits))return {status:"UPSTREAM_ERROR"};
           if(d.hits.hits.length>(search?.limit??50))return {status:"LIMIT_EXCEEDED"};
           const items=[],text=v=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
           for(const hit of d.hits.hits){
             const row=hit?._source;
             if(!row||!Number.isSafeInteger(row.timestamp)||row.timestamp<start||row.timestamp>end)return {status:"UPSTREAM_ERROR"};
-            if(eventSearch&&row.tenantid!==scopedTenant)return {status:"FORBIDDEN"};
+            if(eventSearch&&row.tenantid!==(selectedEvent?selected:scopedTenant))return {status:"FORBIDDEN"};
             if(search&&Object.hasOwn(search,"min_score")&&(!Number.isFinite(row.score)||row.score<search.min_score))return {status:"UPSTREAM_ERROR"};
-            const out={timestamp:row.timestamp};
+            const out={timestamp:row.timestamp,...(selectedEvent?{tenantid:row.tenantid}:{})};
             if(eventSearch&&typeof hit._id==="string"&&/^[A-Za-z0-9_-]{1,128}$/u.test(hit._id)&&
                typeof hit._index==="string"&&/^aella-ser-[a-z0-9_.-]{1,123}$/u.test(hit._index))
               out.alert={id:hit._id,index:hit._index};
@@ -5242,7 +5260,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             }
             items.push(out);
           }
-          return {status:"OK",data:{items,window_start:start,window_end:end,...(search?{offset:search.offset,limit:search.limit,pagination:"unstable_snapshot"}:{}),completeness:"unverified"}};
+          return {status:"OK",data:{items,window_start:start,window_end:end,...(search?{offset:search.offset,limit:search.limit,pagination:"unstable_snapshot"}:{}),completeness:"unverified",
+            ...(selectedEvent?{selected_tenant_id:selected,execution_authority:"unverified"}:{})}};
         }
         if(op.id==="user.preferences"){
           // Settings are returned at the root, not in a data envelope.
