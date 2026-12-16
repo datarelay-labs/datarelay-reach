@@ -681,6 +681,28 @@ impl Workers {
         Some((reason, saved))
     }
 
+    /// What is saved for the member's site, read without opening it (see `Saved`). A site that is not registered or whose
+    /// record cannot be read is reported as it is: nothing, or a record that cannot be used.
+    pub(crate) fn saved_standing(&self, member: &str, site: &str) -> Saved {
+        let Ok(sites) = self.settings.registry.list(member) else {
+            return Saved::Absent;
+        };
+        let Some(site) = sites
+            .iter()
+            .find(|stored| stored.site_id.to_string() == site)
+        else {
+            return Saved::Absent;
+        };
+        saved_standing(
+            &self.settings.store,
+            &self.settings.state_key,
+            member,
+            site,
+            self.settings.session_max_age_ms,
+        )
+        .unwrap_or(Saved::Ended("unreadable"))
+    }
+
     /// Whether a site the member had open was closed to make room for another, and kept its sign-in.
     pub(crate) fn evicted(&self, member: &str, site: &str) -> Option<bool> {
         self.evicted
@@ -1850,6 +1872,42 @@ fn valid_expiry(state: &Value) -> bool {
 /// `maxUpstreamRetentionMs`).
 const MAX_UPSTREAM_RETENTION_MS: f64 = 48.0 * 60.0 * 60.0 * 1000.0;
 
+/// What is saved for a site while no browser is open for it. A saved sign-in and a running browser are different
+/// things: the first is a sealed record in the state store, the second is a worker. This reads the record only, the
+/// way a restore would judge it, and leaves it where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Saved {
+    /// Nothing is saved.
+    Absent,
+    /// A record is saved and, by its own dates, can be offered to the application again. Whether the application
+    /// accepts it is not known until a browser is opened with it.
+    Usable,
+    /// A record is saved but cannot be used, for one reason word (`judge_reason`, or `unreadable`).
+    Ended(&'static str),
+}
+
+/// Reads what is saved for the site without touching it (a restore removes a record that cannot be used; this does not).
+fn saved_standing(
+    store: &StateStore,
+    key: &[u8; 32],
+    member: &str,
+    site: &Site,
+    max_age_ms: u64,
+) -> io::Result<Saved> {
+    let tx = store.begin()?;
+    let Some(bytes) = tx.get("session-state", &state_path(member, site))? else {
+        return Ok(Saved::Absent);
+    };
+    let aad = legacy::saved_sign_in_aad(member, &site.site_id.to_string(), &site.origin)?;
+    let Ok(record) = legacy::open_envelope(key, &aad, bytes) else {
+        return Ok(Saved::Ended("unreadable"));
+    };
+    Ok(match judge_reason(&record, now(), max_age_ms) {
+        Ok(_) => Saved::Usable,
+        Err(reason) => Saved::Ended(reason),
+    })
+}
+
 /// Reads a saved record the way the Node store does: it is usable only while the application's own session is open
 /// (`upstreamExpiresAt`, `nativeExpiresAt`), while it is younger than the age limit (or, when the application gave an
 /// end, 48 hours), and while it still holds a cookie or an origin after the expired cookies are dropped. Returns the
@@ -2707,6 +2765,28 @@ mod tests {
         let (state, why) = restore_checked(&store, &key, "alice", &site, 0).unwrap();
         assert!(state.is_none());
         assert_eq!(why, None);
+    }
+
+    #[test]
+    fn a_saved_sign_in_is_read_without_a_worker_and_is_left_where_it_is() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        let site = fixture_site();
+        let key = [91; 32];
+        let standing =
+            |key: &[u8; 32], max: u64| saved_standing(&store, key, "alice", &site, max).unwrap();
+        assert_eq!(standing(&key, 24 * HOUR), Saved::Absent);
+        let snapshot = json!({
+            "state":{"cookies":[{"name":"session","expires":-1}],"origins":[]},
+            "sessionExpiresAt":now() + 30_000
+        });
+        assert!(persist(&store, &key, "alice", &site, snapshot).unwrap());
+        assert_eq!(standing(&key, 24 * HOUR), Saved::Usable);
+        // Too old to use: it says why, and the record is still there (reading is not restoring).
+        assert_eq!(standing(&key, 0), Saved::Ended("too_old"));
+        assert_eq!(standing(&key, 24 * HOUR), Saved::Usable);
+        // A record this service cannot open is not a usable one, and is named as such.
+        assert_eq!(standing(&[7; 32], 24 * HOUR), Saved::Ended("unreadable"));
     }
 
     #[test]

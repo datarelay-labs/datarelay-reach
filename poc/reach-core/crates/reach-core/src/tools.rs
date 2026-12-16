@@ -5,7 +5,7 @@
 //! `authenticate`, `logout`). The tools see the world only through [`Plane`], so every outcome can be exercised
 //! without a browser. A person who still has to sign in is always given the one stable link of the member's
 //! sign-in route, never a viewer address or an internal ticket.
-use crate::workers::{LiveState, Takeover, Workers};
+use crate::workers::{LiveState, Saved, Takeover, Workers};
 use futures_util::future::BoxFuture;
 use reach_artifact::{ReadOptions, ReadOutcome, Reply, Ticket};
 use reach_compose::{Lending, Lent};
@@ -71,6 +71,10 @@ pub(crate) trait Plane: Send + Sync {
     /// Why the site ended on its own and whether its sign-in is kept; `None` when it did not.
     fn ended(&self, _member: &str, _id: &str) -> Option<(String, bool)> {
         None
+    }
+    /// What is saved for the site while no browser is open for it: a saved sign-in is not a running browser.
+    fn saved_standing(&self, _member: &str, _id: &str) -> Saved {
+        Saved::Absent
     }
     /// What the member's latest opening closed to make room, reported once: the site and whether its sign-in was saved.
     fn take_made_room(&self, _member: &str) -> Vec<(String, bool)> {
@@ -230,10 +234,19 @@ pub(crate) fn alias_length(value: &str) -> usize {
 /// The status record of one registered site: its sign-in, session and control state.
 fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveState>) -> Value {
     let live = live.filter(|state| state.site == site.site_id.to_string());
+    // The sign-in and the browser are different things: a site with no browser open can still have a sign-in saved.
+    let saved = match live {
+        Some(_) => Saved::Absent,
+        None => plane.saved_standing(member, &site.site_id.to_string()),
+    };
     let (auth_state, session_state, control) = match live {
         Some(state) if state.ready => ("ready", "open", "ai"),
         Some(_) => ("login_required", "open", "human"),
-        None => ("none", "none", "none"),
+        None => match saved {
+            Saved::Usable => ("saved", "none", "none"),
+            Saved::Ended(_) => ("expired", "none", "none"),
+            Saved::Absent => ("none", "none", "none"),
+        },
     };
     let mut record = json!({
         "site_id": site.site_id,
@@ -245,6 +258,8 @@ fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveS
         "control": control,
         "active": live.is_some(),
         "state": auth_state,
+        // Whether the person has to sign in again: not while a browser is signed in or a saved sign-in can be offered.
+        "reauth_required": !(auth_state == "ready" || saved == Saved::Usable),
         "page_ids": [],
     });
     match live {
@@ -262,6 +277,13 @@ fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveS
             }
         }
         None => {
+            record["restorable"] = json!(saved == Saved::Usable);
+            record["saved_sign_in"] = json!(saved != Saved::Absent);
+            match saved {
+                Saved::Usable => record["auth_evidence"] = json!("saved_unverified"),
+                Saved::Ended(reason) => record["sign_in_ended"] = json!(reason),
+                Saved::Absent => {}
+            }
             // Closed to make room for another site: the sign-in is saved, and using the site again restores it.
             if let Some(saved) = plane.closed_for_room(member, &site.site_id.to_string()) {
                 record["closed_reason"] = json!("capacity");
@@ -880,6 +902,9 @@ impl Plane for CorePlane {
     fn ended(&self, member: &str, id: &str) -> Option<(String, bool)> {
         self.workers.ended(member, id)
     }
+    fn saved_standing(&self, member: &str, id: &str) -> Saved {
+        self.workers.saved_standing(member, id)
+    }
 
     fn browser_settings<'a>(
         &'a self,
@@ -1084,6 +1109,8 @@ pub(crate) mod tests {
         pub(crate) also_live: Vec<LiveState>,
         /// Sites closed to make room, with whether their sign-in was saved.
         pub(crate) room_closed: HashMap<String, bool>,
+        /// What is saved for a site that has no browser open.
+        pub(crate) saved: HashMap<String, Saved>,
         /// The locale and time zone the open browsers report.
         pub(crate) settings: Option<Value>,
         /// What the latest opening closed to make room, until it is reported.
@@ -1281,6 +1308,14 @@ pub(crate) mod tests {
             }
             self
         }
+        pub(crate) fn with_saved(self, site: &Site, saved: Saved) -> Self {
+            self.world
+                .lock()
+                .unwrap()
+                .saved
+                .insert(site.site_id.to_string(), saved);
+            self
+        }
         pub(crate) fn with_live(self, ready: bool, restored: bool, site: &Site) -> Self {
             self.world.lock().unwrap().live = Some(LiveState {
                 site: site.site_id.to_string(),
@@ -1354,6 +1389,15 @@ pub(crate) mod tests {
         }
         fn closed_for_room(&self, _: &str, id: &str) -> Option<bool> {
             self.world.lock().unwrap().room_closed.get(id).copied()
+        }
+        fn saved_standing(&self, _: &str, id: &str) -> Saved {
+            self.world
+                .lock()
+                .unwrap()
+                .saved
+                .get(id)
+                .copied()
+                .unwrap_or(Saved::Absent)
         }
         fn browser_settings<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Option<Value>> {
             Box::pin(async { self.world.lock().unwrap().settings.clone() })
@@ -2014,6 +2058,65 @@ pub(crate) mod tests {
         assert_eq!(closed["saved_sign_in"], true);
         assert!(by("Docs").get("closed_reason").is_none());
         assert!(by("Crm").get("saved_sign_in").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_site_without_a_browser_still_says_what_is_saved_and_whether_it_can_be_used() {
+        let usable = site("Mail", "https://a.example", Kind::Generic, None);
+        let ended = site("Docs", "https://b.example", Kind::Generic, None);
+        let nothing = site("Crm", "https://c.example", Kind::Generic, None);
+        let open = site("Open", "https://d.example", Kind::Generic, None);
+        let waiting = site("Wait", "https://e.example", Kind::Generic, None);
+        let plane = Fake::new(vec![
+            usable.clone(),
+            ended.clone(),
+            nothing.clone(),
+            open.clone(),
+        ])
+        .with_saved(&usable, Saved::Usable)
+        .with_saved(&ended, Saved::Ended("upstream_expired"))
+        .with_live(true, false, &open);
+        let listed = call(&plane, "site_list", json!({})).await;
+        let by = |alias: &str| -> Value {
+            listed["sites"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|record| record["alias"] == alias)
+                .unwrap()
+                .clone()
+        };
+        // Saved and usable by the look of it: not "none", no link (nothing to sign in to), not claimed as verified.
+        let mail = by("Mail");
+        assert_eq!(mail["auth_state"], "saved");
+        assert_eq!(mail["state"], "saved");
+        assert_eq!(mail["auth_evidence"], "saved_unverified");
+        assert_eq!(mail["saved_sign_in"], true);
+        assert_eq!(mail["restorable"], true);
+        assert_eq!(mail["reauth_required"], false);
+        assert_eq!(mail["active"], false);
+        assert_eq!(mail["session_state"], "none");
+        assert!(mail.get("login_url").is_none());
+        // Saved but the application's own session ended: say so, and that the person has to sign in again.
+        let docs = by("Docs");
+        assert_eq!(docs["auth_state"], "expired");
+        assert_eq!(docs["sign_in_ended"], "upstream_expired");
+        assert_eq!(docs["saved_sign_in"], true);
+        assert_eq!(docs["restorable"], false);
+        assert_eq!(docs["reauth_required"], true);
+        assert!(docs.get("auth_evidence").is_none());
+        // Nothing saved.
+        let crm = by("Crm");
+        assert_eq!(crm["auth_state"], "none");
+        assert_eq!(crm["saved_sign_in"], false);
+        assert_eq!(crm["restorable"], false);
+        assert_eq!(crm["reauth_required"], true);
+        // An open, signed-in site needs nothing from the person.
+        assert_eq!(by("Open")["reauth_required"], false);
+        // One waiting for the person does.
+        let pending = Fake::new(vec![waiting.clone()]).with_live(false, false, &waiting);
+        let listed = call(&pending, "site_list", json!({})).await;
+        assert_eq!(listed["sites"][0]["reauth_required"], true);
     }
 
     #[tokio::test]
