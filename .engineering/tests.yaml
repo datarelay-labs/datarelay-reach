@@ -498,7 +498,7 @@ scenarios:
     timeout_seconds: 180
     agent_default: false
     scope: integration
-    name: Private root selected Saved Query inventory
+    name: Private root selected ATH and SOC evidence workflow
     level: integration
     domains:
       - core
@@ -516,6 +516,7 @@ scenarios:
       - "Independent Core validates selected case result row scope and refuses inferred organization evidence; no case-alert association or shared effect authority inferred"
       - "Selected watcher list projects only exact owner/simple assignment, reports missing organization evidence; storage handle resolves through fresh list to encoded logical ID, exact readback or drift refusal; group/foreign handles excluded and zero effects"
       - "Private selected event/alert candidate uses exact existing fixed SER read POST, selected tenant predicate and row tenantid match, exact alert reference, two tenant requests independently validated, foreign responses refused and read POSTs counted separately from effects; no real DP qualification claim"
+      - "Selected collector deduplicates exact SER references across pages, preserves tenantid, derives minute counts only from retained rows; selected multi-window report independently validates every row and statistic, stores validated JSON via existing artifact engine and rejects a late foreign page without an artifact"
     release_gate: false
 
   - id: POC-NATIVE-ATH-LIFECYCLE-001

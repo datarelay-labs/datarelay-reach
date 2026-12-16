@@ -37,6 +37,11 @@ const collection=obj({...windowOutput,items:{type:"array",maxItems:500,items:eve
  coverage:{enum:["partial","unverified"]},reason:{enum:["page_limit","coverage_unproven"]},
  pagination:{const:"unstable_snapshot"},timeline});
 
+// The selected path counts retained rows, not an upstream aggregate whose
+// tenant membership cannot independently be established.
+const selectedCollection=obj({...collection.properties,items:{type:"array",maxItems:500,items:selectedEvent},
+ selected_tenant_id:id,execution_authority:unknown,timeline_basis:{const:"retained_rows"}});
+
 // Report boundaries are half-open and minute-aligned. Each leaf uses the
 // existing inclusive native time filter, with no overlapping millisecond.
 const reportArgs=obj({start:time,end_exclusive:time,min_score:window.min_score},["start","end_exclusive"]);
@@ -50,12 +55,17 @@ const reportData=obj({start:time,end_exclusive:time,min_score:window.min_score,
  windows:{type:"array",minItems:1,maxItems:4,items:collection},summary:reportSummary,
  coverage:{enum:["partial","unverified"]},snapshot:{const:"non_atomic"},completeness:unknown},
  ["start","end_exclusive","windows","summary","coverage","snapshot","completeness"]);
+const selectedReportArgs=obj({...reportArgs.properties,selected_tenant_id:id},[...reportArgs.required,"selected_tenant_id"]);
+const selectedReportData=obj({...reportData.properties,windows:{type:"array",minItems:1,maxItems:4,items:selectedCollection},
+ selected_tenant_id:id,execution_authority:unknown,timeline_basis:{const:"retained_rows"}},[...reportData.required,"selected_tenant_id","execution_authority","timeline_basis"]);
 const spec=(operation_id,summary,parameters,data)=>({operation:{operation_id,summary,area:"soc",effect:"read",risk_class:"ordinary_read",native_auth_required:true},parameters,result_schema:obj({status:{const:"OK"},data})});
 export const socReadRegistry=createNativeRegistry([
  spec("internal.soc.selected_cases","Project selected tenant cases from the observed root-wide first page",obj({selected_tenant_id:id}),selectedCaseList),
  spec("internal.soc.selected_case","Read exact selected tenant case summary",obj({selected_tenant_id:id,id}),selectedCaseDetail),
  spec("internal.soc.selected_events","Read bounded events using explicit roster selection and row scope",obj({...page,selected_tenant_id:id},["start","end","limit","offset","selected_tenant_id"]),selectedEventPage),
  spec("internal.soc.selected_alert","Read exact SER reference in an explicit selected tenant",obj({id,index,selected_tenant_id:id}),selectedAlertDetail),
+ spec("internal.soc.selected_collection","Collect bounded selected event pages and derive a retained-row timeline",obj({...window,selected_tenant_id:id},["start","end","selected_tenant_id"]),selectedCollection),
+ spec("internal.soc.selected_report","Report disjoint selected historical windows from retained row evidence",selectedReportArgs,selectedReportData),
  spec("case.list","List observed cases in the bound tenant",obj({}),obj({items:{type:"array",maxItems:50,items:caseRow},observed_count:{...time,maximum:50},completeness:unknown})),
  spec("case.detail","Read one bound-tenant case and optional verified alert relation",obj({id,alert:ref},["id"]),caseDetail),
  spec("alert.detail","Read an exact bound-tenant SER reference",ref,alertDetail),
@@ -81,6 +91,15 @@ export function reportWindows(a){
 }
 // Called only on validated leaf outputs. Retain the underlying evidence so the
 // independent Core validator can recompute statistics, not trust a summary.
+export function retainedTimeline(a,items){
+ const buckets=new Map();
+ for(const row of items){
+  const key=Math.floor(row.timestamp/60000)*60000;
+  buckets.set(key,(buckets.get(key)??0)+1);
+ }
+ return {items:[...buckets].sort((a,b)=>a[0]-b[0]).map(([minute_start,event_count])=>({minute_start,event_count})),
+  window_start:a.start,window_end:a.end,completeness:"unverified"};
+}
 export function summarizeEventWindows(windows){
  const seen=new Set(),types=new Map();
  let rows_received=0,rows_retained=0,duplicates=0,unkeyed=0,pages=0,limited_windows=0,scored=0,untyped=0,histogram=0n;
@@ -129,8 +148,18 @@ const collectedEvents=(a,d)=>{
   (d.coverage==="partial"?d.reason==="page_limit"&&d.pages===10&&received===500:
     d.reason==="coverage_unproven"&&received>=(d.pages-1)*50&&received<d.pages*50);
 };
+const selectedCollectionValid=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&collectedEvents(a,d)&&
+ d.items.every(r=>r.tenantid===a.selected_tenant_id)&&isDeepStrictEqual(d.timeline,retainedTimeline(a,d.items));
 const rule=(checkResult,checkInput=()=>true)=>Object.freeze({checkInput,checkResult});
 const validSelection=a=>!["all","all-tenants","all_tenants","root"].includes(a.selected_tenant_id.toLowerCase());
+function reportValid(a,d,selected){
+ const expected=reportWindows(a);
+ if(d.start!==a.start||d.end_exclusive!==a.end_exclusive||d.min_score!==a.min_score||
+    expected.length!==d.windows.length||!d.windows.every((w,i)=>selected?
+      selectedCollectionValid({...expected[i],selected_tenant_id:a.selected_tenant_id},w):collectedEvents(expected[i],w)))return false;
+ const summary=summarizeEventWindows(d.windows);
+ return summary!==null&&isDeepStrictEqual(summary,d.summary)&&d.coverage===(summary.limited_windows?"partial":"unverified");
+}
 export const socReadHandlers=Object.freeze({
  "internal.soc.selected_cases":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.observed_count===d.items.length&&
    new Set(d.items.map(r=>r._id)).size===d.items.length&&d.items.every(r=>r.cust_id===a.selected_tenant_id&&safeText(r.name)),validSelection),
@@ -144,13 +173,10 @@ export const socReadHandlers=Object.freeze({
  "event.search":rule(events,a=>validWindow(a)&&a.offset+a.limit<=500),
  "event.count_by_minute":rule(counts,validWindow),
  "internal.soc.event_collection":rule(collectedEvents,validWindow),
- "internal.soc.event_report":rule((a,d)=>{
-  const expected=reportWindows(a);
-  if(d.start!==a.start||d.end_exclusive!==a.end_exclusive||d.min_score!==a.min_score||
-     expected.length!==d.windows.length||!d.windows.every((w,i)=>collectedEvents(expected[i],w)))return false;
-  const summary=summarizeEventWindows(d.windows);
-  return summary!==null&&isDeepStrictEqual(summary,d.summary)&&d.coverage===(summary.limited_windows?"partial":"unverified");
- },validReport),
+ "internal.soc.selected_collection":rule(selectedCollectionValid,a=>validSelection(a)&&validWindow(a)),
+ "internal.soc.selected_report":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&reportValid(a,d,true),
+   a=>validSelection(a)&&validReport(a)),
+ "internal.soc.event_report":rule((a,d)=>reportValid(a,d,false),validReport),
  "internal.soc.investigation":rule((a,d)=>detail({id:a.case_id,alert:a.alert},d.case)&&alert(a.alert,d.alert)&&
    d.alert.timestamp>=a.start&&d.alert.timestamp<=a.end&&events({...a,offset:0},d.events)&&counts(a,d.timeline),validWindow)
 });

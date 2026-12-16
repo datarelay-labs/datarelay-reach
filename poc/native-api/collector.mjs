@@ -51,8 +51,11 @@ export async function collectPages({initial,limit,maxPages,maxItems,key,fetchPag
 }
 
 // Internal adapter for the existing native_search_events helper only. No new
-// route, arbitrary query, tenant override or expanded live query limit.
-export async function collectNativeEvents(input,invoke,{signal,now=Date.now()}={}){
+// route, arbitrary query or expanded live query limit. Explicit selection is
+// supplied only by the private registered adapter, never the public helper.
+export async function collectNativeEvents(input,invoke,{signal,now=Date.now(),selectedTenant=null}={}){
+ if(selectedTenant!==null&&(typeof selectedTenant!=='string'||!/^[A-Za-z0-9_-]{1,128}$/.test(selectedTenant)||
+    ['all','all-tenants','all_tenants','root'].includes(selectedTenant.toLowerCase())))return fixed('INVALID_INPUT');
  if(!plain(input)||Reflect.ownKeys(input).some(k=>!['start','end','min_score'].includes(k))||
     !integer(input.start,0,Number.MAX_SAFE_INTEGER)||!integer(input.end,1,Number.MAX_SAFE_INTEGER)||
     input.end<=input.start||input.end-input.start>3600000||input.end>now||typeof invoke!=='function'||
@@ -64,7 +67,8 @@ export async function collectNativeEvents(input,invoke,{signal,now=Date.now()}={
  // metadata for an exact reference; unkeyed rows cannot be deduplicated.
  let previous=end;
  const observed=new Map();
- const validRow=row=>plain(row)&&Object.keys(row).every(k=>['timestamp','alert','event_name','event_type','score','severity'].includes(k))&&
+ const validRow=row=>plain(row)&&Object.keys(row).every(k=>['timestamp','alert','event_name','event_type','score','severity',...(selectedTenant!==null?['tenantid']:[])].includes(k))&&
+  (selectedTenant===null||row.tenantid===selectedTenant)&&
   integer(row.timestamp,start,end)&&(!Object.hasOwn(filter,'min_score')||Number.isFinite(row.score)&&row.score>=filter.min_score)&&
   ['event_name','event_type'].every(k=>!Object.hasOwn(row,k)||typeof row[k]==='string'&&row[k].length>0&&Buffer.byteLength(row[k])<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(row[k]))&&
   ['score','severity'].every(k=>!Object.hasOwn(row,k)||Number.isFinite(row[k])&&Math.abs(row[k])<=Number.MAX_SAFE_INTEGER)&&
@@ -74,6 +78,8 @@ export async function collectNativeEvents(input,invoke,{signal,now=Date.now()}={
   const response=await invoke('native_search_events',{...filter,offset,limit});
   if(response?.status!=='OK')return fixed(response?.status);
   const d=response.data;
+  if(selectedTenant!==null&&(d?.selected_tenant_id!==selectedTenant||d.execution_authority!=='unverified'||
+    (Array.isArray(d.items)&&d.items.some(row=>row?.tenantid!==selectedTenant))))return fixed('FORBIDDEN');
   if(!plain(d)||d.window_start!==start||d.window_end!==end||d.offset!==offset||d.limit!==limit||d.pagination!=='unstable_snapshot'||d.completeness!=='unverified'||!Array.isArray(d.items)||d.items.length>limit||!d.items.every(validRow))return fixed('UPSTREAM_ERROR');
   for(const row of d.items){
    if(row.timestamp>previous)return fixed('REVISION_CHANGED');

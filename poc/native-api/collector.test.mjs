@@ -55,3 +55,16 @@ test('native collector deduplicates exact SER references but refuses contradicto
  assert.equal(r.pages,2);assert.equal(r.collected,52);assert.equal(r.duplicates,1);assert.equal(r.unkeyed,1);assert.equal(r.coverage,'unverified');
  for(const m of ['movement','conflict'])assert.deepEqual(await run(m),{status:'REVISION_CHANGED'});
 });
+
+test('selected collector retains explicit row scope, rejects a foreign later page and preserves deduplication',async()=>{
+ const run=mode=>collectNativeEvents({start:1000,end:2000},async(_,a)=>{
+  const rows=a.offset===0?Array.from({length:50},(_,i)=>({...row('e'+i),tenantid:'tenant-a'})):
+   [{...row('e49'),tenantid:mode==='foreign'?'tenant-b':'tenant-a'},{timestamp:1000,tenantid:'tenant-a'}];
+  return {status:'OK',data:{items:rows,selected_tenant_id:'tenant-a',execution_authority:'unverified',
+    window_start:1000,window_end:2000,offset:a.offset,limit:a.limit,pagination:'unstable_snapshot',completeness:'unverified'}};
+ },{selectedTenant:'tenant-a'});
+ const good=await run('ok');assert.equal(good.collected,51);assert.equal(good.duplicates,1);
+ assert.equal(good.unkeyed,1);assert.ok(good.items.every(r=>r.tenantid==='tenant-a'));
+ assert.deepEqual(await run('foreign'),{status:'FORBIDDEN'});
+ assert.deepEqual(await collectNativeEvents({start:1000,end:2000},()=>assert.fail('unexpected request'),{selectedTenant:'all-tenants'}),{status:'INVALID_INPUT'});
+});

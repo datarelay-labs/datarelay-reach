@@ -6,6 +6,18 @@ const MAX_SAFE: u64 = 9_007_199_254_740_991;
 #[allow(dead_code)]
 pub(crate) enum SocRead<'a> {
     Cases,
+    SelectedCollection {
+        tenant: &'a str,
+        start: u64,
+        end: u64,
+        min_score: Option<f64>,
+    },
+    SelectedReport {
+        tenant: &'a str,
+        start: u64,
+        end_exclusive: u64,
+        min_score: Option<f64>,
+    },
     SelectedEvents {
         tenant: &'a str,
         start: u64,
@@ -179,6 +191,24 @@ fn input_ok(op: &str, p: &Value) -> bool {
         "event.search" => {
             fields(p, &["start", "end", "limit", "offset"], &["min_score"]) && window(p) && page(p)
         }
+        "internal.soc.selected_collection" => {
+            fields(p, &["selected_tenant_id", "start", "end"], &["min_score"])
+                && p["selected_tenant_id"]
+                    .as_str()
+                    .is_some_and(valid_selected_tenant)
+                && window(p)
+        }
+        "internal.soc.selected_report" => {
+            if !p["selected_tenant_id"]
+                .as_str()
+                .is_some_and(valid_selected_tenant)
+            {
+                return false;
+            }
+            let mut base = p.clone();
+            base.as_object_mut().unwrap().remove("selected_tenant_id");
+            report_input(&base)
+        }
         "internal.soc.event_report" => report_input(p),
         "event.count_by_minute" | "internal.soc.event_collection" => {
             fields(p, &["start", "end"], &["min_score"]) && window(p)
@@ -204,6 +234,8 @@ pub(super) fn operation(op: &str) -> bool {
             | "internal.soc.selected_case"
             | "internal.soc.selected_events"
             | "internal.soc.selected_alert"
+            | "internal.soc.selected_collection"
+            | "internal.soc.selected_report"
             | "case.detail"
             | "alert.detail"
             | "event.search"
@@ -218,6 +250,26 @@ impl SocRead<'_> {
     pub(crate) fn input(self) -> Option<Value> {
         let (op, mut p, score) = match self {
             Self::Cases => ("case.list", json!({}), None),
+            Self::SelectedCollection {
+                tenant,
+                start,
+                end,
+                min_score,
+            } => (
+                "internal.soc.selected_collection",
+                json!({"selected_tenant_id":tenant,"start":start,"end":end}),
+                min_score,
+            ),
+            Self::SelectedReport {
+                tenant,
+                start,
+                end_exclusive,
+                min_score,
+            } => (
+                "internal.soc.selected_report",
+                json!({"selected_tenant_id":tenant,"start":start,"end_exclusive":end_exclusive}),
+                min_score,
+            ),
             Self::SelectedEvents {
                 tenant,
                 start,
@@ -343,15 +395,21 @@ fn event_rows(p: &Value, rows: &[Value]) -> bool {
         return false;
     };
     let mut refs = HashSet::new();
+    let tenant = p.get("selected_tenant_id");
     rows.iter().all(|r| {
         let Some(t) = r["timestamp"].as_u64() else {
             return false;
         };
         let valid = fields(
             r,
-            &["timestamp"],
+            if tenant.is_some() {
+                &["timestamp", "tenantid"]
+            } else {
+                &["timestamp"]
+            },
             &["event_name", "event_type", "score", "severity", "alert"],
-        ) && (start..=prev).contains(&t)
+        ) && tenant.is_none_or(|id| r["tenantid"] == *id)
+            && (start..=prev).contains(&t)
             && ["event_name", "event_type"]
                 .iter()
                 .all(|k| r.get(*k).is_none_or(text))
@@ -369,7 +427,12 @@ fn event_rows(p: &Value, rows: &[Value]) -> bool {
         valid
     })
 }
+fn selected_scope(p: &Value, d: &Value) -> bool {
+    p.get("selected_tenant_id")
+        .is_none_or(|id| d["selected_tenant_id"] == *id && d["execution_authority"] == "unverified")
+}
 fn events(p: &Value, d: &Value) -> bool {
+    let selected = p.get("selected_tenant_id").is_some();
     fields(
         d,
         &[
@@ -381,8 +444,13 @@ fn events(p: &Value, d: &Value) -> bool {
             "limit",
             "pagination",
         ],
-        &[],
-    ) && d["window_start"] == p["start"]
+        if selected {
+            &["selected_tenant_id", "execution_authority"]
+        } else {
+            &[]
+        },
+    ) && selected_scope(p, d)
+        && d["window_start"] == p["start"]
         && d["window_end"] == p["end"]
         && d["offset"] == p["offset"]
         && d["limit"] == p["limit"]
@@ -393,6 +461,7 @@ fn events(p: &Value, d: &Value) -> bool {
         })
 }
 fn collection(p: &Value, d: &Value) -> bool {
+    let selected = p.get("selected_tenant_id").is_some();
     let (Some(rows), Some(collected), Some(pages), Some(duplicates), Some(unkeyed)) = (
         d["items"].as_array(),
         d["collected"].as_u64(),
@@ -418,8 +487,18 @@ fn collection(p: &Value, d: &Value) -> bool {
             "pagination",
             "timeline",
         ],
-        &[],
-    ) || d["window_start"] != p["start"]
+        if selected {
+            &[
+                "selected_tenant_id",
+                "execution_authority",
+                "timeline_basis",
+            ]
+        } else {
+            &[]
+        },
+    ) || !selected_scope(p, d)
+        || (selected && d["timeline_basis"] != "retained_rows")
+        || d["window_start"] != p["start"]
         || d["window_end"] != p["end"]
         || d["completeness"] != "unverified"
         || d["pagination"] != "unstable_snapshot"
@@ -431,6 +510,7 @@ fn collection(p: &Value, d: &Value) -> bool {
         || (duplicates > 0 && collected <= unkeyed)
         || !event_rows(p, rows)
         || !timeline(p, &d["timeline"])
+        || (selected && !retained_timeline(rows, &d["timeline"]))
     {
         return false;
     }
@@ -442,6 +522,20 @@ fn collection(p: &Value, d: &Value) -> bool {
         }
         _ => false,
     }
+}
+fn retained_timeline(rows: &[Value], d: &Value) -> bool {
+    let mut buckets = std::collections::BTreeMap::<u64, u64>::new();
+    for row in rows {
+        let Some(timestamp) = row["timestamp"].as_u64() else {
+            return false;
+        };
+        *buckets.entry(timestamp / 60000 * 60000).or_default() += 1;
+    }
+    d["items"]
+        == json!(buckets
+            .into_iter()
+            .map(|(minute, count)| json!({"minute_start":minute,"event_count":count}))
+            .collect::<Vec<_>>())
 }
 fn timeline(p: &Value, d: &Value) -> bool {
     let (Some(start), Some(end)) = (p["start"].as_u64(), p["end"].as_u64()) else {
@@ -474,6 +568,7 @@ fn timeline(p: &Value, d: &Value) -> bool {
         })
 }
 fn report(p: &Value, d: &Value) -> bool {
+    let selected = p.get("selected_tenant_id").is_some();
     if !fields(
         d,
         &[
@@ -485,8 +580,19 @@ fn report(p: &Value, d: &Value) -> bool {
             "snapshot",
             "completeness",
         ],
-        &["min_score"],
-    ) || d["start"] != p["start"]
+        if selected {
+            &[
+                "min_score",
+                "selected_tenant_id",
+                "execution_authority",
+                "timeline_basis",
+            ]
+        } else {
+            &["min_score"]
+        },
+    ) || !selected_scope(p, d)
+        || (selected && d["timeline_basis"] != "retained_rows")
+        || d["start"] != p["start"]
         || d["end_exclusive"] != p["end_exclusive"]
         || !match (p.get("min_score"), d.get("min_score")) {
             (None, None) => true,
@@ -526,6 +632,9 @@ fn report(p: &Value, d: &Value) -> bool {
     for w in windows {
         let last = (start + 3600000).min(end) - 1;
         let mut leaf = json!({"start":start,"end":last});
+        if let Some(v) = p.get("selected_tenant_id") {
+            leaf["selected_tenant_id"] = v.clone();
+        }
         if let Some(v) = p.get("min_score") {
             leaf["min_score"] = v.clone();
         }
@@ -677,32 +786,7 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                         })
                 })
         }
-        "internal.soc.selected_events" => {
-            if d["selected_tenant_id"] != p["selected_tenant_id"]
-                || d["execution_authority"] != "unverified"
-            {
-                return false;
-            }
-            let mut projected = d.clone();
-            let Some(object) = projected.as_object_mut() else {
-                return false;
-            };
-            object.remove("selected_tenant_id");
-            object.remove("execution_authority");
-            let Some(rows) = object.get_mut("items").and_then(Value::as_array_mut) else {
-                return false;
-            };
-            for row in rows {
-                if row["tenantid"] != p["selected_tenant_id"] {
-                    return false;
-                }
-                let Some(object) = row.as_object_mut() else {
-                    return false;
-                };
-                object.remove("tenantid");
-            }
-            events(p, &projected)
-        }
+        "internal.soc.selected_events" => events(p, d),
         "internal.soc.selected_alert" => {
             if d["selected_tenant_id"] != p["selected_tenant_id"]
                 || d["tenantid"] != p["selected_tenant_id"]
@@ -723,8 +807,8 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
         "alert.detail" => alert(p, d),
         "event.search" => events(p, d),
         "event.count_by_minute" => timeline(p, d),
-        "internal.soc.event_collection" => collection(p, d),
-        "internal.soc.event_report" => report(p, d),
+        "internal.soc.event_collection" | "internal.soc.selected_collection" => collection(p, d),
+        "internal.soc.event_report" | "internal.soc.selected_report" => report(p, d),
         "internal.soc.investigation" => {
             let mut event = p.clone();
             event["offset"] = json!(0);
@@ -756,6 +840,50 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn selected_collection_and_report_recompute_retained_timeline() {
+        let input = SocRead::SelectedCollection {
+            tenant: "tenant-a",
+            start: 0,
+            end: 3599999,
+            min_score: None,
+        }
+        .input()
+        .unwrap();
+        let p = &input["parameters"];
+        let data = json!({"selected_tenant_id":"tenant-a","execution_authority":"unverified","timeline_basis":"retained_rows",
+          "items":[{"timestamp":120000,"tenantid":"tenant-a","event_type":"sample","score":80}],
+          "collected":1,"pages":1,"duplicates":0,"unkeyed":1,"coverage":"unverified","reason":"coverage_unproven",
+          "window_start":0,"window_end":3599999,"pagination":"unstable_snapshot","completeness":"unverified",
+          "timeline":{"items":[{"minute_start":120000,"event_count":1}],"window_start":0,"window_end":3599999,"completeness":"unverified"}});
+        let mut body = json!({"status":"OK","data":data.clone()});
+        assert!(valid_result("internal.soc.selected_collection", p, &body));
+        body["data"]["timeline"]["items"][0]["event_count"] = json!(2);
+        assert!(!valid_result("internal.soc.selected_collection", p, &body));
+        body["data"] = data.clone();
+        body["data"]["items"][0]["tenantid"] = json!("tenant-b");
+        assert!(!valid_result("internal.soc.selected_collection", p, &body));
+        let input = SocRead::SelectedReport {
+            tenant: "tenant-a",
+            start: 0,
+            end_exclusive: 3600000,
+            min_score: None,
+        }
+        .input()
+        .unwrap();
+        let p = &input["parameters"];
+        let mut body = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","execution_authority":"unverified","timeline_basis":"retained_rows",
+          "start":0,"end_exclusive":3600000,"windows":[data],"summary":{"rows_received":1,"rows_retained":1,"duplicates":0,"unkeyed":1,
+          "pages":1,"limited_windows":0,"scored":1,"untyped":0,"other_typed":0,"event_types":[{"event_type":"sample","count":1}],
+          "observed_histogram_sum":"1"},"coverage":"unverified","snapshot":"non_atomic","completeness":"unverified"}});
+        assert!(valid_result("internal.soc.selected_report", p, &body));
+        body["data"]["summary"]["observed_histogram_sum"] = json!("2");
+        assert!(!valid_result("internal.soc.selected_report", p, &body));
+        body["data"]["summary"]["observed_histogram_sum"] = json!("1");
+        body["data"]["windows"][0]["selected_tenant_id"] = json!("tenant-b");
+        assert!(!valid_result("internal.soc.selected_report", p, &body));
+    }
+
     #[test]
     fn selected_event_and_alert_scope_is_independently_checked() {
         let input = SocRead::SelectedEvents {

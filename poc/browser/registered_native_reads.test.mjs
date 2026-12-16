@@ -285,3 +285,24 @@ test("selected event and alert readers reject substituted row scope and invented
  mode="grant";assert.equal((await events()).status,"UPSTREAM_ERROR");assert.equal((await alert()).status,"UPSTREAM_ERROR");
  assert.deepEqual(calls,["event.search","alert.detail","event.search","alert.detail","event.search","alert.detail"]);
 });
+
+test("selected report derives minute counts from retained scoped rows and refuses late page failure",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="ok";const calls=[];
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({inspectInventoryCandidate:async(op,a)=>{
+   assert.equal(op,"event.search");calls.push([a.selected_tenant_id,a.start,a.offset]);
+   if(mode==="foreign"&&a.offset===50)return {status:"FORBIDDEN"};
+   const row=i=>({timestamp:a.start+1000,tenantid:a.selected_tenant_id,alert:{id:"e"+a.start+"-"+i,index:"aella-ser-fixture"},event_type:"sample",score:80});
+   return {status:"OK",data:{items:a.offset===0?Array.from({length:50},(_,i)=>row(i)):[row(49),row(50)],
+     selected_tenant_id:a.selected_tenant_id,execution_authority:"unverified",window_start:a.start,window_end:a.end,
+     offset:a.offset,limit:a.limit,pagination:"unstable_snapshot",completeness:"unverified"}};
+  }})});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const run=()=>carrier.execute(page,{operation:"internal.soc.selected_report",parameters:{selected_tenant_id:"tenant-a",start:0,end_exclusive:7200000,min_score:70}});
+ const r=await run();assert.equal(r.status,"OK",JSON.stringify(r));
+ assert.equal(r.data.timeline_basis,"retained_rows");assert.equal(r.data.summary.rows_retained,102);
+ assert.equal(r.data.summary.duplicates,2);assert.equal(r.data.summary.observed_histogram_sum,"102");
+ assert.deepEqual(calls,[["tenant-a",0,0],["tenant-a",0,50],["tenant-a",3600000,0],["tenant-a",3600000,50]]);
+ mode="foreign";assert.deepEqual(await run(),{status:"FORBIDDEN"});
+});

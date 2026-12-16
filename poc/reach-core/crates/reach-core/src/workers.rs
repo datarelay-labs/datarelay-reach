@@ -1150,12 +1150,56 @@ impl Workers {
         min_score: Option<f64>,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(input) = (crate::native::SocRead::Report {
-            start,
-            end_exclusive,
-            min_score,
-        })
-        .input() else {
+        self.native_soc_artifact(
+            member,
+            site,
+            page,
+            crate::native::SocRead::Report {
+                start,
+                end_exclusive,
+                min_score,
+            },
+            bounds,
+        )
+        .await
+    }
+
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_selected_report_artifact(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        start: u64,
+        end_exclusive: u64,
+        min_score: Option<f64>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        self.native_soc_artifact(
+            member,
+            site,
+            page,
+            crate::native::SocRead::SelectedReport {
+                tenant,
+                start,
+                end_exclusive,
+                min_score,
+            },
+            bounds,
+        )
+        .await
+    }
+
+    async fn native_soc_artifact(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        read: crate::native::SocRead<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(input) = read.input() else {
             return crate::tools::status("INVALID_INPUT");
         };
         let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
@@ -1228,7 +1272,7 @@ impl Workers {
         let Some(artifacts) = artifacts else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
-        let evidence = json!({"format":"reach-native-soc-report-v1","operation":"internal.soc.event_report",
+        let evidence = json!({"format":"reach-native-soc-report-v1","operation":input["operation"],
             "site_id":site,"page_id":page,"observed_at_ms":now(),"result":body});
         let reply = tokio::task::block_in_place(|| {
             let mut store = artifacts.lock().unwrap();

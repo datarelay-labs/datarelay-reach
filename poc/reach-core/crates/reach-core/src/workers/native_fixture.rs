@@ -190,7 +190,7 @@ async fn private_native_query_replacement() {
     run_fixture(Fault::QueryReplacement).await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_selected_query_inventory() {
     run_fixture(Fault::SelectedQueries).await;
@@ -1144,6 +1144,101 @@ async fn run_fixture(mode: Fault) {
             }
             assert_eq!(events("all-tenants").await["status"], "INVALID_INPUT");
             assert_eq!(events("missing").await["status"], "NOT_OBSERVED");
+            let collection = workers
+                .read_native_soc(
+                    member,
+                    &id,
+                    &page,
+                    SocRead::SelectedCollection {
+                        tenant: "tenant-b",
+                        start: 0,
+                        end: 3599999,
+                        min_score: Some(70.0),
+                    },
+                    bounds(),
+                )
+                .await;
+            assert_eq!(collection["status"], "OK", "{collection}");
+            assert_eq!(collection["data"]["collected"], 52);
+            assert_eq!(collection["data"]["duplicates"], 1);
+            assert_eq!(collection["data"]["unkeyed"], 1);
+            assert_eq!(collection["data"]["timeline_basis"], "retained_rows");
+            assert_eq!(
+                collection["data"]["timeline"]["items"],
+                json!([
+              {"minute_start":0,"event_count":1},{"minute_start":60000,"event_count":1},{"minute_start":120000,"event_count":50}])
+            );
+            let receipt = workers
+                .native_soc_selected_report_artifact(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    0,
+                    7200000,
+                    Some(70.0),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(receipt["status"], "OK", "{receipt}");
+            let metadata = &receipt["data"];
+            let artifact_id = metadata["id"].as_str().unwrap().to_owned();
+            let total = metadata["bytes"].as_u64().unwrap() as usize;
+            let mut bytes = Vec::new();
+            while bytes.len() < total {
+                let Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Data {
+                    bytes: chunk,
+                    range_start,
+                    ..
+                })) = workers
+                    .artifact(
+                        member,
+                        &id,
+                        ArtifactOp::Read {
+                            id: artifact_id.clone(),
+                            options: reach_artifact::ReadOptions {
+                                offset: Some(bytes.len() as i64),
+                                ..Default::default()
+                            },
+                        },
+                    )
+                    .await
+                else {
+                    panic!("selected report range missing");
+                };
+                assert_eq!(range_start, Some(bytes.len() as u64));
+                assert!(!chunk.is_empty());
+                bytes.extend_from_slice(&chunk);
+            }
+            assert_eq!(bytes.len(), total);
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                metadata["sha256"].as_str().unwrap()
+            );
+            let evidence: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(evidence["operation"], "internal.soc.selected_report");
+            let report = &evidence["result"]["data"];
+            assert_eq!(report["selected_tenant_id"], "tenant-a");
+            assert_eq!(report["timeline_basis"], "retained_rows");
+            assert_eq!(report["summary"]["rows_retained"], 104);
+            assert_eq!(report["summary"]["rows_received"], 106);
+            assert_eq!(report["summary"]["duplicates"], 2);
+            assert_eq!(report["summary"]["unkeyed"], 2);
+            assert_eq!(report["summary"]["observed_histogram_sum"], "104");
+            assert_eq!(report["coverage"], "unverified");
+            assert!(report["windows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|w| w["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r["tenantid"] == "tenant-a")));
+            eprintln!(
+                "Selected report evidence: {} bytes, 104 retained rows, 4 pages",
+                total
+            );
             fixture
                 .0
                 .stdin
@@ -1157,6 +1252,26 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(run("tenant-a").await["status"], "FORBIDDEN");
             assert_eq!(cases("tenant-b").await["status"], "FORBIDDEN");
             assert_eq!(events("tenant-a").await["status"], "FORBIDDEN");
+            let refused = workers
+                .native_soc_selected_report_artifact(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    0,
+                    7200000,
+                    Some(70.0),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(refused["status"], "FORBIDDEN", "{refused}");
+            assert!(refused.get("data").is_none());
+            let Some(ArtifactAnswer::Reply(list)) =
+                workers.artifact(member, &id, ArtifactOp::List).await
+            else {
+                panic!("selected artifact list missing");
+            };
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 1);
             assert_eq!(
                 alert("tenant-b", "event-tenant-b").await["status"],
                 "FORBIDDEN"
@@ -1190,6 +1305,19 @@ async fn run_fixture(mode: Fault) {
                     ["tenant-b", "alert"],
                     ["tenant-a", "events"],
                     ["tenant-b", "alert"]
+                ])
+            );
+            assert_eq!(
+                counts["reportRequests"],
+                json!([
+                    ["tenant-b", 0, 0],
+                    ["tenant-b", 0, 50],
+                    ["tenant-a", 0, 0],
+                    ["tenant-a", 0, 50],
+                    ["tenant-a", 3600000, 0],
+                    ["tenant-a", 3600000, 50],
+                    ["tenant-a", 0, 0],
+                    ["tenant-a", 0, 50]
                 ])
             );
             assert_eq!(counts["effects"], 0);

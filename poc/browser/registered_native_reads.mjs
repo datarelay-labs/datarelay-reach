@@ -7,7 +7,7 @@ import {createPublicNativeDispatcher,nativeOperationRegistry} from "../mcp/publi
 import Ajv from "ajv";
 import {composeReadEngines} from "../native-api/read_engines.mjs";
 import {collectNativeEvents} from "../native-api/collector.mjs";
-import {socReadRegistry,reportWindows,summarizeEventWindows} from "../native-api/soc_reads.mjs";
+import {socReadRegistry,reportWindows,summarizeEventWindows,retainedTimeline} from "../native-api/soc_reads.mjs";
 import {athReadRegistry} from "../native-api/ath_reads.mjs";
 import {inactiveAthBody,savedQueryCreateBody} from "./planned_body_permit.mjs";
 import {compileCreationQuery,verifyCreationQuery,compileHistoricalQuery} from "../native-api/query_creation_profiles.mjs";
@@ -298,31 +298,39 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     return value;
    });
    const socReads=createSocReadEngine(async(id,args)=>{
-    if(id==="internal.soc.event_report"){
+    if(id==="internal.soc.event_report"||id==="internal.soc.selected_report"){
+      const selected=id==="internal.soc.selected_report";
+      const selection=selected?{selected_tenant_id:args.selected_tenant_id}:{};
       const windows=[];
       for(const input of reportWindows(args)){
         if(!live()||phase()!=="AI")return fail("AUTH_REQUIRED");
-        const result=await socReads.execute("internal.soc.event_collection",input,socReadRegistry.revision);
+        const result=await socReads.execute(selected?"internal.soc.selected_collection":"internal.soc.event_collection",
+          {...input,...selection},socReadRegistry.revision);
         if(result.status!=="OK")return result;
         windows.push(result.data);
       }
       const summary=summarizeEventWindows(windows);
       if(summary===null)return fail("REVISION_CHANGED");
       return {status:"OK",data:{...args,windows,summary,coverage:summary.limited_windows?"partial":"unverified",
-        snapshot:"non_atomic",completeness:"unverified"}};
+        snapshot:"non_atomic",completeness:"unverified",...(selected?{execution_authority:"unverified",timeline_basis:"retained_rows"}:{})}};
     }
-    if(id==="internal.soc.event_collection"){
+    if(id==="internal.soc.event_collection"||id==="internal.soc.selected_collection"){
+      const selected=id==="internal.soc.selected_collection";
+      const {selected_tenant_id,...window}=args;
       const leaf=(operation,parameters)=>live()&&phase()==="AI"?socReads.execute(operation,parameters,socReadRegistry.revision):fail("AUTH_REQUIRED");
-      const collected=await collectNativeEvents(args,(helper,parameters)=>helper==="native_search_events"?leaf("event.search",parameters):fail("UNVERIFIED_OPERATION"));
+      const collected=await collectNativeEvents(window,(helper,parameters)=>helper==="native_search_events"?
+        leaf(selected?"internal.soc.selected_events":"event.search",{...parameters,...(selected?{selected_tenant_id}:{})}):fail("UNVERIFIED_OPERATION"),
+        {selectedTenant:selected?selected_tenant_id:null});
       if(collected.status!=="OK")return collected;
       // A malformed or failed leaf is not evidence for a partial investigation.
       // Only the intentional fixed pagination bound may return partial rows.
       if(collected.coverage==="partial"&&collected.reason!=="page_limit")return fail(collected.reason);
-      const timeline=await leaf("event.count_by_minute",args);
-      if(timeline.status!=="OK")return timeline;
       const {items,pages,duplicates,unkeyed,coverage,reason}=collected;
+      const timeline=selected?{status:"OK",data:retainedTimeline(window,items)}:await leaf("event.count_by_minute",window);
+      if(timeline.status!=="OK")return timeline;
       return {status:"OK",data:{items,pages,duplicates,unkeyed,coverage,reason,collected:items.length,
-        window_start:args.start,window_end:args.end,pagination:"unstable_snapshot",completeness:"unverified",timeline:timeline.data}};
+        window_start:args.start,window_end:args.end,pagination:"unstable_snapshot",completeness:"unverified",timeline:timeline.data,
+        ...(selected?{selected_tenant_id,execution_authority:"unverified",timeline_basis:"retained_rows"}:{})}};
     }
     if(id==="internal.soc.selected_cases"||id==="internal.soc.selected_case"||id==="internal.soc.selected_events"||id==="internal.soc.selected_alert")
       return bound.inspectInventoryCandidate({"internal.soc.selected_cases":"case.list","internal.soc.selected_case":"case.detail",
