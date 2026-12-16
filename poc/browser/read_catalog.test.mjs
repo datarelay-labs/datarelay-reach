@@ -7294,3 +7294,42 @@ test("selected actionful ATH exposes bounded structure without treating it as an
   const unknown=await run();assert.equal(unknown.status,"OK");assert.equal(unknown.data.definition.configuration_evidence,undefined);
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("selected lifecycle compares embedded saved-query condition trees without granting execution",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const id="aaaaaaaaaaaaaaaaaaaaaaaa",logical="Shared Playbook",qid="q1";
+ const tree={modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_name",type:"string",op:"==",value:["fixture"],caseSensitive:false}]}]};
+ const conf={input:{search:{reference:qid,query_builder:{conditions:tree}}},condition:{always:{}},actions:{},metadata:{}};
+ const row={_id:id,id:logical,name:logical,cust_id:"all-tenants",default:true,active:false,tenants:["all-tenants"],tenant_grps:[],per_tenant:false,query_ids:[qid],conf:JSON.stringify(conf)};
+ let query={id:qid,name:"Shared Query",cust_id:"all-tenants",org_id:"org-a",type:"query",conditions:structuredClone(tree)},reads=0,drift=false;
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  assert.equal(options.method,"GET");
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[{cust_id:"tenant-a",cust_name:"Test A"}]});
+  if(url==="/api/alert_watchers")return reply({data:[row]});
+  if(url==="/api/alert_watchers/"+encodeURIComponent(logical))return reply({data:row});
+  if(url==="/api/queries?cust_id=tenant-a")return reply({data:[query]});
+  if(url==="/api/watch_status?cust_id=tenant-a")return reply({data:{run_history:[]}});
+  assert.equal(url,"/api/queries/"+qid);reads++;
+  if(drift&&reads===2){const changed=structuredClone(query);changed.conditions.conditions[0].conditions[0].caseSensitive=true;return reply({data:changed});}
+  return reply({data:query});
+ };
+ const run=()=>browserRead({origin,op:{id:"alert.watcher.detail",path:"/api/alert_watchers",method:"GET"},field:"trusted_binding",expected:identity.name,
+  denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null])),
+  strictAthInventory:true,nativeDefinitionRead:true,parameters:{id,selected_tenant_id:"tenant-a",desired_active:true}});
+ try{
+  const good=await run();assert.equal(good.status,"OK",JSON.stringify(good));
+  const e=good.data.queries[0].embedded_conditions;assert.equal(e.comparison,"exact_match");assert.equal(e.embedded_sha256,e.saved_sha256);
+  assert.equal(good.data.wire_contract,"unverified");
+  query.conditions.conditions[0].conditions[0].caseSensitive=true;
+  const different=await run();assert.equal(different.status,"OK");assert.equal(different.data.queries[0].embedded_conditions.comparison,"different");
+  assert.notEqual(different.data.queries[0].embedded_conditions.embedded_sha256,different.data.queries[0].embedded_conditions.saved_sha256);
+  query.conditions=structuredClone(tree);reads=0;drift=true;assert.equal((await run()).status,"REVISION_CHANGED");
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

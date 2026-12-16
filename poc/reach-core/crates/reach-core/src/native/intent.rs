@@ -3456,6 +3456,25 @@ fn valid_action_configuration(w: &Value) -> bool {
         })
         && v["semantics"] == "unverified"
 }
+fn valid_embedded_conditions(q: &Value, w: &Value) -> bool {
+    let Some(e) = q.get("embedded_conditions") else {
+        return true;
+    };
+    w["definition_kind"] == "unrecognized"
+        && w["query_ids"].as_array().is_some_and(|v| v.len() == 1)
+        && e.as_object().is_some_and(|v| v.len() == 4)
+        && e["semantics"] == "unverified"
+        && ["embedded_sha256", "saved_sha256"]
+            .iter()
+            .all(|k| e[*k].as_str().is_some_and(revision))
+        && e["comparison"]
+            == if e["embedded_sha256"] == e["saved_sha256"] {
+                "exact_match"
+            } else {
+                "different"
+            }
+}
+
 fn valid_selected_lifecycle(p: &Value, body: &Value) -> bool {
     let d = &body["data"];
     let w = &d["definition"];
@@ -3533,7 +3552,10 @@ fn valid_selected_lifecycle(p: &Value, body: &Value) -> bool {
                     q.as_object().is_some_and(|o| o.len() == 2)
                 } else {
                     q["state"] == "observed"
-                        && q.as_object().is_some_and(|o| o.len() == 5)
+                        && q.as_object().is_some_and(|o| {
+                            o.len() == 5 + usize::from(q.get("embedded_conditions").is_some())
+                        })
+                        && valid_embedded_conditions(q, w)
                         && q["name"]
                             .as_str()
                             .is_some_and(|n| !n.trim().is_empty() && bounded(n, 256))
@@ -4495,6 +4517,19 @@ mod tests {
         body["data"]["history"]["attribution"] = json!("unverified");
         body["data"]["wire_contract"] = json!("qualified");
         assert!(!valid_selected_lifecycle(&p, &body));
+    }
+    #[test]
+    fn embedded_conditions_compare_exact_digests_without_authority() {
+        let mut w = json!({"definition_kind":"unrecognized","query_ids":["q1"]});
+        let mut q = json!({"embedded_conditions":{"embedded_sha256":"a".repeat(64),"saved_sha256":"a".repeat(64),
+            "comparison":"exact_match","semantics":"unverified"}});
+        assert!(valid_embedded_conditions(&q, &w));
+        q["embedded_conditions"]["comparison"] = json!("different");
+        assert!(!valid_embedded_conditions(&q, &w));
+        q["embedded_conditions"]["saved_sha256"] = json!("b".repeat(64));
+        assert!(valid_embedded_conditions(&q, &w));
+        w["definition_kind"] = json!("single_query_threshold_actionless");
+        assert!(!valid_embedded_conditions(&q, &w));
     }
     #[test]
     fn observed_action_structure_never_qualifies_an_executable_definition() {

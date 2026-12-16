@@ -938,3 +938,5 @@ Verify native application criteria and group membership/name changes with explic
 
 ### O-21 G1 action-local condition witness
 Selected ATH references, lifecycle and query-review must preserve revision, tenant, unknown execution authority and definition classification, optionally expose bounded structural evidence only for the observed action-local layout; reject inconsistent counts/thresholds and actionless classification with this evidence. Unknown/invalid metadata omits projection, never guesses an executable definition; no action body/script in output. Independent Core activation recovery rejects a different query revision even if witness self-consistent. Local fixture and affected carrier checks are not actual Custom Alert write or calculation qualification.
+
+G1 embedded query consistency: verify exact explicit reference, both condition-tree hashes, case-sensitive mismatch, query change between reads, and omission for unknown shape. No execution or semantic equality grant. Independent Core rejects contradictory comparison and actionless classification.

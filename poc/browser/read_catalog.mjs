@@ -2156,7 +2156,22 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                 const p=projectSelectedQueries([q]);
                 if(p.status!=="OK")return p;
                 if(JSON.stringify(p.items[0])!==JSON.stringify(observed))return {status:"REVISION_CHANGED"};
-                return {status:"OK",data:{...p.items[0],definition_revision:await digest(q),state:"observed"}};
+                // The saved query may change while a watcher still embeds an
+                // older condition tree. Compare only the witnessed explicit
+                // single reference, not DSL/aggregation semantics or execution.
+                let embedded_conditions;
+                if(row.query_ids.length===1&&query_id===id){
+                  const embedded=nativeConditions({conditions:conf?.input?.search?.query_builder?.conditions},true);
+                  const saved=nativeConditions(q,true);
+                  if(embedded&&saved){
+                    const embedded_sha256=await digest(embedded),saved_sha256=await digest(saved);
+                    embedded_conditions={embedded_sha256,saved_sha256,
+                      comparison:embedded_sha256===saved_sha256?"exact_match":"different",
+                      semantics:"unverified"};
+                  }
+                }
+                return {status:"OK",data:{...p.items[0],definition_revision:await digest(q),state:"observed",
+                  ...(embedded_conditions?{embedded_conditions}:{})}};
               };
               for(const id of row.query_ids){
                 const observed=first.items.find(q=>q.id===id);

@@ -69,7 +69,9 @@ const selectedHistory={oneOf:[
  object({...selectedHistoryBase,state:{const:"observed"},scope:{enum:["selected","shared"]}})]};
 const selectedLifecycleData=object({selected_tenant_id:id,definition:selectedDefinition,
  queries:{type:"array",maxItems:16,items:{oneOf:[
- object({id,state:{const:"not_observed"}}),object({id,name,scope:{enum:["selected","shared"]},definition_revision:revision,state:{const:"observed"}})]}},
+ object({id,state:{const:"not_observed"}}),object({id,name,scope:{enum:["selected","shared"]},definition_revision:revision,state:{const:"observed"},
+ embedded_conditions:object({embedded_sha256:revision,saved_sha256:revision,comparison:{enum:["exact_match","different"]},semantics:{const:"unverified"}})},
+ ["id","name","scope","definition_revision","state"])]}},
  history:selectedHistory,desired_active:{type:"boolean"},change_required:{type:"boolean"},wire_contract:{const:"unverified"},
  execution_authority:{const:"unverified"},snapshot:{const:"non_atomic"},completeness:{const:"unverified"}});
 const historyData=object({id,kind,start_ts:time,end_ts:time,stages:stageSchema});
@@ -149,7 +151,9 @@ export const athReadHandlers=Object.freeze({
       w.logical_id===w.logical_id.trim()&&(!a.expected_revision||w.definition_revision===a.expected_revision)&&
       d.desired_active===a.desired_active&&d.change_required===(w.active!==a.desired_active)&&
       watcherEvidence(w)&&
-      d.queries.length===w.query_ids.length&&d.queries.every((q,i)=>q.id===w.query_ids[i]&&(q.state==="not_observed"||row(q)))&&
+      d.queries.length===w.query_ids.length&&d.queries.every((q,i)=>q.id===w.query_ids[i]&&(q.state==="not_observed"||row(q))&&
+        (!q.embedded_conditions||(w.query_ids.length===1&&w.definition_kind==="unrecognized"&&
+          (q.embedded_conditions.embedded_sha256===q.embedded_conditions.saved_sha256)===(q.embedded_conditions.comparison==="exact_match"))))&&
       (d.history.state!=="observed"||d.history.scope===w.scope)&&
       new Set(d.history.runs.map(r=>r.run_id_sha256)).size===d.history.runs.length&&
       d.history.runs.filter(r=>r.kind==="manual").length<=1&&d.history.runs.filter(r=>r.kind==="scheduled").length<=32&&
