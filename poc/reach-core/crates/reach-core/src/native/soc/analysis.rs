@@ -1,0 +1,394 @@
+//! Common external-agent assessment envelope. No inference, native verdict
+//! mapping, effect permit or DP write is granted by validation here.
+//! Inputs to package() are internal, independently validated Native reads;
+//! an arbitrary caller-supplied JSON or digest is not an evidence receipt.
+use super::{valid_result, MAX_SAFE};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashSet};
+
+const MAX_ANALYSIS_BYTES: usize = 512 * 1024;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(deny_unknown_fields)]
+struct EvidenceRef {
+    index: String,
+    id: String,
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Verdict {
+    MaliciousTruePositive,
+    BenignTruePositive,
+    FalsePositive,
+    UnknownInconclusive,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Finding {
+    text: String,
+    evidence: Vec<EvidenceRef>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TimelineEntry {
+    timestamp_ms: u64,
+    description: String,
+    evidence: Vec<EvidenceRef>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Assessment {
+    summary: String,
+    verdict: Verdict,
+    confidence: u8,
+    key_findings: Vec<Finding>,
+    supporting_evidence: Vec<EvidenceRef>,
+    mitre_attack: Vec<String>,
+    investigation_reasoning: String,
+    impact_assessment: String,
+    timeline: Vec<TimelineEntry>,
+    related_entities: Vec<String>,
+    recommended_actions: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AlertAssessment {
+    alert: EvidenceRef,
+    assessment: Assessment,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Target {
+    Case { id: String },
+    Alert { alert: EvidenceRef },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AgentAnalysis {
+    tenant_id: String,
+    target: Target,
+    analysis_timestamp_ms: u64,
+    model: String,
+    model_version: String,
+    assessment: Assessment,
+    alerts: Vec<AlertAssessment>,
+}
+
+fn bounded_text(s: &str, max: usize) -> bool {
+    !s.trim().is_empty()
+        && s.len() <= max
+        && !s.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+}
+
+fn refs_ok(refs: &[EvidenceRef], available: &BTreeSet<EvidenceRef>) -> bool {
+    if refs.len() > 256 {
+        return false;
+    }
+    let mut seen = HashSet::new();
+    refs.iter().all(|r| available.contains(r) && seen.insert(r))
+}
+
+fn technique(s: &str) -> bool {
+    let b = s.as_bytes();
+    matches!(b.len(), 5 | 9)
+        && b[0] == b'T'
+        && b[1..5].iter().all(u8::is_ascii_digit)
+        && (b.len() == 5 || (b[5] == b'.' && b[6..].iter().all(u8::is_ascii_digit)))
+}
+
+fn assessment_ok(a: &Assessment, available: &BTreeSet<EvidenceRef>, analysis_time: u64) -> bool {
+    let mut prior = 0;
+    let strings =
+        |items: &[String]| items.len() <= 64 && items.iter().all(|s| bounded_text(s, 1024));
+    bounded_text(&a.summary, 16384)
+        && bounded_text(&a.investigation_reasoning, 16384)
+        && bounded_text(&a.impact_assessment, 8192)
+        && a.confidence <= 100
+        && refs_ok(&a.supporting_evidence, available)
+        && (a.verdict == Verdict::UnknownInconclusive || !a.supporting_evidence.is_empty())
+        && a.key_findings.len() <= 64
+        && a.key_findings.iter().all(|f| {
+            bounded_text(&f.text, 4096) && !f.evidence.is_empty() && refs_ok(&f.evidence, available)
+        })
+        && a.timeline.len() <= 256
+        && a.timeline.iter().all(|t| {
+            let ok = t.timestamp_ms >= prior && t.timestamp_ms <= analysis_time;
+            prior = t.timestamp_ms;
+            ok && bounded_text(&t.description, 2048)
+                && !t.evidence.is_empty()
+                && refs_ok(&t.evidence, available)
+        })
+        && a.mitre_attack.len() <= 64
+        && a.mitre_attack.iter().all(|s| technique(s))
+        && strings(&a.related_entities)
+        && strings(&a.recommended_actions)
+}
+
+fn evidence_ref(row: &Value) -> Option<EvidenceRef> {
+    Some(EvidenceRef {
+        index: row["index"].as_str()?.to_owned(),
+        id: row["id"].as_str()?.to_owned(),
+    })
+}
+
+fn digest(value: &Value) -> Option<String> {
+    let bytes = serde_json::to_vec(value).ok()?;
+    Some(
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
+// Only the existing two read contracts and selected event collection are
+// accepted. Coverage and source hashes are computed from actual inputs,
+// never accepted from the external analysis. Unkeyed events cannot be cited
+// as an exact document. Future evidence domains must add verified contracts.
+#[allow(dead_code)]
+pub(super) fn package(
+    tenant: &str,
+    target_operation: &str,
+    target_input: &Value,
+    target_result: &Value,
+    collections: &[(&Value, &Value)],
+    analysis_json: &[u8],
+    now_ms: u64,
+) -> Option<Value> {
+    if analysis_json.len() > MAX_ANALYSIS_BYTES
+        || collections.len() > 4
+        || target_input["selected_tenant_id"] != tenant
+        || !matches!(
+            target_operation,
+            "internal.soc.selected_case_inventory" | "internal.soc.selected_alert"
+        )
+        || !valid_result(target_operation, target_input, target_result)
+    {
+        return None;
+    }
+    let analysis: AgentAnalysis = serde_json::from_slice(analysis_json).ok()?;
+    if analysis.tenant_id != tenant
+        || analysis.analysis_timestamp_ms == 0
+        || analysis.analysis_timestamp_ms > now_ms
+        || now_ms > MAX_SAFE
+        || !bounded_text(&analysis.model, 256)
+        || !bounded_text(&analysis.model_version, 128)
+        || analysis.alerts.len() > 1000
+    {
+        return None;
+    }
+    let data = &target_result["data"];
+    let mut observed = BTreeSet::new();
+    let (reported_count, observed_count, association_coverage) =
+        match (&analysis.target, target_operation) {
+            (Target::Case { id }, "internal.soc.selected_case_inventory")
+                if target_input["id"] == *id =>
+            {
+                for page in data["pages"].as_array()? {
+                    for row in page["associated_alerts"].as_array()? {
+                        if row["timestamp"].as_u64()? > analysis.analysis_timestamp_ms
+                            || !observed.insert(evidence_ref(row)?)
+                        {
+                            return None;
+                        }
+                    }
+                }
+                (
+                    data["reported_alert_count"].as_u64()?,
+                    data["observed_association_count"].as_u64()?,
+                    data["association_coverage"].as_str()?,
+                )
+            }
+            (Target::Alert { alert }, "internal.soc.selected_alert")
+                if evidence_ref(data).as_ref() == Some(alert) =>
+            {
+                if data["timestamp"].as_u64()? > analysis.analysis_timestamp_ms
+                    || !analysis.alerts.is_empty()
+                {
+                    return None;
+                }
+                observed.insert(alert.clone());
+                (1, 1, "standalone")
+            }
+            _ => return None,
+        };
+    let mut available = observed.clone();
+    let mut sources = vec![
+        json!({"operation":target_operation,"parameters":target_input,"result_sha256":digest(target_result)?}),
+    ];
+    let mut source_digests = HashSet::new();
+    for (input, result) in collections {
+        if input["selected_tenant_id"] != tenant
+            || !valid_result("internal.soc.selected_collection", input, result)
+            || input["end"].as_u64()? > analysis.analysis_timestamp_ms
+        {
+            return None;
+        }
+        let hash = digest(result)?;
+        if !source_digests.insert(hash.clone()) {
+            return None;
+        }
+        let d = &result["data"];
+        for row in d["items"].as_array()? {
+            if let Some(reference) = row.get("alert") {
+                available.insert(evidence_ref(reference)?);
+            }
+        }
+        sources.push(json!({"operation":"internal.soc.selected_collection","parameters":input,"result_sha256":hash,
+            "coverage":d["coverage"],"completeness":d["completeness"],"unkeyed":d["unkeyed"]}));
+    }
+    if !assessment_ok(
+        &analysis.assessment,
+        &available,
+        analysis.analysis_timestamp_ms,
+    ) {
+        return None;
+    }
+    let mut classified = HashSet::new();
+    for item in &analysis.alerts {
+        if !observed.contains(&item.alert)
+            || !classified.insert(&item.alert)
+            || !assessment_ok(&item.assessment, &available, analysis.analysis_timestamp_ms)
+        {
+            return None;
+        }
+    }
+    let classified_count = if matches!(analysis.target, Target::Alert { .. }) {
+        1
+    } else {
+        classified.len()
+    };
+    // Classification presence is not a malicious/benign decision; unknown
+    // is an explicit verdict. No collection or count can certify exhaustive
+    // DP coverage or confer a write permit.
+    Some(
+        json!({"format":"reach-native-soc-analysis-v1","analysis":analysis,
+        "coverage":{"reported_alert_count":reported_count,"observed_alert_count":observed_count,
+            "classified_alert_count":classified_count,"association_coverage":association_coverage,
+            "assessment_coverage":if classified_count as u64==reported_count{"count_matched"}else{"partial"},
+            "completeness":"unverified"},
+        "provenance":sources,"execution_authority":"unverified"}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference(id: &str) -> Value {
+        json!({"id":id,"index":"aella-ser-fixture"})
+    }
+    fn assessment(id: &str) -> Value {
+        json!({"summary":"External finding","verdict":"malicious_true_positive","confidence":80,
+            "key_findings":[{"text":"Observed event","evidence":[reference(id)]}],
+            "supporting_evidence":[reference(id)],"mitre_attack":["T1059.001"],"investigation_reasoning":"Observed record",
+            "impact_assessment":"Unknown impact","timeline":[{"timestamp_ms":1000,"description":"Event","evidence":[reference(id)]}],
+            "related_entities":["host-a"],"recommended_actions":["Review evidence"]})
+    }
+    fn fixture() -> (Value, Value, Value) {
+        let p = json!({"selected_tenant_id":"tenant-a","id":"case-1"});
+        let row = |id: &str| json!({"id":id,"index":"aella-ser-fixture","timestamp":1000,"selected_tenant_id":"tenant-a","tenantid":"tenant-a","execution_authority":"unverified"});
+        let result = json!({"status":"OK","data":{"id":"case-1","selected_tenant_id":"tenant-a","relation_revision":"a".repeat(64),
+          "pages":[{"id":"case-1","cust_id":"tenant-a","status":"New","severity":"High","alert_count":2,
+            "selected_tenant_id":"tenant-a","organization_evidence":"matched","execution_authority":"unverified",
+            "associated_alerts":[row("a"),row("b")],"observed_association_count":2,"association_coverage":"count_matched",
+            "offset":0,"relation_revision":"a".repeat(64),"next_offset":null,"snapshot":"non_atomic","completeness":"unverified"}],
+          "verified_alert_count":2,"reported_alert_count":2,"observed_association_count":2,"association_coverage":"count_matched",
+          "snapshot":"non_atomic","completeness":"unverified","execution_authority":"unverified"}});
+        let analysis = json!({"tenant_id":"tenant-a","target":{"kind":"case","id":"case-1"},
+            "analysis_timestamp_ms":2000,"model":"local","model_version":"v1","assessment":assessment("a"),
+            "alerts":[{"alert":reference("a"),"assessment":assessment("a")},{"alert":reference("b"),"assessment":assessment("b")}]});
+        (p, result, analysis)
+    }
+    #[test]
+    fn case_analysis_binds_exact_scope_and_derives_coverage() {
+        let (p, r, a) = fixture();
+        let run = |v: &Value| {
+            package(
+                "tenant-a",
+                "internal.soc.selected_case_inventory",
+                &p,
+                &r,
+                &[],
+                &serde_json::to_vec(v).unwrap(),
+                3000,
+            )
+        };
+        let good = run(&a).unwrap();
+        assert_eq!(good["coverage"]["classified_alert_count"], 2);
+        assert_eq!(good["coverage"]["completeness"], "unverified");
+        assert_eq!(good["execution_authority"], "unverified");
+        assert_eq!(good["provenance"][0]["result_sha256"], digest(&r).unwrap());
+        let mut partial = a.clone();
+        partial["alerts"].as_array_mut().unwrap().pop();
+        assert_eq!(
+            run(&partial).unwrap()["coverage"]["assessment_coverage"],
+            "partial"
+        );
+        for (path, value) in [
+            ("/tenant_id", json!("tenant-b")),
+            ("/target/id", json!("other")),
+            ("/alerts/1/alert/id", json!("a")),
+            ("/alerts/1/alert/index", json!("other")),
+            ("/assessment/supporting_evidence/0/id", json!("nonexistent")),
+            ("/assessment/confidence", json!(101)),
+            ("/assessment/verdict", json!("Resolved")),
+            ("/assessment/mitre_attack/0", json!("not-a-technique")),
+            ("/analysis_timestamp_ms", json!(999)),
+            ("/assessment/timeline/0/timestamp_ms", json!(2001)),
+        ] {
+            let mut bad = a.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert!(run(&bad).is_none(), "{path}");
+        }
+        let mut extra = a.clone();
+        extra["execution_authority"] = json!("granted");
+        assert!(run(&extra).is_none());
+    }
+    #[test]
+    fn standalone_and_selected_event_evidence_are_bound_without_claiming_full_coverage() {
+        let p = json!({"selected_tenant_id":"tenant-a","id":"a","index":"aella-ser-fixture"});
+        let r = json!({"status":"OK","data":{"id":"a","index":"aella-ser-fixture","timestamp":1000,
+            "selected_tenant_id":"tenant-a","tenantid":"tenant-a","execution_authority":"unverified"}});
+        let mut a = json!({"tenant_id":"tenant-a","target":{"kind":"alert","alert":reference("a")},
+            "analysis_timestamp_ms":2000,"model":"local","model_version":"1","assessment":assessment("b"),"alerts":[]});
+        let cp = json!({"selected_tenant_id":"tenant-a","start":1000,"end":2000});
+        let cr = json!({"status":"OK","data":{"items":[{"timestamp":1500,"tenantid":"tenant-a","alert":reference("b")}],
+            "window_start":1000,"window_end":2000,"completeness":"unverified","collected":1,"pages":1,"duplicates":0,"unkeyed":0,
+            "coverage":"unverified","reason":"coverage_unproven","pagination":"unstable_snapshot","timeline":{"items":[{"minute_start":0,"event_count":1}],
+            "window_start":1000,"window_end":2000,"completeness":"unverified"},"selected_tenant_id":"tenant-a",
+            "execution_authority":"unverified","timeline_basis":"retained_rows"}});
+        let run = |v: &Value, c: &[(&Value, &Value)]| {
+            package(
+                "tenant-a",
+                "internal.soc.selected_alert",
+                &p,
+                &r,
+                c,
+                &serde_json::to_vec(v).unwrap(),
+                3000,
+            )
+        };
+        assert!(run(&a, &[]).is_none());
+        let good = run(&a, &[(&cp, &cr)]).unwrap();
+        assert_eq!(good["provenance"].as_array().unwrap().len(), 2);
+        assert_eq!(good["coverage"]["classified_alert_count"], 1);
+        assert!(run(&a, &[(&cp, &cr), (&cp, &cr)]).is_none());
+        let mut bad = cr.clone();
+        bad["data"]["items"][0]["tenantid"] = json!("foreign");
+        assert!(run(&a, &[(&cp, &bad)]).is_none());
+        a["assessment"]["supporting_evidence"] = json!([]);
+        assert!(run(&a, &[(&cp, &cr)]).is_none());
+        a["assessment"]["verdict"] = json!("unknown_inconclusive");
+        assert!(run(&a, &[(&cp, &cr)]).is_some());
+    }
+}

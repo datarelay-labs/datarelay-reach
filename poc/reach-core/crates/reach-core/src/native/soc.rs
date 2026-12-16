@@ -3,6 +3,7 @@ use super::{valid_id, valid_preview_window, valid_selected_tenant};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
+mod analysis;
 #[allow(dead_code)]
 pub(crate) enum SocRead<'a> {
     Cases,
