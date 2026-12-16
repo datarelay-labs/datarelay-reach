@@ -750,7 +750,7 @@ Gate for c8ea63a: `cargo fmt --check` clean, clippy `-D warnings` clean, full `c
 | RDP-FAULT-02 | L2 | 12 open, capture, close rounds: worker gone, directory gone, held bytes 0 each round | PASS |
 | RDP-FAULT-03 | L1 | startup sweep removes session spools and evidence files | PASS |
 | AL-LIVE-BIG | L3 | UHD frame (14.4 MB, over 8 MiB) kept, session closed, listed and fetched | PASS at 0a12e0c (05:21 UTC, read-only RDP login): `artifact_retain` answered `preserved:"member"`; the file in the member evidence directory had the same SHA-256 as the capture; after `desktop_close` (`desktop_ended reason=closed`, `desktop_reclaimed clean=true`) `artifact_list` with the desktop `site_id` and `artifact_fetch` still answered and the SHA-256 matched. The first attempt at 05:10 UTC (dev at b163dda) FAILED: retain succeeded but list and fetch were empty because `EvidenceVault::tick` judged a member with only files empty and dropped the store; fixed in 0a12e0c with a regression test that runs the upkeep while the session is open and after it ends. |
-| AL-RESTART | L3 | Kept evidence after a Core restart | NOT_RUN: evidence is volatile by design; needs an Owner design decision |
+| AL-RESTART | L3 | Kept evidence after a Core restart | PASS for Browser captures (see AL-PERSIST-LIVE); RDP frame live NOT_RUN (needs one RDP login; the 9, 12 and 14.4 MiB frame cases pass at L2) |
 | WP-D-5 / WP-D-10 / WP-D-24H | L3 | 5 and 10 concurrent users re-measure, 24 h soak | NOT_RUN (no approved environment; no Production load) |
 | WP-E-WIN | L3 | Click accuracy, keyboard, DPI, multi-session, reconnect on a real Windows host | BLOCKED (no Windows environment) |
 
@@ -766,3 +766,20 @@ Reports in `/home/aella/reach-work/benchmarks/wpd-20261216-five/` and `-ten/` (`
 | 10 x 25 rounds | 1000 | 0 | 841 / 1040 / 1530 | 460 | 1045 | 3.24 | 3.40 GB | 81 | 2010 | none |
 
 Session open median at ten members 3.8 s, close median 4.2 s (workers start together, so they queue on 8 cores). Core event loop p99 13 to 15 ms. Core RSS stayed near 24 MB; Core FDs 95 to 281 and falling back as sessions closed. The recommended sizes stand: 5 users 8 vCPU/16 GB, 10 users 16 vCPU/32 GB (10 members used 3.2 cores and 3.4 GB PSS, about 4 GB with margin for RDP). Not measured here: RDP sessions and a mixed Browser plus RDP run (no Windows target), multi-user artifact create and query under load, a 24 h run. `wpd_run.sh 5 10000 soak24h` is the prepared 24 h profile (about 8.5 s per round at five members); it was not started: it would hold the shared development host for a day and needs an approved window. `prod-atlas` is unreachable, so its sizing is unverified, and no Production load test was made.
+
+## WP-A Artifact Engine persistence, 2026-12-16 (second round; dev serves eae67a4)
+
+| ID | Level | What | Result |
+|---|---|---|---|
+| AL-SEAL-01 | L1 | `reach-seal`: roundtrip across chunk edges, no plain bytes or `.part` left, source shorter or longer than declared refused, a flipped, cut, longer or swapped chunk, a wrong key or a wrong binding never opens, the record size limit, a golden first-version file still opens | PASS (6) |
+| AL-SEAL-02 | L1 | `reach-artifact/tests/evidence_sealed.rs`: kept pictures and frames sealed in the spool, SHA-256 and byte charge checked, adopt and discard, a kept picture is read whole whatever range is asked while a frame is read by range | PASS (9; the whole-picture test was red first) |
+| AL-PERSIST-01 | L2 | `evidence/durable_tests.rs`: restart keeps 3 KB, 9 MiB, 12 MiB, 14.4 MiB items and a picture; no plain bytes on disk; after upkeep | PASS |
+| AL-PERSIST-02 | L2 | Wrong key, killed save leftovers, corrupted or truncated file, damaged record, other member, moved directory: discarded with a reason, never read | PASS |
+| AL-PERSIST-03 | L2 | Full disk (FILE_QUOTA, session copy kept, logout frees room); unwritable record leaves nothing kept | PASS |
+| AL-PERSIST-04 | L2 | Expiry at restore (+25 h discarded, +23 h kept); logout deletes the member directory | PASS |
+| AL-PERSIST-05 | L2 | 4 members x 3 saves with concurrent reads, then restart | PASS |
+| AL-PERSIST-06 | L2 | The artifact tools over a restarted durable vault: `artifact_fetch` a picture whole (also with `offset 0, limit 1024`), a 9 MiB frame by range to its end, `artifact_list` | PASS (red first as a live defect, see below) |
+| AL-PERSIST-LIVE | L3 | Browser capture kept with `artifact_retain`, listed, fetched, service restarted, fetched | PASS at eae67a4 (2026-12-16 11:3x UTC): UHD 582,441 B, SHA-256 e40535f9... equal after fetching two chunks; sealed file 582,621 B = 36 + 582,441 + 16 x 9, magic `RCEV1`, no PNG magic on disk; `systemctl restart` logged `evidence_restored kept=2 discarded=0`; the FHD capture (245,718 B) was fetched after the restart with SHA-256 c8a48088... equal |
+| AL-PERSIST-DEFECT | L3 | At e1e39de `artifact_list` worked after retain but `artifact_fetch` answered `ARTIFACT_UNAVAILABLE`. Cause: the tool layer reads a capture picture whole, the sealed store served a range. Fixed in eae67a4 (a sealed picture is served whole; frames stay ranged) with a store test and a tool-level test over the durable vault; the unit tests of e1e39de had missed it | FIXED, PASS live |
+
+Gate at eae67a4: fmt, clippy `-D warnings`, workspace tests 494 passed and 0 failed, prepush OK. CI of e1e39de: adoption-compliance, enforcement-reconcile and affected-tests succeeded; CI of eae67a4 is read directly from GitHub before any claim.

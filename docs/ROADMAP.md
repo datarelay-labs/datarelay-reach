@@ -399,8 +399,21 @@ Operational stabilization is not complete. Status words: PASS, PARTIAL, NOT_RUN,
 | Work packet | Status | State |
 |---|---|---|
 | WP-A Browser sign-in state | PASS (dev, live) | `site_list` and `site_status` report a saved sign-in with no worker (`saved`, `expired`, `none`), `reauth_required`, `restorable`, `auth_evidence` and the end reason, in the same words as the journal. Read-only; no saved record is deleted by a listing. |
-| WP-B Artifact Engine, large frames | PASS (dev, live) except restart survival | A frame over 8 MiB kept with `artifact_retain` moves (rename, or verified copy) into the member evidence store and outlives the session; refusal never reports success. Live at 0a12e0c with a 14.4 MB UHD frame, SHA-256 equal after the session ended. Surviving a service restart is not provided (evidence is volatile by design): a sealed on-disk store is a design decision for the Owner. |
+| WP-B Artifact Engine, large frames | PASS (dev, live) except restart survival | A frame over 8 MiB kept with `artifact_retain` moves (rename, or verified copy) into the member evidence store and outlives the session; refusal never reports success. Live at 0a12e0c with a 14.4 MB UHD frame, SHA-256 equal after the session ended. Surviving a service restart was added on 2026-12-16 (second round, WP-A below). |
 | WP-C Native RDP fault recovery | PARTIAL | Windows-free faults covered at L2 (worker death, repeated close, session churn leaves nothing, startup sweep, isolation). Real Windows and customer-side faults NOT_RUN. |
 | WP-D Performance and long run | NOT_RUN | WP3 baselines stand (5 members about 2 cores and 1.6 GB PSS, 10 members about 3.3 cores and 3.0 GB PSS; 8 vCPU/16 GB and 16 vCPU/32 GB). No re-measure and no 24 h run in an approved environment yet. |
 | WP-E Real Windows environment | BLOCKED | No Windows VM, hypervisor or KVM is reachable from the development hosts. |
 | WP-F GitHub, PR, CI, documents | PARTIAL | PR #92 is a draft; latest CI for the head is still running; merges cleanly with the Native API branch and main. |
+
+## Final feature completion and operations stabilization (WP-A to WP-F), second round, 2026-12-16
+
+Status words: PASS, PARTIAL, NOT_RUN, BLOCKED. The Native API branch and PR #98 are not touched.
+
+| Work packet | Status | State |
+|---|---|---|
+| WP-A Artifact Engine persistence | PASS (dev, Browser live; RDP frame live NOT_RUN) | A kept artifact is sealed on disk (`reach-seal`, AES-256-GCM, 64 KiB chunks) under `state_dir/evidence`, commit by a sealed record written last, restore and full verification at startup, 4 GiB cap, 24 h lifetime, deletion at expiry or sign-out. Survives a service restart (live) and, by construction and test, a reboot and an upgrade (the state directory is the same). Tests: 6 + 9 + 11 new, 494 workspace tests pass. A live defect (`artifact_fetch` on a kept sealed picture) was found and fixed in eae67a4. |
+| WP-B Native RDP audit | IN PROGRESS | First finding: the key vocabulary is DOM `code` style (letters, digits, F1 to F12, Enter, Escape, Tab, Backspace, Delete, arrows, modifiers); Space, Home, End, PageUp, PageDown, Insert and CapsLock are refused by design (`Space` is a tested refusal), text, including spaces, goes through `input_text`. Matrix and synthetic gaps to follow. Real-Windows-only items are listed separately. |
+| WP-C Browser and RDP common audit | NOT_RUN | |
+| WP-D Performance and 24 h soak | IN PROGRESS | The 24 h soak of the worker layer at 5 members started 2026-12-16 11:25 UTC (`/home/aella/scripts/soak24h.sh`, output under `/home/aella/reach-work/benchmarks/soak24h-20261216-1125/`); no stability claim until it ends. 1, 10 and mixed runs NOT_RUN. |
+| WP-E prod-atlas read-only | BLOCKED | `prod-atlas` is not among the hosts this session can reach; no access, no change. |
+| WP-F Deployment readiness | NOT_RUN | |
