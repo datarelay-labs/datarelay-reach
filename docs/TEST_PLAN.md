@@ -749,7 +749,7 @@ Gate for c8ea63a: `cargo fmt --check` clean, clippy `-D warnings` clean, full `c
 | RDP-FAULT-01 | L2 | worker dies after a retain: kept frame whole, unkept frame gone, other member sees nothing | PASS |
 | RDP-FAULT-02 | L2 | 12 open, capture, close rounds: worker gone, directory gone, held bytes 0 each round | PASS |
 | RDP-FAULT-03 | L1 | startup sweep removes session spools and evidence files | PASS |
-| AL-LIVE-BIG | L3 | Frame over 8 MiB kept, session closed, listed and fetched | NOT_RUN (needs an RDP login and a frame over 8 MiB) |
+| AL-LIVE-BIG | L3 | UHD frame (14.4 MB, over 8 MiB) kept, session closed, listed and fetched | PASS at 0a12e0c (05:21 UTC, read-only RDP login): `artifact_retain` answered `preserved:"member"`; the file in the member evidence directory had the same SHA-256 as the capture; after `desktop_close` (`desktop_ended reason=closed`, `desktop_reclaimed clean=true`) `artifact_list` with the desktop `site_id` and `artifact_fetch` still answered and the SHA-256 matched. The first attempt at 05:10 UTC (dev at b163dda) FAILED: retain succeeded but list and fetch were empty because `EvidenceVault::tick` judged a member with only files empty and dropped the store; fixed in 0a12e0c with a regression test that runs the upkeep while the session is open and after it ends. |
 | AL-RESTART | L3 | Kept evidence after a Core restart | NOT_RUN: evidence is volatile by design; needs an Owner design decision |
 | WP-D-5 / WP-D-10 / WP-D-24H | L3 | 5 and 10 concurrent users re-measure, 24 h soak | NOT_RUN (no approved environment; no Production load) |
 | WP-E-WIN | L3 | Click accuracy, keyboard, DPI, multi-session, reconnect on a real Windows host | BLOCKED (no Windows environment) |
