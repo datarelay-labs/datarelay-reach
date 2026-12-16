@@ -45,6 +45,11 @@ fn workflow_rows(data: &Value) -> io::Result<Vec<Value>> {
         .as_array()
         .filter(|r| !r.is_empty() && r.len() <= MAX_HISTORY_WORKFLOWS)
         .ok_or_else(|| invalid("invalid native workflow history"))?;
+    validate_workflow_rows(rows)?;
+    Ok(rows.clone())
+}
+
+fn validate_workflow_rows(rows: &[Value]) -> io::Result<()> {
     let mut ids = std::collections::HashSet::new();
     for row in rows {
         if row.as_object().is_none_or(|o| o.len() != 6)
@@ -70,11 +75,11 @@ fn workflow_rows(data: &Value) -> io::Result<Vec<Value>> {
             return Err(invalid("invalid encrypted native workflow"));
         }
     }
-    Ok(rows.clone())
+    Ok(())
 }
 #[cfg(test)]
 fn stored_workflows(txn: &Txn) -> io::Result<Vec<Value>> {
-    workflow_rows(&history_data(txn)?)
+    Ok(load_history(txn)?.workflows)
 }
 #[cfg(test)]
 fn with_workflows(bytes: Vec<u8>, rows: &[Value]) -> io::Result<Vec<u8>> {
@@ -114,18 +119,26 @@ fn archive_name(bucket: u8) -> String {
     format!("{ARCHIVE_PREFIX}{bucket:02x}.json")
 }
 fn archive_placements(rows: &[Value], workflows: &[Value]) -> io::Result<ArchivePlacements> {
-    use std::collections::HashMap;
-    let by_id: HashMap<_, _> = rows
+    let facts = rows
         .iter()
-        .map(|r| (r["request"].as_str().unwrap_or(""), r))
-        .collect();
+        .map(|row| Ok((field(row, "request")?, field(row, "phase")?)))
+        .collect::<io::Result<Vec<_>>>()?;
+    archive_placements_facts(&facts, workflows)
+}
+
+fn archive_placements_facts(
+    rows: &[(&str, &str)],
+    workflows: &[Value],
+) -> io::Result<ArchivePlacements> {
+    use std::collections::HashMap;
+    let by_id: HashMap<_, _> = rows.iter().copied().collect();
     let mut groups = HashMap::new();
     let mut workflow_buckets = Vec::with_capacity(workflows.len());
     for row in workflows {
         let create = field(row, "create")?;
         let replace = field(row, "replace")?;
-        let c = by_id.get(create).and_then(|r| r["phase"].as_str());
-        let r = by_id.get(replace).and_then(|r| r["phase"].as_str());
+        let c = by_id.get(create).copied();
+        let r = by_id.get(replace).copied();
         let terminal = (c == Some("cancelled") && !by_id.contains_key(replace))
             || (c == Some("verified") && matches!(r, Some("verified" | "cancelled")));
         let bucket = if terminal {
@@ -138,13 +151,10 @@ fn archive_placements(rows: &[Value], workflows: &[Value]) -> io::Result<Archive
         workflow_buckets.push(bucket);
     }
     let mut record_buckets = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id = field(row, "request")?;
+    for &(id, phase) in rows {
         let dest = match groups.get(id) {
             Some(bucket) => *bucket,
-            None if matches!(row["phase"].as_str(), Some("verified" | "cancelled")) => {
-                Some(archive_bucket(id)?)
-            }
+            None if matches!(phase, "verified" | "cancelled") => Some(archive_bucket(id)?),
             _ => None,
         };
         record_buckets.push(dest);
@@ -211,10 +221,17 @@ pub(super) fn is_history_json(path: &std::path::Path) -> bool {
             })
 }
 
-fn history_data(txn: &Txn) -> io::Result<Value> {
+// A single immutable transaction supplies the original bytes. Visit a
+// segment only after checking its authenticated manifest entry and limits.
+// A projected receipt is returned only after the complete scan succeeds.
+fn visit_history(
+    txn: &Txn,
+    mut visit: impl FnMut(Value, u64, Option<u8>) -> io::Result<()>,
+) -> io::Result<bool> {
     use sha2::Digest;
     let Some(bytes) = txn.get(NS, FILE)? else {
-        return Ok(json!({"version":5,"records":[]}));
+        visit(json!({"version":5,"records":[]}), 5, None)?;
+        return Ok(false);
     };
     let mut root = txn.decode_native_json(NS, FILE)?;
     let archive_files: Vec<_> = txn
@@ -228,7 +245,6 @@ fn history_data(txn: &Txn) -> io::Result<Value> {
                 "unexpected native archive or legacy history too large",
             ));
         }
-        // v5-v8 have their original parser limits.
         if root["records"]
             .as_array()
             .is_none_or(|r| r.len() > MAX_RECORDS)
@@ -238,7 +254,18 @@ fn history_data(txn: &Txn) -> io::Result<Value> {
         {
             return Err(invalid("invalid legacy history capacity"));
         }
-        return Ok(root);
+        let version = root["version"].as_u64();
+        if root
+            .as_object()
+            .is_none_or(|o| o.len() != if version == Some(8) { 3 } else { 2 })
+            || !matches!(version, Some(5..=8))
+        {
+            return Err(invalid("invalid native intent ledger version"));
+        }
+        // Preserve legacy's exact presence and nonempty workflow rules.
+        workflow_rows(&root)?;
+        visit(root, version.unwrap(), None)?;
+        return Ok(false);
     }
     if bytes.len() > MAX_BYTES
         || root.as_object().is_none_or(|o| o.len() != 4)
@@ -251,8 +278,6 @@ fn history_data(txn: &Txn) -> io::Result<Value> {
     {
         return Err(invalid("invalid native active history"));
     }
-    let mut record_sources = vec![None; root["records"].as_array().unwrap().len()];
-    let mut workflow_sources = vec![None; root["workflows"].as_array().unwrap().len()];
     let manifest_value = root
         .as_object_mut()
         .unwrap()
@@ -267,6 +292,11 @@ fn history_data(txn: &Txn) -> io::Result<Value> {
     {
         return Err(invalid("native archive inventory mismatch"));
     }
+    // Effective v7/v8 record constraints are identical for v9, regardless
+    // of whether the complete history has any workflow rows.
+    let mut record_count = root["records"].as_array().unwrap().len();
+    let mut workflow_count = root["workflows"].as_array().unwrap().len();
+    visit(root, 8, None)?;
     let mut total = bytes.len();
     for (name, hash) in manifest {
         if name.len() != 15
@@ -290,53 +320,33 @@ fn history_data(txn: &Txn) -> io::Result<Value> {
         }
         let bucket = u8::from_str_radix(&name[8..10], 16)
             .map_err(|_| invalid("invalid native archive name"))?;
-        let mut segment = txn.decode_native_json(NS, name)?;
+        let segment = txn.decode_native_json(NS, name)?;
         if segment.as_object().is_none_or(|o| o.len() != 2) {
             return Err(invalid("invalid native archive segment"));
         }
-        let mut populated = false;
-        for (field, sources, limit) in [
-            ("records", &mut record_sources, MAX_HISTORY_RECORDS),
-            ("workflows", &mut workflow_sources, MAX_HISTORY_WORKFLOWS),
-        ] {
-            let rows = segment[field]
-                .as_array_mut()
-                .ok_or_else(|| invalid("invalid native archive rows"))?;
-            if field == "records"
-                && rows
-                    .iter()
-                    .any(|r| !matches!(r["phase"].as_str(), Some("verified" | "cancelled")))
-            {
-                return Err(invalid("unresolved native archive record"));
-            }
-            if sources.len().saturating_add(rows.len()) > limit {
-                return Err(invalid("native retained history capacity"));
-            }
-            populated |= !rows.is_empty();
-            sources.extend(std::iter::repeat_n(Some(bucket), rows.len()));
-            root[field].as_array_mut().unwrap().append(rows);
+        let rows = segment["records"]
+            .as_array()
+            .ok_or_else(|| invalid("invalid native archive rows"))?;
+        let workflows = segment["workflows"]
+            .as_array()
+            .ok_or_else(|| invalid("invalid native archive rows"))?;
+        if rows
+            .iter()
+            .any(|r| !matches!(r["phase"].as_str(), Some("verified" | "cancelled")))
+        {
+            return Err(invalid("unresolved native archive record"));
         }
-        if !populated {
+        record_count = record_count.saturating_add(rows.len());
+        workflow_count = workflow_count.saturating_add(workflows.len());
+        if record_count > MAX_HISTORY_RECORDS || workflow_count > MAX_HISTORY_WORKFLOWS {
+            return Err(invalid("native retained history capacity"));
+        }
+        if rows.is_empty() && workflows.is_empty() {
             return Err(invalid("invalid native history partition"));
         }
+        visit(segment, 8, Some(bucket))?;
     }
-    if root["records"].as_array().unwrap().len() > MAX_HISTORY_RECORDS
-        || root["workflows"].as_array().unwrap().len() > MAX_HISTORY_WORKFLOWS
-    {
-        return Err(invalid("native retained history capacity"));
-    }
-    if root["workflows"].as_array().unwrap().is_empty() {
-        root.as_object_mut().unwrap().remove("workflows");
-        root["version"] = json!(7);
-    } else {
-        root["version"] = json!(8);
-    }
-    let placements =
-        archive_placements(root["records"].as_array().unwrap(), &workflow_rows(&root)?)?;
-    if placements.records != record_sources || placements.workflows != workflow_sources {
-        return Err(invalid("invalid native history partition"));
-    }
-    Ok(root)
+    Ok(true)
 }
 
 fn workflow_child(row: &Value, request: Uuid) -> Option<&'static str> {
@@ -494,155 +504,201 @@ struct LoadedHistory {
 fn load(txn: &Txn) -> io::Result<Vec<Record>> {
     Ok(load_history(txn)?.records)
 }
-fn load_history(txn: &Txn) -> io::Result<LoadedHistory> {
-    let data = sizing_phase!("archive_auth_parse_placement", history_data(txn))?;
-    let version = data["version"].as_u64();
-    if data
+fn parse_record(row: &Value, version: u64) -> io::Result<Record> {
+    let has_receipt = row.get("assigned_id").is_some();
+    let has_manual_ack = row.get("manual_ack").is_some();
+    if row
         .as_object()
-        .is_none_or(|o| o.len() != if version == Some(8) { 3 } else { 2 })
-        || !matches!(version, Some(5..=8))
+        .is_none_or(|o| o.len() != 11 + usize::from(has_receipt) + usize::from(has_manual_ack))
+        || (has_receipt && !matches!(version, 6..=8))
+        || (has_manual_ack && (!matches!(version, 7 | 8) || has_receipt))
+        || row.get("proof").is_none()
+        || row.get("recovery").is_none()
     {
-        return Err(invalid("invalid native intent ledger version"));
+        return Err(invalid("invalid native intent record"));
     }
-    let workflows = workflow_rows(&data)?;
-    let mut workflow_ids = std::collections::HashMap::new();
+    let request = Uuid::parse_str(field(row, "request")?)
+        .map_err(|_| invalid("invalid native intent request"))?;
+    let intent = NativeIntent::new(
+        request,
+        field(row, "scope")?,
+        field(row, "target")?,
+        field(row, "intent")?,
+    )?;
+    let nonce = Uuid::parse_str(field(row, "nonce")?)
+        .map_err(|_| invalid("invalid native intent nonce"))?;
+    let phase = Phase::parse(field(row, "phase")?)?;
+    if nonce.is_nil() || (phase == Phase::Verified) == row["proof"].is_null() {
+        return Err(invalid("invalid native intent transition"));
+    }
+    let proof = if row["proof"].is_null() {
+        None
+    } else {
+        let proof = field(row, "proof")?;
+        if !digest(proof) {
+            return Err(invalid("invalid native intent proof"));
+        }
+        Some(proof.to_owned())
+    };
+    let recovery = if row["recovery"].is_null() {
+        None
+    } else {
+        let value = field(row, "recovery")?;
+        if !phase.pending()
+            || value.len() < 58
+            || value.len() % 2 != 0
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(invalid("invalid encrypted native recovery"));
+        }
+        Some(value.to_owned())
+    };
+    let tag = |name: &str| -> io::Result<Option<String>> {
+        match row.get(name) {
+            Some(Value::Null) => Ok(None),
+            Some(Value::String(value)) if digest(value) => Ok(Some(value.clone())),
+            _ => Err(invalid("invalid native ownership tag")),
+        }
+    };
+    let owner_tag = tag("owner_tag")?;
+    let lease_tag = tag("lease_tag")?;
+    let quiesced = row["quiesced"]
+        .as_bool()
+        .ok_or_else(|| invalid("invalid native quiescence"))?;
+    let assigned_id = if has_receipt {
+        let value = field(row, "assigned_id")?;
+        if !(58..=320).contains(&value.len())
+            || value.len() % 2 != 0
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || !quiesced
+            || owner_tag.is_none()
+            || !matches!(phase, Phase::Dispatched | Phase::Verified)
+        {
+            return Err(invalid("invalid native creation receipt"));
+        }
+        Some(value.to_owned())
+    } else {
+        None
+    };
+    let manual_ack = if has_manual_ack {
+        let code = row["manual_ack"]
+            .as_u64()
+            .filter(|v| (200..=299).contains(v))
+            .ok_or_else(|| invalid("invalid manual run receipt"))?;
+        if phase != Phase::Dispatched || !quiesced || owner_tag.is_none() || recovery.is_none() {
+            return Err(invalid("invalid manual run receipt transition"));
+        }
+        Some(code as u16)
+    } else {
+        None
+    };
+    if owner_tag.is_some() != lease_tag.is_some()
+        || (quiesced && !matches!(phase, Phase::Dispatched | Phase::Verified))
+        || (owner_tag.is_some() && phase == Phase::Verified && !quiesced)
+    {
+        return Err(invalid("invalid native transition evidence"));
+    }
+    Ok(Record {
+        intent,
+        nonce,
+        phase,
+        proof,
+        recovery,
+        owner_tag,
+        lease_tag,
+        quiesced,
+        assigned_id,
+        manual_ack,
+    })
+}
+
+fn load_history(txn: &Txn) -> io::Result<LoadedHistory> {
+    load_history_selected(txn, false, |_| true)
+}
+
+fn load_history_selected(
+    txn: &Txn,
+    keyed: bool,
+    select: impl Fn(&Record) -> bool,
+) -> io::Result<LoadedHistory> {
+    use std::collections::{HashMap, HashSet};
+    let mut records = Vec::new();
+    let mut workflows = Vec::new();
+    let mut request_owners = HashMap::new();
+    let mut pending_targets = HashSet::new();
+    let mut facts = Vec::new();
+    let mut record_sources = Vec::new();
+    let mut workflow_sources = Vec::new();
+    let archive = sizing_phase!(
+        "archive_auth_parse_placement",
+        visit_history(txn, |mut data, version, source| {
+            let rows = data["records"]
+                .as_array_mut()
+                .ok_or_else(|| invalid("invalid native intent ledger rows"))?;
+            for row in std::mem::take(rows) {
+                let record = parse_record(&row, version)?;
+                if keyed
+                    && (record.owner_tag.is_none()
+                        || record.lease_tag.is_none()
+                        || (record.phase.pending() && record.recovery.is_none()))
+                {
+                    return Err(invalid("native intent recovery missing"));
+                }
+                if request_owners
+                    .insert(record.intent.request, record.owner_tag.clone())
+                    .is_some()
+                    || (record.phase.pending()
+                        && !pending_targets.insert(record.intent.target.clone()))
+                {
+                    return Err(invalid("duplicate native intent ledger reservation"));
+                }
+                // Raw request spelling is significant to the existing partition
+                // algorithm. UUID identity remains canonical for global uniqueness.
+                facts.push((field(&row, "request")?.to_owned(), record.phase));
+                record_sources.push(source);
+                if select(&record) {
+                    records.push(record);
+                }
+            }
+            if let Some(rows) = data.get_mut("workflows") {
+                let rows = rows
+                    .as_array_mut()
+                    .ok_or_else(|| invalid("invalid native workflow history"))?;
+                workflow_sources.extend(std::iter::repeat_n(source, rows.len()));
+                workflows.append(rows);
+            }
+            Ok(())
+        })
+    )?;
+    validate_workflow_rows(&workflows)?;
+    if archive {
+        let borrowed = facts
+            .iter()
+            .map(|(id, phase)| (id.as_str(), phase.label()))
+            .collect::<Vec<_>>();
+        let placements = archive_placements_facts(&borrowed, &workflows)?;
+        if placements.records != record_sources || placements.workflows != workflow_sources {
+            return Err(invalid("invalid native history partition"));
+        }
+    }
+    // Check all parent/child identities after the complete scan, not just
+    // records selected for a receipt or recovery. No early positive return.
     for row in &workflows {
+        let owner = field(row, "owner")?;
         for name in ["request", "create", "replace"] {
-            workflow_ids.insert(
-                Uuid::parse_str(field(row, name)?).map_err(|_| invalid("invalid workflow id"))?,
-                (name == "request", field(row, "owner")?),
-            );
-        }
-    }
-    let rows = data["records"]
-        .as_array()
-        .filter(|rows| rows.len() <= MAX_HISTORY_RECORDS)
-        .ok_or_else(|| invalid("invalid native intent ledger rows"))?;
-    let mut requests = std::collections::HashSet::new();
-    let mut pending_targets = std::collections::HashSet::new();
-    let mut records = Vec::with_capacity(rows.len());
-    for row in rows {
-        let has_receipt = row.get("assigned_id").is_some();
-        let has_manual_ack = row.get("manual_ack").is_some();
-        if row
-            .as_object()
-            .is_none_or(|o| o.len() != 11 + usize::from(has_receipt) + usize::from(has_manual_ack))
-            || (has_receipt && !matches!(version, Some(6..=8)))
-            || (has_manual_ack && (!matches!(version, Some(7 | 8)) || has_receipt))
-            || row.get("proof").is_none()
-            || row.get("recovery").is_none()
-        {
-            return Err(invalid("invalid native intent record"));
-        }
-        let request = Uuid::parse_str(field(row, "request")?)
-            .map_err(|_| invalid("invalid native intent request"))?;
-        let intent = NativeIntent::new(
-            request,
-            field(row, "scope")?,
-            field(row, "target")?,
-            field(row, "intent")?,
-        )?;
-        let nonce = Uuid::parse_str(field(row, "nonce")?)
-            .map_err(|_| invalid("invalid native intent nonce"))?;
-        let phase = Phase::parse(field(row, "phase")?)?;
-        if nonce.is_nil() || (phase == Phase::Verified) == row["proof"].is_null() {
-            return Err(invalid("invalid native intent transition"));
-        }
-        let proof = if row["proof"].is_null() {
-            None
-        } else {
-            let proof = field(row, "proof")?;
-            if !digest(proof) {
-                return Err(invalid("invalid native intent proof"));
-            }
-            Some(proof.to_owned())
-        };
-        let recovery = if row["recovery"].is_null() {
-            None
-        } else {
-            let value = field(row, "recovery")?;
-            if !phase.pending()
-                || value.len() < 58
-                || value.len() % 2 != 0
-                || !value
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            let id =
+                Uuid::parse_str(field(row, name)?).map_err(|_| invalid("invalid workflow id"))?;
+            if request_owners
+                .get(&id)
+                .is_some_and(|tag| name == "request" || tag.as_deref() != Some(owner))
             {
-                return Err(invalid("invalid encrypted native recovery"));
+                return Err(invalid("native workflow child ownership mismatch"));
             }
-            Some(value.to_owned())
-        };
-        let tag = |name: &str| -> io::Result<Option<String>> {
-            match row.get(name) {
-                Some(Value::Null) => Ok(None),
-                Some(Value::String(value)) if digest(value) => Ok(Some(value.clone())),
-                _ => Err(invalid("invalid native ownership tag")),
-            }
-        };
-        let owner_tag = tag("owner_tag")?;
-        let lease_tag = tag("lease_tag")?;
-        let quiesced = row["quiesced"]
-            .as_bool()
-            .ok_or_else(|| invalid("invalid native quiescence"))?;
-        let assigned_id = if has_receipt {
-            let value = field(row, "assigned_id")?;
-            if !(58..=320).contains(&value.len())
-                || value.len() % 2 != 0
-                || !value
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                || !quiesced
-                || owner_tag.is_none()
-                || !matches!(phase, Phase::Dispatched | Phase::Verified)
-            {
-                return Err(invalid("invalid native creation receipt"));
-            }
-            Some(value.to_owned())
-        } else {
-            None
-        };
-        let manual_ack = if has_manual_ack {
-            let code = row["manual_ack"]
-                .as_u64()
-                .filter(|v| (200..=299).contains(v))
-                .ok_or_else(|| invalid("invalid manual run receipt"))?;
-            if phase != Phase::Dispatched || !quiesced || owner_tag.is_none() || recovery.is_none()
-            {
-                return Err(invalid("invalid manual run receipt transition"));
-            }
-            Some(code as u16)
-        } else {
-            None
-        };
-        if owner_tag.is_some() != lease_tag.is_some()
-            || (quiesced && !matches!(phase, Phase::Dispatched | Phase::Verified))
-            || (owner_tag.is_some() && phase == Phase::Verified && !quiesced)
-        {
-            return Err(invalid("invalid native transition evidence"));
         }
-        if !requests.insert(request)
-            || (phase.pending() && !pending_targets.insert(intent.target.clone()))
-        {
-            return Err(invalid("duplicate native intent ledger reservation"));
-        }
-        if workflow_ids
-            .get(&request)
-            .is_some_and(|(parent, owner)| *parent || owner_tag.as_deref() != Some(*owner))
-        {
-            return Err(invalid("native workflow child ownership mismatch"));
-        }
-        records.push(Record {
-            intent,
-            nonce,
-            phase,
-            proof,
-            recovery,
-            owner_tag,
-            lease_tag,
-            quiesced,
-            assigned_id,
-            manual_ack,
-        });
     }
     Ok(LoadedHistory { records, workflows })
 }
@@ -1040,14 +1096,23 @@ impl NativeIntentKey {
     /// Call inside the same transaction as the lease and ledger check. Missing
     /// history, missing anchor, invalid history, or a changed key is denial.
     pub fn verify(&self, txn: &Txn) -> io::Result<()> {
-        self.verified_records(txn).map(|_| ())
+        self.verified_history_selected(txn, |_| false).map(|_| ())
     }
 
+    #[cfg(test)]
     fn verified_records(&self, txn: &Txn) -> io::Result<Vec<Record>> {
         Ok(self.verified_history(txn)?.records)
     }
 
     fn verified_history(&self, txn: &Txn) -> io::Result<LoadedHistory> {
+        self.verified_history_selected(txn, |_| true)
+    }
+
+    fn verified_history_selected(
+        &self,
+        txn: &Txn,
+        select: impl Fn(&Record) -> bool,
+    ) -> io::Result<LoadedHistory> {
         use hmac::Mac;
         let anchor = txn
             .get(NS, KEY_FILE)?
@@ -1065,15 +1130,7 @@ impl NativeIntentKey {
         mac.update(bytes);
         mac.verify_slice(tag)
             .map_err(|_| invalid("native intent history authentication failed"))?;
-        let history = sizing_phase!("load_history", load_history(txn))?;
-        if history.records.iter().any(|r| {
-            r.owner_tag.is_none()
-                || r.lease_tag.is_none()
-                || (r.phase.pending() && r.recovery.is_none())
-        }) {
-            return Err(invalid("native intent recovery missing"));
-        }
-        Ok(history)
+        sizing_phase!("load_history", load_history_selected(txn, true, select))
     }
 
     fn digest_parts(&self, label: &[u8], parts: &Value) -> io::Result<String> {
@@ -1385,7 +1442,7 @@ impl NativeIntentKey {
     ) -> io::Result<Option<WorkflowCheckpoint>> {
         let txn = store.begin_native_read()?;
         check(&txn)?;
-        self.verified_history(&txn)?
+        self.verified_history_selected(&txn, |_| false)?
             .workflows
             .iter()
             .find(|r| r["request"] == request.to_string())
@@ -1458,7 +1515,9 @@ impl NativeIntentKey {
     ) -> io::Result<Vec<PendingIntent>> {
         let txn = store.begin_native_read()?;
         check(&txn)?;
-        let records = self.verified_records(&txn)?;
+        let records = self
+            .verified_history_selected(&txn, |r| r.phase.pending())?
+            .records;
         let tag = self.owner_tag(owner)?;
         Ok(records
             .iter()
@@ -1482,7 +1541,9 @@ impl NativeIntentKey {
     ) -> io::Result<Option<TerminalReceipt>> {
         let txn = store.begin_native_read()?;
         check(&txn)?;
-        let records = self.verified_records(&txn)?;
+        let records = self
+            .verified_history_selected(&txn, |r| r.intent.request == request)?
+            .records;
         let tag = self.owner_tag(owner)?;
         Ok(records
             .iter()
@@ -1548,7 +1609,9 @@ impl NativeIntentKey {
     ) -> io::Result<Option<RecoveredIntent>> {
         let txn = store.begin_native_read()?;
         check(&txn)?;
-        let records = self.verified_records(&txn)?;
+        let records = self
+            .verified_history_selected(&txn, |r| r.intent.request == request)?
+            .records;
         let Some(record) = records
             .iter()
             .find(|r| r.intent.request == request && r.phase.pending())
@@ -1869,7 +1932,9 @@ impl NativeIntentKey {
         let txn = store.begin_native_read()?;
         check(&txn)?;
         let tag = self.owner_tag(owner)?;
-        let records = self.verified_records(&txn)?;
+        let records = self
+            .verified_history_selected(&txn, |r| r.intent.request == request)?
+            .records;
         match records
             .iter()
             .find(|r| r.intent.request == request && r.owner_tag.as_ref() == Some(&tag))
@@ -3095,6 +3160,64 @@ mod tests {
               "derive_ms":derive_ms,"reserve_ms":reserve_ms,"cancel_ms":cancel_ms})
             );
         }
+    }
+
+    #[test]
+    fn selected_history_validates_unselected_authenticated_rows() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let owner = ("member-a", "site-a");
+        let tag = key.owner_tag(owner).unwrap();
+        let selected = Uuid::new_v4();
+        let other = std::iter::repeat_with(Uuid::new_v4)
+            .find(|id| {
+                archive_bucket(&id.to_string()).unwrap()
+                    != archive_bucket(&selected.to_string()).unwrap()
+            })
+            .unwrap();
+        let rows = vec![
+            seed_terminal_record(selected, tag.clone(), Phase::Verified),
+            seed_terminal_record(other, tag, Phase::Verified),
+        ];
+        write_history(
+            store.begin().unwrap(),
+            encode(&rows).unwrap(),
+            Some(&key),
+            || Ok(()),
+        )
+        .unwrap();
+        let txn = store.begin_read().unwrap();
+        let projected = key
+            .verified_history_selected(&txn, |r| r.intent.request == selected)
+            .unwrap();
+        assert_eq!(projected.records.len(), 1);
+        assert_eq!(projected.records[0].intent.request, selected);
+        drop(txn);
+        // An unrelated signed row with invalid transition evidence must still
+        // deny a lookup. Selection never limits the authenticated scan.
+        let mut txn = store.begin().unwrap();
+        let name = archive_name(archive_bucket(&other.to_string()).unwrap());
+        let mut segment: Value =
+            serde_json::from_slice(txn.get(NS, &name).unwrap().unwrap()).unwrap();
+        segment["records"][0]["quiesced"] = json!(false);
+        let bytes = serde_json::to_vec(&segment).unwrap();
+        use hmac::Mac;
+        use sha2::Digest;
+        let mut root: Value = serde_json::from_slice(txn.get(NS, FILE).unwrap().unwrap()).unwrap();
+        root["archive"][&name] = json!(format!("{:x}", Sha256::digest(&bytes)));
+        txn.put(NS, &name, bytes).unwrap();
+        let bytes = serde_json::to_vec(&root).unwrap();
+        let mut mac = key.mac(b"reach/native-intent/history/v1");
+        mac.update(&bytes);
+        txn.put(NS, HISTORY_MAC, mac.finalize().into_bytes().to_vec())
+            .unwrap();
+        txn.put(NS, FILE, bytes).unwrap();
+        txn.commit().unwrap();
+        assert!(key
+            .terminal_receipt(&store, selected, owner, |_| Ok(()))
+            .is_err());
     }
 
     #[test]

@@ -350,7 +350,10 @@ impl StateStore {
     }
 
     fn begin_native_read(&self) -> io::Result<ReadTxn> {
-        self.begin_locked(libc::LOCK_SH, true).map(ReadTxn)
+        // The generic validation still parses every JSON file. Native read
+        // projection consumes one authenticated segment at a time; keeping
+        // every generic Value here would defeat its bounded working set.
+        self.begin_locked(libc::LOCK_SH, false).map(ReadTxn)
     }
 
     fn begin_locked(&self, mode: libc::c_int, retain_native: bool) -> io::Result<Txn> {
@@ -1192,6 +1195,64 @@ mod tests {
             writer.join().unwrap();
             late.join().unwrap();
         });
+    }
+
+    #[test]
+    fn queued_writer_child() {
+        let Some(root) = std::env::var_os("REACH_TEST_QUEUED_WRITER_ROOT") else {
+            return;
+        };
+        let store = StateStore::open(PathBuf::from(root)).unwrap();
+        put(&store, b"9");
+    }
+
+    #[test]
+    fn killed_queued_writer_releases_admission_without_publishing() {
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"1");
+        let first = store.begin_read().unwrap();
+        let probe = OpenOptions::new().write(true).open(&store.lock).unwrap();
+        let gate_locked = || {
+            // SAFETY: the range contains only integer fields and the fd is live.
+            let mut range: libc::flock = unsafe { std::mem::zeroed() };
+            range.l_type = libc::F_WRLCK as _;
+            range.l_whence = libc::SEEK_SET as _;
+            range.l_len = 1;
+            assert_eq!(
+                unsafe { libc::fcntl(probe.as_raw_fd(), libc::F_OFD_GETLK, &mut range) },
+                0
+            );
+            range.l_type != libc::F_UNLCK as libc::c_short
+        };
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::queued_writer_child"])
+            .env("REACH_TEST_QUEUED_WRITER_ROOT", &store.root)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while !gate_locked() && start.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let was_queued = gate_locked();
+        // Always reap the child before asserting, including a failed setup.
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        assert!(
+            was_queued,
+            "child never acquired OFD admission while waiting for flock"
+        );
+        assert!(!gate_locked(), "process death left admission locked");
+        let second = store.begin_read().unwrap();
+        assert_eq!(second.get("", "one.json").unwrap(), Some(b"1".as_slice()));
+        assert_eq!(second.get("", "two.json").unwrap(), Some(b"1".as_slice()));
+        drop(second);
+        drop(first);
+        put(&store, b"2");
+        let after = store.begin_read().unwrap();
+        assert_eq!(after.get("", "one.json").unwrap(), Some(b"2".as_slice()));
+        assert_eq!(after.get("", "two.json").unwrap(), Some(b"2".as_slice()));
     }
 
     #[test]
