@@ -888,3 +888,7 @@ Verify one exact device and destination Profile, source and desired assignment r
 ### WP-C Log Source routing candidate
 
 Verify exact scoped source identity, parser-only replacement, normalized IPv4/IPv6 address addition and preservation of port/TLS/UDP, stale revision denial, one-entry fixed PUT body, lost acknowledgement readback and no replay. Inspection returns counts/revision without raw addresses. Actual parser availability and ingestion/propagation must be qualified in the authorized lab; integrated Core/Worker recovery and full tests remain.
+
+### WP-C Sensor Profile detailed configuration candidate
+
+Six typed changes share one scoped full-profile digest, exact-body permit and independent Rust transformation; verify unrelated profile fields, receiver membership, masked-key rejection, drift before PUT, positive digest reconciliation without replay and explicit NOT_VERIFIED propagation. Network tuning uses closed field/range contracts; log filter selection checks native availability at dispatch. 12 KiB per profile body and existing intent material bounds apply. Packet forwarding with qualified receiver evidence, full Core/Worker fault tests and actual sensor application remain pending.

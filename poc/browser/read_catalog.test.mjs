@@ -6793,3 +6793,68 @@ test("private log source routing changes preserve ingestion settings and normali
   saved.org_id="foreign";assert.equal((await inspect()).status,"FORBIDDEN");
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("private sensor profile configuration pins all six setting families and preserves other fields",async()=>{
+ const origin="https://fixture.invalid",path="/api/sifter_policies",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,field:"trusted_binding",expected:identity.name,buildDigest:sha("fixture-build"),
+   binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"]))};
+ const initial={enabled_modules:{module_list:["network traffic","log forwarder","sandbox"]},
+   ipport_groups:{HOME_NET:"any",EXTERNAL_NET:"any"},sensor:{log_forwarder:{worker_num:2,batch_size:100,filter_list:[],unrelated:42}},
+   pre_dpi:{traffic_filtering_enabled:0,traffic_filtering_select:"accept",traffic_filtering_expression:[]},
+   dpi:{classify_enabled:1,metadata_enabled:1},other:{preserve:true}};
+ let saved={id:"profile-1",cust_id:"tenant-a",org_id:"org-a",name:"Lab",type:"modular_sensor",receiver_ids:["r1"],dev_conf:JSON.stringify(initial)},writes=0;
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  if(url===path+"/profile-1?cust_id=tenant-a")return reply({data:saved});
+  if(url==="/api/logfwd_filters?cust_id=tenant-a")return reply({data:[{_id:"filter-1",cust_id:"tenant-a",org_id:"org-a"}]});
+  assert.equal(url,path+"/profile-1");assert.equal(options.method,"PUT");
+  const body=JSON.parse(options.body);assert.equal(body.cust_id,"tenant-a");assert.equal(body.name,"Lab");
+  assert.deepEqual(body.receiver_ids,["r1"]);assert.deepEqual(JSON.parse(body.dev_conf).other,{preserve:true});
+  writes++;saved={...saved,...body};throw Error("lost response");
+ };
+ const inspect=()=>browserRead({...args,op:{id:"sensor.ids.networks.read",path,method:"GET"},parameters:{id:"profile-1"},nativeSensorConfig:{mode:"inspect"}});
+ const any={mode:"any",cidrs:[]};
+ const privateNet={mode:"private",cidrs:[]};
+ const cases=[
+ ["sensor.ids.networks.update",{expected:{home:any,external:any},networks:{home:privateNet,external:any}}],
+ ["sensor.profile.buffering.update",{expected:{log_forwarder:{enabled:false,size_mb:null}},sizes:{log_forwarder:2048}}],
+ ["sensor.profile.log_forwarder.update",{expected:{enabled:true,worker_count:2,batch_size:100},settings:{enabled:true,worker_count:4,batch_size:100}}],
+ ["sensor.profile.traffic_filter.update",{expected:{enabled:false,action:"accept",expressions:[]},settings:{enabled:true,action:"accept",expressions:["tcp port 443"]}}],
+ ["sensor.profile.network_tuning.update",{expected:{packet_deduplication:{enabled:false,window_ms:null}},settings:{packet_deduplication:{enabled:true,window_ms:10}}}],
+ ["sensor.profile.log_filters.update",{expected:[],filter_ids:["filter-1"]}]
+ ];
+ try{
+  for(const [id,delta] of cases){
+   const snapshot=await inspect();assert.equal(snapshot.status,"OK",JSON.stringify(snapshot));
+   assert.equal(Object.hasOwn(snapshot.data,"dev_conf"),false);
+   const call={...args,op:{id,path,method:"PUT"},parameters:{id:"profile-1",...delta}};
+   const plan=await browserRead({...call,nativeSensorConfig:{mode:"plan"}});
+   assert.equal(plan.status,"NATIVE_PLAN",id+JSON.stringify(plan));
+   assert.equal(plan.data.definition_revision,snapshot.data.definition_revision);
+   const {body,before,...scope}=plan.data;
+   const previous=structuredClone(saved);
+   saved.dev_conf=JSON.stringify({...JSON.parse(saved.dev_conf),unrelated_drift:1});
+   const n=writes;
+   const effect={...call,nativeEffect:"fixture-permit",nativeSensorConfig:{mode:"effect",...scope}};
+   assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,n);
+   saved=previous;assert.equal((await browserRead(effect)).status,"OUTCOME_UNKNOWN");
+   const after=await inspect();assert.equal(after.data.definition_revision,scope.desired_revision);
+   assert.equal(after.data.propagation,"NOT_VERIFIED");assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,n+1);
+  }
+  assert.equal(writes,6);
+  const final=JSON.parse(saved.dev_conf);
+  assert.equal(final.sensor.log_forwarder.worker_num,4);
+  assert.deepEqual(final.sensor.log_forwarder.filter_list,["filter-1"]);
+  assert.equal(final.sensor.log_forwarder.unrelated,42);
+  assert.equal(final.dedupe.timewindow,10);
+  saved.dev_conf=JSON.stringify({...final,tenable:{is_linking_key_configured:true}});
+  assert.equal((await inspect()).status,"NOT_OBSERVED");
+  saved.org_id="foreign";assert.equal((await inspect()).status,"FORBIDDEN");
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
