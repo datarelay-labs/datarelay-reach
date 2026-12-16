@@ -867,6 +867,8 @@ pub(crate) struct Manager {
     inner: Mutex<Inner>,
     /// Byte counters the session artifact stores share (with the browser sessions, once the Core has assembled).
     usage: Mutex<Arc<SharedUsage>>,
+    /// What a member asked to keep of a desktop's frames lives here, after the session that took them.
+    evidence: Mutex<Option<Arc<crate::evidence::EvidenceVault>>>,
     meter: Mutex<Arc<dyn budget::Meter>>,
     /// Where the lines of the sessions' lives go (the journal; a test reads them back).
     sink: Mutex<observe::Sink>,
@@ -995,6 +997,7 @@ impl Manager {
             counts: Arc::default(),
             inner: Mutex::default(),
             usage: Mutex::new(Arc::default()),
+            evidence: Mutex::default(),
             meter: Mutex::new(Arc::new(budget::ProcMeter)),
             sink: Mutex::default(),
         })
@@ -1007,6 +1010,15 @@ impl Manager {
 
     pub(crate) fn artifact_usage(&self) -> Arc<SharedUsage> {
         self.usage.lock().unwrap().clone()
+    }
+
+    /// The member's evidence store of the Core, the one the browsers keep to as well.
+    pub(crate) fn share_evidence(&self, vault: Arc<crate::evidence::EvidenceVault>) {
+        *self.evidence.lock().unwrap() = Some(vault);
+    }
+
+    pub(crate) fn evidence(&self) -> Option<Arc<crate::evidence::EvidenceVault>> {
+        self.evidence.lock().unwrap().clone()
     }
 
     #[cfg(test)]

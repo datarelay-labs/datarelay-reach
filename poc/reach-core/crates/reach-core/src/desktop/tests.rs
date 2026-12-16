@@ -2981,6 +2981,94 @@ async fn a_capture_is_a_frame_kept_as_an_artifact_the_artifact_tools_read() {
 }
 
 #[tokio::test]
+async fn a_frame_kept_on_request_outlives_the_desktop_session_in_the_members_evidence() {
+    let h = harness(4, 2);
+    h.manager
+        .share_evidence(crate::evidence::EvidenceVault::new(
+            h.manager.artifact_usage(),
+        ));
+    let row = active(&h, "Jump").await;
+    let kept_id = {
+        let capture = drive(
+            &h,
+            "browser_capture",
+            json!({"site_id": "Jump", "kind": "viewport"}),
+        )
+        .await;
+        capture["data"]["id"].as_str().unwrap().to_owned()
+    };
+    advance(1);
+    let other_id = {
+        let capture = drive(
+            &h,
+            "browser_capture",
+            json!({"site_id": "Jump", "kind": "viewport"}),
+        )
+        .await;
+        capture["data"]["id"].as_str().unwrap().to_owned()
+    };
+    let kept = drive(
+        &h,
+        "artifact_retain",
+        json!({"site_id": "Jump", "id": kept_id}),
+    )
+    .await;
+    assert_eq!(kept["status"], "OK", "{kept}");
+    // A frame that fits in memory moves into the member's evidence: it no longer depends on this session.
+    assert_eq!(kept["data"]["preserved"], "member", "{kept}");
+    let listed = drive(&h, "artifact_list", json!({"site_id": "Jump"})).await;
+    assert_eq!(
+        listed["data"]["artifacts"].as_array().unwrap().len(),
+        2,
+        "{listed}"
+    );
+    // The session ends.
+    let _ = h
+        .desktop
+        .tool("rick", "desktop_close", &json!({"target": row.id}))
+        .await;
+    // What was kept is still listed and read in full; what was not kept is gone with the session.
+    let after = drive(&h, "artifact_list", json!({"site_id": "Jump"})).await;
+    let items = after["data"]["artifacts"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{after}");
+    assert_eq!(items[0]["id"], json!(kept_id));
+    assert_eq!(items[0]["retained"], true);
+    assert_eq!(items[0]["site_id"], json!(row.id));
+    let fetched = drive(
+        &h,
+        "artifact_fetch",
+        json!({"site_id": "Jump", "id": kept_id}),
+    )
+    .await;
+    assert_eq!(fetched["isError"], false, "{fetched}");
+    assert_eq!(fetched["structuredContent"]["status"], "OK");
+    assert_eq!(
+        drive(
+            &h,
+            "artifact_fetch",
+            json!({"site_id": "Jump", "id": other_id})
+        )
+        .await["status"],
+        "ARTIFACT_UNAVAILABLE"
+    );
+    // Keeping it again changes nothing, and it is the member's alone.
+    let again = drive(
+        &h,
+        "artifact_retain",
+        json!({"site_id": "Jump", "id": kept_id}),
+    )
+    .await;
+    assert_eq!(again["status"], "OK", "{again}");
+    assert_eq!(again["data"]["preserved"], "member");
+    assert_eq!(
+        routed(&h, "tester2", "artifact_list", json!({"site_id": "Lab"}))
+            .await
+            .map(|reply| reply["data"]["artifacts"].as_array().map_or(0, Vec::len)),
+        Some(0)
+    );
+}
+
+#[tokio::test]
 async fn a_region_is_taken_at_its_own_size_and_a_small_one_is_enlarged_with_the_way_back_to_the_desktop(
 ) {
     let h = harness(4, 2);

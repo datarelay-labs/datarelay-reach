@@ -219,33 +219,56 @@ impl Manager {
             .cloned()
     }
 
-    /// One operation on the frames the session kept; `None` while it kept none.
+    /// One operation on the frames of a desktop: the session's own while it lasts, and what the member asked to keep of them
+    /// (`Retain`), which moves on into the member's evidence store and is all that is left once the session ended. `None`
+    /// while there is nothing of either.
     pub(crate) fn artifact(
         &self,
         member: &str,
         row: &Arc<Row>,
         operation: ArtifactOp,
     ) -> Option<ArtifactAnswer> {
-        let entry = self.entry(member, row)?;
-        let mut guard = entry.store.lock().unwrap();
-        let store = guard.as_mut()?;
-        match operation {
-            ArtifactOp::List => Some(ArtifactAnswer::Reply(store.list())),
-            ArtifactOp::Read { id, options } => {
-                Some(ArtifactAnswer::Read(store.read(&id, &options)))
-            }
-            ArtifactOp::Acknowledge {
-                ticket,
-                start,
-                length,
-            } => {
-                store.acknowledge(&ticket, start, length);
-                Some(ArtifactAnswer::Done)
-            }
-            // A frame kept on request lives as long as the desktop session does.
-            ArtifactOp::Retain { id } => Some(ArtifactAnswer::Reply(store.retain(&id))),
-            // Files go into a desktop only with the file transfer of the native viewer.
-            _ => None,
+        if !self.targets.allows(member, row) {
+            return None;
+        }
+        let vault = self.evidence();
+        let site = row.id.as_str();
+        let entry = self
+            .lock()
+            .sessions
+            .get(&(member.to_owned(), row.id.clone()))
+            .cloned();
+        let mut guard = entry.as_ref().map(|entry| entry.store.lock().unwrap());
+        let live = guard.as_mut().and_then(|guard| guard.as_mut());
+        match (vault, live) {
+            // Files go into a desktop only with the file transfer of the native viewer: such an operation answers nothing.
+            (Some(vault), live) => vault
+                .serve(live, member, site, operation)
+                .unwrap_or_default(),
+            (None, None) => None,
+            (None, Some(store)) => match operation {
+                ArtifactOp::List => Some(ArtifactAnswer::Reply(store.list())),
+                ArtifactOp::Read { id, options } => {
+                    Some(ArtifactAnswer::Read(store.read(&id, &options)))
+                }
+                ArtifactOp::Acknowledge {
+                    ticket,
+                    start,
+                    length,
+                } => {
+                    store.acknowledge(&ticket, start, length);
+                    Some(ArtifactAnswer::Done)
+                }
+                // Without an evidence store a frame is kept for as long as the session lasts.
+                ArtifactOp::Retain { id } => {
+                    let mut reply = store.retain(&id);
+                    if let Some(Value::Object(data)) = reply.data.as_mut() {
+                        data.insert("preserved".into(), json!("session"));
+                    }
+                    Some(ArtifactAnswer::Reply(reply))
+                }
+                _ => None,
+            },
         }
     }
 
@@ -399,7 +422,7 @@ impl Desktop {
             "browser_act_ref" => self.ref_tool(member, &row, &rest).await,
             "browser_scroll" => self.scroll_tool(member, &row, &rest).await,
             "artifact_retain" => {
-                // A frame is kept for as long as the desktop session lasts; it does not move out of it.
+                // A frame is kept in the member's evidence (it outlives the session); the answer says where it is kept.
                 let id = rest
                     .get("id")
                     .and_then(Value::as_str)
@@ -412,11 +435,7 @@ impl Desktop {
                         ArtifactOp::Retain { id: id.to_owned() },
                     ) {
                         Some(ArtifactAnswer::Reply(kept)) if kept.status == "OK" => {
-                            let mut data = kept.data.unwrap_or(Value::Null);
-                            if let Some(data) = data.as_object_mut() {
-                                data.insert("preserved".into(), json!("session"));
-                            }
-                            json!({"status": "OK", "data": data})
+                            json!({"status": "OK", "data": kept.data.unwrap_or(Value::Null)})
                         }
                         Some(ArtifactAnswer::Reply(refused)) => json!({"status": refused.status}),
                         _ => json!({"status": "ARTIFACT_UNAVAILABLE"}),

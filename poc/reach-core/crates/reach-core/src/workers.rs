@@ -466,6 +466,11 @@ impl Workers {
         self.artifact_usage.lock().unwrap().clone()
     }
 
+    /// The member's evidence store, which desktops keep to as well.
+    pub(crate) fn evidence(&self) -> Arc<EvidenceVault> {
+        self.evidence.clone()
+    }
+
     /// Opens a site for the member whose console request is in flight (the trusted sign-in route).
     async fn open(&self, member: &str, id: &str) -> SiteActivation {
         let current = || {

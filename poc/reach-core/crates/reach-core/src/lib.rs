@@ -390,6 +390,7 @@ fn assemble_with(
     let artifact_usage = workers.artifact_usage();
     if let Some(manager) = &desktop_manager {
         manager.share_usage(artifact_usage.clone());
+        manager.share_evidence(workers.evidence());
     }
     let tickets = SiteTickets::new(auth.clone(), registry.clone(), workers.clone());
     let console = Console::new(auth.clone(), workers.clone(), 300_000, 4, 4)
