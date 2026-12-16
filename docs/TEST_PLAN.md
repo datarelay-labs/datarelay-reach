@@ -568,3 +568,78 @@ RDP target: customer jumphost (read-only actions only: capture, preview, hover).
 | Test-suite hygiene | FIXED | `address_relation`, `browser_busy_lifecycle` and `tab_action_gate` tests were not in `npm test` (the registration test failed); registered. `worker_bench` C52 "two members and two rounds" fails in the full run and passes alone: it counts orphan processes on the host, so it needs a host without other browser runs (noted, not changed) |
 
 Native lane integration regression: interactive/compact pagination must include the actual render metadata and initial image descriptors in the same final 16 KiB data envelope before choosing page items. The 400-control unit scenario exercises READY and LOADING with multibyte image metadata, no missing or duplicate controls, and the unchanged byte ceiling. Real Chromium UB01 cursor pages remain required.
+
+### WP3 performance: Node in-process, Node supervisor and Rust supervisor (2026-12-16)
+
+| ID | Result | Evidence |
+|---|---|---|
+| WP3-PERF-01 | MEASURED, no defect | Same host (dev-atlas, 8 vCPU), same fixture (`denseObservationHtml()` and a small page, served on loopback), same operations (navigate dense, observe compact, observe interactive, navigate small), 5 rounds, think 1500 ms, one real Chromium per member, members 1, 5 and 10, one backend at a time. Backends: Node in-process (`worker_bench.mjs --backend inproc`), Node supervisor with one Node Browser Worker per member (`--backend worker`) and the Rust supervisor with the same Node Browser Worker (`reach-supervisor/tests/bench_worker.rs`, ignored test, settings from `BENCH_MEMBERS`, `BENCH_ROUNDS`, `BENCH_THINK_MS`, `BENCH_DENSE_HTML`, `BENCH_OUT`). Reports: `/home/aella/reach-work/benchmarks/wp3-20261216/` (`node-*`, `rust-*.json` first run, `rust-e2e-*.json` with end-to-end times, `summary.txt`). Zero errors and no leftover profiles or processes in all 9 runs (20, 100 and 200 calls per backend). |
+| WP3-PERF-02 | MEASURED | Measurement accuracy. A large result travels as a spool handle with no inline body; the first Rust harness counted that as an error and was fixed. A handle is no success on its own: the harness then reads and parses the spooled result (`read_result`) and records both times. Interactive observe is 14.4 KB here, so reading the spool adds 1-3 ms (10 members p50 673 reply, 674 end to end). The Node worker backend reads the spool inside the call (`worker-host/supervisor.mjs`), so its numbers are end to end already; Node in-process has no spool. Artifact capture and retain are NOT in this workload (see not measured). |
+
+Per-call latency in ms (p50 / p95 / p99), end to end:
+
+| Members | Operation | Node in-process | Node supervisor + worker | Rust supervisor + worker |
+|---|---|---|---|---|
+| 1 | navigate | 736 / 1029 / 1029 | 745 / 913 / 913 | 758 / 982 / 982 |
+| 1 | observe compact | 225 / 312 / 312 | 238 / 308 / 308 | 242 / 257 / 257 |
+| 1 | observe interactive | 444 / 605 / 605 | 464 / 555 / 555 | 490 / 572 / 572 |
+| 5 | navigate | 830 / 1085 / 1099 | 805 / 1148 / 1236 | 820 / 1111 / 1262 |
+| 5 | observe compact | 284 / 369 / 372 | 259 / 362 / 428 | 270 / 409 / 412 |
+| 5 | observe interactive | 796 / 1166 / 1185 | 608 / 849 / 888 | 652 / 876 / 963 |
+| 10 | navigate | 1096 / 1517 / 1552 | 874 / 1493 / 1524 | 815 / 1228 / 1549 |
+| 10 | observe compact | 426 / 883 / 954 | 317 / 594 / 685 | 232 / 393 / 407 |
+| 10 | observe interactive | 1187 / 1762 / 1785 | 775 / 1263 / 1281 | 674 / 1021 / 1119 |
+
+Whole process tree (supervisor or Core process, Node workers, Chromium), same window:
+
+| Members | Backend | Wall s | CPU s (average cores) | Supervisor-process CPU s | Peak tree RSS GB | Peak Chromium processes | Open (s) | Close (s) | Errors |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | Node in-process | 40.0 | 27.0 (0.68) | 19.3 | 0.79 | 7 | 0.58 | 0.09 | 0/20 |
+| 1 | Node supervisor | 39.9 | 28.7 (0.72) | 18.1 | 0.93 | 7 | 2.14 | 0.56 | 0/20 |
+| 1 | Rust supervisor | 42.2 | 19.5 (0.46) | 5.1 | 0.72 | 7 | 1.99 | 0.22 | 0/20 |
+| 5 | Node in-process | 43.9 | 77.5 (1.77) | 38.4 | 2.92 | 35 | 0.76 | 0.18 | 0/100 |
+| 5 | Node supervisor | 42.4 | 85.4 (2.01) | 29.4 | 3.68 | 35 | 2.49 | 2.08 | 0/100 |
+| 5 | Rust supervisor | 44.9 | 84.5 (1.88) | 6.8 | 3.49 | 35 | 2.62 | 0.23 | 0/100 |
+| 10 | Node in-process | 50.1 | 142.2 (2.84) | 60.2 | 5.49 | 70 | 1.28 | 0.32 | 0/200 |
+| 10 | Node supervisor | 45.7 | 153.3 (3.35) | 39.2 | 7.28 | 70 | 3.72 | 3.69 | 0/200 |
+| 10 | Rust supervisor | 46.6 | 146.8 (3.15) | 7.9 | 7.01 | 70 | 3.69 | 0.24 | 0/200 |
+
+Open and close are the mean per member for the Node reports and the p50 for the Rust run.
+
+Reading of the result (measured, one run per cell, run-to-run variation not removed: the first and second Rust run of the same cells differed by up to about 30% on p95 (5 members, observe compact)):
+
+- Per-call latency is equal within noise at 1 and 5 members. At 10 members the worker backends are faster than in-process on observe (interactive p50 674 and 775 against 1187 ms) because the in-process backend shares one event loop.
+- The whole system cost is not improved by the Rust supervisor: total CPU (147 against 153 s) and tree RSS (7.0 against 7.3 GB at 10 members) are within noise of the Node supervisor, and in-process is cheapest (142 s, 5.5 GB) because it has no worker process per member. Chromium and the Node worker are the cost; the supervisor-process CPU falls from 39 s (26% of the tree) to 8 s (5%), so the supervisor is not the bottleneck.
+- Session open is slower with workers (10 members p50 3.7 s against 1.3 s); close is fast with the Rust supervisor (0.24 s against 3.7 s). Open is the `playwright` import plus ten Chromium launches on 8 cores. The known candidate (start the worker at lease time) is not applied; no measurement shows it is blocking.
+- Per Browser Worker (10 members, tree): about 0.70 GB RSS and 14.7 CPU-s per member over the 46 s window (about 0.3 core), 7 Chromium processes each.
+- Not directly comparable, kept separate: Node in-process runs the browser in the Core process (no worker, no IPC), so its supervisor-process CPU contains the browser driver work; Node supervisor and Rust supervisor run the same worker, so the supervisor-process CPU and open/close cells compare the supervisors only.
+- Not measured: disk and network I/O (loopback fixture, Chromium profile on tmpfs), IPC cost on its own (inside the call latency), artifact capture, retain and reclaim cost, real remote sites. The dev service was idle but present on the host during the runs.
+- No performance regression found, so no bottleneck change was made, and no Rust conversion beyond the existing plan is proposed on this evidence.
+
+| ID | Result | Evidence |
+|---|---|---|
+| WP3-CHURN-01 | PASS (Rust supervisor, real Chromium) | `session_churn_and_abnormal_exit_leave_nothing_behind` in `bench_worker.rs`: members start a worker, open, navigate the dense page, observe interactive, navigate, close; every third cycle the worker is killed (`CloseMode::Immediate`) while an interactive observe is in flight. After every cycle the test waits (10 s bound) for zero Chromium and Node processes below the test process, checks that the scheduler holds no capacity and, at the end, that no `isoc-playwright-*` profile directory is left. 3 members x 6 cycles, 5 x 30 and 10 x 12: 288 sessions, 16 killed, 0 failures, 0 leftover profiles, tree RSS 0 after every cycle (no growth across 30 cycles), session ready p50 2.1 / 2.6 / 4.4 s (p95 2.4 / 3.7 / 5.4 s, max 6.4 s at 10 members). A request in flight at the kill returns (it does not hang) and the next session of the same member starts normally. Reports `rust-churn-*.json` in the WP3 benchmark directory. |
+| WP3-SOAK-01 | REUSED | Earlier soak (5 members x 100 rounds): 0 errors, no RSS growth, PSS 2.43 GB. Not repeated: the churn run above and the 5-user mixed run cover the new code paths; a 24 h run is NOT_RUN (the milestone target stays open). |
+| WP3-RDP-01 | NOT_RUN | No controlled multi-user Windows target is available to this session (the customer jumphost is read-only and single-seat). The IronRDP worker numbers stay the single-session ones recorded in MS-7c; nothing synthetic is presented as a Windows multi-session result. |
+| WP3-MIXED-01 | PARTIAL | Multi-tab reads and actions, BROWSER_BUSY refusal and lock release are covered by the fixture suites (`tab_action_gate`, `browser_busy_lifecycle`, `cursor_matrix`). Artifact create, retain and reclaim under load is covered at unit level (`reach-artifact/tests/evidence.rs`: limits, expiry, repeat, isolation) and live proof is part of the integrated deploy. A Browser plus RDP mixed load needs the Windows target above (NOT_RUN). |
+
+## Real-use findings of 2026-12-16 (ChatGPT on a customer console, nine problems)
+
+Source: the Work Packet of the AI-SOC Analyst project (sections 45-88) and the Core journal of the dev service
+(`journalctl -u reach-core-dev`, 2026-12-15). The dev service still runs 72eb542; nothing below is deployed yet.
+
+| Problem | Classification | Evidence |
+|---|---|---|
+| P0-1 page_unresponsive, BROWSER_UNAVAILABLE after a click | PARTIALLY_FIXED (answer wording fixed, cause is the page) | about 25 journal events, all `cause=scan_deadline` at 8.25 s, nearly all with `main=unresponsive` and most at `stage=scan rounds=0` (the first read never answered): the page's main thread did not answer for more than 8 s right after the click. The session is not disposed by this answer (a hung call is, by its own timeout). Reproduced with a real Chromium: PAGE-STALL-01 |
+| P0-2 credential_isolation_unavailable on read-only navigation | NOT_AN_ISOLATION_DEFECT, answer fixed | The same events: the isolation check could not read a page that does not answer. No state is reset by a DOM change. Skipping the O(N) dominance walk on pages without a credential field was tried and rejected: it shortens the window in which a changing frame tree is caught and fails two C29 tests, so the boundary stays as it is |
+| P0-3 click reported failed but the page navigated | FIXED in this change | PAGE-STALL-01: a click the page received is answered OUTCOME_UNVERIFIED reason `page_unresponsive`, `effect=dispatched`, `outcome_facts.dispatched=true`, never BROWSER_UNAVAILABLE; the page received it once and nothing is replayed. Fill/search verification: WP2 (implemented, not deployed) |
+| P0-4 artifact_fetch ARTIFACT_UNAVAILABLE after capture | IMPLEMENTED_NOT_DEPLOYED | The store is per site session; a capture ends with its session. `artifact_retain` (12a5469) moves it to the member's evidence store (one ordinary ArtifactStore, no new store). Real MCP check after deploy |
+| P1-1 UPSTREAM_EXPIRED, saved sign-in without a session | EXPECTED_BEHAVIOR (upstream cookie expiry) | `session_ended reason=UPSTREAM_EXPIRED` ends the session when a login cookie expires; the journal shows `session_restore result=restored kept=true` from the periodic saved state. Context recovered after a restore is not verified |
+| P1-2 stage total 9 against Associated Alerts 0 of 0 | UPSTREAM_ISSUE, not reproduced here | The console's own "Failed to retrieve alerts". Reach reports what is on the screen. READY is no claim that data finished loading (WP2 render signals, implemented, not deployed) |
+| P1-3 Date Picker, modal close, large Alert JSON | IMPLEMENTED_NOT_DEPLOYED | WP2 cursor matrix and dense degrade. Real E2E pending |
+| P1-4 TIMEOUT "agent did not complete the job" | NOT_REACH (DataRelay Link / agent exec layer) | Reproduced in this session: a foreground command above about 30 s is killed, and a call can time out even for a 28 s sleep. job_start/job_poll exists and is the way for long work. Separate improvement item, not changed here |
+
+PAGE-STALL-01 (`poc/browser/page_stall_after_click.fixture.test.mjs`, real Chromium): the page receives the click, then
+its main thread is busy for 9.5 s. Before the change the answer was `BROWSER_UNAVAILABLE reason=page_unresponsive`
+(reproduced); after it, `OUTCOME_UNVERIFIED reason=page_unresponsive effect=dispatched`. The same session reads again once
+the page answers and the click was received once.
