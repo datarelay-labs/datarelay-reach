@@ -619,6 +619,7 @@ scenarios:
       - "Two selected tenants retain exact case and SER relation plus scoped collector evidence; no cross-tenant or root-wide inference, no effect"
       - "Bound identity, common Native read registry and independent Rust verifier check each nested scope and association; re-read case and alert, no atomic or causal assertion"
       - "Seven missing/duplicate/foreign/drift fault cases deny the artifact; original generated JSON and SHA-256 range readback preserved; no real DP qualification claim"
+      - "Isolated loopback Case with explicit org ownership: admitted analysis, read-only Worker plan, exactly one Artifact-bound Root comment POST, assigned-ID durable receipt and positive readback; duplicate request and same artifact replay denied; original analyst note unchanged"
     release_gate: false
 
   - id: POC-NATIVE-ATH-LIFECYCLE-001

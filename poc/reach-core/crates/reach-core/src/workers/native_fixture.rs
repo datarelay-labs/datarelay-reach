@@ -1412,6 +1412,19 @@ async fn run_fixture(mode: Fault) {
             line.clear();
             output.read_line(&mut line).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["effects"], 0);
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"case-comment-fixture\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"ready":true})
+            );
             let inventory = workers
                 .native_soc_case_inventory_artifact(
                     member,
@@ -1488,7 +1501,107 @@ async fn run_fixture(mode: Fault) {
             line.clear();
             output.read_line(&mut line).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["effects"], 0);
-            eprintln!("SELECTED_INVESTIGATION two scoped reads, 52 retained rows each, artifact {total} bytes; zero upstream effects");
+            // Exercise the whole private writeback path on this isolated
+            // HTTPS fixture, not an actual DP. The prior preview is inert.
+            let plan = workers
+                .native_soc_case_comment_write_plan(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &case_receipt,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(plan["status"], "OK", "{plan}");
+            assert_eq!(plan["data"]["effect"], "none");
+            assert_eq!(
+                plan["data"]["worker_plan"]["body"],
+                json!({"comment":preview["data"]["parameters"]["comment"]})
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"case-comment-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let before: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(before["writes"], 0);
+            assert_eq!(before["effects"], 0);
+            assert_eq!(before["comments"].as_array().unwrap().len(), 1);
+            let comment_request = Uuid::new_v4();
+            let answer = workers
+                .execute_native_soc_case_comment(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &case_receipt,
+                    comment_request,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(
+                answer,
+                json!({"status":"VERIFIED","data":{"id":"fixture-ai-comment"}})
+            );
+            assert!(workers
+                .native_schedule_receipt(member, &id, comment_request)
+                .await
+                .is_some());
+            let replay = workers
+                .execute_native_soc_case_comment(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &case_receipt,
+                    comment_request,
+                    bounds(),
+                )
+                .await;
+            assert!(
+                matches!(
+                    replay["status"].as_str(),
+                    Some("CONFLICT" | "REQUEST_ID_IN_USE")
+                ),
+                "{replay}"
+            );
+            let fresh = workers
+                .execute_native_soc_case_comment(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &case_receipt,
+                    Uuid::new_v4(),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(fresh["status"], "CONFLICT", "{fresh}");
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"case-comment-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let after: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(after["writes"], 1);
+            assert_eq!(after["effects"], 1);
+            assert_eq!(after["comments"].as_array().unwrap().len(), 2);
+            assert_eq!(after["comments"][0], before["comments"][0]);
+            assert_eq!(
+                after["comments"][1]["comment"],
+                preview["data"]["parameters"]["comment"]
+            );
+            assert_eq!(after["comments"][1]["user"], "fixture-user");
+            eprintln!("SELECTED_INVESTIGATION two scoped reads, 52 retained rows each, artifact {total} bytes; private root Case comment exact one effect and preserved note");
             return;
         }
         if selected {

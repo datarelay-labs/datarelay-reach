@@ -16,6 +16,12 @@ const sharedConditions={modifier:"or",conditions:[{modifier:"and",conditions:[
  {field:"mode",type:"string",op:"==",value:["device"],caseSensitive:false}]}]};
 
 let investigationMode="normal",investigationCaseReads=0,investigationRelationReads=0,investigationAlertReads=0;
+// Only the explicitly enabled loopback test has a writable Case and an
+// explicit organization witness. All other selected fixtures remain read-only.
+let commentFixture=false,commentWrites=0;
+const analystNote={_id:"analyst-note",case_id:"case-tenant-a",user:"fixture-analyst",comment:"Existing analyst note"};
+const fixtureComments=[analystNote];
+
 const primaryIdentity={name:"fixture",user_id:"fixture-user",user_role:selectedMode?"root":"tenant",
  ...(selectedMode?{}:{cust_id:"tenant-fixture"}),org_id:"org-fixture"};
 let selectedForeign=false,selectedRequests=[],selectedEffects=0,selectedDetails=[],selectedCaseReads=0,selectedWatcherPaths=[],selectedWatcherDrift=false,selectedHistoryForeign=false,selectedHistoryReads=[],selectedLifecycleQueryDrift=false,selectedLifecycleQueryReads=0,selectedEventRequests=[],selectedReportRequests=[];
@@ -104,6 +110,20 @@ const server=https.createServer({key,cert},async(req,res)=>{
        score:investigationMode==="alert-drift"&&investigationAlertReads>=4?81:80}};
      return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[row]}}});
    }
+   if(commentFixture&&req.url==="/api/cases/case-tenant-a/comments"){
+     if(req.method==="GET")return json({data:fixtureComments});
+     if(req.method==="POST"){
+       selectedEffects++;commentWrites++;
+       const chunks=[];for await(const chunk of req)chunks.push(chunk);
+       let body;try{body=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
+       if(!body||Object.keys(body).length!==1||typeof body.comment!=="string"||
+          Buffer.byteLength(body.comment)>4000||
+          !/^DataRelay Reach \| External AI assessment \(not native AI verdict\)\nArtifact SHA-256: [a-f0-9]{64}\n/u.test(body.comment)||
+          fixtureComments.length!==1)return json({},409);
+       const item={_id:"fixture-ai-comment",case_id:"case-tenant-a",user:identity.user_id,comment:body.comment};
+       fixtureComments.push(item);return json({data:item},201);
+     }
+   }
    if(req.method!=="GET"){selectedEffects++;return json({},403);}
    if(req.url==="/api/tenants?fields=cust_name,cust_id")
      return json({data:["tenant-a","tenant-b"].map(id=>({cust_id:id,cust_name:id}))});
@@ -191,6 +211,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
      selectedCaseReads++;
      investigationCaseReads++;
      const row=caseRow(req.url.slice("/api/cases/case-".length));
+     if(commentFixture&&row.cust_id==="tenant-a")row.org_id=identity.org_id;
      if(investigationMode==="case-drift"&&investigationCaseReads>1)row.status="In Progress";
      return json({data:row});
    }
@@ -400,6 +421,8 @@ commands.on("line",line=>{
      process.stdout.write(JSON.stringify({mode})+"\n");
    }
  }
+ if(line==="case-comment-fixture"){commentFixture=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
+ if(line==="case-comment-count")process.stdout.write(JSON.stringify({writes:commentWrites,effects:selectedEffects,comments:fixtureComments})+"\n");
  if(line==="investigation-count")process.stdout.write(JSON.stringify({cases:investigationCaseReads,relations:investigationRelationReads,
    alerts:investigationAlertReads,pages:selectedReportRequests.length,effects:selectedEffects})+"\n");
  if(line.startsWith("review-mode ")){
