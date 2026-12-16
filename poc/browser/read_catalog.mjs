@@ -872,10 +872,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           (["query.saved.detail","alert.watcher.detail"].includes(op.id)&&strictAthInventory||op.id==="case.detail"&&strictSocInventory);
         const pinned=selectedLifecycle&&Object.hasOwn(parameters,"expected_revision");
         const alertPage=includeAlerts&&(Object.hasOwn(parameters,"offset")||Object.hasOwn(parameters,"expected_revision"));
+        const sourcePage=includeAlerts&&Object.hasOwn(parameters,"include_source");
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
-           Reflect.ownKeys(parameters).length!==(selectedLifecycle?(pinned?4:3):1+Number(hasAlert)+Number(selectedDetail)+Number(includeAlerts)+2*Number(alertPage))||!Object.hasOwn(parameters,"id")||
+           Reflect.ownKeys(parameters).length!==(selectedLifecycle?(pinned?4:3):1+Number(hasAlert)+Number(selectedDetail)+Number(includeAlerts)+2*Number(alertPage)+Number(sourcePage))||!Object.hasOwn(parameters,"id")||
            (includeAlerts&&(!selectedDetail||hasAlert||parameters.include_alerts!==true))||
-           (alertPage&&(!Number.isSafeInteger(parameters.offset)||parameters.offset<1||parameters.offset>999||
+           (sourcePage&&(!alertPage||parameters.include_source!==true))||
+           (alertPage&&(!Number.isSafeInteger(parameters.offset)||parameters.offset<(sourcePage?0:1)||parameters.offset>999||
              typeof parameters.expected_revision!=="string"||!/^[a-f0-9]{64}$/.test(parameters.expected_revision)))||
            (selectedLifecycle&&(typeof parameters.desired_active!=="boolean"||
              pinned&&(typeof parameters.expected_revision!=="string"||!/^[a-f0-9]{64}$/.test(parameters.expected_revision))))||
@@ -3702,8 +3704,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(parameters.expected_revision!==undefined&&relation_revision!==parameters.expected_revision)return {status:"REVISION_CHANGED"};
             if(offset>0&&offset>=first.refs.length)return {status:"NOT_OBSERVED"};
             const associated_alerts=[];
-            for(const ref of first.refs.slice(offset,offset+20)){
-              const verified=await readScopedAlert(ref);
+            const includeSource=parameters.include_source===true;
+            for(const ref of first.refs.slice(offset,offset+(includeSource?4:20))){
+              const verified=await readScopedAlert({...ref,include_source:includeSource});
               if(verified.status!=="OK")return verified;
               associated_alerts.push(verified.data);
             }
@@ -3749,7 +3752,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(alertRef)return readScopedAlert(alertRef);
         async function readScopedAlert({id,index,include_source=false}){
           const selectedRead=selectedEvent||selectedCase;
-          if(include_source&&!selectedEvent)return {status:"INVALID_INPUT"};
+          if(include_source&&!selectedEvent&&!(selectedCase&&parameters.include_alerts===true&&parameters.include_source===true))
+            return {status:"INVALID_INPUT"};
           const tenant=selectedRead?selected:scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
           const query={size:1,timeout:"2s",track_total_hits:false,_source:include_source?true:["tenantid","timestamp","score","severity"],

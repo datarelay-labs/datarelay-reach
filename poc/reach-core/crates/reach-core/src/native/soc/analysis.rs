@@ -158,6 +158,11 @@ fn supplemental_operation(input: &Value) -> Option<&'static str> {
         Some("internal.soc.selected_investigation")
     } else if input.get("id").is_some() && input.get("index").is_some() {
         Some("internal.soc.selected_alert")
+    } else if input["include_source"] == true
+        && input.get("expected_revision").is_some()
+        && input.get("id").is_some()
+    {
+        Some("internal.soc.selected_case_alerts")
     } else if input.get("end_exclusive").is_some() {
         Some("internal.soc.selected_report")
     } else if input.get("start").is_some() {
@@ -283,6 +288,59 @@ fn package(
             );
             continue;
         }
+        if op == "internal.soc.selected_case_alerts" {
+            if target_operation != "internal.soc.selected_case_inventory"
+                || input["id"] != target_input["id"]
+                || d["relation_revision"] != data["relation_revision"]
+                || d["alert_count"] != data["reported_alert_count"]
+                || d["observed_association_count"] != data["observed_association_count"]
+            {
+                return None;
+            }
+            let pages = data["pages"].as_array()?;
+            let first = pages.first()?;
+            if ["cust_id", "status", "severity", "organization_evidence"]
+                .iter()
+                .any(|k| d[*k] != first[*k])
+            {
+                return None;
+            }
+            let offset = usize::try_from(input["offset"].as_u64()?).ok()?;
+            let rows = d["associated_alerts"].as_array()?;
+            let expected = pages
+                .iter()
+                .flat_map(|p| p["associated_alerts"].as_array().into_iter().flatten())
+                .skip(offset)
+                .take(rows.len())
+                .collect::<Vec<_>>();
+            if expected.len() != rows.len() {
+                return None;
+            }
+            for (row, prior) in rows.iter().zip(expected) {
+                let reference = evidence_ref(row)?;
+                let timestamp = row["timestamp"].as_u64()?;
+                if timestamp > analysis.analysis_timestamp_ms
+                    || [
+                        "id",
+                        "index",
+                        "timestamp",
+                        "tenantid",
+                        "selected_tenant_id",
+                        "score",
+                        "severity",
+                    ]
+                    .iter()
+                    .any(|k| row.get(*k) != prior.get(*k))
+                    || !alert_sources.insert(("internal.soc.selected_alert", reference.clone()))
+                {
+                    return None;
+                }
+                alert_observations.push(json!({"alert":reference,"timestamp":timestamp,
+                    "operation":op,"source_result_sha256":hash,"relationship":"observed","source_fidelity":"native_json","completeness":"unverified"}));
+            }
+            sources.push(json!({"operation":op,"parameters":input,"result_sha256":hash,"relationship":"observed","completeness":"unverified"}));
+            continue;
+        }
         let windows = if matches!(
             op,
             "internal.soc.selected_alert" | "internal.soc.selected_investigation"
@@ -386,6 +444,10 @@ fn package(
     } else {
         classified.len()
     };
+    let source_alert_count = alert_observations
+        .iter()
+        .filter(|o| o["source_fidelity"] == "native_json")
+        .count();
     // Classification presence is not a malicious/benign decision; unknown
     // is an explicit verdict. No collection or count can certify exhaustive
     // DP coverage or confer a write permit.
@@ -394,6 +456,8 @@ fn package(
         "coverage":{"reported_alert_count":reported_count,"observed_alert_count":observed_count,
             "classified_alert_count":classified_count,"association_coverage":association_coverage,
             "assessment_coverage":if classified_count as u64==reported_count{"count_matched"}else{"partial"},
+            "native_source_alert_count":source_alert_count,
+            "native_source_coverage":if source_alert_count==0{"not_observed"}else if source_alert_count as u64==reported_count{"count_matched"}else{"partial"},
             "completeness":"unverified"},
         "provenance":sources,"evidence_inventory":{"indexes":indexes,"unique_document_count":available.len(),
             "index_family":"aella-ser","completeness":"unverified",
@@ -1148,6 +1212,57 @@ mod tests {
         assert!(run(&[(&cp, &cr), (&ap, &bad)]).is_none());
         assert!(run(&[(&cp, &cr), (&ap, &ar), (&ap, &ar)]).is_none());
     }
+    #[test]
+    fn case_source_page_binds_exact_original_membership_and_refuses_duplicate_sources() {
+        let (p, r, a) = fixture();
+        let input = json!({"selected_tenant_id":"tenant-a","id":"case-1","include_source":true,"offset":0,"expected_revision":"a".repeat(64)});
+        let mut page = r["data"]["pages"][0].clone();
+        for row in page["associated_alerts"].as_array_mut().unwrap() {
+            row["source_fidelity"] = json!("native_json");
+            row["source"] = json!({"tenantid":"tenant-a","timestamp":1000,"event_type":"fixture"});
+        }
+        let receipt = json!({"status":"OK","data":page});
+        let run = |supp: &[(&Value, &Value)]| {
+            package(
+                "tenant-a",
+                "internal.soc.selected_case_inventory",
+                &p,
+                &r,
+                supp,
+                &serde_json::to_vec(&a).unwrap(),
+                3000,
+            )
+        };
+        let result = run(&[(&input, &receipt)]).unwrap();
+        assert_eq!(result["coverage"]["native_source_alert_count"], 2);
+        assert_eq!(
+            result["coverage"]["native_source_coverage"],
+            "count_matched"
+        );
+        assert_eq!(
+            run(&[]).unwrap()["coverage"]["native_source_coverage"],
+            "not_observed"
+        );
+        assert_eq!(
+            result["evidence_inventory"]["associated_alert_observations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(run(&[(&input, &receipt), (&input, &receipt)]).is_none());
+        let mut bad = receipt.clone();
+        bad["data"]["associated_alerts"][0]["id"] = json!("a0");
+        assert!(run(&[(&input, &bad)]).is_none());
+        let mut bad = receipt.clone();
+        bad["data"]["associated_alerts"][0]["timestamp"] = json!(999);
+        bad["data"]["associated_alerts"][0]["source"]["timestamp"] = json!(999);
+        assert!(run(&[(&input, &bad)]).is_none());
+        let mut bad = receipt.clone();
+        bad["data"]["associated_alerts"][0]["source"]["tenantid"] = json!("other");
+        assert!(run(&[(&input, &bad)]).is_none());
+    }
+
     #[test]
     fn associated_alert_receipts_bind_original_case_and_investigation_evidence() {
         let (p, r, mut a) = fixture();

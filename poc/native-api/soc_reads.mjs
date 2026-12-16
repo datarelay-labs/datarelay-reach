@@ -30,7 +30,7 @@ const alertDetail=obj({id,index,timestamp:time,score:number,severity:number},["i
 // Explicit private, bounded relationship snapshot. Count agreement is not
 // proof of atomic or exhaustive upstream pagination.
 const relationRevision={type:"string",pattern:"^[a-f0-9]{64}$"};
-const caseAlertsInput=obj({selected_tenant_id:id,id,offset:{...time,minimum:1,maximum:999},expected_revision:relationRevision},["selected_tenant_id","id"]);
+const caseAlertsInput=obj({selected_tenant_id:id,id,offset:{...time,maximum:999},expected_revision:relationRevision,include_source:{const:true}},["selected_tenant_id","id"]);
 const eventPage=obj({...windowOutput,items:{type:"array",maxItems:50,items:event},offset:page.offset,limit:page.limit,pagination:{const:"unstable_snapshot"}});
 const selectedEvent=obj({...event.properties,tenantid:id},["timestamp","tenantid"]);
 const selectedEventPage=obj({...eventPage.properties,items:{type:"array",maxItems:50,items:selectedEvent},selected_tenant_id:id,execution_authority:unknown});
@@ -208,18 +208,18 @@ export function selectedCaseAlertsValid(a,d){
     (d.offset>0&&d.offset>=d.observed_association_count)||
     typeof d.relation_revision!=="string"||!/^[a-f0-9]{64}$/.test(d.relation_revision)||
     (a.expected_revision!==undefined&&d.relation_revision!==a.expected_revision)||
-    d.associated_alerts.length!==Math.min(20,d.observed_association_count-d.offset)||
+    d.associated_alerts.length!==Math.min(a.include_source===true?4:20,d.observed_association_count-d.offset)||
     d.next_offset!==(d.offset+d.associated_alerts.length<d.observed_association_count?d.offset+d.associated_alerts.length:null)||
     d.association_coverage!==(d.alert_count===d.associated_alerts.length?"count_matched":"partial"))return false;
  let prior="";
  return d.associated_alerts.every(r=>{
-  if(!exact(r,["id","index","timestamp","selected_tenant_id","tenantid","execution_authority"],["score","severity"])||
+  if(!exact(r,["id","index","timestamp","selected_tenant_id","tenantid","execution_authority"],["score","severity",...(a.include_source===true?["source","source_fidelity"]:[])])||
      typeof r.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(r.id)||typeof r.index!=="string"||
      !/^aella-ser-[a-z0-9_.-]{1,123}$/.test(r.index)||!Number.isSafeInteger(r.timestamp)||r.timestamp<0||
      r.execution_authority!=="unverified"||["score","severity"].some(k=>Object.hasOwn(r,k)&&
        (!Number.isFinite(r[k])||Math.abs(r[k])>Number.MAX_SAFE_INTEGER)))return false;
   const key=r.index+"/"+r.id;
-  if(key<=prior||!selectedAlertValid({id:r.id,index:r.index,selected_tenant_id:a.selected_tenant_id},r))return false;
+  if(key<=prior||!selectedAlertValid({id:r.id,index:r.index,selected_tenant_id:a.selected_tenant_id,...(a.include_source===true?{include_source:true}:{})},r))return false;
   prior=key;return true;
  });
 }
@@ -266,7 +266,8 @@ export const socReadHandlers=Object.freeze({
  "internal.soc.selected_case":rule(selectedCaseValid,validSelection),
  "internal.soc.selected_case_inventory":rule((a,d)=>isDeepStrictEqual(summarizeCasePages(a,d.pages),d),validSelection),
  "internal.soc.selected_case_alerts":rule(selectedCaseAlertsValid,a=>validSelection(a)&&
-    Object.hasOwn(a,"offset")===Object.hasOwn(a,"expected_revision")),
+    Object.hasOwn(a,"offset")===Object.hasOwn(a,"expected_revision")&&
+    (a.include_source===true?Object.hasOwn(a,"offset"):a.offset===undefined||a.offset>=1)),
  "internal.soc.selected_events":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&events(a,d)&&d.items.every(r=>r.tenantid===a.selected_tenant_id),
    a=>validSelection(a)&&validWindow(a)&&a.offset+a.limit<=500),
  "internal.soc.selected_alert":rule(selectedAlertValid,validSelection),

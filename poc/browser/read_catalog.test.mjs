@@ -6492,6 +6492,16 @@ test("selected case alert inventory verifies every retained SER and stable case 
   assert.equal(partial.data.associated_alerts.length,20);assert.equal(partial.data.observed_association_count,21);
   assert.equal(partial.data.association_coverage,"partial");assert.equal(lookups,20);
   assert.equal(partial.data.next_offset,20);
+  const sourceArgs={offset:0,expected_revision:partial.data.relation_revision,include_source:true};
+  const full=await run("cap",sourceArgs);
+  assert.equal(full.status,"OK",JSON.stringify(full));assert.equal(full.data.associated_alerts.length,4);
+  assert.equal(full.data.next_offset,4);assert.equal(lookups,4);
+  assert.ok(full.data.associated_alerts.every(r=>r.source_fidelity==="native_json"&&r.source.tenantid===tenant));
+  const nextSource=await run("cap",{...sourceArgs,offset:4});
+  assert.equal(nextSource.status,"OK");assert.equal(nextSource.data.associated_alerts[0].id,"alert-04");
+  assert.equal((await run("cap",{...sourceArgs,expected_revision:"f".repeat(64)})).status,"REVISION_CHANGED");
+  assert.equal(lookups,0);
+  assert.equal((await run("cap",{include_source:true})).status,"INVALID_INPUT");
   const last=await run("cap",{offset:20,expected_revision:partial.data.relation_revision});
   assert.equal(last.status,"OK",JSON.stringify(last));assert.equal(last.data.offset,20);
   assert.deepEqual(last.data.associated_alerts.map(r=>r.id),["alert-20"]);assert.equal(last.data.next_offset,null);

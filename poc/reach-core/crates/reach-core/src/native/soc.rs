@@ -57,6 +57,12 @@ pub(crate) enum SocRead<'a> {
         tenant: &'a str,
         id: &'a str,
     },
+    SelectedCaseSourcePage {
+        tenant: &'a str,
+        id: &'a str,
+        offset: u64,
+        revision: &'a str,
+    },
     SelectedCaseAlertsPage {
         tenant: &'a str,
         id: &'a str,
@@ -212,21 +218,25 @@ fn input_ok(op: &str, p: &Value) -> bool {
             fields(
                 p,
                 &["selected_tenant_id", "id"],
-                &["offset", "expected_revision"],
-            ) && match (p.get("offset"), p.get("expected_revision")) {
-                (None, None) => true,
-                (Some(offset), Some(revision)) => {
-                    offset.as_u64().is_some_and(|n| (1..=999).contains(&n))
-                        && revision.as_str().is_some_and(|s| {
-                            s.len() == 64
-                                && s.bytes()
-                                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                        })
+                &["offset", "expected_revision", "include_source"],
+            ) && p.get("include_source").is_none_or(|v| v == true)
+                && match (p.get("offset"), p.get("expected_revision")) {
+                    (None, None) => p.get("include_source").is_none(),
+                    (Some(offset), Some(revision)) => {
+                        offset
+                            .as_u64()
+                            .is_some_and(|n| n <= 999 && (n > 0 || p["include_source"] == true))
+                            && revision.as_str().is_some_and(|s| {
+                                s.len() == 64
+                                    && s.bytes()
+                                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                            })
+                    }
+                    _ => false,
                 }
-                _ => false,
-            } && p["selected_tenant_id"]
-                .as_str()
-                .is_some_and(valid_selected_tenant)
+                && p["selected_tenant_id"]
+                    .as_str()
+                    .is_some_and(valid_selected_tenant)
                 && id(&p["id"])
         }
         "internal.soc.selected_case" => {
@@ -412,6 +422,16 @@ impl SocRead<'_> {
             Self::SelectedCases(tenant) => (
                 "internal.soc.selected_cases",
                 json!({"selected_tenant_id":tenant}),
+                None,
+            ),
+            Self::SelectedCaseSourcePage {
+                tenant,
+                id,
+                offset,
+                revision,
+            } => (
+                "internal.soc.selected_case_alerts",
+                json!({"selected_tenant_id":tenant,"id":id,"offset":offset,"expected_revision":revision,"include_source":true}),
                 None,
             ),
             Self::SelectedCaseAlertsPage {
@@ -1022,7 +1042,10 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                 || p.get("expected_revision")
                     .is_some_and(|r| r != &d["relation_revision"])
-                || rows.len() as u64 != observed.saturating_sub(offset).min(20)
+                || rows.len() as u64
+                    != observed
+                        .saturating_sub(offset)
+                        .min(if p["include_source"] == true { 4 } else { 20 })
                 || d["next_offset"]
                     != if offset + (rows.len() as u64) < observed {
                         json!(offset + rows.len() as u64)
@@ -1040,7 +1063,8 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
             }
             let mut previous = String::new();
             rows.iter().all(|row| {
-                let input = json!({"id":row["id"],"index":row["index"],"selected_tenant_id":p["selected_tenant_id"]});
+                let mut input = json!({"id":row["id"],"index":row["index"],"selected_tenant_id":p["selected_tenant_id"]});
+                if p["include_source"]==true{input["include_source"]=json!(true);}
                 if !valid_result("internal.soc.selected_alert", &input, &json!({"status":"OK","data":row})) { return false; }
                 let key = format!("{}/{}",row["index"].as_str().unwrap(),row["id"].as_str().unwrap());
                 if key <= previous { return false; }

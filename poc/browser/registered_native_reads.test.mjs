@@ -542,3 +542,26 @@ test("selected alert source admission requires exact optional scope and fidelity
  mode="missing";assert.equal((await run()).status,"NOT_OBSERVED");
  mode="unexpected";assert.equal((await run(false)).status,"NOT_OBSERVED");
 });
+
+test("case source page requires pinned relationship and exact nested source per alert",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="ok";
+ const tenant="tenant-a",id="case-1";
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({inspectInventoryCandidate:async(op,a)=>{
+   assert.equal(op,"case.detail");assert.equal(a.include_source,true);assert.equal(a.expected_revision,pin);
+   const rows=Array.from({length:mode==="extra"?5:4},(_,i)=>({id:"a"+i,index:"aella-ser-fixture",timestamp:1000,
+    tenantid:tenant,selected_tenant_id:tenant,execution_authority:"unverified",source_fidelity:"native_json",
+    source:{tenantid:mode==="foreign"?"other":tenant,timestamp:1000,event_type:"fixture"}}));
+   return {status:"OK",data:{id,cust_id:tenant,status:"New",severity:"High",alert_count:6,
+    selected_tenant_id:tenant,organization_evidence:"matched",execution_authority:"unverified",associated_alerts:rows,
+    observed_association_count:6,association_coverage:"partial",offset:0,relation_revision:pin,next_offset:rows.length,
+    snapshot:"non_atomic",completeness:"unverified"}};
+  }})});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const run=(a={})=>carrier.execute(page,{operation:"internal.soc.selected_case_alerts",parameters:{selected_tenant_id:tenant,id,include_source:true,offset:0,expected_revision:pin,...a}});
+ assert.equal((await run()).status,"OK");
+ mode="foreign";assert.notEqual((await run()).status,"OK");
+ mode="extra";assert.notEqual((await run()).status,"OK");
+ assert.equal((await run({expected_revision:"invalid"})).status,"INVALID_INPUT");
+});
