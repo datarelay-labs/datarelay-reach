@@ -820,6 +820,35 @@ mod tests {
         );
     }
 
+    /// The closed key vocabulary is the contract file every layer reads (Core, this worker, the Node module, the viewer).
+    #[test]
+    fn the_key_vocabulary_is_the_one_in_the_contract_file() {
+        let contract: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../reach-core/contract/desktop_keys.json"
+        ))
+        .unwrap();
+        let names = |field: &str| -> Vec<String> {
+            contract[field]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|name| name.as_str().unwrap().to_owned())
+                .collect()
+        };
+        let key = |name: &str| {
+            serde_json::json!({"type": "input_key", "action": "press", "key": name, "modifiers": []})
+                .to_string()
+        };
+        let (allowed, refused) = (names("accepted"), names("refused"));
+        assert!(allowed.len() > 60 && !refused.is_empty());
+        for name in &allowed {
+            assert!(accepted(&key(name)), "{name}");
+        }
+        for name in &refused {
+            assert!(!accepted(&key(name)), "{name:?}");
+        }
+    }
+
     #[test]
     fn key_and_modifiers_match_the_wire_codec() {
         assert!(accepted(

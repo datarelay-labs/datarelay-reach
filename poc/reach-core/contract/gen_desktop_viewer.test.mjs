@@ -164,3 +164,14 @@ test('handing back waits for the input before it, ends the page, and nothing is 
   await tick();
   assert.match(refused.state.textContent, /could not be handed back \(NOT_READY\)/);
 });
+
+test('the keys the viewer sends as keys are exactly the key vocabulary of the contract file', async () => {
+  const contract = JSON.parse(readFileSync(new URL('./desktop_keys.json', import.meta.url), 'utf8'));
+  const view = await page();
+  for (const code of [...contract.accepted, ...contract.refused]) view.fire('keydown', { code, key: code });
+  await tick();
+  assert.deepEqual(
+    inputs(view).map((post) => post.input),
+    contract.accepted.map((key) => ({ type: 'input_key', action: 'down', key, modifiers: [] })),
+  );
+});

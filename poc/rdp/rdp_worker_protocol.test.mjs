@@ -1,3 +1,5 @@
+import {readFileSync} from "node:fs";
+import {validateControl as moduleValidate} from "./rdp_worker_protocol.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createDecoder, encodeBinary, encodeControl, encodeFrame, MAX_CONTROL_BYTES, MAX_FRAME_BYTES} from "./fixtures/legacy_protocol.mjs";
@@ -219,5 +221,19 @@ test("pre-authentication results are fixed words that never echo the target", ()
     const invalid = frame(1, Buffer.from(JSON.stringify(value)));
     assert.throws(() => decoder.push(Buffer.concat([invalid, encodeControl(ready)])), fails("BAD_CONTROL"));
     assert.throws(() => decoder.push(encodeControl(ready)), fails("DECODER_CLOSED"));
+  }
+});
+
+test("the protocol module and its fixture take the key vocabulary of the contract file and nothing else", () => {
+  const contract = JSON.parse(readFileSync(new URL("../reach-core/contract/desktop_keys.json", import.meta.url), "utf8"));
+  assert.ok(contract.accepted.length > 60 && contract.refused.length > 0);
+  const control = code => ({...key, key: code});
+  for (const code of contract.accepted) {
+    assert.doesNotThrow(() => encodeControl(control(code)), `fixture ${code}`);
+    assert.doesNotThrow(() => moduleValidate(control(code)), `module ${code}`);
+  }
+  for (const code of contract.refused) {
+    assert.throws(() => encodeControl(control(code)), `fixture ${JSON.stringify(code)}`);
+    assert.throws(() => moduleValidate(control(code)), `module ${JSON.stringify(code)}`);
   }
 });

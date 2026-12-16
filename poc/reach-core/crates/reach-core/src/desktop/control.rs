@@ -489,6 +489,31 @@ mod tests {
         assert!(Input::from_json(&pointer("move", json!({"x": 8191, "y": 0}))).is_some());
     }
 
+    /// The closed key vocabulary is one contract file read by every layer that names a key (this one, the RDP worker,
+    /// the Node protocol module and its fixture, the person's viewer): a key added to one and not to the others fails.
+    #[test]
+    fn the_key_vocabulary_is_the_one_in_the_contract_file() {
+        let contract: Value =
+            serde_json::from_str(include_str!("../../../../contract/desktop_keys.json")).unwrap();
+        let names = |field: &str| -> Vec<String> {
+            contract[field]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|name| name.as_str().unwrap().to_owned())
+                .collect()
+        };
+        let (accepted, refused) = (names("accepted"), names("refused"));
+        assert!(accepted.len() > 60 && !refused.is_empty());
+        let key = |key: &str| json!({"type": "input_key", "action": "press", "key": key, "modifiers": []});
+        for name in &accepted {
+            assert!(Input::from_json(&key(name)).is_some(), "{name}");
+        }
+        for name in &refused {
+            assert!(Input::from_json(&key(name)).is_none(), "{name:?}");
+        }
+    }
+
     #[test]
     fn key_inputs_use_the_fixed_key_subset_and_one_spelling_for_a_chord() {
         let key = |key: &str, modifiers: Value| json!({"type": "input_key", "action": "press", "key": key, "modifiers": modifiers});
