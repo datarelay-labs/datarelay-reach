@@ -1949,16 +1949,14 @@ impl Workers {
         member: &str,
         site: &str,
         page: &str,
-        id: &str,
-        kind: &str,
-        cust_id: &str,
+        target: crate::native::TrafficConfigTarget<'_>,
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.read_native_candidate(
             member,
             site,
             page,
-            json!({"operation":"internal.config.traffic.inspect","parameters":{"id":id,"kind":kind,"cust_id":cust_id}}),
+            json!({"operation":"internal.config.traffic.inspect","parameters":{"id":target.id,"kind":target.kind,"cust_id":target.cust_id}}),
             bounds,
         )
         .await
