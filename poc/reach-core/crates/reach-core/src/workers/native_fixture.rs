@@ -1412,6 +1412,82 @@ async fn run_fixture(mode: Fault) {
             line.clear();
             output.read_line(&mut line).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["effects"], 0);
+            let inventory = workers
+                .native_soc_case_inventory_artifact(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    "case-tenant-a",
+                    bounds(),
+                )
+                .await;
+            assert_eq!(inventory["status"], "OK", "{inventory}");
+            let case_source = crate::native::AnalysisSource {
+                id: inventory["data"]["id"].as_str().unwrap(),
+                sha256: inventory["data"]["sha256"].as_str().unwrap(),
+            };
+            let mut case_analysis = analysis.clone();
+            case_analysis["target"] = json!({"kind":"case","id":"case-tenant-a"});
+            case_analysis["alerts"] =
+                json!([{"alert":reference,"assessment":analysis["assessment"]}]);
+            case_analysis["analysis_timestamp_ms"] = json!(crate::now());
+            let case_result = workers
+                .native_soc_analysis_artifact(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &case_source,
+                    &[],
+                    &serde_json::to_vec(&case_analysis).unwrap(),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(case_result["status"], "OK", "{case_result}");
+            let case_receipt = crate::native::AnalysisSource {
+                id: case_result["data"]["id"].as_str().unwrap(),
+                sha256: case_result["data"]["sha256"].as_str().unwrap(),
+            };
+            let preview = workers
+                .native_soc_case_comment_preview(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &case_receipt,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(preview["status"], "OK", "{preview}");
+            assert_eq!(preview["data"]["effect"], "none");
+            assert_eq!(preview["data"]["parameters"]["id"], "case-tenant-a");
+            assert_eq!(preview["data"]["native_ai_field"], false);
+            assert_eq!(
+                preview["data"]["analysis_artifact"]["sha256"],
+                case_receipt.sha256
+            );
+            let wrong = workers
+                .native_soc_case_comment_preview(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-b",
+                    &case_receipt,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(wrong["status"], "INVALID_INPUT", "{wrong}");
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"investigation-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["effects"], 0);
             eprintln!("SELECTED_INVESTIGATION two scoped reads, 52 retained rows each, artifact {total} bytes; zero upstream effects");
             return;
         }

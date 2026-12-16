@@ -1,7 +1,7 @@
 //! Private admission of externally authored analysis against Core-produced
 //! source receipts. No DP write permit or public MCP registration.
 use super::*;
-use crate::native::{package_from_receipts, AnalysisSource};
+use crate::native::{load_case_comment_plan, package_from_receipts, AnalysisSource, SocRead};
 use sha2::{Digest, Sha256};
 
 pub(super) fn allocation_digest(lease: &Lease, site: &Site) -> String {
@@ -13,6 +13,123 @@ pub(super) fn allocation_digest(lease: &Lease, site: &Site) -> String {
 }
 
 impl Workers {
+    /// A private read-only preflight for the existing Case comment operation.
+    /// The actual Worker effect plan, actor binding and ledger are separate.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_case_comment_preview(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        source: &AnalysisSource<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let check = || {
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                return Err("DEADLINE_REACHED");
+            }
+            if !self.connection_current(member)
+                || !control.ready.load(Ordering::Acquire)
+                || control.closed.load(Ordering::Acquire)
+                || worker.ended().is_some()
+                || self.settings.leases.native_lease_current(&lease).is_err()
+                || !self
+                    .settings
+                    .registry
+                    .list(member)
+                    .is_ok_and(|sites| sites.contains(&record))
+            {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            Ok(())
+        };
+        let artifacts = {
+            let live = self.live.lock().await;
+            live.get(&(member.to_owned(), site.to_owned()))
+                .filter(|entry| {
+                    Arc::ptr_eq(&entry.worker, &worker)
+                        && Arc::ptr_eq(&entry.control, &control)
+                        && entry.lease == lease
+                        && entry.site == record
+                })
+                .map(|entry| entry.artifacts.clone())
+        };
+        let Some(artifacts) = artifacts else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let plan = tokio::task::block_in_place(|| {
+            check()?;
+            let mut store = artifacts.lock().unwrap();
+            load_case_comment_plan(
+                &mut store,
+                source,
+                tenant,
+                site,
+                page,
+                &allocation_digest(&lease, &record),
+                now(),
+            )
+        });
+        let plan = match plan {
+            Ok(v) => v,
+            Err(code) => return crate::tools::status(code),
+        };
+        let Some(input) = (SocRead::SelectedCaseInventory {
+            tenant: &plan.tenant,
+            id: &plan.case_id,
+        })
+        .input() else {
+            return crate::tools::status("INVALID_INPUT");
+        };
+        let remaining = bounds
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        if remaining <= 1100 {
+            return crate::tools::status("DEADLINE_REACHED");
+        }
+        if let Err(code) = check() {
+            return crate::tools::status(code);
+        }
+        let outcome = Self::call_on_worker(
+            worker.clone(),
+            control.clone(),
+            PageCall {
+                operation: "native_read".into(),
+                page: page.into(),
+                input: input.clone(),
+                deadline_ms: remaining - 1100,
+                cancellation: bounds.cancellation.clone(),
+            },
+        )
+        .await;
+        if let Err(code) = check() {
+            return crate::tools::status(code);
+        }
+        match crate::native::validate_inspection(&record, page, &input, outcome) {
+            PageOutcome::Done { body, pages }
+                if pages.iter().any(|p| p == page) && body["status"] == "OK" =>
+            {
+                match plan.verify_current(&body) {
+                    Ok(data) => json!({"status":"OK","data":data}),
+                    Err(code) => crate::tools::status(code),
+                }
+            }
+            PageOutcome::Done { body, .. } | PageOutcome::Bare(body) if body["status"] != "OK" => {
+                crate::tools::status(body["status"].as_str().unwrap_or("UPSTREAM_ERROR"))
+            }
+            PageOutcome::Timeout | PageOutcome::Cancelled => {
+                crate::tools::status("DEADLINE_REACHED")
+            }
+            PageOutcome::Busy => crate::tools::status("BROWSER_BUSY"),
+            _ => crate::tools::status("ROUTE_UNAVAILABLE"),
+        }
+    }
+
     #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) async fn native_soc_analysis_artifact(
         &self,

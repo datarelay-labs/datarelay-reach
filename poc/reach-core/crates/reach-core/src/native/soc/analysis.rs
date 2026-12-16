@@ -286,14 +286,10 @@ pub(crate) struct AnalysisSource<'a> {
     pub sha256: &'a str,
 }
 
-fn receipt_value(
+fn verified_core_json(
     source: &AnalysisSource<'_>,
     metadata: &Value,
     bytes: &[u8],
-    site: &str,
-    page: &str,
-    allocation: &str,
-    now_ms: u64,
 ) -> Option<Value> {
     if bytes.is_empty()
         || bytes.len() > 4 * 1024 * 1024
@@ -309,7 +305,18 @@ fn receipt_value(
     {
         return None;
     }
-    let v: Value = serde_json::from_slice(bytes).ok()?;
+    serde_json::from_slice(bytes).ok()
+}
+fn receipt_value(
+    source: &AnalysisSource<'_>,
+    metadata: &Value,
+    bytes: &[u8],
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now_ms: u64,
+) -> Option<Value> {
+    let v = verified_core_json(source, metadata, bytes)?;
     if v["format"] != "reach-native-soc-report-v1"
         || v["site_id"] != site
         || v["page_id"] != page
@@ -406,8 +413,145 @@ pub(crate) fn package_from_receipts<E: reach_artifact::Env>(
     output["source_artifacts"] = json!(receipts);
     output["site_id"] = json!(site);
     output["page_id"] = json!(page);
+    output["allocation_sha256"] = json!(allocation);
     check()?;
     Ok(output)
+}
+
+/// A read-only, deterministic comment projection. This is NOT a dispatch
+/// permit. The actual signed-in actor, comment ownership and current native
+/// write revision must be established by the Worker before ledger admission.
+#[derive(Debug)]
+pub(crate) struct CaseCommentPlan {
+    pub(crate) tenant: String,
+    pub(crate) case_id: String,
+    expected_result: String,
+    source_id: String,
+    source_sha256: String,
+    comment: String,
+}
+impl CaseCommentPlan {
+    pub(crate) fn verify_current(self, result: &Value) -> Result<Value, &'static str> {
+        let input = json!({"selected_tenant_id":self.tenant,"id":self.case_id});
+        if !valid_result("internal.soc.selected_case_inventory", &input, result)
+            || digest(result).as_deref() != Some(self.expected_result.as_str())
+        {
+            return Err("REVISION_CHANGED");
+        }
+        Ok(
+            json!({"operation":"case.comment.create","parameters":{"id":self.case_id,"comment":self.comment},
+            "selected_tenant_id":self.tenant,"analysis_artifact":{"id":self.source_id,"sha256":self.source_sha256},
+            "inventory_sha256":self.expected_result,"relation_revision":result["data"]["relation_revision"],
+            "execution_authority":"unverified","effect":"none","native_ai_field":false}),
+        )
+    }
+}
+fn case_comment_projection(
+    v: &Value,
+    source: &AnalysisSource<'_>,
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now_ms: u64,
+) -> Result<CaseCommentPlan, &'static str> {
+    let a = &v["analysis"];
+    let target = &a["target"];
+    let p = &v["provenance"][0];
+    let coverage = &v["coverage"];
+    if v["format"] != "reach-native-soc-analysis-v1"
+        || v["execution_authority"] != "unverified"
+        || v["site_id"] != site
+        || v["page_id"] != page
+        || v["allocation_sha256"] != allocation
+        || a["tenant_id"] != tenant
+        || !super::super::valid_selected_tenant(tenant)
+        || target["kind"] != "case"
+        || p["operation"] != "internal.soc.selected_case_inventory"
+        || p["parameters"]["selected_tenant_id"] != tenant
+        || p["parameters"]["id"] != target["id"]
+        || coverage["completeness"] != "unverified"
+        || !a["analysis_timestamp_ms"]
+            .as_u64()
+            .is_some_and(|t| t > 0 && t <= now_ms)
+    {
+        return Err("INVALID_INPUT");
+    }
+    let case_id = target["id"]
+        .as_str()
+        .filter(|s| super::super::valid_id(s))
+        .ok_or("INVALID_INPUT")?;
+    let revision = p["result_sha256"]
+        .as_str()
+        .filter(|s| super::super::valid_revision(s))
+        .ok_or("INVALID_INPUT")?;
+    let assessment: AgentAnalysis =
+        serde_json::from_value(a.clone()).map_err(|_| "INVALID_INPUT")?;
+    let summary = &assessment.assessment.summary;
+    let verdict =
+        serde_json::to_value(&assessment.assessment.verdict).map_err(|_| "INVALID_INPUT")?;
+    let reported = coverage["reported_alert_count"]
+        .as_u64()
+        .ok_or("INVALID_INPUT")?;
+    let observed = coverage["observed_alert_count"]
+        .as_u64()
+        .ok_or("INVALID_INPUT")?;
+    let classified = coverage["classified_alert_count"]
+        .as_u64()
+        .ok_or("INVALID_INPUT")?;
+    if classified > observed
+        || !bounded_text(summary, 16384)
+        || assessment.assessment.confidence > 100
+    {
+        return Err("INVALID_INPUT");
+    }
+    // Do not silently truncate the externally authored summary, and do not
+    // project the semantic verdict into the native resolution/status enum.
+    let comment = format!("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: {}\nVerdict: {} | Confidence: {}/100\nAlert coverage: classified {}, observed {}, reported {}; completeness unverified\nSummary:\n{}",
+        source.sha256, verdict.as_str().ok_or("INVALID_INPUT")?, assessment.assessment.confidence,
+        classified, observed, reported, summary);
+    if comment.len() > 4000 {
+        return Err("COMMENT_TOO_LARGE");
+    }
+    Ok(CaseCommentPlan {
+        tenant: tenant.to_owned(),
+        case_id: case_id.to_owned(),
+        expected_result: revision.to_owned(),
+        source_id: source.id.to_owned(),
+        source_sha256: source.sha256.to_owned(),
+        comment,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_case_comment_plan<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    source: &AnalysisSource<'_>,
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now_ms: u64,
+) -> Result<CaseCommentPlan, &'static str> {
+    let outcome = store.read(
+        source.id,
+        &reach_artifact::ReadOptions {
+            offset: Some(0),
+            limit: Some(4 * 1024 * 1024),
+            defer_delivery: true,
+        },
+    );
+    let reach_artifact::ReadOutcome::Data {
+        metadata,
+        bytes,
+        range_start: Some(0),
+        ..
+    } = outcome
+    else {
+        return Err("ARTIFACT_UNAVAILABLE");
+    };
+    let v = verified_core_json(source, &metadata, &bytes).ok_or("ARTIFACT_UNAVAILABLE")?;
+    case_comment_projection(&v, source, tenant, site, page, allocation, now_ms)
 }
 
 #[cfg(test)]
@@ -438,6 +582,64 @@ mod tests {
             "analysis_timestamp_ms":2000,"model":"local","model_version":"v1","assessment":assessment("a"),
             "alerts":[{"alert":reference("a"),"assessment":assessment("a")},{"alert":reference("b"),"assessment":assessment("b")}]});
         (p, result, analysis)
+    }
+    #[test]
+    fn case_comment_is_bound_to_the_assessment_and_current_inventory() {
+        let (p, r, a) = fixture();
+        let mut v = package(
+            "tenant-a",
+            "internal.soc.selected_case_inventory",
+            &p,
+            &r,
+            &[],
+            &serde_json::to_vec(&a).unwrap(),
+            3000,
+        )
+        .unwrap();
+        v["site_id"] = json!("site");
+        v["page_id"] = json!("page");
+        v["allocation_sha256"] = json!("allocation");
+        let hash = "b".repeat(64);
+        let source = AnalysisSource {
+            id: "artifact",
+            sha256: &hash,
+        };
+        let run = |v: &Value| {
+            case_comment_projection(v, &source, "tenant-a", "site", "page", "allocation", 3000)
+        };
+        let result = run(&v).unwrap().verify_current(&r).unwrap();
+        assert_eq!(result["operation"], "case.comment.create");
+        assert_eq!(result["parameters"]["id"], "case-1");
+        assert_eq!(result["effect"], "none");
+        assert_eq!(result["native_ai_field"], false);
+        assert!(result["parameters"]["comment"]
+            .as_str()
+            .unwrap()
+            .contains("External finding"));
+        assert!(result["parameters"]["comment"]
+            .as_str()
+            .unwrap()
+            .contains(&hash));
+        let mut drift = r.clone();
+        drift["data"]["pages"][0]["status"] = json!("In Progress");
+        assert_eq!(
+            run(&v).unwrap().verify_current(&drift),
+            Err("REVISION_CHANGED")
+        );
+        for (path, value) in [
+            ("/allocation_sha256", json!("other")),
+            ("/analysis/tenant_id", json!("other")),
+            ("/analysis/target/id", json!("other")),
+            ("/analysis/target/kind", json!("alert")),
+            ("/coverage/completeness", json!("complete")),
+            ("/execution_authority", json!("granted")),
+        ] {
+            let mut bad = v.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert!(run(&bad).is_err(), "{path}");
+        }
+        v["analysis"]["assessment"]["summary"] = json!("x".repeat(4000));
+        assert_eq!(run(&v).unwrap_err(), "COMMENT_TOO_LARGE");
     }
     #[test]
     fn source_receipt_rejects_tampering_and_scope_changes() {
