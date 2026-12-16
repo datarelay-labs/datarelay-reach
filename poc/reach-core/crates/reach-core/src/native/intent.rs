@@ -1,6 +1,7 @@
 //! Typed private ATH schedule evidence. No write admission or public tool
 //! is enabled by this parser. The Worker must establish native authority.
 mod connector_config;
+mod detection_config;
 mod receiver_config;
 mod sensor_config;
 use super::{eligible, valid_id, AthRead};
@@ -455,6 +456,7 @@ enum WriteKind {
     SensorConfig,
     ConnectorConfig,
     ReceiverConfig,
+    DetectionConfig,
 }
 impl WriteKind {
     fn from_effect(op: &str) -> Option<Self> {
@@ -471,6 +473,7 @@ impl WriteKind {
             "sensor.profile.configuration.update" => Some(Self::SensorConfig),
             "connector.configuration.update" => Some(Self::ConnectorConfig),
             "receiver.configuration.update" => Some(Self::ReceiverConfig),
+            "detection.profile.configuration.update" => Some(Self::DetectionConfig),
             _ => None,
         }
     }
@@ -488,6 +491,7 @@ impl WriteKind {
             Self::SensorConfig => "internal.config.sensor_profile.plan",
             Self::ConnectorConfig => "internal.config.connector.plan",
             Self::ReceiverConfig => "internal.config.receiver.plan",
+            Self::DetectionConfig => "internal.config.detection.plan",
         }
     }
     fn valid(self, parameters: &Value) -> bool {
@@ -503,6 +507,7 @@ impl WriteKind {
             Self::SensorConfig => sensor_config::valid_input(parameters),
             Self::ConnectorConfig => connector_config::valid_input(parameters),
             Self::ReceiverConfig => receiver_config::valid_input(parameters),
+            Self::DetectionConfig => detection_config::valid_input(parameters),
             _ => valid_creation_input(self.plan(), parameters),
         }
     }
@@ -519,6 +524,7 @@ enum WritePlan {
     SensorConfig(PinnedDefinitionPlan),
     ConnectorConfig(PinnedDefinitionPlan),
     ReceiverConfig(PinnedDefinitionPlan),
+    DetectionConfig(PinnedDefinitionPlan),
 }
 impl WritePlan {
     fn parse(kind: WriteKind, site: &Site, parameters: &Value, body: &Value) -> io::Result<Self> {
@@ -551,6 +557,9 @@ impl WritePlan {
             }
             WriteKind::ReceiverConfig => {
                 PinnedDefinitionPlan::parse(kind, site, parameters, body).map(Self::ReceiverConfig)
+            }
+            WriteKind::DetectionConfig => {
+                PinnedDefinitionPlan::parse(kind, site, parameters, body).map(Self::DetectionConfig)
             }
             _ => CreationPlan::parse(site, kind.plan(), parameters, body).map(Self::Creation),
         }
@@ -596,6 +605,10 @@ impl WritePlan {
                 PinnedDefinitionPlan::restore(kind, site, lease, recovered)
                     .map(Self::ReceiverConfig)
             }
+            Some(kind @ WriteKind::DetectionConfig) => {
+                PinnedDefinitionPlan::restore(kind, site, lease, recovered)
+                    .map(Self::DetectionConfig)
+            }
             Some(_) => CreationPlan::restore(site, lease, recovered).map(Self::Creation),
             None => Err(denied()),
         }
@@ -628,6 +641,9 @@ impl WritePlan {
             Self::ReceiverConfig(p) => {
                 kind == WriteKind::ReceiverConfig && &p.parameters == parameters
             }
+            Self::DetectionConfig(p) => {
+                kind == WriteKind::DetectionConfig && &p.parameters == parameters
+            }
         }
     }
     fn reserve(&self, e: &ScheduleExecution<'_>) -> io::Result<(KeyedNativeIntent, Admission)> {
@@ -642,7 +658,8 @@ impl WritePlan {
             | Self::LogSourceUpdate(p)
             | Self::SensorConfig(p)
             | Self::ConnectorConfig(p)
-            | Self::ReceiverConfig(p) => p.reserve(e),
+            | Self::ReceiverConfig(p)
+            | Self::DetectionConfig(p) => p.reserve(e),
         }
     }
     fn workflow_scope(&self) -> Option<Value> {
@@ -691,13 +708,17 @@ impl WritePlan {
             | Self::LogSourceUpdate(p)
             | Self::SensorConfig(p)
             | Self::ConnectorConfig(p)
-            | Self::ReceiverConfig(p) => {
+            | Self::ReceiverConfig(p)
+            | Self::DetectionConfig(p) => {
                 json!({"operation":p.operation,"parameters":p.parameters,"plan":p.evidence})
             }
         }
     }
     fn readback(&self, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::DetectionConfig(p) if assigned_id.is_none() => Ok(
+                json!({"operation":"internal.config.detection.reconcile","parameters":detection_config::witness(&p.parameters,&p.evidence)}),
+            ),
             Self::ReceiverConfig(p) if assigned_id.is_none() => Ok(
                 json!({"operation":"internal.config.receiver.reconcile","parameters":sensor_config::witness(&p.parameters,&p.evidence)}),
             ),
@@ -777,6 +798,14 @@ impl WritePlan {
     }
     fn witness(&self, result: &Value, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::DetectionConfig(p) if assigned_id.is_none() => {
+                if *result
+                    != json!({"status":"OK","data":detection_config::witness(&p.parameters,&p.evidence)})
+                {
+                    return Err(denied());
+                }
+                Ok(result["data"].clone())
+            }
             Self::ReceiverConfig(p) if assigned_id.is_none() => {
                 if *result
                     != json!({"status":"OK","data":sensor_config::witness(&p.parameters,&p.evidence)})
@@ -1451,6 +1480,12 @@ impl ScheduleExecution<'_> {
     ) -> Value {
         self.run_kind(transport, WriteKind::ReceiverConfig).await
     }
+    pub(crate) async fn run_detection_config(
+        self,
+        transport: &dyn NativeScheduleTransport,
+    ) -> Value {
+        self.run_kind(transport, WriteKind::DetectionConfig).await
+    }
     async fn run_kind(self, transport: &dyn NativeScheduleTransport, kind: WriteKind) -> Value {
         self.run_kind_scoped(transport, kind, None).await
     }
@@ -1619,6 +1654,7 @@ impl ScheduleExecution<'_> {
             | WritePlan::SensorConfig(_)
             | WritePlan::ConnectorConfig(_)
             | WritePlan::ReceiverConfig(_)
+            | WritePlan::DetectionConfig(_)
                 if data.as_object().is_some_and(|o| o.len() == 2)
                     && matches!(
                         data["evaluator_status"].as_str(),
@@ -2280,6 +2316,11 @@ impl PinnedDefinitionPlan {
                 "receiver.configuration",
                 receiver_config::valid_plan(site, parameters, result),
             ),
+            WriteKind::DetectionConfig => (
+                "detection.profile.configuration.update",
+                "detection.profile",
+                detection_config::valid_plan(site, parameters, result),
+            ),
             _ => return Err(denied()),
         };
         if result["status"] != "NATIVE_PLAN" || !valid {
@@ -2347,6 +2388,23 @@ impl PinnedDefinitionPlan {
         let field = |k: &str| d[k].as_str().ok_or_else(denied);
         let canonical =
             serde_json::to_vec(&json!({"parameters":self.parameters,"evidence":self.evidence}))?;
+        if self.operation == "detection.profile.configuration.update" {
+            return f(&IntentMaterial {
+                origin: &self.origin,
+                actor: field("identity_binding")?,
+                partition: &[field("organization_id")?],
+                resource_kind: self.resource_kind,
+                resource_id: self.parameters["id"].as_str().ok_or_else(denied)?,
+                operation: self.operation,
+                revisions: &[
+                    field("build_revision")?,
+                    field("registry_revision")?,
+                    field("definition_revision")?,
+                    field("desired_revision")?,
+                ],
+                canonical_input: &canonical,
+            });
+        }
         if self.operation == "sensor.profile.assign" {
             return f(&IntentMaterial {
                 origin: &self.origin,
@@ -3725,6 +3783,39 @@ pub(crate) fn validate_inspection(
             exact_page() && valid_case_comment_reconcile(site, &input["parameters"], body)
         }
         (Some("internal.soc.case_comment.reconcile"), Some("UNCHANGED")) => false,
+        (Some("internal.config.detection.inspect"), Some("OK")) => {
+            let p = &input["parameters"];
+            let d = &body["data"];
+            exact_page()
+                && eligible(site)
+                && p.as_object().is_some_and(|m| m.len() == 1)
+                && p["id"] == d["id"]
+                && body.as_object().is_some_and(|m| m.len() == 2)
+                && d.as_object().is_some_and(|m| m.len() == 5)
+                && detection_config::valid_projection(d, "definition_revision")
+        }
+        (Some("internal.config.detection.plan"), Some("NATIVE_PLAN")) => {
+            exact_page() && detection_config::valid_plan(site, &input["parameters"], body)
+        }
+        (Some("internal.config.detection.reconcile"), Some("OK")) => {
+            let p = &input["parameters"];
+            exact_page()
+                && eligible(site)
+                && p.as_object().is_some_and(|m| m.len() == 7)
+                && detection_config::valid_projection(p, "desired_revision")
+                && ["identity_binding", "registry_revision"]
+                    .iter()
+                    .all(|k| p[*k].as_str().is_some_and(revision))
+                && *body == json!({"status":"OK","data":p})
+        }
+        (
+            Some(
+                "internal.config.detection.inspect"
+                | "internal.config.detection.plan"
+                | "internal.config.detection.reconcile",
+            ),
+            Some("OK" | "UNCHANGED" | "NATIVE_PLAN"),
+        ) => false,
         (Some("internal.config.receiver.inspect"), Some("OK")) => {
             let p = &input["parameters"];
             let d = &body["data"];

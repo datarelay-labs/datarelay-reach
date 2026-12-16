@@ -7027,3 +7027,45 @@ test("private forwarding profile refuses absent or changed trusted receiver and 
   assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,1);
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("private detection profile configuration preserves assigned tenants and exact preference delta",async()=>{
+ const origin="https://fixture.invalid",path="/api/dms/profile_settings",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,field:"trusted_binding",expected:identity.name,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null]))};
+ const initial={suppression_timeout:12,new_detection_preference:{ml:"on","3rd party":"on",rule:{tier1:"on",tier2:"on",experimental:"silent"}}};
+ let saved={_id:"p1",name:"Lab profile",org_id:"org-a",tenants:["tenant-b","tenant-a"],settings:structuredClone(initial)},writes=0;
+ const previous={fetch:globalThis.fetch,location:globalThis.location};
+ const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};globalThis.fetch=async(url,options)=>{
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  if(url==="/api/dms/profile")return reply({data:[saved]});
+  assert.equal(url,path);assert.equal(options.method,"PUT");
+  const body=JSON.parse(options.body);assert.equal(body._id,"p1");assert.equal(body.profile_id,"p1");
+  assert.equal(body.settings.suppression_timeout,12);
+  writes++;saved={...saved,name:body.name,settings:body.settings};throw Error("lost acknowledgement");
+ };
+ const inspect=()=>browserRead({...args,op:{id:"detection.profile.rename",path,method:"PUT"},parameters:{id:"p1"},nativeDetectionConfig:{mode:"inspect"}});
+ const rename={...args,op:{id:"detection.profile.rename",path,method:"PUT"},parameters:{id:"p1",expected:"Lab profile",name:"New profile"}};
+ const preference={...args,op:{id:"detection.preference.update",path,method:"PUT"},parameters:{id:"p1",preference:"experimental",expected:"silent",mode:"off"}};
+ try{
+  assert.equal((await browserRead({...preference,nativeDetectionConfig:{mode:"plan"}})).status,"FORBIDDEN");
+  for(const call of [rename,preference]){
+   if(call===preference)saved.tenants=[];
+   const before=await inspect();assert.equal(before.status,"OK",JSON.stringify(before));
+   const plan=await browserRead({...call,nativeDetectionConfig:{mode:"plan"}});assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+   assert.equal(plan.data.definition_revision,before.data.definition_revision);
+   const {body,before:old,...scope}=plan.data;
+   const effect={...call,nativeEffect:"fixture-permit",nativeDetectionConfig:{mode:"effect",...scope}};
+   const n=writes;saved.settings.suppression_timeout=13;
+   assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,n);
+   saved.settings.suppression_timeout=12;
+   assert.equal((await browserRead(effect)).status,"OUTCOME_UNKNOWN");
+   assert.equal((await inspect()).data.definition_revision,scope.desired_revision);
+   assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,n+1);
+   if(call===rename)assert.deepEqual(saved.tenants,["tenant-b","tenant-a"]);
+  }
+  assert.equal(saved.name,"New profile");assert.equal(saved.settings.new_detection_preference.rule.experimental,"off");
+ }finally{for(const [key,value] of Object.entries(previous)){if(value===undefined)delete globalThis[key];else globalThis[key]=value;}}
+});

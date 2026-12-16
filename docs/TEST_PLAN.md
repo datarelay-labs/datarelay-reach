@@ -908,3 +908,7 @@ Preserve the direct receiver projection and accept a distinct managed destinatio
 ### WP-C Packet Forwarding candidate
 
 Verify closed VXLAN/NIC delta and preserved receiver membership, immutable trusted construction-time approved receiver tuple, missing/changed destination refusal before PUT, positive full stored-profile digest after lost acknowledgement and no replay. Default approvals empty; deployment wiring/authorization and actual packet delivery remain pending.
+
+### WP-C Detection Profile settings candidate
+
+Verify Root organization, exact name/preference delta, preservation of tenant membership and other settings, default profile refusal, preference refusal for assigned profiles, drift denial, exact PUT and positive digest reconciliation without replay. No actual Detection setting mutation or propagation qualification.

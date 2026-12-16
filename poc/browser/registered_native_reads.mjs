@@ -18,6 +18,7 @@ const allowed=new Set(["query.saved.test","ath.query.preview"]);
 const planOperation="internal.ath.schedule.plan",recoveryOperation="internal.ath.schedule.reconcile";
 const manualPlanOperation="internal.ath.manual.plan",manualOperation="ath.run.manual";
 const commentPlanOperation="internal.soc.case_comment.plan",commentOperation="case.comment.create",commentReconcile="internal.soc.case_comment.reconcile";
+const detectionOperation="detection.profile.configuration.update",detectionInspect="internal.config.detection.inspect",detectionPlan="internal.config.detection.plan",detectionReconcile="internal.config.detection.reconcile";
 const receiverOperation="receiver.configuration.update",receiverInspect="internal.config.receiver.inspect",receiverPlan="internal.config.receiver.plan",receiverReconcile="internal.config.receiver.reconcile";
 const connectorOperation="connector.configuration.update",connectorInspect="internal.config.connector.inspect",connectorPlan="internal.config.connector.plan",connectorReconcile="internal.config.connector.reconcile";
 const profileOperation="sensor.profile.configuration.update",profileInspect="internal.config.sensor_profile.inspect",profilePlan="internal.config.sensor_profile.plan",profileReconcile="internal.config.sensor_profile.reconcile";
@@ -107,6 +108,39 @@ const profileKinds=Object.freeze({ids_networks:["sensor.ids.networks.update","ne
  log_forwarder:["sensor.profile.log_forwarder.update","settings"],traffic_filter:["sensor.profile.traffic_filter.update","settings"],
  network_tuning:["sensor.profile.network_tuning.update","settings"],log_filters:["sensor.profile.log_filters.update","filter_ids"],
  forwarding:["sensor.profile.forwarding.update","settings"]});
+const detectionName=v=>routeName(v)&&v.trim()===v&&/^[A-Za-z0-9_ -]+$/.test(v)&&v!=="Default Profile";
+function detectionInput(p){
+ if(!plain(p)||!identifier(p.id))return null;
+ return (p.kind==="rename"?Reflect.ownKeys(p).length===4&&detectionName(p.name)&&detectionName(p.expected)&&p.name!==p.expected:
+  p.kind==="preference"&&Reflect.ownKeys(p).length===5&&["ml","3rd party","tier1","tier2","experimental"].includes(p.preference)&&
+  [p.expected,p.mode].every(v=>["on","silent","off"].includes(v))&&p.expected!==p.mode)?Object.freeze(structuredClone(p)):null;
+}
+function detectionWitness(d){
+ return plain(d)&&Reflect.ownKeys(d).length===5&&identifier(d.id)&&hex(d.build_revision)&&hex(d.definition_revision)&&routeName(d.organization_id)&&d.propagation==="NOT_VERIFIED";
+}
+function detectionPlanValid(p,d){
+ if(!plain(d)||Reflect.ownKeys(d).length!==6||!routeName(d.organization_id)||![d.build_revision,d.definition_revision,d.desired_revision].every(hex)||
+   d.definition_revision===d.desired_revision||!plain(d.before)||!plain(d.body))return false;
+ const b=d.before;
+ if(!isDeepStrictEqual(b,{_id:p.id,org_id:d.organization_id,name:b.name,tenants:b.tenants,settings:b.settings})||
+  !detectionName(b.name)||!Array.isArray(b.tenants)||b.tenants.length>256||!b.tenants.every(identifier)||
+  new Set(b.tenants).size!==b.tenants.length||!isDeepStrictEqual([...b.tenants].sort(),b.tenants)||!plain(b.settings)||
+  Buffer.byteLength(JSON.stringify(b))>12000)return false;
+ const prefs=b.settings.new_detection_preference;
+ if(!plain(prefs)||!plain(prefs.rule)||![prefs.ml,prefs["3rd party"],prefs.rule.tier1,prefs.rule.tier2,prefs.rule.experimental].every(v=>["on","silent","off"].includes(v)))return false;
+ const desired=structuredClone(b);
+ if(p.kind==="rename"){if(b.name!==p.expected)return false;desired.name=p.name;}
+ else{if(b.tenants.length)return false;const q=desired.settings.new_detection_preference;
+  const group=["ml","3rd party"].includes(p.preference)?q:q.rule;
+  if(group[p.preference]!==p.expected)return false;group[p.preference]=p.mode;}
+ return inventoryDigest(b)===d.definition_revision&&inventoryDigest(desired)===d.desired_revision&&
+  isDeepStrictEqual(d.body,{_id:p.id,profile_id:p.id,name:desired.name,settings:desired.settings});
+}
+function detectionEvaluator(p,mode,scope={}){
+ const {kind,...parameters}=p;
+ return {op:{id:mode==="inspect"||kind==="rename"?"detection.profile.rename":"detection.preference.update",path:"/api/dms/profile_settings",method:"PUT"},
+  parameters,nativeDetectionConfig:{mode,...scope}};
+}
 const receiverTenant=v=>identifier(v)&&!["all","all-tenants","all_tenants","root"].includes(v.toLowerCase());
 const receiverAddress=v=>typeof v==="string"&&v.length<=253&&/^[A-Za-z0-9.:%_-]+$/.test(v);
 const receiverEndpoint=v=>plain(v)&&Reflect.ownKeys(v).length===3&&["http","https"].includes(v.transport)&&
@@ -665,6 +699,16 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    if(!nativeScope(ss)||![definition_revision,desired_revision,profile_revision,identity_binding,registry_revision].every(hex))return fail("INVALID_INPUT");
   }
   if(sensor&&!sensorInput(sp))return fail("INVALID_INPUT");
+  const detection=[detectionInspect,detectionPlan,detectionReconcile].includes(input.operation),dp=input.parameters;
+  if(detection){
+   if(input.operation===detectionPlan&&!detectionInput(dp))return fail("INVALID_INPUT");
+   if(input.operation===detectionInspect&&(!plain(dp)||Reflect.ownKeys(dp).length!==1||!identifier(dp.id)))return fail("INVALID_INPUT");
+   if(input.operation===detectionReconcile){
+    if(!plain(dp)||Reflect.ownKeys(dp).length!==7||![dp.identity_binding,dp.registry_revision].every(hex))return fail("INVALID_INPUT");
+    const {desired_revision,identity_binding,registry_revision,...projection}=dp;
+    if(!detectionWitness({...projection,definition_revision:desired_revision}))return fail("INVALID_INPUT");
+   }
+  }
   const receiver=[receiverInspect,receiverPlan,receiverReconcile].includes(input.operation),rp=input.parameters;
   if(receiver){
    if(input.operation===receiverPlan&&!receiverInput(rp))return fail("INVALID_INPUT");
@@ -744,14 +788,14 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const manual=input.operation===manualPlanOperation;
   const m=input.parameters;
   if(manual&&!manualInput(m))return fail("INVALID_INPUT");
-  if(!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!sensor&&!logSource&&!profile&&!connector&&!receiver&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  if(!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!sensor&&!logSource&&!profile&&!connector&&!receiver&&!detection&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
   if(!active||active.page!==page||!active.live()||phase()!=="AI")return fail("AUTH_REQUIRED");
   if(busy)return fail("BROWSER_BUSY");
   busy=true;
-  if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan||input.operation===logSourcePlan||input.operation===profilePlan||input.operation===connectorPlan||input.operation===receiverPlan)active.plan=null;
+  if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan||input.operation===logSourcePlan||input.operation===profilePlan||input.operation===connectorPlan||input.operation===receiverPlan||input.operation===detectionPlan)active.plan=null;
   try{
    let result;
    if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
@@ -794,6 +838,29 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       const {definition_revision,...projection}=d;
       const witness={...projection,desired_revision:definition_revision,identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision};
       if(!isDeepStrictEqual(witness,rp))return fail("REVISION_CHANGED");
+      result={status:"OK",data:witness};
+     }else result={status:"OK",data:d};
+    }
+   }
+   else if(detection){
+    const recovery=input.operation===detectionReconcile,plan=input.operation===detectionPlan;
+    if(recovery&&(dp.identity_binding!==active.pin||dp.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
+      ...detectionEvaluator(plan?dp:{id:dp.id},plan?"plan":"inspect")});
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const d=value?.data;
+    if(plan){
+     if(value?.status!=="NATIVE_PLAN")return readFailure(value);
+     if(!detectionPlanValid(dp,d))return fail("UPSTREAM_ERROR");
+     result={status:"NATIVE_PLAN",data:{...d,body_json:JSON.stringify(d.body),identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision}};
+    }else{
+     if(value?.status!=="OK")return readFailure(value);
+     if(!detectionWitness(d)||d.id!==dp.id)return fail("UPSTREAM_ERROR");
+     if(recovery){
+      const {definition_revision,...projection}=d;
+      const witness={...projection,desired_revision:definition_revision,identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision};
+      if(!isDeepStrictEqual(witness,dp))return fail("REVISION_CHANGED");
       result={status:"OK",data:witness};
      }else result={status:"OK",data:d};
     }
@@ -1039,6 +1106,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     // supersedes it; recovery and public previews never create a grant.
     active.plan={operation:scheduleOperation,parameters:structuredClone(inspection.parameters),data:structuredClone(result.data)};
    }
+   if(input.operation===detectionPlan&&result.status==="NATIVE_PLAN")active.plan={operation:detectionOperation,parameters:structuredClone(dp),data:structuredClone(result.data)};
    if(input.operation===receiverPlan&&result.status==="NATIVE_PLAN")active.plan={operation:receiverOperation,parameters:structuredClone(rp),data:structuredClone(result.data)};
    if(input.operation===connectorPlan&&result.status==="NATIVE_PLAN")active.plan={operation:connectorOperation,parameters:structuredClone(cp),data:structuredClone(result.data)};
    if(input.operation===profilePlan&&result.status==="NATIVE_PLAN")active.plan={operation:profileOperation,parameters:structuredClone(pp),data:structuredClone(result.data)};
@@ -1056,7 +1124,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
  }
  // Private Core IPC only; never reachable from execute()/native_read.
  async function executeEffect(page,input,signal){
-  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||input.operation===manualOperation||input.operation===renameOperation||input.operation===commentOperation||input.operation===watchlistOperation||input.operation===sensorOperation||input.operation===logSourceOperation||input.operation===profileOperation||input.operation===connectorOperation||input.operation===receiverOperation||creationPath(input.operation))||
+  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||input.operation===manualOperation||input.operation===renameOperation||input.operation===commentOperation||input.operation===watchlistOperation||input.operation===sensorOperation||input.operation===logSourceOperation||input.operation===profileOperation||input.operation===connectorOperation||input.operation===receiverOperation||input.operation===detectionOperation||creationPath(input.operation))||
      !Object.hasOwn(input,"parameters")||!Object.hasOwn(input,"plan"))return fail("INVALID_INPUT");
   const creation=creationPath(input.operation);
   const manual=input.operation===manualOperation;
@@ -1068,7 +1136,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const profile=input.operation===profileOperation;
   const connector=input.operation===connectorOperation;
   const receiver=input.operation===receiverOperation;
-  const parametersInput=receiver?receiverInput(input.parameters):connector?connectorInput(input.parameters):profile?profileInput(input.parameters):logSource?logSourceInput(input.parameters):sensor?(sensorInput(input.parameters)?structuredClone(input.parameters):null):watchlist?watchlistInput(input.parameters):comment?commentInput(input.parameters):rename?renameInput(input.parameters):manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
+  const detection=input.operation===detectionOperation;
+  const parametersInput=detection?detectionInput(input.parameters):receiver?receiverInput(input.parameters):connector?connectorInput(input.parameters):profile?profileInput(input.parameters):logSource?logSourceInput(input.parameters):sensor?(sensorInput(input.parameters)?structuredClone(input.parameters):null):watchlist?watchlistInput(input.parameters):comment?commentInput(input.parameters):rename?renameInput(input.parameters):manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
   if(!parametersInput||!plain(input.plan))return fail("INVALID_INPUT");
   const active=current;
   const live=()=>current===active&&active?.page===page&&active.live()&&phase()==="AI";
@@ -1081,6 +1150,12 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   try{
    if((await active.bound.status()).authenticated!==true||!live()||signal?.aborted)return fail("AUTH_REQUIRED");
    const data=planned.data,parameters=planned.parameters;
+   if(detection){
+    const {definition_revision,desired_revision,build_revision,organization_id}=data;
+    return await runExactEffect(page,{url:origin+"/api/dms/profile_settings",bodyJson:data.body_json,live,signal,
+      run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,nativeEffect:marker,
+        ...detectionEvaluator(parameters,"effect",{definition_revision,desired_revision,build_revision,organization_id})})});
+   }
    if(receiver){
     const {definition_revision,desired_revision,build_revision,tenant_id,organization_id}=data;
     return await runExactEffect(page,{url:origin+"/api/receivers/"+encodeURIComponent(parameters.id),bodyJson:data.body_json,live,signal,
