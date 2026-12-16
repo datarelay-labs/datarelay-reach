@@ -485,7 +485,7 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
     Ok(load_history(txn)?.records)
 }
 fn load_history(txn: &Txn) -> io::Result<LoadedHistory> {
-    let data = history_data(txn)?;
+    let data = sizing_phase!("archive_auth_parse_placement", history_data(txn))?;
     let version = data["version"].as_u64();
     if data
         .as_object()
@@ -1055,7 +1055,7 @@ impl NativeIntentKey {
         mac.update(bytes);
         mac.verify_slice(tag)
             .map_err(|_| invalid("native intent history authentication failed"))?;
-        let history = load_history(txn)?;
+        let history = sizing_phase!("load_history", load_history(txn))?;
         if history.records.iter().any(|r| {
             r.owner_tag.is_none()
                 || r.lease_tag.is_none()
@@ -2823,7 +2823,9 @@ mod tests {
             drop(records);
             let reopened = lab.store();
             let mut single = Vec::new();
+            let mut profiles = Vec::new();
             for request in &requests {
+                crate::sizing_profile::start();
                 let started = Instant::now();
                 assert_eq!(
                     key.terminal_receipt(&reopened, *request, owner, |_| Ok(()))
@@ -2831,6 +2833,7 @@ mod tests {
                     Some(TerminalReceipt::Verified)
                 );
                 single.push(ms(started.elapsed()));
+                profiles.push(crate::sizing_profile::finish());
             }
             single.sort_by(f64::total_cmp);
             let barrier = Barrier::new(requests.len() + 1);
@@ -2869,6 +2872,7 @@ mod tests {
                 .derive(&reopened.begin().unwrap(), request, &material)
                 .unwrap();
             let derive_ms = ms(started.elapsed());
+            crate::sizing_profile::start();
             let started = Instant::now();
             assert!(matches!(
                 key.reserve(&reopened, &intent, owner, "lease-a", |_| Ok(()))
@@ -2876,6 +2880,8 @@ mod tests {
                 Admission::Reserved(_)
             ));
             let reserve_ms = ms(started.elapsed());
+            let reserve_profile = crate::sizing_profile::finish();
+            crate::sizing_profile::start();
             let started = Instant::now();
             assert_eq!(
                 key.cancel_before_dispatch(&reopened, &intent, owner, |_| Ok(()))
@@ -2883,6 +2889,7 @@ mod tests {
                 Cancellation::Cancelled
             );
             let cancel_ms = ms(started.elapsed());
+            let cancel_profile = crate::sizing_profile::finish();
             assert_eq!(
                 key.terminal_receipt(&reopened, request, owner, |_| Ok(()))
                     .unwrap(),
@@ -2895,6 +2902,11 @@ mod tests {
             );
             let txn = reopened.begin().unwrap();
             assert_eq!(key.verified_records(&txn).unwrap().len(), count + 1);
+            eprintln!(
+                "RETAINED_PROFILE {}",
+                json!({"records":count,"receipts":profiles,
+                "reserve":reserve_profile,"cancel":cancel_profile})
+            );
             eprintln!(
                 "RETAINED_SIZING {}",
                 json!({"records":count,"buckets":bucket_count,"archive_bytes":archive_bytes,

@@ -2,11 +2,10 @@
 //! All writers must use this store. The directory and its staging sibling must
 //! be on a filesystem supporting atomic directory exchange.
 pub mod legacy;
-pub mod native_intent;
 
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::CString,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Write},
@@ -20,6 +19,45 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 use uuid::Uuid;
+
+// Opt-in sizing instrumentation; compiled out of the production Core.
+#[cfg(test)]
+mod sizing_profile {
+    use std::{cell::RefCell, collections::BTreeMap, time::Instant};
+    thread_local! {
+        static PHASES: RefCell<Option<BTreeMap<&'static str, f64>>> = const { RefCell::new(None) };
+    }
+    pub fn start() {
+        PHASES.with(|p| *p.borrow_mut() = Some(BTreeMap::new()));
+    }
+    pub fn measure<T>(phase: &'static str, f: impl FnOnce() -> T) -> T {
+        if !PHASES.with(|p| p.borrow().is_some()) {
+            return f();
+        }
+        let now = Instant::now();
+        let result = f();
+        PHASES.with(|p| {
+            if let Some(phases) = p.borrow_mut().as_mut() {
+                *phases.entry(phase).or_default() += now.elapsed().as_secs_f64() * 1000.0;
+            }
+        });
+        result
+    }
+    pub fn finish() -> BTreeMap<&'static str, f64> {
+        PHASES.with(|p| p.borrow_mut().take().unwrap_or_default())
+    }
+}
+macro_rules! sizing_phase {
+    ($name:literal, $expr:expr) => {{
+        #[cfg(test)]
+        let result = crate::sizing_profile::measure($name, || $expr);
+        #[cfg(not(test))]
+        let result = $expr;
+        result
+    }};
+}
+
+pub mod native_intent;
 
 const MANIFEST: &str = ".reach-backup.json";
 type Tree = BTreeMap<PathBuf, Entry>;
@@ -40,7 +78,9 @@ pub struct Txn {
     store: StateStore,
     _lock: File,
     tree: Tree,
-    dirty: bool,
+    // The complete tree was validated under the same exclusive lock at begin.
+    // Only put/delete can change entries; no mutable bytes escape the Txn.
+    changed: BTreeSet<PathBuf>,
 }
 
 /// The directories of the Node gateway's state that the Core takes over. Anything else under the legacy root
@@ -241,32 +281,33 @@ impl StateStore {
     }
 
     pub fn begin(&self) -> io::Result<Txn> {
-        let lock = self.lock()?;
-        let tree = read_tree(&self.root)?;
-        validate(&tree)?;
+        let lock = sizing_phase!("lock_wait", self.lock())?;
+        let tree = sizing_phase!("read_tree", read_tree(&self.root))?;
+        sizing_phase!("validate_read", validate(&tree))?;
         Ok(Txn {
             store: self.clone(),
             _lock: lock,
             tree,
-            dirty: false,
+            changed: BTreeSet::new(),
         })
     }
 
     fn publish(
         &self,
         tree: &Tree,
+        changed: Option<&BTreeSet<PathBuf>>,
         before_rename: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
-        validate(tree)?;
+        sizing_phase!("validate_publish", validate_contents(tree, changed))?;
         let parent = self.root.parent().expect("open resolves a parent");
         let dir = File::open(parent)?;
         let stage = Stage(parent.join(format!(".reach-stage-{}", Uuid::new_v4())));
         private_dir(&stage.0)?;
-        write_tree(&stage.0, tree)?;
-        dir.sync_all()?;
+        sizing_phase!("write_tree", write_tree(&stage.0, tree))?;
+        sizing_phase!("sync_before_exchange", dir.sync_all())?;
         before_rename()?;
-        exchange(&stage.0, &self.root)?;
-        if let Err(error) = dir.sync_all() {
+        sizing_phase!("exchange", exchange(&stage.0, &self.root))?;
+        if let Err(error) = sizing_phase!("sync_after_exchange", dir.sync_all()) {
             if exchange(&stage.0, &self.root)
                 .and_then(|()| dir.sync_all())
                 .is_err()
@@ -279,6 +320,7 @@ impl StateStore {
             }
             return Err(error);
         }
+        sizing_phase!("stage_cleanup", drop(stage));
         Ok(())
     }
 
@@ -360,7 +402,7 @@ impl StateStore {
         {
             return Err(invalid("backup would change native intent history"));
         }
-        self.publish(&restored, || Ok(()))
+        self.publish(&restored, None, || Ok(()))
     }
 
     /// Takes over the Node gateway's `oauth`, `registered-sites` and `session-state` directories from `source`
@@ -538,6 +580,7 @@ impl Txn {
                 bytes: None,
             });
         }
+        self.changed.insert(path.clone());
         self.tree.insert(
             path,
             Entry {
@@ -545,7 +588,6 @@ impl Txn {
                 bytes: Some(bytes),
             },
         );
-        self.dirty = true;
         Ok(())
     }
 
@@ -558,7 +600,9 @@ impl Txn {
         {
             return Err(invalid("state key is a directory"));
         }
-        self.dirty |= self.tree.remove(&path).is_some();
+        if self.tree.remove(&path).is_some() {
+            self.changed.insert(path);
+        }
         Ok(())
     }
 
@@ -567,17 +611,28 @@ impl Txn {
     }
 
     fn commit_with(self, before_rename: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-        if self.dirty {
-            self.store.publish(&self.tree, before_rename)?;
+        if !self.changed.is_empty() {
+            self.store
+                .publish(&self.tree, Some(&self.changed), before_rename)?;
         }
         Ok(())
     }
 }
 
 fn validate(tree: &Tree) -> io::Result<()> {
+    validate_contents(tree, None)
+}
+
+fn validate_contents(tree: &Tree, changed: Option<&BTreeSet<PathBuf>>) -> io::Result<()> {
     for (path, entry) in tree {
         if let Some(bytes) = &entry.bytes {
-            legacy::validate_file(path, bytes)?;
+            // File-local syntax/shape depends only on the path and exact bytes.
+            // Reuse validation only inside this locked transaction, never across
+            // transactions or for restored state. Cross-file and mode checks
+            // below still run for every entry, including unchanged ciphertext.
+            if changed.is_none_or(|paths| paths.contains(path)) {
+                legacy::validate_file(path, bytes)?;
+            }
             if legacy::private_file(path)
                 && (entry.mode != 0o600
                     || path
@@ -740,6 +795,47 @@ mod tests {
             .is_err());
         assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"1");
         assert_eq!(fs::read(store.root.join("two.json")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn incremental_publication_rejects_changed_content_and_cross_file_key_mismatch() {
+        let dir = Directory::new();
+        let store = dir.store();
+        let mut txn = store.begin().unwrap();
+        txn.put("native-intents", "archive-00.json", b"{}".to_vec())
+            .unwrap();
+        txn.put("oauth", "oauth-grants.key", vec![42; 32]).unwrap();
+        txn.put("oauth", "oauth-grants.enc", GRANTS.to_vec())
+            .unwrap();
+        txn.commit().unwrap();
+
+        let mut txn = store.begin().unwrap();
+        txn.put("native-intents", "archive-00.json", b"{".to_vec())
+            .unwrap();
+        assert!(txn.commit().is_err());
+
+        let mut txn = store.begin().unwrap();
+        txn.put("oauth", "oauth-grants.key", vec![43; 32]).unwrap();
+        assert!(
+            txn.commit().is_err(),
+            "unchanged grant ciphertext must authenticate with the new key"
+        );
+
+        let mut txn = store.begin().unwrap();
+        assert_eq!(
+            txn.get("native-intents", "archive-00.json").unwrap(),
+            Some(b"{}".as_slice())
+        );
+        assert_eq!(
+            txn.get("oauth", "oauth-grants.key").unwrap(),
+            Some([42; 32].as_slice())
+        );
+        txn.put("lease", "state.json", b"1".to_vec()).unwrap();
+        txn.commit().unwrap();
+
+        // The next transaction must still validate all current disk bytes.
+        fs::write(store.root.join("native-intents/archive-00.json"), b"{").unwrap();
+        assert!(store.begin().is_err());
     }
 
     #[test]
