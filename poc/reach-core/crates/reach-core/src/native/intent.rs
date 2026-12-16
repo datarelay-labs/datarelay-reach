@@ -2401,6 +2401,85 @@ fn valid_selected_watchers(p: &Value, body: &Value, detail: bool) -> bool {
         })
 }
 
+fn valid_selected_lifecycle(p: &Value, body: &Value) -> bool {
+    let d = &body["data"];
+    let w = &d["definition"];
+    let simple = w["definition_kind"] == "single_query_threshold_actionless";
+    let positive = |v: &Value| v.as_u64().is_some_and(|n| (1..=MAX_SAFE).contains(&n));
+    let Some(ids) = w["query_ids"].as_array() else {
+        return false;
+    };
+    let Some(queries) = d["queries"].as_array() else {
+        return false;
+    };
+    let mut seen = std::collections::HashSet::new();
+    p.as_object()
+        .is_some_and(|o| o.len() == 3 + usize::from(p.get("expected_revision").is_some()))
+        && p["selected_tenant_id"]
+            .as_str()
+            .is_some_and(super::valid_selected_tenant)
+        && p["id"].as_str().is_some_and(super::valid_watcher_handle)
+        && p["desired_active"].is_boolean()
+        && p.get("expected_revision")
+            .is_none_or(|r| r.as_str().is_some_and(revision) && *r == w["definition_revision"])
+        && body.as_object().is_some_and(|o| o.len() == 2)
+        && d.as_object().is_some_and(|o| o.len() == 9)
+        && d["selected_tenant_id"] == p["selected_tenant_id"]
+        && d["desired_active"] == p["desired_active"]
+        && d["change_required"] == json!(w["active"] != p["desired_active"])
+        && d["wire_contract"] == "unverified"
+        && d["execution_authority"] == "unverified"
+        && d["snapshot"] == "non_atomic"
+        && d["completeness"] == "unverified"
+        && w.as_object()
+            .is_some_and(|o| o.len() == if simple { 11 } else { 9 })
+        && w["id"] == p["id"]
+        && w["active"].is_boolean()
+        && w["definition_revision"].as_str().is_some_and(revision)
+        && w["logical_id"].as_str().is_some_and(|id| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id.trim() == id
+                && id.as_bytes()[0].is_ascii_alphanumeric()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-'))
+        })
+        && w["name"]
+            .as_str()
+            .is_some_and(|n| !n.trim().is_empty() && bounded(n, 256))
+        && matches!(w["scope"].as_str(), Some("selected" | "shared"))
+        && matches!(
+            w["organization_evidence"].as_str(),
+            Some("matched" | "not_returned")
+        )
+        && (if simple {
+            ids.len() == 1 && positive(&w["interval_minutes"]) && positive(&w["minimum_hits"])
+        } else {
+            w["definition_kind"] == "unrecognized"
+                && w.get("interval_minutes").is_none()
+                && w.get("minimum_hits").is_none()
+        })
+        && ids.len() <= 16
+        && ids.len() == queries.len()
+        && ids.iter().zip(queries).all(|(id, q)| {
+            id.as_str()
+                .is_some_and(|id| valid_id(id) && seen.insert(id))
+                && q["id"] == *id
+                && if q["state"] == "not_observed" {
+                    q.as_object().is_some_and(|o| o.len() == 2)
+                } else {
+                    q["state"] == "observed"
+                        && q.as_object().is_some_and(|o| o.len() == 5)
+                        && q["name"]
+                            .as_str()
+                            .is_some_and(|n| !n.trim().is_empty() && bounded(n, 256))
+                        && matches!(q["scope"].as_str(), Some("selected" | "shared"))
+                        && q["definition_revision"].as_str().is_some_and(revision)
+                }
+        })
+}
+
 pub(crate) fn validate_inspection(
     site: &Site,
     page: &str,
@@ -2492,6 +2571,10 @@ pub(crate) fn validate_inspection(
             exact_page() && valid_rename_plan(site, &input["parameters"], body)
         }
         (Some("internal.query.rename.plan"), Some("OK" | "UNCHANGED")) => false,
+        (Some("internal.ath.selected_lifecycle"), Some("OK")) => {
+            exact_page() && eligible(site) && valid_selected_lifecycle(&input["parameters"], body)
+        }
+        (Some("internal.ath.selected_lifecycle"), Some("UNCHANGED")) => false,
         (Some("internal.ath.lifecycle"), Some("OK")) => {
             exact_page() && eligible(site) && valid_ath_lifecycle(&input["parameters"], body)
         }
@@ -2556,6 +2639,28 @@ mod tests {
     use reach_gateway::sites::Kind;
     use reach_state::{native_intent::Admission, StateStore};
 
+    #[test]
+    fn selected_lifecycle_checks_pinned_change_and_query_evidence() {
+        let rev = "a".repeat(64);
+        let p = json!({"selected_tenant_id":"tenant-a","id":"aaaaaaaaaaaaaaaaaaaaaaaa","desired_active":true,"expected_revision":rev});
+        let mut body = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","definition":{
+            "id":"aaaaaaaaaaaaaaaaaaaaaaaa","logical_id":"Shared ATH definition","name":"Shared ATH","active":false,
+            "scope":"shared","organization_evidence":"not_returned","definition_revision":rev,
+            "definition_kind":"single_query_threshold_actionless","query_ids":["q-shared"],"interval_minutes":5,"minimum_hits":2},
+            "queries":[{"id":"q-shared","name":"Shared","scope":"shared","state":"observed","definition_revision":rev}],
+            "desired_active":true,"change_required":true,"wire_contract":"unverified","execution_authority":"unverified",
+            "snapshot":"non_atomic","completeness":"unverified"}});
+        assert!(valid_selected_lifecycle(&p, &body));
+        body["data"]["change_required"] = json!(false);
+        assert!(!valid_selected_lifecycle(&p, &body));
+        body["data"]["change_required"] = json!(true);
+        body["data"]["queries"][0]["id"] = json!("other");
+        assert!(!valid_selected_lifecycle(&p, &body));
+        body["data"]["queries"][0] = json!({"id":"q-shared","state":"not_observed"});
+        assert!(valid_selected_lifecycle(&p, &body));
+        body["data"]["wire_contract"] = json!("qualified");
+        assert!(!valid_selected_lifecycle(&p, &body));
+    }
     #[test]
     fn selected_watcher_checks_storage_handle_and_logical_identity() {
         let p = json!({"selected_tenant_id":"tenant-a","id":"aaaaaaaaaaaaaaaaaaaaaaaa"});

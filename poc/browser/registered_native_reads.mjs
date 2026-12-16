@@ -291,7 +291,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(id==="internal.query.selected_detail")return bound.inspectInventoryCandidate("query.saved.detail",args);
     if(id==="internal.ath.selected_inventory")return bound.inspectInventoryCandidate("alert.watcher.list",args);
     if(id==="internal.ath.selected_detail")return bound.inspectInventoryCandidate("alert.watcher.detail",args);
-    if(!["query.saved.definition","ath.definition.read"].includes(id))return bound.inspectInventoryCandidate(id,args);
+    if(!["query.saved.definition","ath.definition.read","internal.ath.selected_lifecycle"].includes(id))return bound.inspectInventoryCandidate(id,args);
     if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await raw.inspectAthDefinition(id,account,pin,args);
     if((await bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");

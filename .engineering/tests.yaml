@@ -494,7 +494,7 @@ scenarios:
 
   - id: POC-NATIVE-SELECTED-QUERY-001
     cost: medium
-    estimated_seconds: 30
+    estimated_seconds: 40
     timeout_seconds: 180
     agent_default: false
     scope: integration
@@ -517,6 +517,7 @@ scenarios:
       - "Selected watcher list projects only exact owner/simple assignment, reports missing organization evidence; storage handle resolves through fresh list to encoded logical ID, exact readback or drift refusal; group/foreign handles excluded and zero effects"
       - "Private selected event/alert candidate uses exact existing fixed SER read POST, selected tenant predicate and row tenantid match, exact alert reference, two tenant requests independently validated, foreign responses refused and read POSTs counted separately from effects; no real DP qualification claim"
       - "Selected collector deduplicates exact SER references across pages, preserves tenantid, derives minute counts only from retained rows; selected multi-window report independently validates every row and statistic, stores validated JSON via existing artifact engine and rejects a late foreign page without an artifact"
+      - "Selected lifecycle preflight binds desired active flag and optional expected revision, exact recognized actionless or unrecognized definition, declared selected/shared query revisions or not_observed references; stale definition, foreign handle and query drift refused; no wire contract or execution grant"
     release_gate: false
 
   - id: POC-NATIVE-ATH-LIFECYCLE-001

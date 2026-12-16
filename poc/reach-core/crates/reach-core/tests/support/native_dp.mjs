@@ -8,7 +8,7 @@ const build="reach-private-native-process-fixture-v1";
 const selectedMode=process.argv.includes("--selected-query-read");
 const primaryIdentity={name:"fixture",user_id:"fixture-user",user_role:selectedMode?"root":"tenant",
  ...(selectedMode?{}:{cust_id:"tenant-fixture"}),org_id:"org-fixture"};
-let selectedForeign=false,selectedRequests=[],selectedEffects=0,selectedDetails=[],selectedCaseReads=0,selectedWatcherPaths=[],selectedWatcherDrift=false,selectedEventRequests=[],selectedReportRequests=[];
+let selectedForeign=false,selectedRequests=[],selectedEffects=0,selectedDetails=[],selectedCaseReads=0,selectedWatcherPaths=[],selectedWatcherDrift=false,selectedLifecycleQueryDrift=false,selectedLifecycleQueryReads=0,selectedEventRequests=[],selectedReportRequests=[];
 const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
 ]}]};
@@ -101,12 +101,15 @@ const server=https.createServer({key,cert},async(req,res)=>{
    }
    if(req.url==="/api/queries/q-shared"){
      selectedDetails.push("q-shared");
-     return json({data:{id:"q-shared",name:"Shared",type:"query",cust_id:selectedForeign?"foreign":"all-tenants",org_id:identity.org_id}});
+     return json({data:{id:"q-shared",name:"Shared",type:"query",cust_id:selectedForeign?"foreign":"all-tenants",org_id:identity.org_id,
+       ...(selectedLifecycleQueryDrift?{conditions:{...conditions,drift:++selectedLifecycleQueryReads}}:{conditions})}});
    }
    const watcher=(storage,id,cust,org)=>({_id:storage,id,name:id,active:false,cust_id:cust,tenants:[cust],
      per_tenant:false,tenant_grps:[],...(org?{org_id:org}:{})});
-   const shared=watcher("aaaaaaaaaaaaaaaaaaaaaaaa","Shared ATH definition","all-tenants");
-   const own=watcher("bbbbbbbbbbbbbbbbbbbbbbbb","Tenant A ATH","tenant-a",identity.org_id);
+   const shared={...watcher("aaaaaaaaaaaaaaaaaaaaaaaa","Shared ATH definition","all-tenants"),
+     conf:JSON.stringify(definition(5,"Shared ATH definition","q-shared",2)),query_ids:["q-shared"]};
+   const own={...watcher("bbbbbbbbbbbbbbbbbbbbbbbb","Tenant A ATH","tenant-a",identity.org_id),
+     conf:JSON.stringify({...definition(5,"Tenant A ATH","q-shared",2),actions:{fixture_unknown:{}}}),query_ids:["q-shared","q-missing"]};
    const grouped={...watcher("cccccccccccccccccccccccc","Grouped ATH","all-tenants"),tenant_grps:["group"]};
    if(req.url==="/api/alert_watchers"){
      selectedWatcherPaths.push("list");
@@ -115,6 +118,10 @@ const server=https.createServer({key,cert},async(req,res)=>{
    if(req.url==="/api/alert_watchers/Shared%20ATH%20definition"){
      selectedWatcherPaths.push("logical");
      return json({data:{...shared,...(selectedWatcherDrift?{active:true}:{})}});
+   }
+   if(req.url==="/api/alert_watchers/Tenant%20A%20ATH"){
+     selectedWatcherPaths.push("own-logical");
+     return json({data:own});
    }
    const caseRow=tenant=>({_id:"case-"+tenant,name:"Fixture case",status:"New",severity:"Low",score:30,created_at:1000,size:1,cust_id:tenant});
    if(req.url==="/api/cases?limit=50&include_details=false"){
@@ -292,6 +299,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
 server.listen(0,"127.0.0.1",()=>process.stdout.write(JSON.stringify({port:server.address().port,pin:"sha256//"+pin,build})+"\n"));
 const commands=createInterface({input:process.stdin});
 commands.on("line",line=>{
+ if(line==="selected-lifecycle-query-drift"){selectedLifecycleQueryDrift=true;selectedLifecycleQueryReads=0;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-watcher-drift"){selectedWatcherDrift=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-foreign"){selectedForeign=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-count")process.stdout.write(JSON.stringify({requests:selectedRequests,effects:selectedEffects,details:selectedDetails,caseReads:selectedCaseReads,watcherPaths:selectedWatcherPaths,eventRequests:selectedEventRequests,reportRequests:selectedReportRequests})+"\n");

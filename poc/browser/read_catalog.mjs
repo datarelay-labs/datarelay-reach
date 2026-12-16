@@ -556,7 +556,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativePinnedPreview:true,strictAthInventory:true,nativeHistoricalQuery});
     }}:{}),
     ...(strictAthInventory?{inspectAthDefinition:async(id,expected,binding,parameters)=>{
-      const watcher=id==="ath.definition.read";
+      const watcher=id==="ath.definition.read"||id==="internal.ath.selected_lifecycle";
       if(!watcher&&id!=="query.saved.definition")throw Error("Unknown native definition read");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:watcher?"alert.watcher.detail":"query.saved.detail",
@@ -720,10 +720,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         search={...p};
       }else if(["receiver.detail","query.saved.detail","alert.watcher.detail","dashboard.custom.detail","sensor.profile.assigned","case.detail","watchlist.detail"].includes(op.id)){
         const hasAlert=op.id==="case.detail"&&Object.hasOwn(parameters??{},"alert");
+        const selectedLifecycle=op.id==="alert.watcher.detail"&&strictAthInventory&&nativeDefinitionRead&&Object.hasOwn(parameters??{},"selected_tenant_id");
         const selectedDetail=Object.hasOwn(parameters??{},"selected_tenant_id")&&
-          (["query.saved.detail","alert.watcher.detail"].includes(op.id)&&strictAthInventory&&!nativeDefinitionRead||op.id==="case.detail"&&strictSocInventory&&!hasAlert);
+          (selectedLifecycle||["query.saved.detail","alert.watcher.detail"].includes(op.id)&&strictAthInventory&&!nativeDefinitionRead||op.id==="case.detail"&&strictSocInventory&&!hasAlert);
+        const pinned=selectedLifecycle&&Object.hasOwn(parameters,"expected_revision");
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
-           Reflect.ownKeys(parameters).length!==(hasAlert||selectedDetail?2:1)||!Object.hasOwn(parameters,"id")||
+           Reflect.ownKeys(parameters).length!==(selectedLifecycle?(pinned?4:3):hasAlert||selectedDetail?2:1)||!Object.hasOwn(parameters,"id")||
+           (selectedLifecycle&&(typeof parameters.desired_active!=="boolean"||
+             pinned&&(typeof parameters.expected_revision!=="string"||!/^[a-f0-9]{64}$/.test(parameters.expected_revision))))||
            (selectedDetail&&(typeof parameters.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(parameters.selected_tenant_id)||
              ["all","all-tenants","all_tenants","root"].includes(parameters.selected_tenant_id.toLowerCase()))))return {status:"INVALID_INPUT"};
         detailId=parameters.id;
@@ -1780,6 +1784,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           const projected=project(list.body?.data);
           if(projected.status!=="OK")return {status:projected.status};
           let items=projected.items;
+          const lifecycle=detailId&&nativeDefinitionRead;
+          let lifecycleData=null;
           if(detailId){
             const witness=projected.matched.get(detailId);
             if(!witness)return {status:"NOT_OBSERVED"};
@@ -1791,9 +1797,85 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             const item=result.matched.get(detailId);
             if(!item||JSON.stringify(item)!==JSON.stringify(witness))return {status:"REVISION_CHANGED"};
             items=[item];
+            if(lifecycle){
+              const row=detail.body.data;
+              const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?
+                Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+              const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+                new TextEncoder().encode(JSON.stringify(canonical(value)))))).map(x=>x.toString(16).padStart(2,"0")).join("");
+              const definition_revision=await digest(row);
+              if(Object.hasOwn(parameters,"expected_revision")&&parameters.expected_revision!==definition_revision)
+                return {status:"REVISION_CHANGED"};
+              const listedRow=list.body.data.find(r=>r._id===detailId);
+              // Compare the configuration evidence where the list contains it;
+              // exact full-detail revisions are compared again after query reads.
+              for(const key of ["conf","query_ids","default","recipients","custom_sec_events"])
+                if(Object.hasOwn(listedRow,key)&&JSON.stringify(canonical(listedRow[key]))!==JSON.stringify(canonical(row[key])))
+                  return {status:"REVISION_CHANGED"};
+              if(typeof row.conf!=="string"||!Array.isArray(row.query_ids)||!row.query_ids.every(ident)||
+                 new Set(row.query_ids).size!==row.query_ids.length)return {status:"NOT_OBSERVED"};
+              if(row.query_ids.length>16)return {status:"LIMIT_EXCEEDED"};
+              let conf;
+              try{conf=JSON.parse(row.conf);}catch{return {status:"NOT_OBSERVED"};}
+              if(!conf||Object.getPrototypeOf(conf)!==Object.prototype)return {status:"NOT_OBSERVED"};
+              const query_id=conf?.input?.search?.reference,interval_minutes=conf?.metadata?.interval?.value,
+                minimum_hits=conf?.condition?.compare?.["ctx.payload.hits.total.value"]?.gte;
+              const simple=row.default!==true&&["recipients","custom_sec_events"].every(k=>row[k]===undefined||Array.isArray(row[k])&&!row[k].length)&&
+                ident(query_id)&&[interval_minutes,minimum_hits].every(v=>Number.isSafeInteger(v)&&v>0)&&
+                row.query_ids.length===1&&row.query_ids[0]===query_id&&
+                JSON.stringify(canonical(conf))===JSON.stringify(canonical(athDefinition(row.name,query_id,interval_minutes,minimum_hits)));
+              const queryInventory=async()=>{
+                const result=await read("/api/queries?cust_id="+encodeURIComponent(selected),262144);
+                const verified=await check(result);
+                if(verified.status!=="OK")return verified;
+                const projection=projectSelectedQueries(result.body?.data);
+                return projection;
+              };
+              const first=await queryInventory();
+              if(first.status!=="OK")return first;
+              const queries=[];
+              const readQuery=async(id,observed)=>{
+                const result=await read("/api/queries/"+encodeURIComponent(id),262144),verified=await check(result);
+                if(verified.status!=="OK")return verified;
+                const q=result.body?.data;
+                if(q?.id!==id)return {status:"UPSTREAM_ERROR"};
+                const p=projectSelectedQueries([q]);
+                if(p.status!=="OK")return p;
+                if(JSON.stringify(p.items[0])!==JSON.stringify(observed))return {status:"REVISION_CHANGED"};
+                return {status:"OK",data:{...p.items[0],definition_revision:await digest(q),state:"observed"}};
+              };
+              for(const id of row.query_ids){
+                const observed=first.items.find(q=>q.id===id);
+                if(!observed){queries.push({id,state:"not_observed"});continue;}
+                const q=await readQuery(id,observed);
+                if(q.status!=="OK")return q.status==="NOT_OBSERVED"?{status:"REVISION_CHANGED"}:q;
+                queries.push(q.data);
+              }
+              // Revalidate every resolved dependency and membership, rather than
+              // promote a partial read or infer execution from shared ownership.
+              for(const q of queries){
+                if(q.state!=="observed")continue;
+                const after=await readQuery(q.id,first.items.find(v=>v.id===q.id));
+                if(after.status!=="OK")return after.status==="NOT_OBSERVED"?{status:"REVISION_CHANGED"}:after;
+                if(JSON.stringify(after.data)!==JSON.stringify(q))return {status:"REVISION_CHANGED"};
+              }
+              const after=await queryInventory();
+              if(after.status!=="OK")return after;
+              const referenceProjection=v=>v.items.filter(q=>row.query_ids.includes(q.id)).sort((a,b)=>a.id.localeCompare(b.id));
+              if(JSON.stringify(referenceProjection(first))!==JSON.stringify(referenceProjection(after)))return {status:"REVISION_CHANGED"};
+              const last=await read("/api/alert_watchers/"+encodeURIComponent(witness.logical_id),262144),lastCheck=await check(last);
+              if(lastCheck.status!=="OK")return lastCheck.status==="NOT_OBSERVED"?{status:"REVISION_CHANGED"}:lastCheck;
+              if(await digest(last.body?.data??null)!==definition_revision)return {status:"REVISION_CHANGED"};
+              lifecycleData={selected_tenant_id:selected,definition:{...item,definition_revision,
+                definition_kind:simple?"single_query_threshold_actionless":"unrecognized",query_ids:[...row.query_ids],
+                ...(simple?{interval_minutes,minimum_hits}:{})},queries,desired_active:parameters.desired_active,
+                change_required:item.active!==parameters.desired_active,wire_contract:"unverified",
+                execution_authority:"unverified",snapshot:"non_atomic",completeness:"unverified"};
+            }
           }
           const membership=await selectedRoster();
           if(membership.status!=="OK")return membership;
+          if(lifecycle)return {status:"OK",data:lifecycleData};
           return {status:"OK",data:{selected_tenant_id:selected,items,coverage:"explicit_assignment_projection",
             completeness:"unverified",execution_authority:"unverified"}};
         }
@@ -4213,7 +4295,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           }catch{return {status:"OUTCOME_UNKNOWN"};}
           finally{clearTimeout(timer);}
         }
-        const athDefinition=(name,queryId,minutes,hits)=>{
+        function athDefinition(name,queryId,minutes,hits){
           const interval=minutes+"m";
           return {
             input:{search:{indices:["aella-ser-*"],reference:queryId,aggs:{},
@@ -4221,7 +4303,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             trigger:{schedule:{interval}},condition:{compare:{"ctx.payload.hits.total.value":{gte:hits}}},
             actions:{},metadata:{name,query_id:queryId,interval:{type:"m",value:minutes},actions:{}}
           };
-        };
+        }
         if(athCreate){
           const {name,queryId,minutes,hits,id:targetId,expectedMinutes,baseline,source}=athCreate,tenant=scopedTenant,org=scopedOrganization;
           if(!tenant)return {status:"FORBIDDEN"};

@@ -33,12 +33,23 @@ const impactData=object({id,query_revision:revision,inventory_count:{type:"integ
  unresolved:{type:"array",maxItems:32,items:unresolvedRow},completeness:{const:"unverified"}});
 const definitionData=object({id,name,active:{type:"boolean"},query_id:id,interval_minutes:time,minimum_hits:time,
  definition_revision:revision,definition_kind:{const:"single_query_threshold_actionless"}});
+const selectedLifecycleArgs=object({selected_tenant_id:id,id:watcherHandle,desired_active:{type:"boolean"},expected_revision:revision},
+ ["selected_tenant_id","id","desired_active"]);
+const selectedDefinitionBase={...selectedWatcherRow.properties,definition_revision:revision,query_ids:{type:"array",maxItems:16,uniqueItems:true,items:id}};
+const selectedLifecycleData=object({selected_tenant_id:id,definition:{oneOf:[
+ object({...selectedDefinitionBase,definition_kind:{const:"single_query_threshold_actionless"},interval_minutes:time,minimum_hits:time}),
+ object({...selectedDefinitionBase,definition_kind:{const:"unrecognized"}})]},
+ queries:{type:"array",maxItems:16,items:{oneOf:[
+ object({id,state:{const:"not_observed"}}),object({id,name,scope:{enum:["selected","shared"]},definition_revision:revision,state:{const:"observed"}})]}},
+ desired_active:{type:"boolean"},change_required:{type:"boolean"},wire_contract:{const:"unverified"},
+ execution_authority:{const:"unverified"},snapshot:{const:"non_atomic"},completeness:{const:"unverified"}});
 const historyData=object({id,kind,start_ts:time,end_ts:time,stages:stageSchema});
 const historyObservation={oneOf:[object({state:{const:"observed"},run:historyData}),object({state:{const:"not_observed"}})]};
 const lifecycleArgs=object({id,definition_revision:revision,query_revision:revision,expected_active:{type:"boolean"}});
 const lifecycleData=object({definition:definitionData,query:object({id,definition_revision:revision}),
  manual:historyObservation,scheduled:historyObservation,snapshot:{const:"non_atomic"},attribution:{const:"unverified"},completeness:{const:"unverified"}});
 export const athReadRegistry=createNativeRegistry([
+ spec("internal.ath.selected_lifecycle","Inspect selected ATH lifecycle change and revision-pinned declared query dependencies",selectedLifecycleArgs,selectedLifecycleData),
  spec("internal.ath.lifecycle","Verify pinned ATH configuration and observe manual and scheduled execution history",lifecycleArgs,lifecycleData),
  spec("internal.query.dependencies","Inspect observed ATH dependencies of a revision-pinned saved query",object({id,query_revision:revision}),impactData),
  spec("internal.query.saved.test","Test a revision-pinned saved query over a bounded historical window",object({...windowArgs,profile_revision:revision},Object.keys(windowArgs)),object({...previewData,profile_revision:revision},Object.keys(previewData))),
@@ -71,6 +82,17 @@ const rule=checkResult=>Object.freeze({checkInput:()=>true,checkResult});
 const validWindow=args=>args.end>args.start&&args.end-args.start<=3600000&&args.end<=Date.now();
 const pinnedResult=(a,d)=>d.id===a.id&&d.window_start===a.start&&d.window_end===a.end&&d.query_revision===a.query_revision&&d.profile_revision===a.profile_revision&&d.match_observed===(d.reported_total>0);
 export const athReadHandlers=Object.freeze({
+ "internal.ath.selected_lifecycle":Object.freeze({
+   checkInput:a=>!["all","all-tenants","all_tenants","root"].includes(a.selected_tenant_id.toLowerCase()),
+   checkResult:(a,d)=>{
+     const w=d.definition;
+     return d.selected_tenant_id===a.selected_tenant_id&&w.id===a.id&&row(w)&&w.name.trim().length>0&&
+      w.logical_id===w.logical_id.trim()&&(!a.expected_revision||w.definition_revision===a.expected_revision)&&
+      d.desired_active===a.desired_active&&d.change_required===(w.active!==a.desired_active)&&
+      (w.definition_kind!=="single_query_threshold_actionless"||w.query_ids.length===1)&&
+      d.queries.length===w.query_ids.length&&d.queries.every((q,i)=>q.id===w.query_ids[i]&&(q.state==="not_observed"||row(q)));
+   }
+ }),
  "internal.ath.lifecycle":rule((a,d)=>{
    const w=d.definition,q=d.query;
    return detail(a,w)&&w.active===a.expected_active&&w.definition_revision===a.definition_revision&&

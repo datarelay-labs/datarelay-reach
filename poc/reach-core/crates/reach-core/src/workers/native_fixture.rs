@@ -1051,6 +1051,72 @@ async fn run_fixture(mode: Fault) {
                 watcher("tenant-a", "Shared ATH definition").await["status"],
                 "INVALID_INPUT"
             );
+            let lifecycle = |tenant, w, desired_active, expected_revision| {
+                workers.read_native_ath(
+                    member,
+                    &id,
+                    &page,
+                    AthRead::SelectedLifecycle {
+                        tenant,
+                        id: w,
+                        desired_active,
+                        expected_revision,
+                    },
+                    bounds(),
+                )
+            };
+            let first = lifecycle("tenant-a", "aaaaaaaaaaaaaaaaaaaaaaaa", true, None).await;
+            assert_eq!(first["status"], "OK", "{first}");
+            let d = &first["data"];
+            assert_eq!(d["definition"]["scope"], "shared");
+            assert_eq!(
+                d["definition"]["definition_kind"],
+                "single_query_threshold_actionless"
+            );
+            assert_eq!(d["definition"]["interval_minutes"], 5);
+            assert_eq!(d["definition"]["minimum_hits"], 2);
+            assert_eq!(d["change_required"], true);
+            assert_eq!(d["wire_contract"], "unverified");
+            assert_eq!(d["execution_authority"], "unverified");
+            assert_eq!(d["queries"][0]["state"], "observed");
+            assert_eq!(d["queries"][0]["scope"], "shared");
+            let pinned = d["definition"]["definition_revision"].as_str().unwrap();
+            let confirm =
+                lifecycle("tenant-a", "aaaaaaaaaaaaaaaaaaaaaaaa", false, Some(pinned)).await;
+            assert_eq!(confirm["status"], "OK", "{confirm}");
+            assert_eq!(confirm["data"]["change_required"], false);
+            assert_eq!(confirm["data"]["definition"], d["definition"]);
+            let stale = "0".repeat(64);
+            assert_eq!(
+                lifecycle("tenant-a", "aaaaaaaaaaaaaaaaaaaaaaaa", true, Some(&stale)).await
+                    ["status"],
+                "REVISION_CHANGED"
+            );
+            let own = lifecycle("tenant-a", "bbbbbbbbbbbbbbbbbbbbbbbb", true, None).await;
+            assert_eq!(own["status"], "OK", "{own}");
+            assert_eq!(own["data"]["definition"]["definition_kind"], "unrecognized");
+            assert_eq!(
+                own["data"]["queries"][1],
+                json!({"id":"q-missing","state":"not_observed"})
+            );
+            assert_eq!(
+                lifecycle("tenant-b", "bbbbbbbbbbbbbbbbbbbbbbbb", true, None).await["status"],
+                "NOT_OBSERVED"
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"selected-lifecycle-query-drift\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
+            assert_eq!(
+                lifecycle("tenant-a", "aaaaaaaaaaaaaaaaaaaaaaaa", true, None).await["status"],
+                "REVISION_CHANGED"
+            );
             fixture
                 .0
                 .stdin
@@ -1288,13 +1354,39 @@ async fn run_fixture(mode: Fault) {
             let counts: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(
                 counts["requests"],
-                json!(["tenant-a", "tenant-b", "tenant-a", "tenant-b", "tenant-a"])
+                json!([
+                    "tenant-a", "tenant-b", "tenant-a", "tenant-b", "tenant-a", "tenant-a",
+                    "tenant-a", "tenant-a", "tenant-a", "tenant-a", "tenant-a", "tenant-a"
+                ])
             );
-            assert_eq!(counts["details"], json!(["q-shared"]));
+            assert_eq!(counts["details"], json!(vec!["q-shared"; 9]));
             assert_eq!(counts["caseReads"], 5);
             assert_eq!(
                 counts["watcherPaths"],
-                json!(["list", "list", "list", "logical", "list", "list", "list", "logical"])
+                json!([
+                    "list",
+                    "list",
+                    "list",
+                    "logical",
+                    "list",
+                    "list",
+                    "list",
+                    "logical",
+                    "logical",
+                    "list",
+                    "logical",
+                    "logical",
+                    "list",
+                    "logical",
+                    "list",
+                    "own-logical",
+                    "own-logical",
+                    "list",
+                    "list",
+                    "logical",
+                    "list",
+                    "logical"
+                ])
             );
             assert_eq!(
                 counts["eventRequests"],

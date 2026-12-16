@@ -63,6 +63,12 @@ pub(crate) enum AthRead<'a> {
     SavedQueries,
     SelectedQueries(&'a str),
     SelectedWatchers(&'a str),
+    SelectedLifecycle {
+        tenant: &'a str,
+        id: &'a str,
+        desired_active: bool,
+        expected_revision: Option<&'a str>,
+    },
     SelectedWatcher {
         tenant: &'a str,
         id: &'a str,
@@ -213,6 +219,22 @@ impl AthRead<'_> {
                     "internal.query.dependencies",
                     json!({"id":id,"query_revision":query_revision}),
                 )
+            }
+            Self::SelectedLifecycle {
+                tenant,
+                id,
+                desired_active,
+                expected_revision,
+            } if valid_selected_tenant(tenant)
+                && valid_watcher_handle(id)
+                && expected_revision.is_none_or(valid_revision) =>
+            {
+                let mut p =
+                    json!({"selected_tenant_id":tenant,"id":id,"desired_active":desired_active});
+                if let Some(revision) = expected_revision {
+                    p["expected_revision"] = json!(revision);
+                }
+                ("internal.ath.selected_lifecycle", p)
             }
             Self::SelectedWatchers(tenant) if valid_selected_tenant(tenant) => (
                 "internal.ath.selected_inventory",

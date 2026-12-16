@@ -306,3 +306,29 @@ test("selected report derives minute counts from retained scoped rows and refuse
  assert.deepEqual(calls,[["tenant-a",0,0],["tenant-a",0,50],["tenant-a",3600000,0],["tenant-a",3600000,50]]);
  mode="foreign";assert.deepEqual(await run(),{status:"FORBIDDEN"});
 });
+
+test("selected lifecycle reports revision-pinned change without granting execution",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="ok",calls=[];
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin}),
+   inspectAthDefinition:async(op,account,binding,a)=>{
+    calls.push(op);
+    assert.equal(account,"fixture");assert.equal(binding,pin);
+    return {status:"OK",data:{selected_tenant_id:a.selected_tenant_id,definition:{
+     id:a.id,logical_id:"Shared ATH definition",name:"Shared ATH",active:false,scope:"shared",organization_evidence:"not_returned",
+     definition_revision:pin,definition_kind:"single_query_threshold_actionless",query_ids:["q-shared"],interval_minutes:5,minimum_hits:2},
+     queries:[{id:mode==="foreign"?"q-other":"q-shared",name:"Shared",scope:"shared",definition_revision:pin,state:"observed"}],
+     desired_active:a.desired_active,change_required:mode==="wrong-change"?false:a.desired_active,wire_contract:mode==="grant"?"qualified":"unverified",
+     execution_authority:"unverified",snapshot:"non_atomic",completeness:"unverified"}};
+   }}),
+  bindIdentity:()=>({status:async()=>({authenticated:true})})});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const run=(overrides={})=>carrier.execute(page,{operation:"internal.ath.selected_lifecycle",parameters:{
+   selected_tenant_id:"tenant-a",id:"aaaaaaaaaaaaaaaaaaaaaaaa",desired_active:true,expected_revision:pin,...overrides}});
+ const r=await run();assert.equal(r.status,"OK",JSON.stringify(r));assert.equal(r.data.change_required,true);
+ assert.equal((await run({desired_active:false})).data.change_required,false);
+ assert.equal((await run({selected_tenant_id:"all-tenants"})).status,"INVALID_INPUT");
+ assert.equal((await run({id:"Shared ATH definition"})).status,"INVALID_INPUT");
+ assert.equal(calls.length,2);
+ for(const m of ["foreign","wrong-change","grant"]){mode=m;assert.notEqual((await run()).status,"OK");}
+});
