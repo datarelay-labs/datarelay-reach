@@ -2,7 +2,7 @@
 
 Use direct Chromium/Playwright, existing MCP gateway, cert-verify launcher and Rust core. Current product requirements in ../docs/PROJECT_CHARTER.md, design/roadmap and test plan.
 
-Install locked development dependencies using poc/mcp/setup-dev.sh. Select affected registered checks in .engineering/tests.yaml:
+Install locked development dependencies using poc/mcp/setup-dev.sh. `.engineering/tests.yaml` is the only definition of the gate; CI and a local run use the same selector, which runs every scenario registered for pull requests: `python3 -B tools/affected_test_selection.py --manifest .engineering/tests.yaml --base "$(git merge-base origin/main HEAD)" --trigger pr`. Select affected registered checks in .engineering/tests.yaml:
 ```sh
 python3 -B -m unittest discover -s tests -v
 # in poc/mcp

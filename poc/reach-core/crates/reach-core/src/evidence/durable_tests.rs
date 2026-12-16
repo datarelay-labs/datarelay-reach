@@ -671,3 +671,86 @@ async fn the_artifact_tools_serve_what_was_kept_after_a_restart_a_picture_whole_
     let listed = tool(&source, "artifact_list", json!({})).await;
     assert_eq!(listed["data"]["artifacts"].as_array().unwrap().len(), 2);
 }
+
+/// What keeping, reading and restoring cost, with the real cipher and the real disk: run with
+/// `cargo test --release -p reach-core --lib bench_the_durable_vault -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn bench_the_durable_vault() {
+    use std::time::Instant;
+    let ms = |started: Instant| started.elapsed().as_secs_f64() * 1000.0;
+    // One member, one item of each size: keep, then read it all.
+    for (label, size) in [("9 MiB frame", 9 * MIB), ("14.4 MB UHD frame", 14_400_000)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (vault, usage) = vault_over(&dir.path().join("evidence"));
+        let mut live = session(dir.path(), &usage, "m0");
+        let (mut keep, mut read) = (Vec::new(), Vec::new());
+        for round in 0..4u8 {
+            let (id, bytes) = frame(&mut live, size, round);
+            let started = Instant::now();
+            assert_eq!(vault.keep(&mut live, "m0", "s", &id).status, "OK");
+            keep.push(ms(started));
+            let started = Instant::now();
+            assert_eq!(read_all(&vault, "m0", &id, bytes.len()).len(), bytes.len());
+            read.push(ms(started));
+        }
+        keep.sort_by(f64::total_cmp);
+        read.sort_by(f64::total_cmp);
+        println!(
+            "{label}: keep median {:.1} ms, read median {:.1} ms (of 4)",
+            keep[2], read[2]
+        );
+    }
+    // Many members at once, three 9 MiB frames each, then all read at once, then a restart.
+    for members in [1usize, 5, 10] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("evidence");
+        let (vault, usage) = vault_over(&root);
+        let started = Instant::now();
+        let kept: Vec<(String, String, usize)> = thread::scope(|scope| {
+            (0..members)
+                .map(|n| {
+                    let (vault, usage, dir) = (&vault, &usage, dir.path());
+                    scope.spawn(move || {
+                        let member = format!("m{n}");
+                        let mut live = session(dir, usage, &member);
+                        (0..3u8)
+                            .map(|round| {
+                                let (id, bytes) = frame(&mut live, 9 * MIB, n as u8 * 3 + round);
+                                assert_eq!(vault.keep(&mut live, &member, "s", &id).status, "OK");
+                                (member.clone(), id, bytes.len())
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .flat_map(|worker| worker.join().unwrap())
+                .collect()
+        });
+        let keep_ms = ms(started);
+        let started = Instant::now();
+        thread::scope(|scope| {
+            for (member, id, size) in &kept {
+                let vault = &vault;
+                scope.spawn(move || assert_eq!(read_all(vault, member, id, *size).len(), *size));
+            }
+        });
+        let read_ms = ms(started);
+        drop(vault);
+        let total: usize = kept.iter().map(|(_, _, size)| size).sum();
+        let (second, _) = vault_over(&root);
+        let started = Instant::now();
+        let restored = second.restore();
+        let restore_ms = ms(started);
+        assert_eq!(restored.kept, kept.len());
+        println!(
+            "{members} members x 3 x 9 MiB ({:.0} MiB): keep {:.0} ms, read all {:.0} ms, restore {:.0} ms ({:.0} MiB/s verified)",
+            total as f64 / MIB as f64,
+            keep_ms,
+            read_ms,
+            restore_ms,
+            total as f64 / MIB as f64 / (restore_ms / 1000.0)
+        );
+    }
+}

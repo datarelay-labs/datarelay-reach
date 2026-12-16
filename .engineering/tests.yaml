@@ -230,8 +230,8 @@ scenarios:
 
   - id: POC-RUST-PROJECTION-001
     cost: cheap
-    estimated_seconds: 100
-    timeout_seconds: 300
+    estimated_seconds: 240
+    timeout_seconds: 900
     agent_default: true
     scope: unit
     name: Rust candidate bounded response projection
@@ -243,7 +243,7 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/rust-core && cargo test --locked && cargo run --locked --example parity && node parity-browser.mjs && cargo run --locked --example catalog_parity && node catalog-parity.mjs && node tool-contract.mjs && cargo build --locked --bin native_execution --example native_channel_probe && node --test ../cert-verify/proof_commands.test.mjs ../cert-verify/native_execution.test.mjs ../cert-verify/runtime_service.test.mjs ../cert-verify/deployment_config.test.mjs ../cert-verify/deployment_health.test.mjs ../cert-verify/launcher.runtime.test.mjs && cargo build --locked --example oauth_boundary_fixture && node --test oauth-routing.test.mjs"
+    command: "cd poc/rust-core && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo run --locked --example parity && node parity-browser.mjs && cargo run --locked --example catalog_parity && node catalog-parity.mjs && node tool-contract.mjs && cargo build --locked --bin native_execution --example native_channel_probe && node --test ../cert-verify/proof_commands.test.mjs ../cert-verify/native_execution.test.mjs ../cert-verify/runtime_service.test.mjs ../cert-verify/deployment_config.test.mjs ../cert-verify/deployment_health.test.mjs ../cert-verify/launcher.runtime.test.mjs && cargo build --locked --example oauth_boundary_fixture && node --test oauth-routing.test.mjs"
     invariants:
       - "fixed candidate operations, strict byte bound and allowlisted scalar projection"
       - "wrong type, malformed UTF-8/JSON and excessive depth fail without upstream content"
@@ -268,8 +268,8 @@ scenarios:
 
   - id: POC-WORKER-PROTOCOL-001
     cost: cheap
-    estimated_seconds: 20
-    timeout_seconds: 180
+    estimated_seconds: 60
+    timeout_seconds: 300
     agent_default: true
     scope: unit
     name: Worker protocol v1 Node and Rust conformance
@@ -283,9 +283,12 @@ scenarios:
       - "linux"
     command: >-
       node --test poc/worker-protocol/codec.test.mjs &&
+      cargo fmt --check --manifest-path poc/worker-protocol-rs/Cargo.toml &&
+      cargo clippy --locked --all-targets --manifest-path poc/worker-protocol-rs/Cargo.toml -- -D warnings &&
       cargo test --locked --manifest-path poc/worker-protocol-rs/Cargo.toml &&
       node poc/worker-protocol/cross_check.mjs
     invariants:
+      - "the crate shared by Core and the RDP worker is formatted and clippy-clean with warnings denied"
       - "both codecs apply shared wire, control payload and request lifecycle vectors"
       - "oversized lengths are rejected before buffering a payload and valid frames survive split and coalesced input"
       - "the two no-socket reference encoders produce identical bytes and rejection codes"

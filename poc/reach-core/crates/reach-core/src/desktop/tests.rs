@@ -4900,3 +4900,73 @@ async fn a_preview_does_not_start_the_ten_minutes_and_a_link_nobody_opens_expire
         .collect();
     assert_eq!(third, ["link_issued", "link_replaced", "link_issued"]);
 }
+
+#[tokio::test]
+async fn the_corners_of_every_resolution_are_pointable_and_one_past_them_is_not() {
+    // The pixel a person or an AI points at is the pixel the desktop gets, at the size the desktop has now: a click at
+    // the last column or row is delivered as it is, one past it never reaches the worker.
+    for (resolution, width, height) in [
+        ("fhd", 1920u64, 1080u64),
+        ("qhd", 2560, 1440),
+        ("uhd", 3840, 2160),
+    ] {
+        let h = harness(4, 2);
+        let _ = active(&h, "Jump").await;
+        let probe = h.fake.probe(0);
+        let captured = drive(
+            &h,
+            "browser_capture",
+            json!({"site_id": "Jump", "kind": "viewport", "resolution": resolution}),
+        )
+        .await;
+        assert_eq!(captured["status"], "OK", "{resolution}: {captured}");
+        assert_eq!(captured["data"]["desktop_width"], width, "{resolution}");
+        let seen = drive(
+            &h,
+            "browser_observe",
+            json!({"site_id": "Jump", "view": "compact"}),
+        )
+        .await;
+        assert_eq!(seen["status"], "OK", "{resolution}: {seen}");
+        let revision = seen["revision"].as_str().unwrap().to_owned();
+        for (x, y) in [
+            (0, 0),
+            (width - 1, 0),
+            (0, height - 1),
+            (width - 1, height - 1),
+        ] {
+            let sent = requests_of(&probe, "input_pointer").len();
+            let done = drive(
+                &h,
+                "browser_act_point",
+                json!({"site_id": "Jump", "revision": revision, "x": x, "y": y, "kind": "click"}),
+            )
+            .await;
+            assert_eq!(done["status"], "OK", "{resolution} {x},{y}: {done}");
+            let requests = requests_of(&probe, "input_pointer");
+            assert!(requests.len() > sent, "{resolution} {x},{y}");
+            for request in &requests[sent..] {
+                assert_eq!(
+                    (request["x"].as_u64(), request["y"].as_u64()),
+                    (Some(x), Some(y)),
+                    "{resolution} {x},{y}: {request}"
+                );
+            }
+        }
+        let sent = requests_of(&probe, "input_pointer").len();
+        for (x, y) in [(width, 0), (0, height), (width, height)] {
+            let done = drive(
+                &h,
+                "browser_act_point",
+                json!({"site_id": "Jump", "revision": revision, "x": x, "y": y, "kind": "click"}),
+            )
+            .await;
+            assert_eq!(done["status"], "INVALID_INPUT", "{resolution} {x},{y}");
+        }
+        assert_eq!(
+            requests_of(&probe, "input_pointer").len(),
+            sent,
+            "{resolution}: a point past the desktop reached the worker"
+        );
+    }
+}

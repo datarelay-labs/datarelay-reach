@@ -15,6 +15,12 @@ pub(crate) fn scancode(key: &str) -> Option<Scancode> {
             "F11" => 0x57,
             "F12" => 0x58,
             "Enter" => 0x1c,
+            "Space" => 0x39,
+            "Home" => 0xe047,
+            "End" => 0xe04f,
+            "PageUp" => 0xe049,
+            "PageDown" => 0xe051,
+            "Insert" => 0xe052,
             "Escape" => 0x01,
             "Tab" => 0x0f,
             "Backspace" => 0x0e,
@@ -123,6 +129,43 @@ pub(crate) fn operations(command: &Command, state: &Database) -> Vec<Operation> 
 mod tests {
     use super::*;
     use ironrdp::pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
+
+    #[test]
+    fn space_and_the_navigation_keys_are_the_keyboards_own_scancodes() {
+        use FastPathInputEvent::KeyboardEvent;
+        // (key, scancode, extended): the navigation block is the extended copy of the keypad's keys, as Windows reads it.
+        let expected = [
+            ("Space", 0x39, false),
+            ("Home", 0x47, true),
+            ("End", 0x4f, true),
+            ("PageUp", 0x49, true),
+            ("PageDown", 0x51, true),
+            ("Insert", 0x52, true),
+        ];
+        for (name, code, extended) in expected {
+            let mut state = Database::new();
+            let command = serde_json::from_str::<Command>(&format!(
+                r#"{{"type":"input_key","action":"press","key":"{name}","modifiers":["Shift"]}}"#
+            ))
+            .unwrap();
+            let events = state.apply(operations(&command, &state));
+            let flags = if extended {
+                KeyboardFlags::EXTENDED
+            } else {
+                KeyboardFlags::empty()
+            };
+            assert_eq!(
+                events.as_slice(),
+                [
+                    KeyboardEvent(KeyboardFlags::empty(), 0x2a),
+                    KeyboardEvent(flags, code),
+                    KeyboardEvent(flags | KeyboardFlags::RELEASE, code),
+                    KeyboardEvent(KeyboardFlags::RELEASE, 0x2a),
+                ],
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn ironrdp_encodes_scancodes_unicode_and_releases_held_input() {
