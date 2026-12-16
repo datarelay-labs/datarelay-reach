@@ -426,6 +426,29 @@ scenarios:
       - Member Console, registered sites, trusted consent, operation confirmation and CIMD replay Node browser vectors
     release_gate: false
 
+  - id: POC-STATE-SQLITE-001
+    cost: medium
+    estimated_seconds: 60
+    timeout_seconds: 300
+    agent_default: false
+    scope: unit
+    name: Isolated SQLite StateStore candidate conformance
+    level: unit
+    domains:
+      - core
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/reach-core && cargo test --locked -p reach-state --features sqlite-candidate --lib sqlite_candidate"
+    invariants:
+      - Candidate is test-only and default StateStore refuses the database format
+      - Native Workflow and authenticated archive contracts run against the unchanged StateStore transaction interface
+      - Changed-key publication preserves unchanged bytes and modes, verified backup, cross-namespace atomicity and pre/post-commit process-death recovery
+      - Unknown schema, corrupt logical tree and history rewind fail closed; no live migration or production selection
+    release_gate: false
+
   - id: POC-NATIVE-PROCESS-001
     cost: medium
     estimated_seconds: 120

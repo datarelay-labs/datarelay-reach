@@ -2542,7 +2542,22 @@ mod tests {
     #[test]
     fn workflow_checkpoint_is_owner_bound_immutable_and_survives_child_transitions() {
         let lab = Lab::new();
-        let store = lab.store();
+        workflow_checkpoint_contract(&lab, || lab.store());
+    }
+
+    #[cfg(feature = "sqlite-candidate")]
+    #[test]
+    fn sqlite_candidate_native_workflow_contract() {
+        let lab = Lab::new();
+        let root = lab.0.join("state");
+        StateStore::open_sqlite_candidate(&root, true).unwrap();
+        workflow_checkpoint_contract(&lab, || {
+            StateStore::open_sqlite_candidate(&root, false).unwrap()
+        });
+    }
+
+    fn workflow_checkpoint_contract(lab: &Lab, open: impl Fn() -> StateStore) {
+        let store = open();
         let key = NativeIntentKey::from_state_key(&[42; 32]);
         key.provision_new(&store).unwrap();
         let owner = ("member-a", "site-a");
@@ -2639,7 +2654,7 @@ mod tests {
                 .unwrap(),
             Settlement::Verified
         );
-        let reopened = lab.store();
+        let reopened = open();
         let same = key
             .bind_workflow(&reopened, request, owner, &input, |_| Ok(()))
             .unwrap();
@@ -2868,15 +2883,81 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "sqlite-candidate")]
+    #[test]
+    fn sqlite_candidate_authenticated_archive_contract() {
+        let lab = Lab::new();
+        let root = lab.0.join("state");
+        let store = StateStore::open_sqlite_candidate(&root, true).unwrap();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let owner = ("member-a", "site-a");
+        let tag = key.owner_tag(owner).unwrap();
+        let records = (0..1024)
+            .map(|_| seed_terminal_record(Uuid::new_v4(), tag.clone(), Phase::Verified))
+            .collect::<Vec<_>>();
+        let request = records[0].intent.request;
+        let before = lab.0.join("before");
+        store.snapshot_backup(&before).unwrap();
+        write_history(
+            store.begin().unwrap(),
+            encode(&records).unwrap(),
+            Some(&key),
+            || Ok(()),
+        )
+        .unwrap();
+        let reopened = StateStore::open_sqlite_candidate(&root, false).unwrap();
+        assert_eq!(
+            key.terminal_receipt(&reopened, request, owner, |_| Ok(()))
+                .unwrap(),
+            Some(TerminalReceipt::Verified)
+        );
+        assert_eq!(
+            key.terminal_receipt(&reopened, request, ("member-b", "site-a"), |_| Ok(()))
+                .unwrap(),
+            None
+        );
+        assert!(key
+            .terminal_receipt(&reopened, request, owner, |_| Err(invalid("revoked")))
+            .is_err());
+        assert!(reopened.restore_backup(&before).is_err());
+        let mut t = reopened.begin().unwrap();
+        assert_eq!(key.verified_records(&t).unwrap().len(), 1024);
+        let archive = archive_name(archive_bucket(&request.to_string()).unwrap());
+        let mut bytes = t.get(NS, &archive).unwrap().unwrap().to_vec();
+        let mut part: Value = serde_json::from_slice(&bytes).unwrap();
+        part["records"].as_array_mut().unwrap().pop();
+        bytes = serde_json::to_vec(&part).unwrap();
+        t.put(NS, &archive, bytes).unwrap();
+        t.commit().unwrap();
+        assert!(key
+            .terminal_receipt(&reopened, request, owner, |_| Ok(()))
+            .is_err());
+    }
+
     /// Explicit record-cap sizing and writer progress with distinct synthetic owners.
     /// No external DP, production state or real lease is used.
     #[test]
     #[ignore = "full retained record capacity; run explicitly in release profile"]
     fn retained_history_capacity_and_writer_progress() {
+        let lab = Lab::new();
+        retained_capacity_contract(|| lab.store());
+    }
+
+    #[cfg(feature = "sqlite-candidate")]
+    #[test]
+    #[ignore = "full retained record capacity on candidate; run explicitly in release profile"]
+    fn sqlite_candidate_retained_history_capacity() {
+        let lab = Lab::new();
+        let root = lab.0.join("state");
+        StateStore::open_sqlite_candidate(&root, true).unwrap();
+        retained_capacity_contract(|| StateStore::open_sqlite_candidate(&root, false).unwrap());
+    }
+
+    fn retained_capacity_contract(open: impl Fn() -> StateStore) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::{Duration, Instant};
-        let lab = Lab::new();
-        let store = lab.store();
+        let store = open();
         let key = NativeIntentKey::from_state_key(&[42; 32]);
         key.provision_new(&store).unwrap();
         let owners: Vec<_> = (0..10).map(|i| format!("member-{i}")).collect();
@@ -2989,7 +3070,7 @@ mod tests {
             "CAPACITY_WRITER {}",
             json!({"writer_wait_ms":writer_wait,"writer_total_ms":writer_total,"reads_completed_at_acquire":reads_before_writer,"reads_total":reads_total})
         );
-        let reopened = lab.store();
+        let reopened = open();
         let txn = reopened.begin().unwrap();
         assert_eq!(
             txn.get("", "capacity-probe.json").unwrap(),

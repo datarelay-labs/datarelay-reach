@@ -58,6 +58,8 @@ macro_rules! sizing_phase {
 }
 
 pub mod native_intent;
+#[cfg(all(test, feature = "sqlite-candidate"))]
+mod sqlite_candidate;
 
 const MANIFEST: &str = ".reach-backup.json";
 type Tree = BTreeMap<PathBuf, Entry>;
@@ -72,6 +74,8 @@ struct Entry {
 pub struct StateStore {
     root: PathBuf,
     lock: PathBuf,
+    #[cfg(all(test, feature = "sqlite-candidate"))]
+    sqlite_candidate: bool,
 }
 
 pub struct Txn {
@@ -263,6 +267,8 @@ impl StateStore {
         let store = Self {
             root: parent.join(name),
             lock: parent.join(lock_name),
+            #[cfg(all(test, feature = "sqlite-candidate"))]
+            sqlite_candidate: false,
         };
         let _lock = store.lock()?;
         match private_dir(&store.root) {
@@ -358,7 +364,7 @@ impl StateStore {
 
     fn begin_locked(&self, mode: libc::c_int, retain_native: bool) -> io::Result<Txn> {
         let lock = sizing_phase!("lock_wait", self.lock_mode(mode))?;
-        let tree = sizing_phase!("read_tree", read_tree(&self.root))?;
+        let tree = sizing_phase!("read_tree", self.read_snapshot())?;
         let mut native_json = BTreeMap::new();
         sizing_phase!(
             "validate_read",
@@ -373,6 +379,14 @@ impl StateStore {
         })
     }
 
+    fn read_snapshot(&self) -> io::Result<Tree> {
+        #[cfg(all(test, feature = "sqlite-candidate"))]
+        if self.sqlite_candidate {
+            return sqlite_candidate::read(&self.root);
+        }
+        read_tree(&self.root)
+    }
+
     fn publish(
         &self,
         tree: &Tree,
@@ -380,6 +394,13 @@ impl StateStore {
         before_rename: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         sizing_phase!("validate_publish", validate_contents(tree, changed, None))?;
+        #[cfg(all(test, feature = "sqlite-candidate"))]
+        if self.sqlite_candidate {
+            return sizing_phase!(
+                "sqlite_delta",
+                sqlite_candidate::publish(&self.root, tree, changed, before_rename)
+            );
+        }
         let parent = self.root.parent().expect("open resolves a parent");
         let dir = File::open(parent)?;
         let stage = Stage(parent.join(format!(".reach-stage-{}", Uuid::new_v4())));
@@ -466,7 +487,7 @@ impl StateStore {
             return Err(invalid("backup must be outside the state root"));
         }
         let restored = verified_backup(&backup)?;
-        let current = read_tree(&self.root)?;
+        let current = self.read_snapshot()?;
         // A valid backup can still predate an external native effect. Restoring
         // its ledger would erase dispatch markers or request tombstones and
         // allow an already dispatched intent to obtain a fresh permit.
@@ -578,6 +599,10 @@ impl StateStore {
     /// Version 1 is the shipped format. Adoption verifies a backup and retains
     /// the existing representation byte for byte. Unknown versions fail closed.
     pub fn migrate(&self, from_format: u32) -> io::Result<MigrationReport> {
+        #[cfg(all(test, feature = "sqlite-candidate"))]
+        if self.sqlite_candidate {
+            return Err(invalid("candidate format migration is not implemented"));
+        }
         if from_format != 1 {
             return Err(invalid("unsupported state format version"));
         }
@@ -683,10 +708,15 @@ impl Txn {
         }
         self.invalidate_native_json(&path)?;
         for parent in path.ancestors().skip(1) {
-            self.tree.entry(parent.to_owned()).or_insert(Entry {
-                mode: 0o700,
-                bytes: None,
-            });
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                self.tree.entry(parent.to_owned())
+            {
+                self.changed.insert(parent.to_owned());
+                entry.insert(Entry {
+                    mode: 0o700,
+                    bytes: None,
+                });
+            }
         }
         self.changed.insert(path.clone());
         self.tree.insert(
