@@ -82,7 +82,8 @@ pub struct Txn {
     store: StateStore,
     _lock: File,
     tree: Tree,
-    // The complete tree was validated under the same exclusive lock at begin.
+    // Ordinary transactions validate the complete tree under their lock.
+    // Native projection privately defers history JSON until authenticated scan.
     // Only put/delete can change entries; no mutable bytes escape the Txn.
     changed: BTreeSet<PathBuf>,
     // Only opted-in native transactions retain the exact parsed JSON from
@@ -95,6 +96,15 @@ pub struct Txn {
 /// an immutable transaction reference to existing authorization readers;
 /// there is no conversion to an owned or mutable Txn, or lock upgrade.
 pub struct ReadTxn(Txn);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativeJsonMode {
+    Discard,
+    Retain,
+    // Only read_projected in native_intent may request this; it must complete
+    // authenticated history reconstruction before exposing the ReadTxn.
+    Deferred,
+}
 
 impl std::ops::Deref for ReadTxn {
     type Target = Txn;
@@ -335,7 +345,7 @@ impl StateStore {
     }
 
     pub fn begin(&self) -> io::Result<Txn> {
-        self.begin_locked(libc::LOCK_EX, false)
+        self.begin_locked(libc::LOCK_EX, NativeJsonMode::Discard)
     }
 
     /// Concurrent readers see a complete committed snapshot. Writers and
@@ -348,27 +358,26 @@ impl StateStore {
     /// # Ok(()) }
     /// ```
     pub fn begin_read(&self) -> io::Result<ReadTxn> {
-        self.begin_locked(libc::LOCK_SH, false).map(ReadTxn)
+        self.begin_locked(libc::LOCK_SH, NativeJsonMode::Discard)
+            .map(ReadTxn)
     }
 
     fn begin_native(&self) -> io::Result<Txn> {
-        self.begin_locked(libc::LOCK_EX, true)
+        self.begin_locked(libc::LOCK_EX, NativeJsonMode::Retain)
     }
 
-    fn begin_native_read(&self) -> io::Result<ReadTxn> {
-        // The generic validation still parses every JSON file. Native read
-        // projection consumes one authenticated segment at a time; keeping
-        // every generic Value here would defeat its bounded working set.
-        self.begin_locked(libc::LOCK_SH, false).map(ReadTxn)
-    }
-
-    fn begin_locked(&self, mode: libc::c_int, retain_native: bool) -> io::Result<Txn> {
+    fn begin_locked(&self, mode: libc::c_int, json_mode: NativeJsonMode) -> io::Result<Txn> {
         let lock = sizing_phase!("lock_wait", self.lock_mode(mode))?;
         let tree = sizing_phase!("read_tree", self.read_snapshot())?;
         let mut native_json = BTreeMap::new();
         sizing_phase!(
             "validate_read",
-            validate_contents(&tree, None, retain_native.then_some(&mut native_json))
+            validate_contents_mode(
+                &tree,
+                None,
+                (json_mode == NativeJsonMode::Retain).then_some(&mut native_json),
+                json_mode == NativeJsonMode::Deferred
+            )
         )?;
         Ok(Txn {
             store: self.clone(),
@@ -765,7 +774,16 @@ fn validate(tree: &Tree) -> io::Result<()> {
 fn validate_contents(
     tree: &Tree,
     changed: Option<&BTreeSet<PathBuf>>,
+    native_json: Option<&mut BTreeMap<PathBuf, serde_json::Value>>,
+) -> io::Result<()> {
+    validate_contents_mode(tree, changed, native_json, false)
+}
+
+fn validate_contents_mode(
+    tree: &Tree,
+    changed: Option<&BTreeSet<PathBuf>>,
     mut native_json: Option<&mut BTreeMap<PathBuf, serde_json::Value>>,
+    defer_history: bool,
 ) -> io::Result<()> {
     for (path, entry) in tree {
         if let Some(bytes) = &entry.bytes {
@@ -773,7 +791,9 @@ fn validate_contents(
             // Reuse validation only inside this locked transaction, never across
             // transactions or for restored state. Cross-file and mode checks
             // below still run for every entry, including unchanged ciphertext.
-            if changed.is_none_or(|paths| paths.contains(path)) {
+            if changed.is_none_or(|paths| paths.contains(path))
+                && !(defer_history && native_intent::is_history_json(path))
+            {
                 let parsed = legacy::validate_file(path, bytes)?;
                 if let (Some(values), Some(value)) = (native_json.as_deref_mut(), parsed) {
                     if native_intent::is_history_json(path) {
@@ -1101,7 +1121,7 @@ mod tests {
             .decode_native_json("native-intents", "archive-00.json")
             .is_err());
         drop(txn);
-        let txn = store.begin_native_read().unwrap();
+        let txn = store.begin_read().unwrap();
         assert_eq!(
             txn.decode_native_json("native-intents", "archive-00.json")
                 .unwrap(),
@@ -1114,7 +1134,7 @@ mod tests {
         );
         drop(txn);
         fs::write(store.root.join("native-intents/archive-00.json"), b"{").unwrap();
-        assert!(store.begin_native_read().is_err());
+        assert!(store.begin_read().is_err());
     }
 
     #[test]

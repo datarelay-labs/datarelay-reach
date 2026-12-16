@@ -1133,6 +1133,21 @@ impl NativeIntentKey {
         sizing_phase!("load_history", load_history_selected(txn, true, select))
     }
 
+    // A private unvalidated history snapshot never reaches a caller or a
+    // lease callback. The authenticated visitor parses every deferred file:
+    // root plus precisely the archive inventory. Unknown JSON outside that
+    // inventory is still checked by generic validation, and extra archive
+    // files fail inventory matching. Only a fully verified ReadTxn escapes.
+    fn read_projected(
+        &self,
+        store: &StateStore,
+        select: impl Fn(&Record) -> bool,
+    ) -> io::Result<(crate::ReadTxn, LoadedHistory)> {
+        let txn = store.begin_locked(libc::LOCK_SH, crate::NativeJsonMode::Deferred)?;
+        let history = self.verified_history_selected(&txn, select)?;
+        Ok((crate::ReadTxn(txn), history))
+    }
+
     fn digest_parts(&self, label: &[u8], parts: &Value) -> io::Result<String> {
         use hmac::Mac;
         let mut mac = self.mac(label);
@@ -1161,8 +1176,8 @@ impl NativeIntentKey {
         request: Uuid,
         material: &IntentMaterial<'_>,
     ) -> io::Result<KeyedNativeIntent> {
-        let txn = store.begin_native_read()?;
-        self.derive(&txn, request, material)
+        let (_txn, _) = self.read_projected(store, |_| false)?;
+        self.derive_material(request, material)
     }
 
     fn derive_material(
@@ -1440,9 +1455,9 @@ impl NativeIntentKey {
         owner: (&str, &str),
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<WorkflowCheckpoint>> {
-        let txn = store.begin_native_read()?;
+        let (txn, history) = self.read_projected(store, |_| false)?;
         check(&txn)?;
-        self.verified_history_selected(&txn, |_| false)?
+        history
             .workflows
             .iter()
             .find(|r| r["request"] == request.to_string())
@@ -1513,11 +1528,9 @@ impl NativeIntentKey {
         owner: (&str, &str),
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Vec<PendingIntent>> {
-        let txn = store.begin_native_read()?;
+        let (txn, history) = self.read_projected(store, |r| r.phase.pending())?;
         check(&txn)?;
-        let records = self
-            .verified_history_selected(&txn, |r| r.phase.pending())?
-            .records;
+        let records = history.records;
         let tag = self.owner_tag(owner)?;
         Ok(records
             .iter()
@@ -1539,11 +1552,9 @@ impl NativeIntentKey {
         owner: (&str, &str),
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<TerminalReceipt>> {
-        let txn = store.begin_native_read()?;
+        let (txn, history) = self.read_projected(store, |r| r.intent.request == request)?;
         check(&txn)?;
-        let records = self
-            .verified_history_selected(&txn, |r| r.intent.request == request)?
-            .records;
+        let records = history.records;
         let tag = self.owner_tag(owner)?;
         Ok(records
             .iter()
@@ -1607,11 +1618,9 @@ impl NativeIntentKey {
         owner: (&str, &str),
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<RecoveredIntent>> {
-        let txn = store.begin_native_read()?;
+        let (txn, history) = self.read_projected(store, |r| r.intent.request == request)?;
         check(&txn)?;
-        let records = self
-            .verified_history_selected(&txn, |r| r.intent.request == request)?
-            .records;
+        let records = history.records;
         let Some(record) = records
             .iter()
             .find(|r| r.intent.request == request && r.phase.pending())
@@ -1929,12 +1938,10 @@ impl NativeIntentKey {
         owner: (&str, &str),
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<String>> {
-        let txn = store.begin_native_read()?;
+        let (txn, history) = self.read_projected(store, |r| r.intent.request == request)?;
         check(&txn)?;
         let tag = self.owner_tag(owner)?;
-        let records = self
-            .verified_history_selected(&txn, |r| r.intent.request == request)?
-            .records;
+        let records = history.records;
         match records
             .iter()
             .find(|r| r.intent.request == request && r.owner_tag.as_ref() == Some(&tag))
@@ -3299,6 +3306,98 @@ mod tests {
         assert!(key
             .terminal_receipt(&store, selected, owner, |_| Ok(()))
             .is_err());
+    }
+
+    #[test]
+    fn projected_read_rejects_invalid_history_before_exposing_snapshot() {
+        use hmac::Mac;
+        use sha2::Digest;
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let owner = ("member-a", "site-a");
+        let request = Uuid::new_v4();
+        let records = vec![seed_terminal_record(
+            request,
+            key.owner_tag(owner).unwrap(),
+            Phase::Verified,
+        )];
+        write_history(
+            store.begin().unwrap(),
+            encode(&records).unwrap(),
+            Some(&key),
+            || Ok(()),
+        )
+        .unwrap();
+        let name = archive_name(archive_bucket(&request.to_string()).unwrap());
+        let dir = lab.0.join("state").join(NS);
+        let root_path = dir.join(FILE);
+        let mac_path = dir.join(HISTORY_MAC);
+        let part_path = dir.join(&name);
+        let original_root = fs::read(&root_path).unwrap();
+        let original_mac = fs::read(&mac_path).unwrap();
+        let original_part = fs::read(&part_path).unwrap();
+        let sign_root = |bytes: &[u8]| {
+            let mut mac = key.mac(b"reach/native-intent/history/v1");
+            mac.update(bytes);
+            fs::write(&root_path, bytes).unwrap();
+            fs::write(&mac_path, mac.finalize().into_bytes()).unwrap();
+        };
+        let assert_denied = || {
+            let mut invoked = false;
+            assert!(key
+                .terminal_receipt(&store, request, owner, |_| {
+                    invoked = true;
+                    Ok(())
+                })
+                .is_err());
+            assert!(!invoked, "invalid snapshot reached lease callback");
+        };
+        // Authenticated but syntactically invalid root and archive bytes.
+        sign_root(b"{");
+        assert_denied();
+        assert!(store.begin_read().is_err());
+        fs::write(&root_path, &original_root).unwrap();
+        fs::write(&mac_path, &original_mac).unwrap();
+        let mut root: Value = serde_json::from_slice(&original_root).unwrap();
+        root["archive"][&name] = json!(format!("{:x}", Sha256::digest(b"{")));
+        fs::write(&part_path, b"{").unwrap();
+        sign_root(&serde_json::to_vec(&root).unwrap());
+        assert_denied();
+        fs::write(&part_path, &original_part).unwrap();
+        fs::write(&root_path, &original_root).unwrap();
+        fs::write(&mac_path, &original_mac).unwrap();
+
+        // Deferred-but-unreferenced archive JSON is denied by inventory;
+        // non-history JSON retains exact generic validation rules.
+        let extra = dir.join("archive-extra.json");
+        crate::write_file(&extra, 0o600, b"{}").unwrap();
+        assert_denied();
+        fs::remove_file(&extra).unwrap();
+        let unknown = dir.join("other.json");
+        crate::write_file(&unknown, 0o600, b"{").unwrap();
+        assert_denied();
+        fs::remove_file(&unknown).unwrap();
+        let other = lab.0.join("state").join("members.json");
+        crate::write_file(&other, 0o600, b"{}").unwrap();
+        assert_denied();
+        fs::remove_file(&other).unwrap();
+        // Private mode is checked even for deferred files.
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&part_path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_denied();
+        fs::set_permissions(&part_path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            key.terminal_receipt(&store, request, owner, |txn| {
+                // The ordinary immutable Txn delivered to authorization sees the
+                // same bytes. It remains valid for generic readers.
+                assert_eq!(txn.get(NS, &name)?, Some(original_part.as_slice()));
+                Ok(())
+            })
+            .unwrap(),
+            Some(TerminalReceipt::Verified)
+        );
     }
 
     #[test]

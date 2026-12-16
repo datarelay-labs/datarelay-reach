@@ -413,6 +413,7 @@ scenarios:
     invariants:
       - Legacy file bytes and encryption envelopes round trip, and corrupt state fails closed
       - Concurrent transactions serialize, a killed commit leaves the prior tree, and rollback verifies every backup file
+      - Single-pass authenticated Native read projection refuses invalid signed JSON, unmatched archive inventory, malformed other state and insecure mode before exposing a snapshot; generic StateStore checks remain intact
       - "Native v9 retained archive preserves all parent/child IDs and terminal receipts beyond v8 lifetime limits, fails closed on missing/extra/altered buckets, and refuses history rewind or mutation"
       - "Complete workflow admission reserves both child slots, maximum recovery material and preview/receipt headroom; unrelated admissions cannot consume promised capacity; terminal transitions release active capacity"
       - "Legacy v8 overcommitted parents remain recoverable and consume existing reservation debt only within committed headroom; current binary authenticates v9 without rewriting"
