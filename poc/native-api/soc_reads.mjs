@@ -34,7 +34,8 @@ const caseAlertsInput=obj({selected_tenant_id:id,id,offset:{...time,minimum:1,ma
 const eventPage=obj({...windowOutput,items:{type:"array",maxItems:50,items:event},offset:page.offset,limit:page.limit,pagination:{const:"unstable_snapshot"}});
 const selectedEvent=obj({...event.properties,tenantid:id},["timestamp","tenantid"]);
 const selectedEventPage=obj({...eventPage.properties,items:{type:"array",maxItems:50,items:selectedEvent},selected_tenant_id:id,execution_authority:unknown});
-const selectedAlertDetail=obj({...alertDetail.properties,selected_tenant_id:id,tenantid:id,execution_authority:unknown},
+const selectedAlertDetail=obj({...alertDetail.properties,selected_tenant_id:id,tenantid:id,execution_authority:unknown,
+ source:{type:"object"},source_fidelity:{const:"native_json"}},
  ["id","index","timestamp","selected_tenant_id","tenantid","execution_authority"]);
 const selectedCaseAlerts=obj({...selectedCaseDetail.properties,
  associated_alerts:{type:"array",maxItems:20,items:selectedAlertDetail},
@@ -85,7 +86,7 @@ export const socReadRegistry=createNativeRegistry([
  spec("internal.soc.selected_case_inventory","Collect all bounded observed case association pages with one pinned relation revision",obj({selected_tenant_id:id,id}),selectedCaseInventory),
  spec("internal.soc.selected_case_alerts","Collect bounded verified associated alerts from an exact selected case",caseAlertsInput,selectedCaseAlerts),
  spec("internal.soc.selected_events","Read bounded events using explicit roster selection and row scope",obj({...page,selected_tenant_id:id},["start","end","limit","offset","selected_tenant_id"]),selectedEventPage),
- spec("internal.soc.selected_alert","Read exact SER reference in an explicit selected tenant",obj({id,index,selected_tenant_id:id}),selectedAlertDetail),
+ spec("internal.soc.selected_alert","Read exact SER reference in an explicit selected tenant, optionally including its bounded native JSON source",obj({id,index,selected_tenant_id:id,include_source:{const:true}},["id","index","selected_tenant_id"]),selectedAlertDetail),
  spec("internal.soc.selected_asset_context","Read exact asset tags from the signed-in tenant, without claiming an event relationship",obj({id:assetId,selected_tenant_id:id}),assetContext),
  spec("internal.soc.selected_collection","Collect bounded selected event pages and derive a retained-row timeline",obj({...window,selected_tenant_id:id},["start","end","selected_tenant_id"]),selectedCollection),
  spec("internal.soc.selected_investigation","Investigate an observed selected case-alert relationship with bounded event evidence",
@@ -176,7 +177,23 @@ const collectedEvents=(a,d)=>{
 const selectedCollectionValid=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&collectedEvents(a,d)&&
  d.items.every(r=>r.tenantid===a.selected_tenant_id)&&isDeepStrictEqual(d.timeline,retainedTimeline(a,d.items));
 const selectedCaseValid=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.cust_id===a.selected_tenant_id&&detail(a,d);
-const selectedAlertValid=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.tenantid===a.selected_tenant_id&&alert(a,d);
+function sourceValid(a,d){
+ if(a.include_source!==true)return !Object.hasOwn(d,"source")&&!Object.hasOwn(d,"source_fidelity");
+ const s=d.source;
+ if(!s||Object.getPrototypeOf(s)!==Object.prototype||d.source_fidelity!=="native_json"||
+  s.tenantid!==d.tenantid||s.timestamp!==d.timestamp||
+  ["score","severity"].some(k=>Object.hasOwn(s,k)!==Object.hasOwn(d,k)||s[k]!==d[k]))return false;
+ let nodes=0;
+ const bounded=(v,depth=0)=>{
+  if(++nodes>16384||depth>32)return false;
+  if(v===null||typeof v==="string"||typeof v==="boolean")return true;
+  if(typeof v==="number")return Number.isFinite(v)&&Math.abs(v)<=Number.MAX_SAFE_INTEGER;
+  if(Array.isArray(v))return v.every(x=>bounded(x,depth+1));
+  return v&&Object.getPrototypeOf(v)===Object.prototype&&Object.values(v).every(x=>bounded(x,depth+1));
+ };
+ return bounded(s)&&Buffer.byteLength(JSON.stringify(s))<=131072;
+}
+const selectedAlertValid=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.tenantid===a.selected_tenant_id&&alert(a,d)&&sourceValid(a,d);
 export function selectedCaseAlertsValid(a,d){
  const exact=(value,required,optional=[])=>value&&typeof value==="object"&&!Array.isArray(value)&&
    required.every(k=>Object.hasOwn(value,k))&&Object.keys(value).every(k=>required.includes(k)||optional.includes(k));

@@ -7333,3 +7333,34 @@ test("selected lifecycle compares embedded saved-query condition trees without g
   query.conditions=structuredClone(tree);reads=0;drift=true;assert.equal((await run()).status,"REVISION_CHANGED");
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("selected alert source reads exact tenant document and preserves nested native JSON",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex"),reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ const source={tenantid:"tenant-a",timestamp:1000,score:80,event_type:"fixture",nested:{items:[{label:"example",count:2}]}};
+ let row=structuredClone(source),mode="normal",requests=0,include=true;
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[{cust_id:"tenant-a",cust_name:"Lab"}]});
+  assert.equal(url,"/api/asset_events");assert.equal(options.method,"POST");requests++;
+  const q=JSON.parse(options.body).query;
+  assert.deepEqual(q._source,include?true:["tenantid","timestamp","score","severity"]);
+  assert.deepEqual(q.query.constant_score.filter.bool.must,[{term:{"tenantid.keyword":"tenant-a"}},{term:{_index:"aella-ser-fixture"}},{ids:{values:["a"]}}]);
+  if(mode==="denied")return reply({},403);
+  return reply({data:{timed_out:false,_shards:{failed:0},hits:{hits:[{_id:"a",_index:"aella-ser-fixture",_source:row}]}}});
+ };
+ const run=(flag=true)=>browserRead({origin,op:{id:"alert.detail",path:"/api/asset_events",method:"POST"},field:"trusted_binding",expected:identity.name,
+  buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null])),strictSocInventory:true,
+  parameters:{id:"a",index:"aella-ser-fixture",selected_tenant_id:"tenant-a",...(flag?{include_source:true}:{})}});
+ try{
+  const good=await run();assert.equal(good.status,"OK",JSON.stringify(good));assert.deepEqual(good.data.source,source);assert.equal(good.data.source_fidelity,"native_json");
+  row={...source,tenantid:"other"};assert.equal((await run()).status,"FORBIDDEN");
+  row={...source,large:"x".repeat(131072)};assert.equal((await run()).status,"LIMIT_EXCEEDED");
+  row=source;mode="denied";assert.equal((await run()).status,"FORBIDDEN");
+  mode="normal";include=false;const minimal=await run(false);assert.equal(minimal.status,"OK");assert.equal(Object.hasOwn(minimal.data,"source"),false);
+  assert.equal(requests,5);
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

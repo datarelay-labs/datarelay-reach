@@ -520,3 +520,25 @@ test("SOC comment plan binds inventory and rejects an unbound effect",async()=>{
  assert.equal((await run({...p,analysis_sha256:"d".repeat(64)})).status,"INVALID_INPUT");
  phase="HUMAN";assert.equal((await run()).status,"AUTH_REQUIRED");
 });
+
+test("selected alert source admission requires exact optional scope and fidelity",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="ok";
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({inspectInventoryCandidate:async(op,args)=>{
+   assert.equal(op,"alert.detail");
+   const data={id:args.id,index:args.index,timestamp:1500,tenantid:args.selected_tenant_id,selected_tenant_id:args.selected_tenant_id,execution_authority:"unverified"};
+   if(args.include_source||mode==="unexpected"){
+    data.source={tenantid:mode==="foreign"?"other":args.selected_tenant_id,timestamp:1500,nested:{x:[1,2]}};
+    data.source_fidelity="native_json";
+   }
+   if(mode==="missing")delete data.source;
+   return {status:"OK",data};
+  }})});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const run=(full=true)=>carrier.execute(page,{operation:"internal.soc.selected_alert",parameters:{selected_tenant_id:"tenant-a",id:"a",index:"aella-ser-fixture",...(full?{include_source:true}:{})}});
+ assert.equal((await run()).status,"OK");
+ mode="foreign";assert.equal((await run()).status,"NOT_OBSERVED");
+ mode="missing";assert.equal((await run()).status,"NOT_OBSERVED");
+ mode="unexpected";assert.equal((await run(false)).status,"NOT_OBSERVED");
+});

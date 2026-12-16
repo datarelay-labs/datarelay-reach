@@ -1434,12 +1434,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         rbacTenant=p.cust_id;
       }else if(op.id==="alert.detail"){
         const p=parameters,selectedAlert=strictSocInventory&&Object.hasOwn(p??{},"selected_tenant_id");
-        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(selectedAlert?3:2)||
+        const includeSource=selectedAlert&&Object.hasOwn(p,"include_source");
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(selectedAlert?3+Number(includeSource):2)||
+           (includeSource&&p.include_source!==true)||
            (selectedAlert&&(typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
              ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())))||
            !Object.hasOwn(p,"id")||!Object.hasOwn(p,"index")||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
            typeof p.index!=="string"||!/^aella-ser-[a-z0-9_.-]+$/u.test(p.index))return {status:"INVALID_INPUT"};
-        alertRef={id:p.id,index:p.index};
+        alertRef={id:p.id,index:p.index,...(includeSource?{include_source:true}:{})};
       }else if(op.id==="case.create"){
         const p=parameters;
         const validRef=row=>row&&Object.getPrototypeOf(row)===Object.prototype&&Reflect.ownKeys(row).length===2&&
@@ -3745,11 +3747,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return {status:"OK",data:projected};
         }
         if(alertRef)return readScopedAlert(alertRef);
-        async function readScopedAlert({id,index}){
+        async function readScopedAlert({id,index,include_source=false}){
           const selectedRead=selectedEvent||selectedCase;
+          if(include_source&&!selectedEvent)return {status:"INVALID_INPUT"};
           const tenant=selectedRead?selected:scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
-          const query={size:1,timeout:"2s",track_total_hits:false,_source:["tenantid","timestamp","score","severity"],
+          const query={size:1,timeout:"2s",track_total_hits:false,_source:include_source?true:["tenantid","timestamp","score","severity"],
             query:{constant_score:{filter:{bool:{must:[
               {term:{"tenantid.keyword":tenant}},{term:{_index:index}},{ids:{values:[id]}}]}}}}};
           const result=await read("/api/asset_events",262144,{query}),data=result.body?.data,hits=data?.hits?.hits;
@@ -3774,6 +3777,20 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             const n=row[field];
             if(!Number.isFinite(n)||Math.abs(n)>Number.MAX_SAFE_INTEGER)return {status:"UPSTREAM_ERROR"};
             projected[field]=n;
+          }
+          if(include_source){
+            let nodes=0;
+            const bounded=(v,depth=0)=>{
+              if(++nodes>16384||depth>32)return false;
+              if(v===null||typeof v==="string"||typeof v==="boolean")return true;
+              if(typeof v==="number")return Number.isFinite(v)&&Math.abs(v)<=Number.MAX_SAFE_INTEGER;
+              if(Array.isArray(v))return v.every(x=>bounded(x,depth+1));
+              return v&&Object.getPrototypeOf(v)===Object.prototype&&Object.values(v).every(x=>bounded(x,depth+1));
+            };
+            if(Object.getPrototypeOf(row)!==Object.prototype||!bounded(row)||
+              new TextEncoder().encode(JSON.stringify(row)).length>131072)return {status:"LIMIT_EXCEEDED"};
+            projected.source=row;
+            projected.source_fidelity="native_json";
           }
           return {status:"OK",data:projected};
         }

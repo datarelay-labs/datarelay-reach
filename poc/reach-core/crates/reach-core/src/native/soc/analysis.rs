@@ -242,6 +242,11 @@ fn package(
     let mut asset_ids = HashSet::new();
     let mut asset_context = Vec::new();
     let mut alert_observations = Vec::new();
+    if target_operation == "internal.soc.selected_alert" && target_input["include_source"] == true {
+        alert_observations.push(json!({"alert":evidence_ref(data)?,"timestamp":data["timestamp"],
+            "operation":target_operation,"source_result_sha256":digest(target_result)?,
+            "source_fidelity":"native_json","relationship":"standalone","completeness":"unverified"}));
+    }
     let mut alert_sources = HashSet::new();
     // Only the original observed Case membership grants admission of a
     // supplemental alert. A search result alone is never a Case relation.
@@ -305,9 +310,13 @@ fn package(
                     return None;
                 }
             }
-            alert_observations.push(json!({"alert":reference,"timestamp":timestamp,
+            let mut observation = json!({"alert":reference,"timestamp":timestamp,
                 "operation":op,"source_result_sha256":hash,"relationship":"observed",
-                "completeness":"unverified"}));
+                "completeness":"unverified"});
+            if input["include_source"] == true {
+                observation["source_fidelity"] = json!("native_json");
+            }
+            alert_observations.push(observation);
             if !investigation {
                 sources.push(
                     json!({"operation":op,"parameters":input,"result_sha256":hash,
@@ -753,7 +762,7 @@ fn alert_comment_projection(
     {
         return Err("INVALID_INPUT");
     }
-    let (operation, parameters) = match &analysis.target {
+    let (operation, mut parameters) = match &analysis.target {
         Target::Case { id } if super::super::valid_id(id) => (
             "internal.soc.selected_case_inventory",
             json!({"selected_tenant_id":tenant,"id":id}),
@@ -769,6 +778,9 @@ fn alert_comment_projection(
         _ => return Err("INVALID_INPUT"),
     };
     let p = &v["provenance"][0];
+    if operation == "internal.soc.selected_alert" && p["parameters"]["include_source"] == true {
+        parameters["include_source"] = json!(true);
+    }
     if p["operation"] != operation || p["parameters"] != parameters {
         return Err("INVALID_INPUT");
     }

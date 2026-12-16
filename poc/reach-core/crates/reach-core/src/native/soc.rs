@@ -39,6 +39,11 @@ pub(crate) enum SocRead<'a> {
         id: &'a str,
         index: &'a str,
     },
+    SelectedAlertSource {
+        tenant: &'a str,
+        id: &'a str,
+        index: &'a str,
+    },
     SelectedInvestigation {
         tenant: &'a str,
         case_id: &'a str,
@@ -263,7 +268,11 @@ fn input_ok(op: &str, p: &Value) -> bool {
                     .is_some_and(valid_selected_tenant)
         }
         "internal.soc.selected_alert" => {
-            fields(p, &["selected_tenant_id", "id", "index"], &[])
+            fields(
+                p,
+                &["selected_tenant_id", "id", "index"],
+                &["include_source"],
+            ) && p.get("include_source").is_none_or(|v| v == true)
                 && p["selected_tenant_id"]
                     .as_str()
                     .is_some_and(valid_selected_tenant)
@@ -395,6 +404,11 @@ impl SocRead<'_> {
                 json!({"selected_tenant_id":tenant,"id":id,"index":index}),
                 None,
             ),
+            Self::SelectedAlertSource { tenant, id, index } => (
+                "internal.soc.selected_alert",
+                json!({"selected_tenant_id":tenant,"id":id,"index":index,"include_source":true}),
+                None,
+            ),
             Self::SelectedCases(tenant) => (
                 "internal.soc.selected_cases",
                 json!({"selected_tenant_id":tenant}),
@@ -517,6 +531,35 @@ fn alert(p: &Value, d: &Value) -> bool {
         && ["score", "severity"]
             .iter()
             .all(|k| d.get(*k).is_none_or(num))
+}
+fn selected_alert_source(p: &Value, d: &Value) -> bool {
+    if p["include_source"] != true {
+        return d.get("source").is_none() && d.get("source_fidelity").is_none();
+    }
+    let s = &d["source"];
+    if !s.is_object()
+        || d["source_fidelity"] != "native_json"
+        || s["tenantid"] != d["tenantid"]
+        || s["timestamp"] != d["timestamp"]
+        || ["score", "severity"].iter().any(|k| s.get(k) != d.get(k))
+    {
+        return false;
+    }
+    fn bounded(v: &Value, depth: usize, nodes: &mut usize) -> bool {
+        *nodes += 1;
+        if depth > 32 || *nodes > 16384 {
+            return false;
+        }
+        match v {
+            Value::Number(n) => n
+                .as_f64()
+                .is_some_and(|x| x.is_finite() && x.abs() <= MAX_SAFE as f64),
+            Value::Array(a) => a.iter().all(|x| bounded(x, depth + 1, nodes)),
+            Value::Object(o) => o.values().all(|x| bounded(x, depth + 1, nodes)),
+            _ => true,
+        }
+    }
+    bounded(s, 0, &mut 0) && serde_json::to_vec(s).is_ok_and(|b| b.len() <= 131072)
 }
 fn event_rows(p: &Value, rows: &[Value]) -> bool {
     let (Some(start), Some(mut prev)) = (p["start"].as_u64(), p["end"].as_u64()) else {
@@ -1098,10 +1141,16 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
             let Some(object) = projected.as_object_mut() else {
                 return false;
             };
-            for k in ["selected_tenant_id", "tenantid", "execution_authority"] {
+            for k in [
+                "selected_tenant_id",
+                "tenantid",
+                "execution_authority",
+                "source",
+                "source_fidelity",
+            ] {
                 object.remove(k);
             }
-            alert(p, &projected)
+            alert(p, &projected) && selected_alert_source(p, d)
         }
         "case.detail" => detail(p, d),
         "alert.detail" => alert(p, d),
@@ -1223,6 +1272,39 @@ mod tests {
         body["data"]["summary"]["observed_histogram_sum"] = json!("1");
         body["data"]["windows"][0]["selected_tenant_id"] = json!("tenant-b");
         assert!(!valid_result("internal.soc.selected_report", p, &body));
+    }
+
+    #[test]
+    fn selected_source_is_bound_to_exact_reference_and_requested_shape() {
+        let p = SocRead::SelectedAlertSource {
+            tenant: "tenant-a",
+            id: "a",
+            index: "aella-ser-fixture",
+        }
+        .input()
+        .unwrap()["parameters"]
+            .clone();
+        let good = json!({"status":"OK","data":{"id":"a","index":"aella-ser-fixture","timestamp":1000,"score":80,
+            "selected_tenant_id":"tenant-a","tenantid":"tenant-a","execution_authority":"unverified",
+            "source_fidelity":"native_json","source":{"tenantid":"tenant-a","timestamp":1000,"score":80,"nested":{"items":[1,2]}}}});
+        assert!(valid_result("internal.soc.selected_alert", &p, &good));
+        for (path, v) in [
+            ("/data/source/tenantid", json!("foreign")),
+            ("/data/source/timestamp", json!(1001)),
+            ("/data/source/score", json!(81)),
+            ("/data/source/nested", json!("x".repeat(131072))),
+        ] {
+            let mut bad = good.clone();
+            *bad.pointer_mut(path).unwrap() = v;
+            assert!(!valid_result("internal.soc.selected_alert", &p, &bad));
+        }
+        let mut minimal = p.clone();
+        minimal.as_object_mut().unwrap().remove("include_source");
+        assert!(!valid_result(
+            "internal.soc.selected_alert",
+            &minimal,
+            &good
+        ));
     }
 
     #[test]
