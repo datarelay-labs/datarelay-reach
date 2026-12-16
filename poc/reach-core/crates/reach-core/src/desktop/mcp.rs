@@ -55,7 +55,7 @@ fn region_zoom(longest: u64) -> Option<u8> {
 
 /// The tools that may name a desktop, and what each does is above. The tools that answer `ROUTE_UNAVAILABLE` are listed
 /// so that a desktop named in them is not looked up as a browser site.
-const ROUTED: [&str; 24] = [
+const ROUTED: [&str; 25] = [
     "browser_capture",
     "browser_observe",
     "browser_snapshot",
@@ -65,6 +65,7 @@ const ROUTED: [&str; 24] = [
     "artifact_list",
     "artifact_fetch",
     "artifact_view",
+    "artifact_retain",
     "auth_status",
     "authenticate",
     "site_login",

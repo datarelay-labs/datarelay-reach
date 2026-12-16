@@ -697,3 +697,17 @@ Mutation checks (each made the intended new tests fail, then the sources were re
 Results: `cargo test -p reach-core --lib desktop::` 113 passed, 0 failed, 1 ignored; `cargo test -p reach-gateway` all passed; `cargo fmt --check` clean; clippy with `-D warnings` clean.
 
 NOT_RUN (lacking environment, not a product defect): real RDP against the jumphost after the new lifecycle (needs one Owner login): DPI and scaling, click and keyboard accuracy, input to screen latency, long session, multi-session isolation, artifact retention and re-fetch, and the auth-wait-expiry and normal-end events in the real journal. No new login link was issued.
+
+## RDP real E2E on at-secu-jumphost at 4023365, 2026-12-16 (one Owner login, read-only)
+
+One login link was issued once, after code, tests, deploy and scenario were ready. The Owner signed in at 02:20 UTC and the session was worked immediately. Customer jumphost: read-only actions only.
+
+Passed (real session):
+- Lifecycle journal in order: `desktop_login link_issued`, `form_opened`, `form_submitted`, then `desktop_state` none>connecting>auth_required>authenticating>active. Before the form was submitted `desktop_list` said `state none`, `login link_pending`: the link held no worker and no connection.
+- Capture FHD 1920x1080 (round 162-173 ms, 2.9 MB), region 640x360 (42 ms), 160x100 at zoom 4 (17 ms), 160x40 (7 ms), UHD 3840x2160 (528 ms, 14.4 MB), back to FHD (162 ms). `artifact_fetch` of a region capture: size and SHA-256 equal to the capture answer. `artifact_view` shows the PowerShell window and desktop correctly.
+- Pointer accuracy (hover only, 1920x1080): (38,30) highlighted the Recycle Bin, (1021,256) highlighted the window's close button.
+- Idle end: untouched for 5 minutes the session ended with `desktop_ended phase=active reason=idle how=ACTIVE last=status:active worker_alive=yes lasted_s=408` and `desktop_reclaimed clean=true`; exactly one end line. This is the line that was missing before the lifecycle fix.
+
+Defect found by the real run (product defect, fixed): `artifact_retain` on a desktop answered `SITE_UNAVAILABLE`. Cause: `artifact_retain` was missing from `ROUTED` in `desktop/mcp.rs`, so the call went to the browser artifact store; no test had called it for a desktop. Test first (failed: the desktop route returned nothing), then the one-line fix (`ROUTED` 24 to 25); `desktop::` 113 passed, workspace 450 passed, clippy clean. Not yet verified live: needs a new login after the fix is deployed.
+
+NOT_RUN, lacking environment or safe controls (not product defects): click and keyboard accuracy (typing or clicking on a customer jumphost is not read-only; needs a controlled Windows host), input-to-screen latency for input (hover was delivered, the capture shows the effect, but no timed input loop), DPI scaling other than the capture resolutions above, long session beyond 7 minutes (idle ended it), multi-session isolation (one member only), `artifact_retain` and re-fetch after the fix, `auth_wait_expired` in the real journal (needs a host that never answers NLA), `core_shutdown` on a real session (the deploy of the fix will end no session because none is open).

@@ -2931,6 +2931,20 @@ async fn a_capture_is_a_frame_kept_as_an_artifact_the_artifact_tools_read() {
     .await
     .unwrap();
     assert_eq!(viewed["content"][0]["type"], "image");
+    // Keeping a frame is routed to the desktop it names, not to the browser's artifact store
+    // (a real session answered SITE_UNAVAILABLE for it): it lasts as long as the session.
+    let kept = drive(&h, "artifact_retain", json!({"site_id": "Jump", "id": id})).await;
+    assert_eq!(kept["status"], "OK", "{kept}");
+    assert_eq!(kept["data"]["preserved"], "session", "{kept}");
+    assert_eq!(
+        drive(
+            &h,
+            "artifact_retain",
+            json!({"site_id": "Jump", "id": id, "x": 1})
+        )
+        .await["status"],
+        "INVALID_INPUT"
+    );
     // A desktop's frames are that desktop's: the same ID asked of another site reads nothing.
     assert_eq!(
         routed(
