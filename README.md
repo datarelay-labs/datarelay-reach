@@ -43,3 +43,9 @@
 4. ROADMAP의 독립 구현 트랙을 진행하고 실제 PoC 결과로 통합 인수 및 최종 설계를 확정.
 
 본 패키지에는 제품 내부 소스 코드, 실제 비공개 API 경로·요청 스키마, 고객 데이터, 인증정보를 포함하지 않는다. 실제 AIO 호출·테스트·코드 구현·GitHub 변경은 이번 문서 작성에서 수행하지 않았다.
+
+## License
+
+Data Relay Reach is source available, not open source. Personal, non-commercial use is free under the license. Business, organizational and commercial use (including internal operations and customer-owned deployments) requires a separate written commercial license from Data Relay Labs. Third-party licenses and rights already granted under earlier versions remain unaffected.
+
+See [LICENSE](LICENSE) for complete terms.
