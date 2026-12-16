@@ -40,6 +40,10 @@ const selectedCaseAlerts=obj({...selectedCaseDetail.properties,
  association_coverage:{enum:["count_matched","partial"]},offset:{...time,maximum:999},relation_revision:relationRevision,next_offset:{type:["integer","null"],minimum:1,maximum:999},
  snapshot:{const:"non_atomic"},completeness:unknown},
  [...selectedCaseDetail.required,"associated_alerts","observed_association_count","association_coverage","offset","relation_revision","next_offset","snapshot","completeness"]);
+const selectedCaseInventory=obj({selected_tenant_id:id,id,relation_revision:relationRevision,
+ pages:{type:"array",minItems:1,maxItems:50,items:selectedCaseAlerts},
+ verified_alert_count:{...time,maximum:1000},reported_alert_count:time,observed_association_count:{...time,maximum:1000},
+ association_coverage:{enum:["count_matched","partial"]},snapshot:{const:"non_atomic"},completeness:unknown,execution_authority:unknown});
 const timeline=obj({...windowOutput,items:{type:"array",maxItems:61,items:obj({minute_start:time,event_count:{...time,minimum:1}})}});
 const investigation=obj({case:caseDetail,alert:alertDetail,events:eventPage,timeline,relationship:{const:"observed"},snapshot:{const:"non_atomic"},completeness:unknown});
 const collection=obj({...windowOutput,items:{type:"array",maxItems:500,items:event},
@@ -76,6 +80,7 @@ const spec=(operation_id,summary,parameters,data)=>({operation:{operation_id,sum
 export const socReadRegistry=createNativeRegistry([
  spec("internal.soc.selected_cases","Project selected tenant cases from the observed root-wide first page",obj({selected_tenant_id:id}),selectedCaseList),
  spec("internal.soc.selected_case","Read exact selected tenant case summary",obj({selected_tenant_id:id,id,alert:ref},["selected_tenant_id","id"]),selectedCaseDetail),
+ spec("internal.soc.selected_case_inventory","Collect all bounded observed case association pages with one pinned relation revision",obj({selected_tenant_id:id,id}),selectedCaseInventory),
  spec("internal.soc.selected_case_alerts","Collect bounded verified associated alerts from an exact selected case",caseAlertsInput,selectedCaseAlerts),
  spec("internal.soc.selected_events","Read bounded events using explicit roster selection and row scope",obj({...page,selected_tenant_id:id},["start","end","limit","offset","selected_tenant_id"]),selectedEventPage),
  spec("internal.soc.selected_alert","Read exact SER reference in an explicit selected tenant",obj({id,index,selected_tenant_id:id}),selectedAlertDetail),
@@ -198,6 +203,33 @@ export function selectedCaseAlertsValid(a,d){
   prior=key;return true;
  });
 }
+// Retain every underlying page for independent Core validation. A stable
+// observed list is not proof of complete upstream source pagination.
+export function summarizeCasePages(args,pages){
+ if(!Array.isArray(pages)||pages.length<1||pages.length>50)return null;
+ const first=pages[0];
+ let offset=0,count=0,prior="";
+ for(let i=0;i<pages.length;i++){
+  const page=pages[i];
+  if(!selectedCaseAlertsValid({...args,...(i?{offset,expected_revision:first.relation_revision}:{})},page)||
+     ["id","cust_id","selected_tenant_id","organization_evidence","status","severity","alert_count","observed_association_count","relation_revision"].some(k=>page[k]!==first[k]))return null;
+  for(const r of page.associated_alerts){
+   const key=r.index+"/"+r.id;
+   if(key<=prior)return null;
+   prior=key;count++;
+  }
+  if(i===pages.length-1){
+   if(page.next_offset!==null||count!==first.observed_association_count)return null;
+  }else{
+   if(page.next_offset===null)return null;
+   offset=page.next_offset;
+  }
+ }
+ return {...args,relation_revision:first.relation_revision,pages,verified_alert_count:count,
+   reported_alert_count:first.alert_count,observed_association_count:first.observed_association_count,
+   association_coverage:count===first.alert_count?"count_matched":"partial",snapshot:"non_atomic",
+   completeness:"unverified",execution_authority:"unverified"};
+}
 const rule=(checkResult,checkInput=()=>true)=>Object.freeze({checkInput,checkResult});
 const validSelection=a=>!["all","all-tenants","all_tenants","root"].includes(a.selected_tenant_id.toLowerCase());
 function reportValid(a,d,selected){
@@ -212,6 +244,7 @@ export const socReadHandlers=Object.freeze({
  "internal.soc.selected_cases":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.observed_count===d.items.length&&
    new Set(d.items.map(r=>r._id)).size===d.items.length&&d.items.every(r=>r.cust_id===a.selected_tenant_id&&safeText(r.name)),validSelection),
  "internal.soc.selected_case":rule(selectedCaseValid,validSelection),
+ "internal.soc.selected_case_inventory":rule((a,d)=>isDeepStrictEqual(summarizeCasePages(a,d.pages),d),validSelection),
  "internal.soc.selected_case_alerts":rule(selectedCaseAlertsValid,a=>validSelection(a)&&
     Object.hasOwn(a,"offset")===Object.hasOwn(a,"expected_revision")),
  "internal.soc.selected_events":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&events(a,d)&&d.items.every(r=>r.tenantid===a.selected_tenant_id),

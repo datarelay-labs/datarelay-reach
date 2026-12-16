@@ -1277,6 +1277,26 @@ impl Workers {
         .await
     }
 
+    #[allow(dead_code)]
+    pub(crate) async fn native_soc_case_inventory_artifact(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        id: &str,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        self.native_soc_artifact(
+            member,
+            site,
+            page,
+            crate::native::SocRead::SelectedCaseInventory { tenant, id },
+            bounds,
+        )
+        .await
+    }
+
     async fn native_soc_artifact(
         &self,
         member: &str,

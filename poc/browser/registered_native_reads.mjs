@@ -7,7 +7,7 @@ import {createPublicNativeDispatcher,nativeOperationRegistry} from "../mcp/publi
 import Ajv from "ajv";
 import {composeReadEngines} from "../native-api/read_engines.mjs";
 import {collectNativeEvents} from "../native-api/collector.mjs";
-import {socReadRegistry,reportWindows,summarizeEventWindows,retainedTimeline} from "../native-api/soc_reads.mjs";
+import {socReadRegistry,reportWindows,summarizeEventWindows,retainedTimeline,summarizeCasePages} from "../native-api/soc_reads.mjs";
 import {athReadRegistry} from "../native-api/ath_reads.mjs";
 import {inactiveAthBody,savedQueryCreateBody} from "./planned_body_permit.mjs";
 import {compileCreationQuery,verifyCreationQuery,compileHistoricalQuery} from "../native-api/query_creation_profiles.mjs";
@@ -377,6 +377,22 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       return {status:"OK",data:{items,pages,duplicates,unkeyed,coverage,reason,collected:items.length,
         window_start:args.start,window_end:args.end,pagination:"unstable_snapshot",completeness:"unverified",timeline:timeline.data,
         ...(selected?{selected_tenant_id,execution_authority:"unverified",timeline_basis:"retained_rows"}:{})}};
+    }
+    if(id==="internal.soc.selected_case_inventory"){
+      const pages=[];
+      let request=args;
+      for(let n=0;n<50;n++){
+        if(!live()||phase()!=="AI")return fail("AUTH_REQUIRED");
+        const result=await socReads.execute("internal.soc.selected_case_alerts",request,socReadRegistry.revision);
+        if(result.status!=="OK")return result;
+        pages.push(result.data);
+        if(result.data.next_offset===null){
+          const data=summarizeCasePages(args,pages);
+          return data?{status:"OK",data}:fail("REVISION_CHANGED");
+        }
+        request={...args,offset:result.data.next_offset,expected_revision:pages[0].relation_revision};
+      }
+      return fail("LIMIT_EXCEEDED");
     }
     if(id==="internal.soc.selected_case_alerts")return bound.inspectInventoryCandidate("case.detail",{...args,include_alerts:true});
     if(id==="internal.soc.selected_cases"||id==="internal.soc.selected_case"||id==="internal.soc.selected_events"||id==="internal.soc.selected_alert")

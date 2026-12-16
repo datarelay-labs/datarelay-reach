@@ -40,6 +40,10 @@ pub(crate) enum SocRead<'a> {
         min_score: Option<f64>,
     },
     SelectedCases(&'a str),
+    SelectedCaseInventory {
+        tenant: &'a str,
+        id: &'a str,
+    },
     SelectedCaseAlertsPage {
         tenant: &'a str,
         id: &'a str,
@@ -175,6 +179,13 @@ fn input_ok(op: &str, p: &Value) -> bool {
                     .as_str()
                     .is_some_and(valid_selected_tenant)
         }
+        "internal.soc.selected_case_inventory" => {
+            fields(p, &["selected_tenant_id", "id"], &[])
+                && p["selected_tenant_id"]
+                    .as_str()
+                    .is_some_and(valid_selected_tenant)
+                && id(&p["id"])
+        }
         "internal.soc.selected_case_alerts" => {
             fields(
                 p,
@@ -285,6 +296,7 @@ pub(super) fn operation(op: &str) -> bool {
             | "internal.soc.selected_cases"
             | "internal.soc.selected_case"
             | "internal.soc.selected_case_alerts"
+            | "internal.soc.selected_case_inventory"
             | "internal.soc.selected_events"
             | "internal.soc.selected_alert"
             | "internal.soc.selected_collection"
@@ -366,6 +378,11 @@ impl SocRead<'_> {
             } => (
                 "internal.soc.selected_case_alerts",
                 json!({"selected_tenant_id":tenant,"id":id,"offset":offset,"expected_revision":revision}),
+                None,
+            ),
+            Self::SelectedCaseInventory { tenant, id } => (
+                "internal.soc.selected_case_inventory",
+                json!({"selected_tenant_id":tenant,"id":id}),
                 None,
             ),
             Self::SelectedCaseAlerts { tenant, id } => (
@@ -819,6 +836,72 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                         })
                 })
         }
+        "internal.soc.selected_case_inventory" => {
+            let Some(pages) = d["pages"].as_array() else {
+                return false;
+            };
+            if pages.is_empty() || pages.len() > 50 {
+                return false;
+            }
+            let first = &pages[0];
+            let mut offset = 0u64;
+            let mut count = 0u64;
+            let mut prior = String::new();
+            for (i, page) in pages.iter().enumerate() {
+                let args = if i == 0 {
+                    p.clone()
+                } else {
+                    json!({"id":p["id"],"selected_tenant_id":p["selected_tenant_id"],"offset":offset,"expected_revision":first["relation_revision"]})
+                };
+                if !valid_result(
+                    "internal.soc.selected_case_alerts",
+                    &args,
+                    &json!({"status":"OK","data":page}),
+                ) || [
+                    "id",
+                    "cust_id",
+                    "selected_tenant_id",
+                    "organization_evidence",
+                    "status",
+                    "severity",
+                    "alert_count",
+                    "observed_association_count",
+                    "relation_revision",
+                ]
+                .iter()
+                .any(|k| page[*k] != first[*k])
+                {
+                    return false;
+                }
+                for row in page["associated_alerts"].as_array().unwrap() {
+                    let key = format!(
+                        "{}/{}",
+                        row["index"].as_str().unwrap(),
+                        row["id"].as_str().unwrap()
+                    );
+                    if key <= prior {
+                        return false;
+                    }
+                    prior = key;
+                    count += 1;
+                }
+                if i + 1 == pages.len() {
+                    if !page["next_offset"].is_null()
+                        || first["observed_association_count"] != json!(count)
+                    {
+                        return false;
+                    }
+                } else if let Some(next) = page["next_offset"].as_u64() {
+                    offset = next;
+                } else {
+                    return false;
+                }
+            }
+            *d == json!({"id":p["id"],"selected_tenant_id":p["selected_tenant_id"],"relation_revision":first["relation_revision"],
+                "pages":pages,"verified_alert_count":count,"reported_alert_count":first["alert_count"],"observed_association_count":first["observed_association_count"],
+                "association_coverage":if first["alert_count"]==json!(count){"count_matched"}else{"partial"},
+                "snapshot":"non_atomic","completeness":"unverified","execution_authority":"unverified"})
+        }
         "internal.soc.selected_case_alerts" => {
             let mut base = d.clone();
             let Some(obj) = base.as_object_mut() else {
@@ -1244,6 +1327,54 @@ mod tests {
         }
         .input()
         .is_none());
+    }
+
+    #[test]
+    fn selected_case_inventory_recomputes_every_page_and_rejects_cross_page_drift() {
+        let p = json!({"selected_tenant_id":"tenant-a","id":"case-1"});
+        let row = |n: u64| {
+            json!({"id":format!("alert-{n:03}"),"index":"aella-ser-fixture","timestamp":1000,
+            "selected_tenant_id":"tenant-a","tenantid":"tenant-a","execution_authority":"unverified"})
+        };
+        let page = |offset: u64, rows: Vec<Value>, next: Value| {
+            json!({"id":"case-1","cust_id":"tenant-a","status":"New","severity":"High",
+            "alert_count":21,"selected_tenant_id":"tenant-a","organization_evidence":"matched","execution_authority":"unverified",
+            "associated_alerts":rows,"observed_association_count":21,"association_coverage":"partial",
+            "offset":offset,"relation_revision":"a".repeat(64),"next_offset":next,"snapshot":"non_atomic","completeness":"unverified"})
+        };
+        let first = page(0, (0..20).map(row).collect(), json!(20));
+        let last = page(20, vec![row(20)], Value::Null);
+        let body = json!({"status":"OK","data":{"id":"case-1","selected_tenant_id":"tenant-a","relation_revision":"a".repeat(64),
+            "pages":[first,last],"verified_alert_count":21,"reported_alert_count":21,"observed_association_count":21,
+            "association_coverage":"count_matched","snapshot":"non_atomic","completeness":"unverified","execution_authority":"unverified"}});
+        let verify = |v: &Value| valid_result("internal.soc.selected_case_inventory", &p, v);
+        assert!(verify(&body));
+        for (path, value) in [
+            ("/data/pages/1/associated_alerts/0/id", json!("alert-019")),
+            (
+                "/data/pages/1/associated_alerts/0/tenantid",
+                json!("tenant-b"),
+            ),
+            ("/data/pages/1/status", json!("Resolved")),
+            ("/data/pages/1/offset", json!(19)),
+            ("/data/pages/1/relation_revision", json!("b".repeat(64))),
+            ("/data/verified_alert_count", json!(20)),
+            ("/data/completeness", json!("complete")),
+        ] {
+            let mut bad = body.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert!(!verify(&bad), "{path}");
+        }
+        let mut truncated = body.clone();
+        truncated["data"]["pages"].as_array_mut().unwrap().pop();
+        assert!(!verify(&truncated));
+        let mut partial = body.clone();
+        partial["data"]["reported_alert_count"] = json!(22);
+        partial["data"]["association_coverage"] = json!("partial");
+        for page in partial["data"]["pages"].as_array_mut().unwrap() {
+            page["alert_count"] = json!(22);
+        }
+        assert!(verify(&partial));
     }
 
     #[test]

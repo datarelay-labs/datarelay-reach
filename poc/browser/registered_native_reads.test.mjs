@@ -441,3 +441,37 @@ test("selected case alert inventory uses the private descriptor and exact bound 
  mode="drift";assert.deepEqual(await run(),{status:"REVISION_CHANGED"});
  assert.equal(calls,4);
 });
+test("case inventory composes pinned pages and refuses cross-page gaps, drift and duplicates",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="normal",calls=[];
+ const tenant="tenant-a",caseId="case-1",input={selected_tenant_id:tenant,id:caseId};
+ const row=n=>({id:"alert-"+String(n).padStart(3,"0"),index:"aella-ser-fixture",timestamp:1000,tenantid:tenant,selected_tenant_id:tenant,execution_authority:"unverified"});
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({inspectInventoryCandidate:async(op,a)=>{
+    assert.equal(op,"case.detail");assert.equal(a.include_alerts,true);assert.equal(a.selected_tenant_id,tenant);assert.equal(a.id,caseId);
+    const offset=a.offset??0;calls.push(offset);
+    if(offset)assert.equal(a.expected_revision,pin);
+    if(offset&&mode==="denied")return {status:"FORBIDDEN"};
+    const observed=mode==="empty"?0:21,reported=mode==="partial"?22:observed;
+    const rows=Array.from({length:Math.min(20,observed-offset)},(_,i)=>row(offset+i));
+    if(offset&&mode==="duplicate")rows[0]=row(19);
+    return {status:"OK",data:{...input,cust_id:tenant,status:offset&&mode==="case-drift"?"Resolved":"New",severity:"High",
+      alert_count:reported,organization_evidence:"matched",execution_authority:"unverified",
+      associated_alerts:rows,observed_association_count:observed,association_coverage:rows.length===reported?"count_matched":"partial",
+      offset,relation_revision:offset&&mode==="revision-drift"?"f".repeat(64):pin,
+      next_offset:offset+rows.length<observed?offset+rows.length:null,snapshot:"non_atomic",completeness:"unverified"}};
+   }})});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const run=async(m)=>{mode=m;calls=[];return carrier.execute(page,{operation:"internal.soc.selected_case_inventory",parameters:input});};
+ const good=await run("normal");assert.equal(good.status,"OK",JSON.stringify(good));
+ assert.deepEqual(calls,[0,20]);assert.equal(good.data.verified_alert_count,21);
+ assert.equal(good.data.association_coverage,"count_matched");assert.equal(good.data.completeness,"unverified");
+ assert.equal(good.data.pages.length,2);
+ const partial=await run("partial");assert.equal(partial.status,"OK",JSON.stringify(partial));
+ assert.equal(partial.data.association_coverage,"partial");assert.equal(partial.data.reported_alert_count,22);
+ assert.equal(partial.data.verified_alert_count,21);
+ const empty=await run("empty");assert.equal(empty.status,"OK");assert.equal(empty.data.verified_alert_count,0);
+ for(const m of ["duplicate","case-drift","revision-drift"]){const r=await run(m);assert.notEqual(r.status,"OK",m);assert.equal(r.data,undefined);}
+ assert.deepEqual(await run("denied"),{status:"FORBIDDEN"});
+ assert.deepEqual(await carrier.execute(page,{operation:"internal.soc.selected_case_inventory",parameters:{...input,selected_tenant_id:"all-tenants"}}),{status:"INVALID_INPUT"});
+});
