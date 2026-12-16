@@ -828,3 +828,24 @@ Decision on a self-built RDP server: an IronRDP server fixture (`ironrdp-server`
 | RW-06 | Added latency and packet loss on a live session |
 | RW-07 | Sustained CPU and memory of a busy session (video, scrolling) for 5 and 10 sessions |
 | RW-08 | Multi-session isolation with several accounts on one host |
+
+### WP-C: Browser and RDP common components, audit of 2026-12-16
+
+Method: read the code of both paths side by side (`desktop.rs`, `workers.rs`, `reach-supervisor`, `reach-artifact`, `evidence/`), list every policy that exists twice, and for each decide whether the difference is a protocol fact (kept) or an accident (unified). The full workspace gate (496 passed, 0 failed) and the earlier live runs are the regression evidence; no separate integrated Browser plus RDP live run was made this round (it needs a Windows target, RW-07).
+
+| Area | Browser | RDP | Verdict |
+|---|---|---|---|
+| Credential isolation | Saved sign-in is an encrypted snapshot (key file outside the state directory, deleted on logout and revoke); no password ever reaches Core | Windows credentials are handed to the worker once in a `Zeroizing` buffer (2048 B record), never stored, never logged; a restart needs a new sign-in | Different on purpose: a browser has cookies to save, a desktop has none. Neither path stores or logs a password |
+| Auth lifecycle and restore | Restore from the snapshot, with a logged reason when it is discarded (`session_restore result=discarded reason=`) | No restore; four separate sign-in clocks (link 30 min, form 10 min, connect 30 s, credential attempt 120 s) | Intentional |
+| Worker and session management | Rust supervisor, one process group per worker, `SIGKILL` of the group, pending requests settle as `WORKER_LOST` | Rust worker per desktop, reclaimed through `desktop_reclaimed clean=`; an unconfirmed cleanup keeps its slot so capacity is never handed out twice | Same pattern (group kill, idempotent close, settle pending). Not merged: the protocols differ |
+| Artifact and capture engines | `reach-artifact` store and the sealed durable vault | The same store and vault; `contract/gateway_catalog.json` plus the desktop router test requires every `site_id` tool to be claimed | UNIFIED (one engine). WP-A persistence therefore covers both |
+| Resource management | Idle 900 s for saved sessions (reclaimed, restored on next use); unsaved 24 h; host memory pool | Idle 5 min, lifetime 60 min; per session 512 MiB RSS, 64 files, 80 MiB spool; shared host budget | Numbers differ on purpose (an RDP desktop costs a Windows session, a browser costs a profile); one budget mechanism |
+| Timeouts and cancellation | Worker hello 10 s | Worker hello 5 s; input 5 s, capture 15 s, resize 10 s | Intentional; both end a call with a typed result, never silence |
+| Fault recovery | `WORKER_LOST`, session restore from the snapshot | `desktop_ended reason=`, close clean or kept slot | Same shape |
+| Shutdown and restart | One 250 ms tick drives workers and desktops; `shutdown_in_order`; member logout closes only that member's desktops | same tick, same order | UNIFIED |
+| Health | `/health` fields | same endpoint | UNIFIED |
+| Key vocabulary (found twice, six copies) | n/a | Core, worker, Node worker protocol, Node fixture, viewer and README | FIXED: one contract file with five conformance tests (c0d52b2) |
+| Node legacy RDP stack (`poc/rdp/*.mjs`, fixture protocol, evidence registry) | n/a | Still duplicates the protocol in Node | RESIDUAL, not removed: it is the oracle of the Node tests; retiring it is a separate change with its own plan |
+| `/etc/reach-core/core.json.pre-*` | n/a | n/a | RESIDUAL: 30+ old copies, not pruned (operations list) |
+
+CI finding of this round (WP-F): the heads 61f5e17 and c0d52b2 failed `affected-tests` (scenario POC-RDP-V1-001 runs `cargo fmt --check` and `cargo clippy -- -D warnings` in `poc/rdp/worker`). The cause was one unformatted array in a new worker test; the local gate had covered the Core workspace but not the worker crate. The formatting was fixed and the local gate now also runs worker `fmt --check` and `clippy -D warnings` (`/tmp/w16/rdpw_ci.sh` on the development host). The result for the fixed head is recorded in ROADMAP only after its CI has been read.

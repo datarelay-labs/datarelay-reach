@@ -877,7 +877,14 @@ mod tests {
                 "{key}"
             );
         }
-        for key in ["CapsLock", "NumLock", "PrintScreen", "Numpad1", "space", "PageUP"] {
+        for key in [
+            "CapsLock",
+            "NumLock",
+            "PrintScreen",
+            "Numpad1",
+            "space",
+            "PageUP",
+        ] {
             assert!(
                 !accepted(&format!(
                     r#"{{"type":"input_key","action":"down","key":"{key}","modifiers":[]}}"#
