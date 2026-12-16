@@ -21,6 +21,22 @@ fn mode(v: &Value) -> bool {
 pub(super) fn valid_input(p: &Value) -> bool {
     p["id"].as_str().is_some_and(valid_id)
         && match p["kind"].as_str() {
+            Some("assign") => {
+                keys(p, &["id", "kind", "tenants"])
+                    && p["tenants"].as_array().is_some_and(|rows| {
+                        let mut seen = std::collections::HashSet::new();
+                        !rows.is_empty()
+                            && rows.len() <= 256
+                            && rows.iter().all(|r| {
+                                keys(r, &["tenant_id", "expected_profile_id"])
+                                    && r["tenant_id"]
+                                        .as_str()
+                                        .is_some_and(|id| valid_id(id) && seen.insert(id))
+                                    && r["expected_profile_id"].as_str().is_some_and(valid_id)
+                            })
+                            && rows.iter().any(|r| r["expected_profile_id"] != p["id"])
+                    })
+            }
             Some("rename") => {
                 keys(p, &["id", "kind", "name", "expected"])
                     && name(&p["name"])
@@ -50,8 +66,12 @@ pub(super) fn valid_projection(d: &Value, k: &str) -> bool {
         && d["propagation"] == "NOT_VERIFIED"
 }
 pub(super) fn witness(p: &Value, d: &Value) -> Value {
-    json!({"id":p["id"],"desired_revision":d["desired_revision"],"build_revision":d["build_revision"],"organization_id":d["organization_id"],
-  "propagation":"NOT_VERIFIED","identity_binding":d["identity_binding"],"registry_revision":d["registry_revision"]})
+    let mut v = json!({"id":p["id"],"desired_revision":d["desired_revision"],"build_revision":d["build_revision"],"organization_id":d["organization_id"],
+  "propagation":"NOT_VERIFIED","identity_binding":d["identity_binding"],"registry_revision":d["registry_revision"]});
+    if p["kind"] == "assign" {
+        v["kind"] = json!("assign");
+    }
+    v
 }
 pub(super) fn valid_plan(site: &Site, p: &Value, result: &Value) -> bool {
     let d = &result["data"];
@@ -88,7 +108,62 @@ pub(super) fn valid_plan(site: &Site, p: &Value, result: &Value) -> bool {
         .iter()
         .all(|k| d[*k].as_str().is_some_and(revision))
         || d["definition_revision"] == d["desired_revision"]
-        || !keys(b, &["_id", "org_id", "name", "tenants", "settings"])
+        || ![a, b]
+            .iter()
+            .all(|v| serde_json::to_vec(v).is_ok_and(|x| x.len() <= 12000))
+    {
+        return false;
+    }
+    if p["kind"] == "assign" {
+        let profile = &b["profile"];
+        if !keys(b, &["profile", "assignments"])
+            || !keys(profile, &["_id", "org_id", "name", "settings"])
+            || profile["_id"] != p["id"]
+            || profile["org_id"] != d["organization_id"]
+            || !profile["name"]
+                .as_str()
+                .is_some_and(|s| bounded(s, 256) && !s.trim().is_empty())
+            || !profile["settings"].is_object()
+            || !b["assignments"].as_array().is_some_and(|rows| {
+                rows.len() <= 256
+                    && rows.iter().all(|r| {
+                        keys(r, &["tenant_id", "profile_id"])
+                            && r["tenant_id"].as_str().is_some_and(valid_id)
+                            && r["profile_id"].as_str().is_some_and(valid_id)
+                    })
+                    && rows
+                        .windows(2)
+                        .all(|w| w[0]["tenant_id"].as_str() < w[1]["tenant_id"].as_str())
+            })
+        {
+            return false;
+        }
+        let mut desired = b.clone();
+        let mut changes = Vec::new();
+        let rows = desired["assignments"].as_array_mut().expect("validated");
+        for t in p["tenants"].as_array().expect("validated") {
+            let Some(row) = rows.iter_mut().find(|r| r["tenant_id"] == t["tenant_id"]) else {
+                return false;
+            };
+            if row["profile_id"] != t["expected_profile_id"] {
+                return false;
+            }
+            if row["profile_id"] != p["id"] {
+                row["profile_id"] = p["id"].clone();
+                changes.push(t["tenant_id"].clone());
+            }
+        }
+        return !changes.is_empty()
+            && *a == json!({"profile_id":p["id"],"tenants":changes})
+            && watchlist_digest(b).as_deref() == d["definition_revision"].as_str()
+            && watchlist_digest(&desired).as_deref() == d["desired_revision"].as_str()
+            && d["body_json"].as_str().is_some_and(|s| {
+                s.len() <= 12000 && serde_json::from_str::<Value>(s).is_ok_and(|v| v == *a)
+            })
+            && serde_json::to_vec(&json!({"parameters":p,"evidence":d}))
+                .is_ok_and(|b| b.len() <= 65536);
+    }
+    if !keys(b, &["_id", "org_id", "name", "tenants", "settings"])
         || b["_id"] != p["id"]
         || b["org_id"] != d["organization_id"]
         || !name(&b["name"])

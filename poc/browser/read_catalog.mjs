@@ -614,7 +614,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       if(nativeDetectionConfig!==null){
         const m=nativeDetectionConfig,hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
         if(!m||Object.getPrototypeOf(m)!==Object.prototype||!["inspect","plan","effect"].includes(m.mode)||
-          !["detection.profile.rename","detection.preference.update"].includes(op.id)||
+          !["detection.profile.rename","detection.preference.update","detection.profile.assign_tenants"].includes(op.id)||
           Reflect.ownKeys(m).length!==(m.mode==="effect"?5:1)||
           (m.mode==="effect"?(typeof nativeEffect!=="string"||!nativeEffect||![m.definition_revision,m.desired_revision,m.build_revision].every(hex)||
             typeof m.organization_id!=="string"||!m.organization_id||m.organization_id.length>256):nativeEffect!==null)||
@@ -1027,6 +1027,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !interval(p.expected_hours)||!interval(p.hours)||(profile&&
              (typeof p.profile_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.profile_id))))return {status:"INVALID_INPUT"};
         alertSuppression={...p};
+      }else if(op.id==="detection.profile.assign_tenants"&&nativeDetectionConfig?.mode==="inspect"){
+        const p=parameters;
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||
+          typeof p.profile_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.profile_id))return {status:"INVALID_INPUT"};
+        detectionProfile={profile_id:p.profile_id};
       }else if(op.id==="detection.profile.assign_tenants"){
         const p=parameters;
         const exact=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
@@ -2640,6 +2645,59 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             const targetProfiles=rows.filter(row=>row._id===profile_id);
             if(targetProfiles.length!==1)return {status:targetProfiles.length?"CONFLICT":"NOT_OBSERVED"};
 
+            if(nativeDetectionConfig){
+              const m=nativeDetectionConfig;
+              if(!explicitOrganization)return {status:"FORBIDDEN"};
+              const validId=v=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
+              const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
+              const digest=async v=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical(v)))))).map(x=>x.toString(16).padStart(2,"0")).join("");
+              const load=async()=>{
+                const profiles=await read(inventory,262144),r=await read("/api/dms/tenants",1048576);
+                if(!await sameIdentity()||profiles.status===401||r.status===401)return {status:"AUTH_REQUIRED"};
+                if(profiles.status===403||r.status===403)return {status:"FORBIDDEN"};
+                const ps=profiles.body?.data,ts=r.body?.data?.tenants;
+                if(profiles.status!==200||r.status!==200||!Array.isArray(ps)||!Array.isArray(ts)||ts.length>256||
+                  ps.some(x=>x?.org_id!==scopedOrganization||!validId(x._id))||new Set(ps.map(x=>x._id)).size!==ps.length||
+                  ts.some(x=>x?.org_id!==scopedOrganization||!validId(x.tenant_id)||!validId(x.profile_id))||
+                  new Set(ts.map(x=>x.tenant_id)).size!==ts.length)return {status:"NOT_OBSERVED"};
+                const found=ps.filter(x=>x._id===profile_id);
+                if(found.length!==1||typeof found[0].name!=="string"||!found[0].settings||Object.getPrototypeOf(found[0].settings)!==Object.prototype)
+                  return {status:"NOT_OBSERVED"};
+                const profile={_id:profile_id,name:found[0].name,org_id:scopedOrganization,settings:found[0].settings};
+                const assignments=ts.map(x=>({tenant_id:x.tenant_id,profile_id:x.profile_id})).sort((a,b)=>a.tenant_id<b.tenant_id?-1:a.tenant_id>b.tenant_id?1:0);
+                if(assignments.some(x=>!ps.some(p=>p._id===x.profile_id)))return {status:"NOT_OBSERVED"};
+                const state={profile,assignments};
+                if(new TextEncoder().encode(JSON.stringify(state)).length>12000)return {status:"LIMIT_EXCEEDED"};
+                return {status:"OK",state,revision:await digest(state)};
+              };
+              const initial=await load();if(initial.status!=="OK")return {status:initial.status};
+              const scope={organization_id:scopedOrganization,build_revision:hash,definition_revision:initial.revision};
+              if(m.mode==="inspect")return {status:"OK",data:{id:profile_id,...scope,propagation:"NOT_VERIFIED"}};
+              if(m.mode==="effect"&&Object.keys(scope).some(k=>scope[k]!==m[k]))return {status:"REVISION_CHANGED"};
+              if(tenants.length>256)return {status:"LIMIT_EXCEEDED"};
+              const next=structuredClone(initial.state),changes=[];
+              for(const t of tenants){
+                const row=next.assignments.find(x=>x.tenant_id===t.tenant_id);
+                if(!row)return {status:"NOT_OBSERVED"};
+                if(row.profile_id!==t.expected_profile_id)return {status:"CONFLICT"};
+                if(row.profile_id!==profile_id){row.profile_id=profile_id;changes.push(t.tenant_id);}
+              }
+              if(!changes.length)return {status:"CONFLICT"};
+              const desired_revision=await digest(next),body={profile_id,tenants:changes};
+              const latest=await load();if(latest.status!=="OK")return {status:latest.status};
+              if(latest.revision!==initial.revision)return {status:"REVISION_CHANGED"};
+              if(m.mode==="plan")return {status:"NATIVE_PLAN",data:{body,before:initial.state,...scope,desired_revision}};
+              if(m.desired_revision!==desired_revision)return {status:"REVISION_CHANGED"};
+              try{
+                const response=await fetch(path,{method:"PUT",credentials:"same-origin",redirect:"error",cache:"no-store",
+                  signal:AbortSignal.timeout(8000),headers:{"Content-Type":"application/json","X-ISOC-Native-Effect":nativeEffect},body:JSON.stringify(body)});
+                await response.body?.cancel();
+                if(response.status!==200)return {status:"OUTCOME_UNKNOWN"};
+                const saved=await load();
+                if(saved.status!=="OK"||saved.revision!==desired_revision)return {status:"OUTCOME_UNKNOWN"};
+                return {status:"OK",data:{profile_id,tenant_count:tenants.length,changed_count:changes.length,propagation:"NOT_VERIFIED"}};
+              }catch{return {status:"OUTCOME_UNKNOWN"};}
+            }
             const byTenant=result=>{
               const list=result.body?.data?.tenants;
               if(result.status!==200||!Array.isArray(list))return null;

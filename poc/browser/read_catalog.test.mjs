@@ -7069,3 +7069,39 @@ test("private detection profile configuration preserves assigned tenants and exa
   assert.equal(saved.name,"New profile");assert.equal(saved.settings.new_detection_preference.rule.experimental,"off");
  }finally{for(const [key,value] of Object.entries(previous)){if(value===undefined)delete globalThis[key];else globalThis[key]=value;}}
 });
+
+test("private DMS assignment binds complete organization roster and recovers without duplicate mutation",async()=>{
+ const origin="https://fixture.invalid",path="/api/dms/profile",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,op:{id:"detection.profile.assign_tenants",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
+  buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null]))};
+ const profiles=["default","destination","another"].map(_id=>({_id,org_id:"org-a",name:_id,settings:{suppression_timeout:12}}));
+ let roster=[{tenant_id:"a",profile_id:"default",org_id:"org-a"},{tenant_id:"b",profile_id:"another",org_id:"org-a"},
+  {tenant_id:"c",profile_id:"another",org_id:"org-a"}],writes=0;
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  if(url==="/api/dms/tenants")return reply({data:{tenants:roster}});
+  assert.equal(url,path);
+  if(options.method==="GET")return reply({data:profiles});
+  assert.equal(options.method,"PUT");assert.deepEqual(JSON.parse(options.body),{profile_id:"destination",tenants:["a","b"]});
+  writes++;roster=roster.map(r=>["a","b"].includes(r.tenant_id)?{...r,profile_id:"destination"}:r);throw Error("lost response");
+ };
+ const inspect=()=>browserRead({...args,parameters:{profile_id:"destination"},nativeDetectionConfig:{mode:"inspect"}});
+ const call={...args,parameters:{profile_id:"destination",tenants:[{tenant_id:"a",expected_profile_id:"default"},{tenant_id:"b",expected_profile_id:"another"}]}};
+ try{
+  const prior=await inspect();assert.equal(prior.status,"OK",JSON.stringify(prior));
+  const plan=await browserRead({...call,nativeDetectionConfig:{mode:"plan"}});assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+  const {body,before,...scope}=plan.data;assert.equal(scope.definition_revision,prior.data.definition_revision);
+  const effect={...call,nativeEffect:"fixture-permit",nativeDetectionConfig:{mode:"effect",...scope}};
+  roster[2].profile_id="default";assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,0);
+  roster[2].profile_id="another";assert.equal((await browserRead(effect)).status,"OUTCOME_UNKNOWN");
+  assert.equal((await inspect()).data.definition_revision,scope.desired_revision);
+  assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,1);
+  assert.equal(roster[2].profile_id,"another");
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

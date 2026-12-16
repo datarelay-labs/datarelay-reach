@@ -2393,8 +2393,16 @@ impl PinnedDefinitionPlan {
                 origin: &self.origin,
                 actor: field("identity_binding")?,
                 partition: &[field("organization_id")?],
-                resource_kind: self.resource_kind,
-                resource_id: self.parameters["id"].as_str().ok_or_else(denied)?,
+                resource_kind: if self.parameters["kind"] == "assign" {
+                    "detection.tenant-roster"
+                } else {
+                    self.resource_kind
+                },
+                resource_id: if self.parameters["kind"] == "assign" {
+                    "organization-roster"
+                } else {
+                    self.parameters["id"].as_str().ok_or_else(denied)?
+                },
                 operation: self.operation,
                 revisions: &[
                     field("build_revision")?,
@@ -3788,7 +3796,8 @@ pub(crate) fn validate_inspection(
             let d = &body["data"];
             exact_page()
                 && eligible(site)
-                && p.as_object().is_some_and(|m| m.len() == 1)
+                && p.as_object()
+                    .is_some_and(|m| m.len() == 1 || m.len() == 2 && p["kind"] == "assign")
                 && p["id"] == d["id"]
                 && body.as_object().is_some_and(|m| m.len() == 2)
                 && d.as_object().is_some_and(|m| m.len() == 5)
@@ -3801,7 +3810,8 @@ pub(crate) fn validate_inspection(
             let p = &input["parameters"];
             exact_page()
                 && eligible(site)
-                && p.as_object().is_some_and(|m| m.len() == 7)
+                && p.as_object()
+                    .is_some_and(|m| m.len() == 7 || m.len() == 8 && p["kind"] == "assign")
                 && detection_config::valid_projection(p, "desired_revision")
                 && ["identity_binding", "registry_revision"]
                     .iter()

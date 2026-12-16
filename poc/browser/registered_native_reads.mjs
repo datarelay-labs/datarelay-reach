@@ -111,6 +111,12 @@ const profileKinds=Object.freeze({ids_networks:["sensor.ids.networks.update","ne
 const detectionName=v=>routeName(v)&&v.trim()===v&&/^[A-Za-z0-9_ -]+$/.test(v)&&v!=="Default Profile";
 function detectionInput(p){
  if(!plain(p)||!identifier(p.id))return null;
+ if(p.kind==="assign"){
+  const rows=p.tenants;
+  return Reflect.ownKeys(p).length===3&&Array.isArray(rows)&&rows.length>0&&rows.length<=256&&
+   rows.every(v=>plain(v)&&Reflect.ownKeys(v).length===2&&identifier(v.tenant_id)&&identifier(v.expected_profile_id))&&
+   new Set(rows.map(v=>v.tenant_id)).size===rows.length&&rows.some(v=>v.expected_profile_id!==p.id)?Object.freeze(structuredClone(p)):null;
+ }
  return (p.kind==="rename"?Reflect.ownKeys(p).length===4&&detectionName(p.name)&&detectionName(p.expected)&&p.name!==p.expected:
   p.kind==="preference"&&Reflect.ownKeys(p).length===5&&["ml","3rd party","tier1","tier2","experimental"].includes(p.preference)&&
   [p.expected,p.mode].every(v=>["on","silent","off"].includes(v))&&p.expected!==p.mode)?Object.freeze(structuredClone(p)):null;
@@ -122,6 +128,19 @@ function detectionPlanValid(p,d){
  if(!plain(d)||Reflect.ownKeys(d).length!==6||!routeName(d.organization_id)||![d.build_revision,d.definition_revision,d.desired_revision].every(hex)||
    d.definition_revision===d.desired_revision||!plain(d.before)||!plain(d.body))return false;
  const b=d.before;
+ if(p.kind==="assign"){
+  if(Reflect.ownKeys(b).length!==2||!plain(b.profile)||!isDeepStrictEqual(b.profile,{_id:p.id,org_id:d.organization_id,name:b.profile.name,settings:b.profile.settings})||
+   !routeName(b.profile.name)||!plain(b.profile.settings)||!Array.isArray(b.assignments)||b.assignments.length>256||
+   !b.assignments.every(v=>plain(v)&&Reflect.ownKeys(v).length===2&&identifier(v.tenant_id)&&identifier(v.profile_id))||
+   b.assignments.some((v,i)=>i>0&&b.assignments[i-1].tenant_id>=v.tenant_id)||Buffer.byteLength(JSON.stringify(b))>12000)return false;
+  const desired=structuredClone(b),changes=[];
+  for(const t of p.tenants){const row=desired.assignments.find(v=>v.tenant_id===t.tenant_id);
+   if(!row||row.profile_id!==t.expected_profile_id)return false;
+   if(row.profile_id!==p.id){row.profile_id=p.id;changes.push(t.tenant_id);}
+  }
+  return changes.length>0&&inventoryDigest(b)===d.definition_revision&&inventoryDigest(desired)===d.desired_revision&&
+   isDeepStrictEqual(d.body,{profile_id:p.id,tenants:changes});
+ }
  if(!isDeepStrictEqual(b,{_id:p.id,org_id:d.organization_id,name:b.name,tenants:b.tenants,settings:b.settings})||
   !detectionName(b.name)||!Array.isArray(b.tenants)||b.tenants.length>256||!b.tenants.every(identifier)||
   new Set(b.tenants).size!==b.tenants.length||!isDeepStrictEqual([...b.tenants].sort(),b.tenants)||!plain(b.settings)||
@@ -138,6 +157,8 @@ function detectionPlanValid(p,d){
 }
 function detectionEvaluator(p,mode,scope={}){
  const {kind,...parameters}=p;
+ if(kind==="assign")return {op:{id:"detection.profile.assign_tenants",path:"/api/dms/profile",method:"PUT"},
+  parameters:mode==="inspect"?{profile_id:p.id}:{profile_id:p.id,tenants:p.tenants},nativeDetectionConfig:{mode,...scope}};
  return {op:{id:mode==="inspect"||kind==="rename"?"detection.profile.rename":"detection.preference.update",path:"/api/dms/profile_settings",method:"PUT"},
   parameters,nativeDetectionConfig:{mode,...scope}};
 }
@@ -702,10 +723,10 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const detection=[detectionInspect,detectionPlan,detectionReconcile].includes(input.operation),dp=input.parameters;
   if(detection){
    if(input.operation===detectionPlan&&!detectionInput(dp))return fail("INVALID_INPUT");
-   if(input.operation===detectionInspect&&(!plain(dp)||Reflect.ownKeys(dp).length!==1||!identifier(dp.id)))return fail("INVALID_INPUT");
+   if(input.operation===detectionInspect&&(!plain(dp)||!identifier(dp.id)||!(Reflect.ownKeys(dp).length===1||Reflect.ownKeys(dp).length===2&&dp.kind==="assign")))return fail("INVALID_INPUT");
    if(input.operation===detectionReconcile){
-    if(!plain(dp)||Reflect.ownKeys(dp).length!==7||![dp.identity_binding,dp.registry_revision].every(hex))return fail("INVALID_INPUT");
-    const {desired_revision,identity_binding,registry_revision,...projection}=dp;
+    if(!plain(dp)||!(Reflect.ownKeys(dp).length===7||Reflect.ownKeys(dp).length===8&&dp.kind==="assign")||![dp.identity_binding,dp.registry_revision].every(hex))return fail("INVALID_INPUT");
+    const {desired_revision,identity_binding,registry_revision,kind,...projection}=dp;
     if(!detectionWitness({...projection,definition_revision:desired_revision}))return fail("INVALID_INPUT");
    }
   }
@@ -847,7 +868,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(recovery&&(dp.identity_binding!==active.pin||dp.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
-      ...detectionEvaluator(plan?dp:{id:dp.id},plan?"plan":"inspect")});
+      ...detectionEvaluator(plan?dp:{id:dp.id,kind:dp.kind},plan?"plan":"inspect")});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const d=value?.data;
     if(plan){
@@ -860,6 +881,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
      if(recovery){
       const {definition_revision,...projection}=d;
       const witness={...projection,desired_revision:definition_revision,identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision};
+      if(dp.kind==="assign")witness.kind="assign";
       if(!isDeepStrictEqual(witness,dp))return fail("REVISION_CHANGED");
       result={status:"OK",data:witness};
      }else result={status:"OK",data:d};
@@ -1152,7 +1174,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    const data=planned.data,parameters=planned.parameters;
    if(detection){
     const {definition_revision,desired_revision,build_revision,organization_id}=data;
-    return await runExactEffect(page,{url:origin+"/api/dms/profile_settings",bodyJson:data.body_json,live,signal,
+    return await runExactEffect(page,{url:origin+(parameters.kind==="assign"?"/api/dms/profile":"/api/dms/profile_settings"),bodyJson:data.body_json,live,signal,
       run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,nativeEffect:marker,
         ...detectionEvaluator(parameters,"effect",{definition_revision,desired_revision,build_revision,organization_id})})});
    }

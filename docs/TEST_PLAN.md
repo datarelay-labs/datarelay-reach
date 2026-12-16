@@ -912,3 +912,7 @@ Verify closed VXLAN/NIC delta and preserved receiver membership, immutable trust
 ### WP-C Detection Profile settings candidate
 
 Verify Root organization, exact name/preference delta, preservation of tenant membership and other settings, default profile refusal, preference refusal for assigned profiles, drift denial, exact PUT and positive digest reconciliation without replay. No actual Detection setting mutation or propagation qualification.
+
+### WP-C Detection Tenant assignment candidate
+
+Verify organization-wide roster reservation, exact selected tenant delta and untouched membership, destination profile drift, explicit organization per row, one PUT and positive whole-roster digest readback without replay. Local evaluator 3/3 and Core compile pass; no actual DP mutation.
