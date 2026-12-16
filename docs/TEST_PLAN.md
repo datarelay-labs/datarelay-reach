@@ -755,3 +755,14 @@ Gate for c8ea63a: `cargo fmt --check` clean, clippy `-D warnings` clean, full `c
 | WP-E-WIN | L3 | Click accuracy, keyboard, DPI, multi-session, reconnect on a real Windows host | BLOCKED (no Windows environment) |
 
 Gate for this change: fmt, clippy -D warnings, workspace tests 467 passed and 0 failed, prepush OK.
+
+### WP-D re-measure, 2026-12-16 (Browser sessions, Rust supervisor with Node workers, dev-atlas 8 vCPU/29 GB, head c1a81d2, no other load)
+
+Reports in `/home/aella/reach-work/benchmarks/wpd-20261216-five/` and `-ten/` (`/home/aella/scripts/wpd_run.sh <members> <rounds> <label>` on the development host samples every 30 s).
+
+| Members | Calls | Errors | navigate p50/p95/p99 (ms) | compact p95 (ms) | interactive p95 (ms) | Avg cores | Peak PSS | Peak processes | Peak FDs | Leftovers |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 5 x 40 rounds | 800 | 0 | 800 / 911 / 1130 | 355 | 732 | 1.94 | 1.96 GB | 41 | 1025 | none |
+| 10 x 25 rounds | 1000 | 0 | 841 / 1040 / 1530 | 460 | 1045 | 3.24 | 3.40 GB | 81 | 2010 | none |
+
+Session open median at ten members 3.8 s, close median 4.2 s (workers start together, so they queue on 8 cores). Core event loop p99 13 to 15 ms. Core RSS stayed near 24 MB; Core FDs 95 to 281 and falling back as sessions closed. The recommended sizes stand: 5 users 8 vCPU/16 GB, 10 users 16 vCPU/32 GB (10 members used 3.2 cores and 3.4 GB PSS, about 4 GB with margin for RDP). Not measured here: RDP sessions and a mixed Browser plus RDP run (no Windows target), multi-user artifact create and query under load, a 24 h run. `wpd_run.sh 5 10000 soak24h` is the prepared 24 h profile (about 8.5 s per round at five members); it was not started: it would hold the shared development host for a day and needs an approved window. `prod-atlas` is unreachable, so its sizing is unverified, and no Production load test was made.
