@@ -496,7 +496,7 @@ fn package_iter(
     // is an explicit verdict. No collection or count can certify exhaustive
     // DP coverage or confer a write permit.
     Some(
-        json!({"format":"reach-native-soc-analysis-v1","analysis":analysis,
+        json!({"format":"reach-native-soc-analysis-v1","writeback_projection":"evidence_summary_v2","analysis":analysis,
         "coverage":{"reported_alert_count":reported_count,"observed_alert_count":observed_count,
             "classified_alert_count":classified_count,"association_coverage":association_coverage,
             "assessment_coverage":if classified_count as u64==reported_count{"count_matched"}else{"partial"},
@@ -748,6 +748,7 @@ pub(crate) struct CaseCommentPlan {
     source_id: String,
     source_sha256: String,
     comment: String,
+    native_sources: BTreeSet<EvidenceRef>,
 }
 impl CaseCommentPlan {
     pub(crate) fn verify_current(self, result: &Value) -> Result<Value, &'static str> {
@@ -757,6 +758,17 @@ impl CaseCommentPlan {
         {
             return Err("REVISION_CHANGED");
         }
+        let observed = result["data"]["pages"]
+            .as_array()
+            .ok_or("INVALID_INPUT")?
+            .iter()
+            .flat_map(|page| page["associated_alerts"].as_array().into_iter().flatten())
+            .map(evidence_ref)
+            .collect::<Option<BTreeSet<_>>>()
+            .ok_or("INVALID_INPUT")?;
+        if !self.native_sources.is_subset(&observed) {
+            return Err("INVALID_INPUT");
+        }
         Ok(
             json!({"operation":"case.comment.create","parameters":{"id":self.case_id,"comment":self.comment},
             "selected_tenant_id":self.tenant,"analysis_artifact":{"id":self.source_id,"sha256":self.source_sha256},
@@ -764,6 +776,87 @@ impl CaseCommentPlan {
             "execution_authority":"unverified","effect":"none","native_ai_field":false}),
         )
     }
+}
+// A bounded projection for the existing comment contract, not a native
+// Summary/Key Findings field. Retain the full assessment in its Artifact.
+fn append_findings(mut comment: String, a: &Assessment) -> Result<String, &'static str> {
+    if comment.len() > 4000 {
+        return Err("COMMENT_TOO_LARGE");
+    }
+    if a.key_findings.is_empty() {
+        return Ok(comment);
+    }
+    let total = a.key_findings.len();
+    let mut rendered = 0;
+    for finding in &a.key_findings {
+        let refs = finding
+            .evidence
+            .iter()
+            .map(|r| format!("{}/{}", r.index, r.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let line = format!("\n- {} [Evidence: {}]", finding.text, refs);
+        let heading = if rendered == 0 { "\nKey findings:" } else { "" };
+        // Reserve an explicit notice, including when no finding fits.
+        let notice = format!(
+            "\n{} of {} key findings included; remaining findings in analysis Artifact.",
+            rendered + 1,
+            total
+        );
+        if comment.len() + heading.len() + line.len() + notice.len() > 4000 {
+            break;
+        }
+        comment.push_str(heading);
+        comment.push_str(&line);
+        rendered += 1;
+    }
+    if rendered < total {
+        let notice = format!(
+            "\n{} of {} key findings included; remaining findings in analysis Artifact.",
+            rendered, total
+        );
+        if comment.len() + notice.len() > 4000 {
+            return Err("COMMENT_TOO_LARGE");
+        }
+        comment.push_str(&notice);
+    }
+    Ok(comment)
+}
+fn native_source_refs(v: &Value) -> Result<BTreeSet<EvidenceRef>, &'static str> {
+    let mut refs = BTreeSet::new();
+    if v.get("writeback_projection").is_none() {
+        return Ok(refs);
+    }
+    if v["writeback_projection"] != "evidence_summary_v2" {
+        return Err("INVALID_INPUT");
+    }
+    for row in v["evidence_inventory"]["associated_alert_observations"]
+        .as_array()
+        .ok_or("INVALID_INPUT")?
+    {
+        if row["source_fidelity"] == "native_json"
+            && !refs.insert(evidence_ref(&row["alert"]).ok_or("INVALID_INPUT")?)
+        {
+            return Err("INVALID_INPUT");
+        }
+    }
+    let c = &v["coverage"];
+    let observed = c["observed_alert_count"].as_u64().ok_or("INVALID_INPUT")?;
+    let reported = c["reported_alert_count"].as_u64().ok_or("INVALID_INPUT")?;
+    if refs.len() as u64 > observed
+        || c["native_source_alert_count"] != json!(refs.len())
+        || c["native_source_coverage"]
+            != if refs.is_empty() {
+                "not_observed"
+            } else if refs.len() as u64 == reported {
+                "count_matched"
+            } else {
+                "partial"
+            }
+    {
+        return Err("INVALID_INPUT");
+    }
+    Ok(refs)
 }
 fn case_comment_projection(
     v: &Value,
@@ -826,9 +919,19 @@ fn case_comment_projection(
     }
     // Do not silently truncate the externally authored summary, and do not
     // project the semantic verdict into the native resolution/status enum.
-    let comment = format!("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: {}\nVerdict: {} | Confidence: {}/100\nAlert coverage: classified {}, observed {}, reported {}; completeness unverified\nSummary:\n{}",
+    let mut comment = format!("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: {}\nVerdict: {} | Confidence: {}/100\nAlert coverage: classified {}, observed {}, reported {}; completeness unverified",
         source.sha256, verdict.as_str().ok_or("INVALID_INPUT")?, assessment.assessment.confidence,
-        classified, observed, reported, summary);
+        classified, observed, reported);
+    let source_refs = native_source_refs(v)?;
+    if v.get("writeback_projection").is_some() {
+        comment.push_str(&format!("\nNative JSON source coverage: {} of {} reported; {}\nModel: {} ({}) | Analysis timestamp (ms): {}",
+            source_refs.len(),reported,coverage["native_source_coverage"].as_str().ok_or("INVALID_INPUT")?,
+            assessment.model,assessment.model_version,assessment.analysis_timestamp_ms));
+    }
+    comment.push_str(&format!("\nSummary:\n{}", summary));
+    if v.get("writeback_projection").is_some() {
+        comment = append_findings(comment, &assessment.assessment)?;
+    }
     if comment.len() > 4000 {
         return Err("COMMENT_TOO_LARGE");
     }
@@ -839,6 +942,7 @@ fn case_comment_projection(
         source_id: source.id.to_owned(),
         source_sha256: source.sha256.to_owned(),
         comment,
+        native_sources: source_refs,
     })
 }
 
@@ -853,6 +957,8 @@ pub(crate) struct AlertCommentPlans {
     source_id: String,
     source_sha256: String,
     analysis: AgentAnalysis,
+    evidence_projection: bool,
+    native_sources: BTreeSet<EvidenceRef>,
 }
 impl AlertCommentPlans {
     pub(crate) fn input(&self) -> Value {
@@ -895,6 +1001,9 @@ impl AlertCommentPlans {
                 assessments.insert(alert, self.analysis.assessment);
             }
         }
+        if !self.native_sources.is_subset(&observed) {
+            return Err("INVALID_INPUT");
+        }
         let mut items = Vec::with_capacity(observed.len());
         let (mut prepared, mut oversize, mut unclassified) = (0, 0, 0);
         for alert in observed {
@@ -907,16 +1016,42 @@ impl AlertCommentPlans {
                 return Err("INVALID_INPUT");
             }
             let verdict = serde_json::to_value(&a.verdict).map_err(|_| "INVALID_INPUT")?;
-            let comment=format!("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: {}\nAlert: {}/{}\nVerdict: {} | Confidence: {}/100\nEvidence coverage: unverified\nSummary:\n{}",
-                self.source_sha256,alert.index,alert.id,verdict.as_str().ok_or("INVALID_INPUT")?,a.confidence,a.summary);
-            if comment.len() > 4000 {
+            let source_observed = self.native_sources.contains(&alert);
+            let mut comment=format!("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: {}\nAlert: {}/{}\nVerdict: {} | Confidence: {}/100\nEvidence coverage: unverified",
+                self.source_sha256,alert.index,alert.id,verdict.as_str().ok_or("INVALID_INPUT")?,a.confidence);
+            if self.evidence_projection {
+                comment.push_str(&format!(
+                    "\nNative JSON source: {}\nModel: {} ({}) | Analysis timestamp (ms): {}",
+                    if source_observed {
+                        "observed"
+                    } else {
+                        "not observed"
+                    },
+                    self.analysis.model,
+                    self.analysis.model_version,
+                    self.analysis.analysis_timestamp_ms
+                ));
+            }
+            comment.push_str(&format!("\nSummary:\n{}", a.summary));
+            let projected = if self.evidence_projection {
+                append_findings(comment, &a)
+            } else {
+                Ok(comment)
+            };
+            if projected.as_ref().is_ok_and(|c| c.len() > 4000)
+                || projected == Err("COMMENT_TOO_LARGE")
+            {
                 oversize += 1;
                 items.push(json!({"alert":alert,"status":"COMMENT_TOO_LARGE","effect":"none"}));
                 continue;
             }
             prepared += 1;
-            items.push(json!({"alert":alert,"status":"PREPARED","comment":comment,
-                "verdict":verdict,"confidence":a.confidence,"effect":"none"}));
+            let mut item = json!({"alert":alert,"status":"PREPARED","comment":projected?,
+                "verdict":verdict,"confidence":a.confidence,"effect":"none"});
+            if self.evidence_projection {
+                item["native_source_observed"] = json!(source_observed);
+            }
+            items.push(item);
         }
         Ok(
             json!({"format":"reach-native-soc-alert-comment-plans-v1","selected_tenant_id":self.tenant,
@@ -993,6 +1128,8 @@ fn alert_comment_projection(
         source_id: source.id.to_owned(),
         source_sha256: source.sha256.to_owned(),
         analysis,
+        evidence_projection: v.get("writeback_projection").is_some(),
+        native_sources: native_source_refs(v)?,
     })
 }
 fn read_admitted_analysis<E: reach_artifact::Env>(
@@ -1203,6 +1340,89 @@ mod tests {
         }
         v["analysis"]["assessment"]["summary"] = json!("x".repeat(4000));
         assert_eq!(run(&v).unwrap_err(), "COMMENT_TOO_LARGE");
+    }
+    #[test]
+    fn evidence_comment_projection_preserves_findings_and_actual_source_coverage() {
+        let (p, r, a) = fixture();
+        let mut source_page = r["data"]["pages"][0].clone();
+        for row in source_page["associated_alerts"].as_array_mut().unwrap() {
+            row["source_fidelity"] = json!("native_json");
+            row["source"] = json!({"tenantid":"tenant-a","timestamp":1000,"event_type":"fixture"});
+        }
+        let params = json!({"selected_tenant_id":"tenant-a","id":"case-1","include_source":true,"offset":0,"expected_revision":"a".repeat(64)});
+        let receipt = json!({"status":"OK","data":source_page});
+        let mut v = package(
+            "tenant-a",
+            "internal.soc.selected_case_inventory",
+            &p,
+            &r,
+            &[(&params, &receipt)],
+            &serde_json::to_vec(&a).unwrap(),
+            3000,
+        )
+        .unwrap();
+        v["site_id"] = json!("site");
+        v["page_id"] = json!("page");
+        v["allocation_sha256"] = json!("allocation");
+        let hash = "b".repeat(64);
+        let source = AnalysisSource {
+            id: "artifact",
+            sha256: &hash,
+        };
+        let case = |v: &Value| {
+            case_comment_projection(v, &source, "tenant-a", "site", "page", "allocation", 3000)
+        };
+        let alert = |v: &Value| {
+            alert_comment_projection(v, &source, "tenant-a", "site", "page", "allocation", 3000)
+        };
+        let comment = case(&v).unwrap().verify_current(&r).unwrap()["parameters"]["comment"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(comment.contains("Native JSON source coverage: 2 of 2 reported; count_matched"));
+        assert!(comment.contains("Model: local (v1)"));
+        assert!(comment.contains("Observed event [Evidence: aella-ser-fixture/a]"));
+        let manifest = alert(&v).unwrap().verify_current(&r).unwrap();
+        assert_eq!(manifest["items"][0]["native_source_observed"], true);
+        assert!(manifest["items"][0]["comment"]
+            .as_str()
+            .unwrap()
+            .contains("Native JSON source: observed"));
+        let mut legacy = v.clone();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("writeback_projection");
+        let old = case(&legacy).unwrap().verify_current(&r).unwrap();
+        assert!(!old["parameters"]["comment"]
+            .as_str()
+            .unwrap()
+            .contains("Native JSON source coverage"));
+        let old = alert(&legacy).unwrap().verify_current(&r).unwrap();
+        assert!(old["items"][0].get("native_source_observed").is_none());
+        let mut drift = v.clone();
+        drift["coverage"]["native_source_alert_count"] = json!(1);
+        assert!(case(&drift).is_err());
+        assert!(alert(&drift).is_err());
+        let mut drift = v.clone();
+        drift["evidence_inventory"]["associated_alert_observations"][0]["alert"]["id"] =
+            json!("foreign");
+        assert_eq!(
+            case(&drift).unwrap().verify_current(&r),
+            Err("INVALID_INPUT")
+        );
+        assert_eq!(
+            alert(&drift).unwrap().verify_current(&r),
+            Err("INVALID_INPUT")
+        );
+        let mut oversize = v.clone();
+        oversize["analysis"]["assessment"]["key_findings"][0]["text"] = json!("x".repeat(4096));
+        let comment = case(&oversize).unwrap().verify_current(&r).unwrap();
+        assert!(comment["parameters"]["comment"]
+            .as_str()
+            .unwrap()
+            .contains("0 of 1 key findings included"));
+        assert!(comment["parameters"]["comment"].as_str().unwrap().len() <= 4000);
     }
     #[test]
     fn source_receipt_rejects_tampering_and_scope_changes() {
