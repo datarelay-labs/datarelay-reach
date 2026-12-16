@@ -639,7 +639,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       if(nativeSensorConfig!==null){
         const m=nativeSensorConfig,hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
         if(!m||Object.getPrototypeOf(m)!==Object.prototype||!["inspect","plan","effect"].includes(m.mode)||
-           (m.mode==="inspect"?op.id!=="sensor.ids.networks.read":!["sensor.ids.networks.update","sensor.profile.buffering.update","sensor.profile.log_forwarder.update","sensor.profile.log_filters.update","sensor.profile.traffic_filter.update","sensor.profile.network_tuning.update"].includes(op.id))||
+           (m.mode==="inspect"?op.id!=="sensor.ids.networks.read":!["sensor.ids.networks.update","sensor.profile.buffering.update","sensor.profile.log_forwarder.update","sensor.profile.log_filters.update","sensor.profile.traffic_filter.update","sensor.profile.network_tuning.update","sensor.profile.forwarding.update"].includes(op.id))||
            Reflect.ownKeys(m).length!==(m.mode==="effect"?6:1)||
            (m.mode==="effect"?(typeof nativeEffect!=="string"||!nativeEffect||![m.definition_revision,m.desired_revision,m.build_revision].every(hex)||
              typeof m.tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(m.tenant_id)||typeof m.organization_id!=="string"||!m.organization_id||m.organization_id.length>256):nativeEffect!==null)||
@@ -4577,7 +4577,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                 if(!await sameIdentity()||result.status===401)return {status:"AUTH_REQUIRED"};
                 if(result.status===403)return {status:"FORBIDDEN"};
                 if(result.status!==200||receiver?.id!==receiverId)return {status:"NOT_OBSERVED"};
-                if(receiver.cust_id!==tenant||(receiver.org_id!==undefined&&receiver.org_id!==scopedOrganization))
+                if(receiver.cust_id!==tenant||(receiver.org_id!==undefined&&receiver.org_id!==scopedOrganization)||
+                   (configMode&&receiver.org_id!==scopedOrganization))
                   return {status:"FORBIDDEN"};
                 if(receiver.type==="packet"){
                   const approved=packetReceivers.find(item=>item.id===receiverId),transport=receiverConf(receiver);

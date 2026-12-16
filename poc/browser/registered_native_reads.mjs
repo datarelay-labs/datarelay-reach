@@ -105,7 +105,8 @@ const sourceIp=v=>{
 const routeAddresses=v=>Array.isArray(v)&&v.length>=1&&v.length<=128&&v.every(routeName)&&new Set(v).size===v.length;
 const profileKinds=Object.freeze({ids_networks:["sensor.ids.networks.update","networks"],buffering:["sensor.profile.buffering.update","sizes"],
  log_forwarder:["sensor.profile.log_forwarder.update","settings"],traffic_filter:["sensor.profile.traffic_filter.update","settings"],
- network_tuning:["sensor.profile.network_tuning.update","settings"],log_filters:["sensor.profile.log_filters.update","filter_ids"]});
+ network_tuning:["sensor.profile.network_tuning.update","settings"],log_filters:["sensor.profile.log_filters.update","filter_ids"],
+ forwarding:["sensor.profile.forwarding.update","settings"]});
 const receiverTenant=v=>identifier(v)&&!["all","all-tenants","all_tenants","root"].includes(v.toLowerCase());
 const receiverAddress=v=>typeof v==="string"&&v.length<=253&&/^[A-Za-z0-9.:%_-]+$/.test(v);
 const receiverEndpoint=v=>plain(v)&&Reflect.ownKeys(v).length===3&&["http","https"].includes(v.transport)&&
@@ -342,7 +343,14 @@ const fingerprint=v=>v?.authenticated===true&&v.identity_match===true&&v.current
 // Pin the exact human hand-back page, upstream identity and client epoch.
 // A failed optional proof leaves the Universal Browser usable, not native-ready.
 export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
- makeProof=createReadProof,bindIdentity=bindNativeIdentity,makeDispatcher=createPublicNativeDispatcher}){
+ makeProof=createReadProof,bindIdentity=bindNativeIdentity,makeDispatcher=createPublicNativeDispatcher,approvedPacketReceivers=[]}){
+ // Only trusted construction-time approvals, never arguments supplied by a native invocation.
+ const receiverKeys=["id","ip","port","engine_id","vxlan1_id"];
+ if(!Array.isArray(approvedPacketReceivers)||approvedPacketReceivers.some(v=>!plain(v)||Reflect.ownKeys(v).length!==5||
+   !receiverKeys.every(k=>Object.hasOwn(v,k))||!identifier(v.id)||!identifier(v.engine_id)||!receiverAddress(v.ip)||
+   !parserPort(v.port)||!Number.isSafeInteger(v.vxlan1_id)||v.vxlan1_id<1||v.vxlan1_id>16777215)||
+   new Set(approvedPacketReceivers.map(v=>v.id)).size!==approvedPacketReceivers.length)throw Error("Invalid approved packet receivers");
+ const packetReceivers=Object.freeze(approvedPacketReceivers.map(v=>Object.freeze({...v})));
  let current=null,busy=false,serial=0;
  function clear(){serial++;current=null;}
  function exactPage(page){
@@ -818,7 +826,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(recovery&&(pp.identity_binding!==active.pin||pp.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
-      ...profileEvaluator(plan?pp:{id:pp.id},plan?"plan":"inspect")});
+      ...profileEvaluator(plan?pp:{id:pp.id},plan?"plan":"inspect"),packetReceivers});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const d=value?.data;
     if(plan){
@@ -1089,7 +1097,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const {definition_revision,desired_revision,build_revision,tenant_id,organization_id}=data;
     return await runExactEffect(page,{url:origin+"/api/sifter_policies/"+encodeURIComponent(parameters.id),bodyJson:data.body_json,live,signal,
       run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,nativeEffect:marker,
-        ...profileEvaluator(parameters,"effect",{definition_revision,desired_revision,build_revision,tenant_id,organization_id})})});
+        ...profileEvaluator(parameters,"effect",{definition_revision,desired_revision,build_revision,tenant_id,organization_id}),packetReceivers})});
    }
    if(logSource){
     const {desired_revision,build_revision,tenant_id,organization_id}=data;

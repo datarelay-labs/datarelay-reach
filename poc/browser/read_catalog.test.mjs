@@ -6989,3 +6989,41 @@ test("private managed receiver pins analyzer association and rejects destination
   analyzers.push({...analyzers[1]});assert.equal((await inspect()).status,"NOT_OBSERVED");
  }finally{for(const [key,value] of Object.entries(prev)){if(value===undefined)delete globalThis[key];else globalThis[key]=value;}}
 });
+
+test("private forwarding profile refuses absent or changed trusted receiver and reconciles exact stored settings",async()=>{
+ const origin="https://fixture.invalid",path="/api/sifter_policies",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,field:"trusted_binding",expected:identity.name,buildDigest:sha("fixture-build"),
+   binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"]))};
+ const approval={id:"packet-1",ip:"192.0.2.10",port:4789,engine_id:"sensor-1",vxlan1_id:7};
+ const original={enabled_modules:{module_list:["network traffic"]},vxlan:{vxlan_enabled:0,other:7},nic:{max_rx_pktlen:2048,max_tx_pktlen:512}};
+ let saved={id:"p1",cust_id:"tenant-a",org_id:"org-a",name:"Lab",type:"modular_sensor",receiver_ids:[approval.id],dev_conf:JSON.stringify(original)},writes=0;
+ let receiver={...approval,cust_id:"tenant-a",org_id:"org-a",type:"packet",receiver_conf:JSON.stringify({transport:"vxlan",engine_id:"sensor-1",vxlan1_id:7})};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};globalThis.fetch=async(url,options)=>{
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  if(url==="/api/receivers/packet-1")return reply({data:receiver});
+  if(url===path+"/p1?cust_id=tenant-a")return reply({data:saved});
+  assert.equal(url,path+"/p1");assert.equal(options.method,"PUT");
+  const body=JSON.parse(options.body);assert.deepEqual(body.receiver_ids,[approval.id]);
+  assert.deepEqual(JSON.parse(body.dev_conf),{...original,vxlan:{vxlan_enabled:1,other:7},nic:{max_rx_pktlen:4096,max_tx_pktlen:1024}});
+  writes++;saved={...saved,...body};throw Error("lost acknowledgement");
+ };
+ const inspect=()=>browserRead({...args,op:{id:"sensor.ids.networks.read",path,method:"GET"},parameters:{id:"p1"},nativeSensorConfig:{mode:"inspect"}});
+ const call={...args,op:{id:"sensor.profile.forwarding.update",path,method:"PUT"},parameters:{id:"p1",
+  expected:{enabled:false,ingress_bytes:2048,egress_bytes:512},settings:{enabled:true,ingress_bytes:4096,egress_bytes:1024}}};
+ try{
+  assert.equal((await browserRead({...call,nativeSensorConfig:{mode:"plan"}})).status,"FORBIDDEN");
+  const plan=await browserRead({...call,nativeSensorConfig:{mode:"plan"},packetReceivers:[approval]});assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+  const {body,before,...scope}=plan.data;
+  const effect={...call,nativeEffect:"fixture-permit",nativeSensorConfig:{mode:"effect",...scope},packetReceivers:[approval]};
+  receiver={...receiver,ip:"192.0.2.11"};assert.equal((await browserRead(effect)).status,"FORBIDDEN");assert.equal(writes,0);
+  receiver={...receiver,ip:approval.ip};assert.equal((await browserRead({...effect,packetReceivers:[]})).status,"FORBIDDEN");assert.equal(writes,0);
+  assert.equal((await browserRead(effect)).status,"OUTCOME_UNKNOWN");assert.equal(writes,1);
+  assert.equal((await inspect()).data.definition_revision,scope.desired_revision);
+  assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,1);
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

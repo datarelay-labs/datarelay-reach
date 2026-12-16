@@ -904,3 +904,7 @@ Verify explicit tenant and organization selection, existing Root/non-SaaS gate, 
 ### WP-C Managed JSON Receiver extension
 
 Preserve the direct receiver projection and accept a distinct managed destination with explicit analyzer name and address; require a unique same-org native analyzer and pinned address at planning, dispatch and readback. Reject duplicate or changed inventory and inconsistent saved receiver address. Verify existing direct and managed evaluator contracts plus lost acknowledgement recovery. No actual DP mutation or packet receiver approval.
+
+### WP-C Packet Forwarding candidate
+
+Verify closed VXLAN/NIC delta and preserved receiver membership, immutable trusted construction-time approved receiver tuple, missing/changed destination refusal before PUT, positive full stored-profile digest after lost acknowledgement and no replay. Default approvals empty; deployment wiring/authorization and actual packet delivery remain pending.

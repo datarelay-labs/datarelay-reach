@@ -222,12 +222,31 @@ fn tuning_input(p: &Value) -> bool {
             })
     })
 }
+fn forwarding_input(p: &Value) -> bool {
+    let before = &p["expected"];
+    let next = &p["settings"];
+    let valid = |v: &Value| {
+        keys(v, &["enabled", "ingress_bytes", "egress_bytes"])
+            && v["enabled"].is_boolean()
+            && opt_int(&v["ingress_bytes"])
+            && opt_int(&v["egress_bytes"])
+    };
+    valid(before)
+        && valid(next)
+        && before != next
+        && ((next["enabled"] == false && next["ingress_bytes"] == before["ingress_bytes"])
+            || next["ingress_bytes"]
+                .as_u64()
+                .is_some_and(|n| [1024, 2048, 4096, 8192, 16384].contains(&n)))
+        && ((next["enabled"] == false && next["egress_bytes"] == before["egress_bytes"])
+            || uint(&next["egress_bytes"], 64, 16384))
+}
 pub(super) fn valid_input(p: &Value) -> bool {
     let kind = p["kind"].as_str().unwrap_or("");
     let field = match kind {
         "ids_networks" => "networks",
         "buffering" => "sizes",
-        "log_forwarder" | "traffic_filter" | "network_tuning" => "settings",
+        "log_forwarder" | "traffic_filter" | "network_tuning" | "forwarding" => "settings",
         "log_filters" => "filter_ids",
         _ => return false,
     };
@@ -251,6 +270,7 @@ pub(super) fn valid_input(p: &Value) -> bool {
                         || (!a["worker_count"].is_null() && !a["batch_size"].is_null()))
             }
             "network_tuning" => tuning_input(p),
+            "forwarding" => forwarding_input(p),
             "log_filters" => [&p["expected"], &p["filter_ids"]]
                 .iter()
                 .all(|v| unique_array(v, |x| x.as_str().is_some_and(valid_id))),
@@ -457,6 +477,30 @@ fn rebuild(p: &Value, b: &Value) -> Option<Value> {
             sensor["log_forwarder"] = lf;
             next["enabled_modules"] = enabled_modules;
             next["sensor"] = sensor;
+        } else if kind == "forwarding" {
+            if b["type"] != "modular_sensor" || !module("network traffic") && !traffic_on {
+                return None;
+            }
+            let mut vxlan = plain_or_empty(conf.get("vxlan"))?;
+            let mut nic = plain_or_empty(conf.get("nic"))?;
+            let current = json!({"enabled":flag(vxlan.get("vxlan_enabled"))?,
+                "ingress_bytes":nic.get("max_rx_pktlen").cloned().unwrap_or(Value::Null),
+                "egress_bytes":nic.get("max_tx_pktlen").cloned().unwrap_or(Value::Null)});
+            if current != p["expected"] {
+                return None;
+            }
+            let desired = &p["settings"];
+            vxlan["vxlan_enabled"] = json!(u8::from(desired["enabled"].as_bool()?));
+            for (key, field) in [
+                ("ingress_bytes", "max_rx_pktlen"),
+                ("egress_bytes", "max_tx_pktlen"),
+            ] {
+                if current[key] != desired[key] {
+                    nic[field] = desired[key].clone();
+                }
+            }
+            next["vxlan"] = vxlan;
+            next["nic"] = nic;
         } else if kind == "network_tuning" {
             if b["type"] != "modular_sensor" || !module("network traffic") && !traffic_on {
                 return None;
