@@ -703,7 +703,7 @@ impl Workers {
         let settings = &self.settings;
         let supervisor = Arc::clone(&settings.supervisor);
         let member = lease.member.clone();
-        let saved = restore(
+        let (saved, discarded) = restore_checked(
             &settings.store,
             &settings.state_key,
             &lease.member,
@@ -802,6 +802,23 @@ impl Workers {
             );
             if !matches!(verdict, Restore::Restored) && !ready {
                 *control.restore_failure.lock().unwrap() = Some((reason, kept));
+            }
+        }
+        if let Some(reason) = discarded {
+            // A saved sign-in was there and was not usable (it ended upstream, or aged out): say so, so that a sign-in
+            // the application ended is not mistaken for one the service lost, and tell the caller the same.
+            crate::observe::event(
+                "session_restore",
+                &[
+                    ("site", &site.site_id),
+                    ("session", &lease.session),
+                    ("result", &"discarded"),
+                    ("reason", &reason),
+                    ("kept", &false),
+                ],
+            );
+            if !ready {
+                *control.restore_failure.lock().unwrap() = Some((reason.to_owned(), false));
             }
         }
         let mut viewer_url = String::new();
@@ -1832,16 +1849,28 @@ const MAX_UPSTREAM_RETENTION_MS: f64 = 48.0 * 60.0 * 60.0 * 1000.0;
 /// (`upstreamExpiresAt`, `nativeExpiresAt`), while it is younger than the age limit (or, when the application gave an
 /// end, 48 hours), and while it still holds a cookie or an origin after the expired cookies are dropped. Returns the
 /// state to restore, or `None` when the person has to sign in again.
+#[cfg(test)]
 fn judge(record: &Value, now_ms: u64, max_age_ms: u64) -> Option<Value> {
+    judge_reason(record, now_ms, max_age_ms).ok()
+}
+
+/// `judge` with the one word that says why a saved sign-in cannot be used: `upstream_expired` (the application's own
+/// session ended), `too_old` (older than the age limit), `native_expired` (the Reach sign-in window ended), `empty`
+/// (nothing left once expired cookies are dropped) or `unreadable` (no usable record). The word goes in the journal,
+/// so a sign-in that ended upstream is told from one that was lost.
+fn judge_reason(record: &Value, now_ms: u64, max_age_ms: u64) -> Result<Value, &'static str> {
     let now = now_ms as f64;
-    let saved_at = record["savedAt"].as_f64().filter(|at| at.is_finite())?;
-    let mut state = record["state"].as_object()?.clone();
+    let saved_at = record["savedAt"]
+        .as_f64()
+        .filter(|at| at.is_finite())
+        .ok_or("unreadable")?;
+    let mut state = record["state"].as_object().ok_or("unreadable")?.clone();
     let upstream = state
         .get("upstreamExpiresAt")
         .and_then(Value::as_f64)
         .filter(|at| at.is_finite());
     if upstream.is_some_and(|end| now >= end) {
-        return None;
+        return Err("upstream_expired");
     }
     let limit = if upstream.is_some() {
         MAX_UPSTREAM_RETENTION_MS
@@ -1849,14 +1878,14 @@ fn judge(record: &Value, now_ms: u64, max_age_ms: u64) -> Option<Value> {
         max_age_ms as f64
     };
     if now - saved_at >= limit {
-        return None;
+        return Err("too_old");
     }
     if state
         .get("nativeExpiresAt")
         .and_then(Value::as_f64)
         .is_some_and(|end| end.is_finite() && end <= now)
     {
-        return None;
+        return Err("native_expired");
     }
     // Cookies the application gave a lifetime that ran out while the state was stored are dropped; session cookies
     // (`expires` of -1 or none) stay.
@@ -1885,13 +1914,14 @@ fn judge(record: &Value, now_ms: u64, max_age_ms: u64) -> Option<Value> {
         .cloned()
         .unwrap_or_default();
     if cookies.is_empty() && origins.is_empty() {
-        return None;
+        return Err("empty");
     }
     state.insert("cookies".to_owned(), Value::Array(cookies));
     state.insert("origins".to_owned(), Value::Array(origins));
-    Some(Value::Object(state))
+    Ok(Value::Object(state))
 }
 
+#[cfg(test)]
 fn restore(
     store: &StateStore,
     key: &[u8; 32],
@@ -1899,20 +1929,33 @@ fn restore(
     site: &Site,
     max_age_ms: u64,
 ) -> io::Result<Option<Value>> {
+    restore_checked(store, key, member, site, max_age_ms).map(|(state, _)| state)
+}
+
+/// `restore`, and when a saved sign-in was there but could not be used, the word that says why (`judge_reason`).
+fn restore_checked(
+    store: &StateStore,
+    key: &[u8; 32],
+    member: &str,
+    site: &Site,
+    max_age_ms: u64,
+) -> io::Result<(Option<Value>, Option<&'static str>)> {
     let mut tx = store.begin()?;
     let path = state_path(member, site);
     let Some(bytes) = tx.get("session-state", &path)? else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let aad = legacy::saved_sign_in_aad(member, &site.site_id.to_string(), &site.origin)?;
     let record = legacy::open_envelope(key, &aad, bytes)?;
-    let state = judge(&record, now(), max_age_ms);
-    if state.is_none() {
-        // Expired or empty: it can never be used again, so it goes (the next sign-in saves a new one).
-        tx.delete("session-state", &path)?;
-        tx.commit()?;
+    match judge_reason(&record, now(), max_age_ms) {
+        Ok(state) => Ok((Some(state), None)),
+        Err(reason) => {
+            // Expired or empty: it can never be used again, so it goes (the next sign-in saves a new one).
+            tx.delete("session-state", &path)?;
+            tx.commit()?;
+            Ok((None, Some(reason)))
+        }
     }
-    Ok(state)
 }
 
 /// Captures the open session's state from its worker and saves it, sealed to the member and site. `false` when there
@@ -2601,6 +2644,64 @@ mod tests {
             valid_expiry(&json!({"cookies":[]})),
             "no end at all is valid"
         );
+    }
+
+    #[test]
+    fn a_saved_sign_in_that_cannot_be_used_says_why() {
+        let (now, _) = record(0, Value::Null);
+        let live = json!({"cookies":[{"name":"session","expires":-1}],"origins":[]});
+        let why = |saved_at: u64, state: Value, max: u64| {
+            judge_reason(&json!({"savedAt":saved_at,"state":state}), now, max).err()
+        };
+        // The application's own session ended an hour ago: a loss upstream, not one of ours.
+        let mut ended = live.clone();
+        ended["upstreamExpiresAt"] = json!(now - HOUR);
+        assert_eq!(
+            why(now - 2 * HOUR, ended, 24 * HOUR),
+            Some("upstream_expired")
+        );
+        assert_eq!(
+            why(now - 25 * HOUR, live.clone(), 24 * HOUR),
+            Some("too_old")
+        );
+        let mut window = live.clone();
+        window["nativeExpiresAt"] = json!(now - 1);
+        assert_eq!(why(now - HOUR, window, 24 * HOUR), Some("native_expired"));
+        let spent = json!({"cookies":[{"name":"past","expires":now / 1000 - 10}],"origins":[]});
+        assert_eq!(why(now, spent, 24 * HOUR), Some("empty"));
+        assert_eq!(
+            judge_reason(&json!({"state":live}), now, 24 * HOUR).err(),
+            Some("unreadable")
+        );
+        assert!(judge_reason(&json!({"savedAt":now - HOUR,"state":live}), now, 24 * HOUR).is_ok());
+        // `judge` stays what it was.
+        assert!(judge(
+            &json!({"savedAt":now - 25 * HOUR,"state":live}),
+            now,
+            24 * HOUR
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn restoring_a_sign_in_that_aged_out_reports_why_and_removes_it_once() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        let site = fixture_site();
+        let key = [93; 32];
+        let snapshot = json!({
+            "state":{"cookies":[{"value":"synthetic-test-marker"}],"origins":[]},
+            "sessionExpiresAt":now() + 30_000
+        });
+        assert!(persist(&store, &key, "alice", &site, snapshot).unwrap());
+        // A zero age limit makes the record too old the moment it is read.
+        let (state, why) = restore_checked(&store, &key, "alice", &site, 0).unwrap();
+        assert!(state.is_none());
+        assert_eq!(why, Some("too_old"));
+        // It is gone, and a second look says nothing was there rather than saying why again.
+        let (state, why) = restore_checked(&store, &key, "alice", &site, 0).unwrap();
+        assert!(state.is_none());
+        assert_eq!(why, None);
     }
 
     #[test]

@@ -3605,6 +3605,57 @@ async fn the_statuses_a_desktop_gives_are_the_catalogues_own() {
     }
 }
 
+#[tokio::test]
+async fn a_desktop_claims_every_tool_the_catalogue_binds_to_a_site_and_no_other() {
+    // The catalogue is the one list of tools. A tool that takes a `site_id` and is missing from the desktop's routed
+    // names goes to the browser's store with a desktop's name and answers SITE_UNAVAILABLE (`artifact_retain` did, in
+    // a real session). A routed name no tool takes would be a stale entry.
+    let catalog: Value =
+        serde_json::from_str(include_str!("../../../../contract/gateway_catalog.json")).unwrap();
+    let mut bound = std::collections::BTreeSet::new();
+    let mut unbound = std::collections::BTreeSet::new();
+    for tools in catalog["profiles"].as_object().unwrap().values() {
+        for tool in tools.as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap().to_owned();
+            // A schema may give `site_id` under `anyOf`, as `site_login` does (a site or an origin).
+            let takes_site = tool["inputSchema"].to_string().contains("\"site_id\"");
+            if takes_site {
+                bound.insert(name);
+            } else {
+                unbound.insert(name);
+            }
+        }
+    }
+    assert!(
+        bound.contains("artifact_retain"),
+        "the catalogue still binds it to a site"
+    );
+    let h = harness(4, 2);
+    for name in &bound {
+        let claimed = routed(&h, "rick", name, json!({"site_id": "Jump"})).await;
+        assert!(
+            claimed.is_some(),
+            "{name} takes a site_id but a desktop does not claim it"
+        );
+    }
+    for name in super::mcp::ROUTED {
+        assert!(
+            bound.contains(name),
+            "{name} is routed to a desktop but no catalogue tool takes a site_id by that name"
+        );
+    }
+    // Tools that take no site in any profile are never a desktop's (a profile with one site only has no `site_id`).
+    unbound.retain(|name| !bound.contains(name));
+    for name in unbound {
+        assert!(
+            routed(&h, "rick", &name, json!({"site_id": "Jump"}))
+                .await
+                .is_none(),
+            "{name} has no site_id in the catalogue but a desktop claims it"
+        );
+    }
+}
+
 // ---- the person's viewer ------------------------------------------------------------------------
 
 use axum::{

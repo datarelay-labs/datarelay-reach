@@ -589,6 +589,19 @@ mod tests {
         let listed = call("alice", "desktop_list", json!({})).await;
         assert_eq!(listed["desktops"].as_array().unwrap().len(), 1);
         assert_eq!(listed["desktops"][0]["alias"], "Jump");
+        // The artifact tools reach the desktop they name from the MCP entry point, not the browser's store:
+        // with no session there is nothing kept, which the browser's store would have called an unknown site.
+        for name in ["artifact_retain", "artifact_fetch", "artifact_view"] {
+            let none = call(
+                "alice",
+                name,
+                json!({"site_id": "Jump", "id": "aaaaaaaa-0000-4000-8000-000000000001"}),
+            )
+            .await;
+            assert_eq!(none["status"], "ARTIFACT_UNAVAILABLE", "{name}: {none}");
+        }
+        let kept = call("alice", "artifact_list", json!({"site_id": "Jump"})).await;
+        assert_ne!(kept["status"], "SITE_UNAVAILABLE", "{kept}");
         // Another member sees no desktop and cannot open this one by name.
         let other = call("bob", "desktop_list", json!({})).await;
         assert_eq!(other["desktops"].as_array().unwrap().len(), 0);
