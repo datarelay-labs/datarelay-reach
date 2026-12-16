@@ -1883,6 +1883,67 @@ impl Workers {
     }
 
     #[allow(dead_code)]
+    pub(crate) async fn native_enrichment_config_revision(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        id: &str,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        self.read_native_candidate(
+            member,
+            site,
+            page,
+            json!({"operation":"internal.config.enrichment.inspect","parameters":{"id":id}}),
+            bounds,
+        )
+        .await
+    }
+
+    /// Private revision-pinned Enrichment configuration candidate; no public operation is registered.
+    #[allow(dead_code)]
+    pub(crate) async fn execute_native_enrichment_config(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        request: Uuid,
+        parameters: Value,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let generation = worker.generation();
+        let transport = PinnedNative {
+            workers: self,
+            member,
+            site,
+            worker,
+            control,
+            lease,
+            record,
+            generation,
+        };
+        let key =
+            reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
+        crate::native::ScheduleExecution {
+            store: &self.settings.store,
+            leases: &self.settings.leases,
+            key: &key,
+            lease: &transport.lease,
+            site: &transport.record,
+            page,
+            request,
+            parameters,
+            bounds,
+        }
+        .run_enrichment_config(&transport)
+        .await
+    }
+
+    #[allow(dead_code)]
     pub(crate) async fn native_receiver_config_revision(
         &self,
         member: &str,

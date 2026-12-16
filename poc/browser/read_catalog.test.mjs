@@ -7105,3 +7105,42 @@ test("private DMS assignment binds complete organization roster and recovers wit
   assert.equal(roster[2].profile_id,"another");
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("private enrichment list updates preserve existing entries and reconcile reordered readback",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,field:"trusted_binding",expected:identity.name,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"]))};
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ const variants=[
+  {id:"private-ip-ranges",op:"enrichment.private_ip.add",path:"/api/enrich/private_ip_ranges",field:"cidr",before:["10.0.0.0/8","192.168.0.0/16"],add:["10.0.0.0/8","172.16.0.0/12"],drift:"198.51.100.0/24"},
+  {id:"dns-tracking",op:"enrichment.dns_tracking.add",path:"/api/enrich/dns_tracking",field:"domains",before:["a.example","b.example"],add:["a.example","c.example"],drift:"d.example"}
+ ];
+ try{
+  for(const v of variants){
+   let saved=[...v.before],writes=0,org="org-a";
+   globalThis.fetch=async(url,options)=>{
+    if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+    if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+    if(url==="/auth/getcurrentuser")return reply({data:identity});
+    if(url===v.path+"?cust_id=tenant-a")return reply({data:[{cust_id:"tenant-a",org_id:org,[v.field]:saved}]});
+    assert.equal(url,v.path);assert.equal(options.method,"PUT");
+    const merged=[...new Set([...v.before,...v.add])];
+    assert.deepEqual(JSON.parse(options.body),{upsert:[{cust_id:"tenant-a",[v.field]:merged}]});
+    writes++;saved=merged.reverse();throw Error("lost response");
+   };
+   const call={...args,op:{id:v.op,path:v.path,method:"PUT"},parameters:{[v.field]:v.add}};
+   const inspect=()=>browserRead({...call,parameters:{id:v.id},nativeEnrichmentConfig:{mode:"inspect"}});
+   const prior=await inspect();assert.equal(prior.status,"OK",JSON.stringify(prior));assert.equal(Object.hasOwn(prior.data,"values"),false);
+   const plan=await browserRead({...call,nativeEnrichmentConfig:{mode:"plan"}});assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+   const {body,before,...scope}=plan.data;assert.equal(scope.definition_revision,prior.data.definition_revision);
+   const effect={...call,nativeEffect:"fixture-permit",nativeEnrichmentConfig:{mode:"effect",...scope}};
+   saved.push(v.drift);assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,0);
+   saved=[...v.before];assert.equal((await browserRead(effect)).status,"OUTCOME_UNKNOWN");assert.equal(writes,1);
+   assert.equal((await inspect()).data.definition_revision,scope.desired_revision);
+   assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,1);
+   org="other";assert.notEqual((await inspect()).status,"OK");
+  }
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

@@ -916,3 +916,7 @@ Verify Root organization, exact name/preference delta, preservation of tenant me
 ### WP-C Detection Tenant assignment candidate
 
 Verify organization-wide roster reservation, exact selected tenant delta and untouched membership, destination profile drift, explicit organization per row, one PUT and positive whole-roster digest readback without replay. Local evaluator 3/3 and Core compile pass; no actual DP mutation.
+
+### WP-C Enrichment list candidate
+
+Verify IPv4 CIDR and DNS domain add-only contracts, explicit scope, old list preservation, exact upsert and independently reconstructed sorted-set digest, drift denial, reordered readback after lost acknowledgement and no replay. Local evaluator covers both variants. Actual DP schema and operational verification remain.
