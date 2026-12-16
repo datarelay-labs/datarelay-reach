@@ -2015,9 +2015,13 @@ async fn the_tools_list_log_in_and_close_a_members_desktops() {
         url.len(),
         "https://reach.example/native-login/desktop/".len() + 43
     );
-    assert_eq!(h.state("rick", "Jump").0, "auth_required");
+    // A link starts nothing: no session exists until the person submits, and the list says how far the link has come.
+    assert_eq!(h.state("rick", "Jump").0, "none");
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 0);
     let listed = h.desktop.tool("rick", "desktop_list", &json!({})).await;
-    assert_eq!(listed["desktops"][0]["state"], "auth_required");
+    assert_eq!(listed["desktops"][0]["state"], "none");
+    assert_eq!(listed["desktops"][0]["login"], "link_pending");
+    assert_eq!(listed["desktops"][1]["login"], Value::Null);
 
     assert_eq!(
         h.desktop
@@ -2025,8 +2029,10 @@ async fn the_tools_list_log_in_and_close_a_members_desktops() {
             .await,
         json!({"status": "OK"})
     );
-    assert_eq!(h.state("rick", "Jump").0, "disconnected");
-    // The closed session's login link is gone with it.
+    assert_eq!(h.state("rick", "Jump").0, "none");
+    let listed = h.desktop.tool("rick", "desktop_list", &json!({})).await;
+    assert_eq!(listed["desktops"][0]["login"], Value::Null);
+    // The closed desktop's login link is gone with it.
     assert_eq!(
         h.desktop
             .tool(
@@ -2111,9 +2117,16 @@ async fn the_gateway_backend_acts_only_on_the_members_own_desktops() {
         backend.begin("tester2", &shown).await.status,
         "CONNECT_FAILED"
     );
-    assert!(!backend.awaiting_credentials("tester2", &shown));
+    assert_eq!(
+        backend.check("tester2", &shown).await.status,
+        "CONNECT_FAILED"
+    );
+    // A check starts nothing: no worker, no slot, no state.
+    assert_eq!(backend.check("rick", &shown).await.status, "AUTH_REQUIRED");
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 0);
+    assert_eq!(h.state("rick", "Jump").0, "none");
     assert_eq!(backend.begin("rick", &shown).await.status, "AUTH_REQUIRED");
-    assert!(backend.awaiting_credentials("rick", &shown));
+    assert_eq!(h.state("rick", "Jump").0, "auth_required");
     assert_eq!(
         backend
             .submit("tester2", &shown, credentials(b"a", b"b"))
@@ -2123,7 +2136,7 @@ async fn the_gateway_backend_acts_only_on_the_members_own_desktops() {
     );
     assert_eq!(h.fake.probe(0).secret_count(), 0);
     assert!(backend.close_member("rick").await);
-    assert!(!backend.awaiting_credentials("rick", &shown));
+    assert_eq!(h.state("rick", "Jump").0, "disconnected");
 }
 
 // ---- real worker processes --------------------------------------------------------------------
@@ -2581,7 +2594,9 @@ async fn a_desktop_that_is_not_signed_in_asks_for_sign_in_and_nothing_reaches_a_
         .as_str()
         .unwrap()
         .starts_with("https://reach.example/native-login/desktop/"));
-    assert_eq!(h.state("rick", "Jump").0, "auth_required");
+    // The link holds no worker: the sign-in starts when the person submits it.
+    assert_eq!(h.state("rick", "Jump").0, "none");
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -4165,4 +4180,361 @@ async fn concurrent_attempts_on_one_account_cannot_overspend_its_budget() {
         sent += h.fake.probe(n).secret_count();
     }
     assert_eq!(sent, 2, "and only two credential records left Core");
+}
+
+// ---- the life of a sign-in, line by line -------------------------------------------------------------
+
+/// The lines of one kind that one desktop left in `events`.
+fn lines_of(events: &Arc<Mutex<Vec<String>>>, kind: &str, target: &str) -> Vec<String> {
+    events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| {
+            line.contains(&format!("event {kind} ")) && line.contains(&format!(" target={target} "))
+        })
+        .cloned()
+        .collect()
+}
+
+/// A session that ended left exactly one line, in the phase and for the reason that are named, and nothing is left to say
+/// `unspecified`.
+fn ended_once(events: &Arc<Mutex<Vec<String>>>, target: &str, phase: &str, reason: &str) -> String {
+    let ended = lines_of(events, "desktop_ended", target);
+    assert_eq!(ended.len(), 1, "one line for {target}: {ended:?}");
+    assert!(
+        ended[0].contains(&format!(" phase={phase} reason={reason} ")),
+        "{phase}/{reason}: {}",
+        ended[0]
+    );
+    assert!(
+        !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("reason=unspecified")),
+        "every way out names its reason"
+    );
+    ended[0].clone()
+}
+
+#[tokio::test]
+async fn every_way_a_session_ends_leaves_exactly_one_line_and_says_why() {
+    // Nobody came for a worker that waited for credentials; the tick (and later closes) add no second line.
+    {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        h.login("rick", "Jump").await;
+        advance(IDLE);
+        h.manager.tick().await;
+        h.manager.tick().await;
+        h.manager.close("rick", &h.row("rick", "Jump")).await;
+        ended_once(&events, "Jump", "auth_required", "prepared_idle");
+        assert_eq!(lines_of(&events, "desktop_reclaimed", "Jump").len(), 1);
+    }
+    // A signed-in desktop that was left alone, and one that lived out its lifetime.
+    for (wait, reason) in [(IDLE, "idle"), (60 * MINUTE, "lifetime")] {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        let _ = active(&h, "Jump").await;
+        advance(wait);
+        h.manager.tick().await;
+        h.manager.tick().await;
+        ended_once(&events, "Jump", "active", reason);
+        let reclaimed = lines_of(&events, "desktop_reclaimed", "Jump");
+        assert_eq!(reclaimed.len(), 1, "{reclaimed:?}");
+        assert!(reclaimed[0].contains(" clean=true"), "{}", reclaimed[0]);
+    }
+    // The person (or the AI) closes it, and closes it again.
+    {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        let row = active(&h, "Jump").await;
+        assert_eq!(h.manager.close("rick", &row).await, "OK");
+        assert_eq!(h.manager.close("rick", &row).await, "OK");
+        ended_once(&events, "Jump", "active", "closed");
+        assert_eq!(lines_of(&events, "desktop_reclaimed", "Jump").len(), 1);
+    }
+    // The Core stops.
+    {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        let _ = active(&h, "Jump").await;
+        h.login("rick", "Lab").await;
+        assert!(h.manager.shutdown().await);
+        ended_once(&events, "Jump", "active", "core_shutdown");
+        ended_once(&events, "Lab", "auth_required", "core_shutdown");
+    }
+    // The desktop hangs up on an active session, and the worker's word is the one the line keeps.
+    {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        h.login("rick", "Jump").await;
+        h.submit("rick", "Jump", b"a", b"b").await;
+        h.fake
+            .probe(0)
+            .event("error", json!({"code": "DISCONNECTED_BY_SERVER"}));
+        eventually(|| lines_of(&events, "desktop_reclaimed", "Jump").len() == 1).await;
+        let line = ended_once(&events, "Jump", "active", "worker_error");
+        assert!(line.contains(" how=DISCONNECTED_BY_SERVER "), "{line}");
+        assert!(
+            line.contains(" last=error:DISCONNECTED_BY_SERVER "),
+            "{line}"
+        );
+    }
+    // The worker dies without a word.
+    {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        let _ = active(&h, "Jump").await;
+        h.fake.probe(0).die();
+        eventually(|| h.state("rick", "Jump").0 == "disconnected").await;
+        eventually(|| lines_of(&events, "desktop_reclaimed", "Jump").len() == 1).await;
+        let line = ended_once(&events, "Jump", "active", "worker_gone");
+        assert!(line.contains(" how=CONNECT_FAILED "), "{line}");
+    }
+    // The credentials were handed over and the desktop never answered: the wait that ran out is named.
+    {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        h.fake.script(Script::standard().answering(|_| ()));
+        h.manager.set_auth_wait(Duration::from_millis(300));
+        h.login("rick", "Jump").await;
+        assert_eq!(
+            h.submit("rick", "Jump", b"a", b"b").await.status,
+            "AUTH_RESULT_UNKNOWN"
+        );
+        let line = ended_once(&events, "Jump", "authenticating", "auth_wait_expired");
+        assert!(line.contains(" how=AUTH_RESULT_UNKNOWN "), "{line}");
+    }
+    // The desktop did not accept the password.
+    {
+        let h = harness(4, 2);
+        let events = h.manager.record_events();
+        h.fake.script(Script::standard().answering(|probe| {
+            probe.event("status", json!({"state": "authenticating"}));
+            probe.event("error", json!({"code": "AUTH_FAILED"}));
+        }));
+        h.login("rick", "Jump").await;
+        assert_eq!(
+            h.submit("rick", "Jump", b"a", b"wrong").await.status,
+            "AUTH_FAILED"
+        );
+        ended_once(&events, "Jump", "authenticating", "auth_rejected");
+    }
+    // A worker that could not start, and a slot that is not there.
+    {
+        let h = harness(1, 1);
+        let events = h.manager.record_events();
+        *h.fake.refuse.lock().unwrap() = Some(Failure::Launch);
+        assert_eq!(h.login("rick", "Jump").await.status, "CONNECT_FAILED");
+        ended_once(&events, "Jump", "connecting", "spawn_failed");
+        assert_eq!(h.login("rick", "Lab").await.status, "AUTH_REQUIRED");
+        assert_eq!(h.login("rick", "Third").await.status, "SESSION_LIMIT");
+        ended_once(&events, "Third", "connecting", "session_limit");
+    }
+}
+
+#[tokio::test]
+async fn a_session_leaves_a_line_for_every_state_it_enters() {
+    let h = harness(4, 2);
+    let events = h.manager.record_events();
+    let _ = active(&h, "Jump").await;
+    let steps: Vec<String> = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|line| line.contains("event desktop_state ") && line.contains(" target=Jump "))
+        .map(|line| {
+            let word = |key: &str| {
+                line.split(&format!(" {key}="))
+                    .nth(1)
+                    .unwrap()
+                    .split(' ')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            };
+            format!("{}>{}", word("from"), word("to"))
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            "none>connecting",
+            "connecting>auth_required",
+            "auth_required>authenticating",
+            "authenticating>active"
+        ]
+    );
+    // Nothing a person typed or the worker was given is in any line.
+    assert!(events
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|line| !line.contains("pw") && !line.contains("alice")));
+}
+
+fn target_of(h: &Harness, alias: &str) -> desktop_login::Target {
+    let row = h.row("rick", alias);
+    desktop_login::Target {
+        id: row.id.clone(),
+        alias: row.alias.clone(),
+        fingerprint_prefix: row.fingerprint_prefix().to_owned(),
+    }
+}
+
+async fn login_call(
+    h: &Harness,
+    method: &str,
+    path: &str,
+    cookie: &str,
+    form: Option<&str>,
+) -> (StatusCode, String) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::COOKIE, cookie);
+    let body = match form {
+        Some(form) => {
+            request = request
+                .header(header::ORIGIN, ORIGIN)
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+            Body::from(form.to_owned())
+        }
+        None => Body::empty(),
+    };
+    let response = h
+        .desktop
+        .login
+        .router()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
+    let (parts, body) = response.into_parts();
+    (
+        parts.status,
+        String::from_utf8(to_bytes(body, 1 << 20).await.unwrap().to_vec()).unwrap(),
+    )
+}
+
+fn csrf_of(page: &str) -> String {
+    page.split("name=\"csrf\" value=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+async fn link_of(h: &Harness, alias: &str) -> String {
+    match h.desktop.login.issue("rick", target_of(h, alias)).await {
+        Issue::Login { url, .. } => url.strip_prefix(ORIGIN).unwrap().to_owned(),
+        Issue::Status(out) => panic!("no link: {}", out.status),
+    }
+}
+
+#[tokio::test]
+async fn a_login_link_holds_no_worker_and_no_slot_until_the_person_submits() {
+    let h = harness(1, 1);
+    let events = h.manager.record_events();
+    let path = link_of(&h, "Jump").await;
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 0);
+    assert_eq!(h.manager.live_count(), 0);
+    assert_eq!(h.state("rick", "Jump").0, "none");
+    // The only slot is still free for something else; while it is taken a new link says so instead of promising it.
+    assert_eq!(h.login("rick", "Lab").await.status, "AUTH_REQUIRED");
+    match h.desktop.login.issue("rick", target_of(&h, "Third")).await {
+        Issue::Status(out) => assert_eq!(out.status, "SESSION_LIMIT"),
+        Issue::Login { .. } => panic!("a link for a desktop that cannot be given a slot"),
+    }
+    assert_eq!(h.manager.close("rick", &h.row("rick", "Lab")).await, "OK");
+    // Opening the page starts nothing either; the submit does.
+    let cookie = sign_in(&h, "rick");
+    let (code, page) = login_call(&h, "GET", &path, &cookie, None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        h.fake.spawned.load(Ordering::SeqCst),
+        1,
+        "only Lab's worker so far"
+    );
+    let form = format!("csrf={}&username=alice&password=pw", csrf_of(&page));
+    let (code, page) = login_call(&h, "POST", &path, &cookie, Some(&form)).await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(page.contains("ACTIVE"), "{page}");
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 2);
+    assert_eq!(h.fake.last().secret_count(), 1);
+    assert_eq!(h.state("rick", "Jump").0, "active");
+    let life: Vec<String> = lines_of(&events, "desktop_login", "Jump")
+        .iter()
+        .map(|line| line.rsplit("what=").next().unwrap().to_owned())
+        .collect();
+    assert_eq!(life, ["link_issued", "form_opened", "form_submitted"]);
+}
+
+#[tokio::test]
+async fn the_form_is_good_for_ten_minutes_from_the_first_time_it_is_opened() {
+    let h = harness(4, 2);
+    let events = h.manager.record_events();
+    let path = link_of(&h, "Jump").await;
+    // The person was away for twenty-five minutes: the link is good for thirty.
+    advance(25 * MINUTE);
+    let (code, page) = login_call(&h, "GET", &path, &sign_in(&h, "rick"), None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(page.contains("<form"), "{page}");
+    // Ten minutes from that first opening the form is still there (past the thirty of the link), and a second opening
+    // does not start the ten minutes again.
+    advance(10 * MINUTE - 1_000);
+    let (code, page) = login_call(&h, "GET", &path, &sign_in(&h, "rick"), None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(page.contains("<form"), "{page}");
+    advance(2_000);
+    let (code, page) = login_call(&h, "GET", &path, &sign_in(&h, "rick"), None).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{page}");
+    assert!(!page.contains("<form"));
+    let life: Vec<String> = lines_of(&events, "desktop_login", "Jump")
+        .iter()
+        .map(|line| line.rsplit("what=").next().unwrap().to_owned())
+        .collect();
+    assert_eq!(life, ["link_issued", "form_opened", "form_expired"]);
+    assert_eq!(
+        h.fake.spawned.load(Ordering::SeqCst),
+        0,
+        "nothing was ever started"
+    );
+}
+
+#[tokio::test]
+async fn a_preview_does_not_start_the_ten_minutes_and_a_link_nobody_opens_expires_in_the_journal() {
+    let h = harness(4, 2);
+    let events = h.manager.record_events();
+    let path = link_of(&h, "Jump").await;
+    // A HEAD (a preview of the link) is not the person.
+    let (code, _) = login_call(&h, "HEAD", &path, &sign_in(&h, "rick"), None).await;
+    assert_eq!(code, StatusCode::OK);
+    advance(11 * MINUTE);
+    let (code, page) = login_call(&h, "GET", &path, &sign_in(&h, "rick"), None).await;
+    assert_eq!(code, StatusCode::OK, "{page}");
+    // A link that is not opened for thirty minutes ends, and the journal says it without anyone coming by.
+    let second = link_of(&h, "Lab").await;
+    advance(30 * MINUTE + 1);
+    h.desktop.login.sweep();
+    h.desktop.login.sweep();
+    let lab: Vec<String> = lines_of(&events, "desktop_login", "Lab")
+        .iter()
+        .map(|line| line.rsplit("what=").next().unwrap().to_owned())
+        .collect();
+    assert_eq!(lab, ["link_issued", "link_expired"]);
+    let (code, _) = login_call(&h, "GET", &second, &sign_in(&h, "rick"), None).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    // A new link for the same desktop replaces the old one, and says so.
+    let _ = link_of(&h, "Third").await;
+    let _ = link_of(&h, "Third").await;
+    let third: Vec<String> = lines_of(&events, "desktop_login", "Third")
+        .iter()
+        .map(|line| line.rsplit("what=").next().unwrap().to_owned())
+        .collect();
+    assert_eq!(third, ["link_issued", "link_replaced", "link_issued"]);
 }

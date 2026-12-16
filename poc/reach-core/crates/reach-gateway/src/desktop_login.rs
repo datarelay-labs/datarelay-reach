@@ -92,7 +92,12 @@ pub enum Issue {
 /// The implementation owns target authorization, worker state, and credential delivery.
 pub trait Backend: Send + Sync {
     fn begin<'a>(&'a self, member: &'a str, target: &'a Target) -> BoxFuture<'a, Outcome>;
-    fn awaiting_credentials(&self, member: &str, target: &Target) -> bool;
+    /// Whether a sign-in could begin now, answered without starting anything: no worker, no connection and no slot. The
+    /// link and the form are given on this answer; the resources are asked for by `begin`, when the person submits.
+    fn check<'a>(&'a self, member: &'a str, target: &'a Target) -> BoxFuture<'a, Outcome>;
+    /// One line of a sign-in's life for the journal (`what` is a fixed word: `link_issued`, `form_opened`, ...). It
+    /// holds no token, no address of the link and nothing the person typed.
+    fn note(&self, _member: &str, _target: &Target, _what: &'static str) {}
     fn submit<'a>(
         &'a self,
         member: &'a str,
@@ -107,6 +112,8 @@ struct Ticket {
     member_fingerprint: String,
     target: Target,
     expires: u64,
+    /// The page was opened (by a GET, not a HEAD): from then on the form is good for `TTL`.
+    opened: bool,
     proof: Option<(Hash, Hash)>,
 }
 
@@ -138,20 +145,20 @@ impl DesktopLogin {
         let Some(fingerprint) = self.auth.member_fingerprint(member) else {
             return Issue::Status(cancelled());
         };
-        let result = self.backend.begin(member, &target).await;
+        // Nothing is started for a link: the answer says whether a sign-in could begin, and the person's submit starts it.
+        let result = self.backend.check(member, &target).await;
         if result.status != "AUTH_REQUIRED" {
             return Issue::Status(result);
         }
         let mut tickets = self.tickets();
-        if self.auth.member_fingerprint(member).as_ref() != Some(&fingerprint)
-            || !self.backend.awaiting_credentials(member, &target)
-        {
+        if self.auth.member_fingerprint(member).as_ref() != Some(&fingerprint) {
             return Issue::Status(cancelled());
         }
-        tickets.retain(|_, ticket| ticket.member != member || ticket.target.id != target.id);
+        self.drop_tickets(&mut tickets, member, Some(&target.id), "link_replaced");
         let Some(token) = random() else {
             return Issue::Status(cancelled());
         };
+        self.backend.note(member, &target, "link_issued");
         tickets.insert(
             digest(&token),
             Ticket {
@@ -159,6 +166,7 @@ impl DesktopLogin {
                 member_fingerprint: fingerprint,
                 target,
                 expires: self.auth.clock_ms().saturating_add(LINK_TTL),
+                opened: false,
                 proof: None,
             },
         );
@@ -169,9 +177,47 @@ impl DesktopLogin {
     }
 
     pub fn clear(&self, member: &str, target: Option<&str>) {
-        self.tickets.lock().unwrap().retain(|_, ticket| {
-            ticket.member != member || target.is_some_and(|id| ticket.target.id != id)
+        let mut tickets = self.tickets.lock().unwrap();
+        self.drop_tickets(&mut tickets, member, target, "link_revoked");
+    }
+
+    /// Removes the member's tickets (those of one desktop, or all), and says so for each.
+    fn drop_tickets(
+        &self,
+        tickets: &mut HashMap<Hash, Ticket>,
+        member: &str,
+        target: Option<&str>,
+        what: &'static str,
+    ) {
+        tickets.retain(|_, ticket| {
+            let doomed =
+                ticket.member == member && !target.is_some_and(|id| ticket.target.id != id);
+            if doomed {
+                self.backend.note(&ticket.member, &ticket.target, what);
+            }
+            !doomed
         });
+    }
+
+    /// How far a sign-in link has come, for the AI's own look at the desktop: `link_pending` (given, not opened) or
+    /// `form_open` (the person is on the page). Nothing else of a ticket is told.
+    pub fn progress(&self, member: &str, target: &str) -> Option<&'static str> {
+        self.tickets()
+            .values()
+            .find(|ticket| ticket.member == member && ticket.target.id == target)
+            .map(|ticket| {
+                if ticket.opened {
+                    "form_open"
+                } else {
+                    "link_pending"
+                }
+            })
+    }
+
+    /// Lets the links and forms that ran out go, and says so for each: the Core's tick calls it, so that an expiry is
+    /// in the journal when it happens and not at the next time somebody comes by.
+    pub fn sweep(&self) {
+        drop(self.tickets());
     }
 
     pub async fn revoke_member(&self, member: &str) -> bool {
@@ -186,7 +232,18 @@ impl DesktopLogin {
     fn tickets(&self) -> std::sync::MutexGuard<'_, HashMap<Hash, Ticket>> {
         let now = self.auth.clock_ms();
         let mut tickets = self.tickets.lock().unwrap();
-        tickets.retain(|_, ticket| ticket.expires > now);
+        tickets.retain(|_, ticket| {
+            let live = ticket.expires > now;
+            if !live {
+                let what = if ticket.opened {
+                    "form_expired"
+                } else {
+                    "link_expired"
+                };
+                self.backend.note(&ticket.member, &ticket.target, what);
+            }
+            live
+        });
         tickets
     }
 }
@@ -309,6 +366,15 @@ fn form(login: DesktopLogin, token: &str, request: Request) -> Response {
         return with_cookie(invalid(), cookie);
     };
     ticket.proof = Some((key, digest(&csrf)));
+    // The form is good for ten minutes from the first time the person opens the page, and not for the rest of the thirty
+    // minutes of the link; a HEAD (a preview) is not the person.
+    if !ticket.opened && request.method() == Method::GET {
+        ticket.opened = true;
+        ticket.expires = login.auth.clock_ms().saturating_add(TTL);
+        login
+            .backend
+            .note(&ticket.member, &ticket.target, "form_opened");
+    }
     let html = login_form(
         &ticket.target.alias,
         &ticket.target.fingerprint_prefix,
@@ -473,7 +539,11 @@ async fn submit_authenticated(
         {
             return invalid();
         }
-        tickets.remove(&hash).unwrap().target
+        let ticket = tickets.remove(&hash).unwrap();
+        login
+            .backend
+            .note(&ticket.member, &ticket.target, "form_submitted");
+        ticket.target
     };
     let mut result = login.backend.begin(member, &target).await;
     if result.status == "AUTH_REQUIRED" {
@@ -543,17 +613,17 @@ async fn reopen(
     key: Hash,
 ) -> Option<(String, String)> {
     let fingerprint = login.auth.member_fingerprint(member)?;
-    if login.backend.begin(member, target).await.status != "AUTH_REQUIRED" {
+    // The new form holds no connection either: the desktop is reached when the person submits it.
+    if login.backend.check(member, target).await.status != "AUTH_REQUIRED" {
         return None;
     }
     let (token, csrf) = (random()?, random()?);
     let mut tickets = login.tickets();
-    if login.auth.member_fingerprint(member).as_ref() != Some(&fingerprint)
-        || !login.backend.awaiting_credentials(member, target)
-    {
+    if login.auth.member_fingerprint(member).as_ref() != Some(&fingerprint) {
         return None;
     }
-    tickets.retain(|_, ticket| ticket.member != member || ticket.target.id != target.id);
+    login.drop_tickets(&mut tickets, member, Some(&target.id), "link_replaced");
+    login.backend.note(member, target, "form_reopened");
     tickets.insert(
         digest(&token),
         Ticket {
@@ -561,6 +631,7 @@ async fn reopen(
             member_fingerprint: fingerprint,
             target: target.clone(),
             expires: login.auth.clock_ms().saturating_add(TTL),
+            opened: true,
             proof: Some((key, digest(&csrf))),
         },
     );

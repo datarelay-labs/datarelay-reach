@@ -660,3 +660,40 @@ Classification of the remainder:
 - Operable, needs improvement: the O(N) dominance walk keeps a page-stall window of several seconds before the answer (the answer is now truthful, `OUTCOME_UNVERIFIED page_unresponsive`); the Core restart ends the Evidence vault and every saved sign-in becomes `restored_unverified`.
 - Optional optimisation: skipping the dominance walk when a page has 0 credential fields needs a design that keeps the two C29 invariants; the first attempt was rejected.
 - Unverified for lack of an external environment: prod-atlas sizing, real RDP concurrency, 24 h run, PR checks that need authentication.
+
+### Real E2E on POC APAC, AIO and Docs at cfb776d (2026-12-16, one Owner login, read-only)
+
+POC APAC (case 2660, JJNET, an XDR alert), no data changed. Every step ran through the real MCP on the dev service at cfb776d.
+
+| Step | Result |
+|---|---|
+| Case list, case detail, Associated Alerts | OK; 1 alert, the table was shown (no "Failed to retrieve alerts" this time) |
+| Alert detail and Alert JSON | OK; the whole JSON (11931 characters) came in one `content` read |
+| Find original records, search conditions | OK; the search URL carries alert_id 2821636, tenant JJNET, the 120 s window around the alert timestamp and the Syslog index, all equal to the alert JSON; 1 original event |
+| Capture of the alert and of the original event | OK; 1280x720, 118349 and 75273 bytes |
+| `artifact_retain`, then `site_close`, then `artifact_list` and `artifact_fetch` | OK; both kept captures were fetched whole after the site closed and the SHA-256 equals the capture metadata (6426b631..., f3431c37...); `/health` evidence 3 items 352406 B equals 158784 (Gmail, earlier) + 118349 + 75273 |
+
+Real-use findings in the same run:
+
+- Opening the case from the list was applied, and the answer was `OUTCOME_UNVERIFIED credential_isolation_unavailable`. The Core journal says `isolation_denied cause=scan_deadline main=complete stage=dominance ms=8153`: on a page of about 2000 nodes the dominance walk alone used the 8 s budget while the main thread was fine. This is the optional optimisation of the remainder (skip the walk when a page has no credential field, with a design that keeps the C29 invariants) seen on a real page; it is not a stalled page. The answer is truthful and the page state was right.
+- Following "Find original records" opened a threat-hunting search page that held the main thread for about one minute (renderer 70 % CPU, 1.5 GB). The answer was `OUTCOME_UNVERIFIED page_unresponsive effect=dispatched` and `browser_ready` said `BROWSER_UNAVAILABLE page_unresponsive`; nothing was replayed; after the page answered the click had been applied exactly once (the cfb776d answer fix, seen on a real page). The search results were then read normally.
+- Two clicks on the row's "Find original records" link while the alert drawer was open had no effect, because the drawer covers the row actions; both were answered `OUTCOME_UNVERIFIED` and the page did not change, which is true. Closing the drawer first made the link reachable.
+- 4 `isolation_denied` journal events in about 12 minutes of the session.
+
+AIO `/cases` straight after the navigation: the table was empty on screen and `observe` said `LOADING` (`requests_in_flight`); once the rows were there it said `READY`. No false READY and no false LOADING was seen in this run. Note for callers: `browser_ready` with only the page heading as witness answers READY while the table is still empty; the witness has to be a data element. The AIO app again moved the page by itself (`url_before` was `/respond/automation`). Docs: home page read OK.
+
+RDP: the desktop session closed on its own 5 minutes after the Owner's login because nothing touched it (`IDLE` in `desktop.rs`, inherited from the Node supervisor's `idleMs`) while POC APAC was being worked; Core wrote no `desktop_ended` line for this idle close, so the journal cannot tell it from a host that hung up (an observability gap to fix). Order of the next session: RDP first, immediately after the login.
+
+NOT RUN in this run: multi-tab on real pages (no MCP tool opens a second tab and `browser_act_ref` takes no click modifier), live BROWSER_BUSY, multi-user isolation, Word and PPT from the kept images, the RDP read-only checks (see above).
+
+## RDP login lifecycle, 2026-12-16 (implemented and tested at L1/L2, not deployed)
+
+Finding: the 120 s `AUTH_WAIT` only governs the wait for the worker's NLA result after the credential was handed over; it is not the time before the person opens the link. The real defects were: (1) the link issue started a worker and dialled the host, so a prepared `auth_required` session sat idle and the 5 minute `IDLE` tick could close it; (2) the form never started a 10 minute clock when opened, so it stayed valid until issue plus 30 minutes; (3) `retire` took the live handle first, so the pump's guard failed and no `desktop_ended` line was written for idle, close and shutdown, and an auth wait expiry wrote nothing but the attempt line.
+
+Tests (reach-core `desktop::tests`, reach-gateway): a link holds no worker and no slot until submit; the form is good for 10 minutes from the first GET and a HEAD does not start it; 25 minutes away from the link still works until the form is opened; every way a session ends leaves exactly one line with a reason and no `reason=unspecified`; a line per state entered; no credential in any line. Existing assertions that expected an eager `auth_required` after link issue were replaced by the stronger contract (`spawned == 0`, state `none`, `login == link_pending`); none were removed.
+
+Mutation checks (each made the intended new tests fail, then the sources were restored and compared): eager `begin` at issue (5 failures), no once-guard on the end line (1), form does not start its 10 minutes (1), close writes no reason (1).
+
+Results: `cargo test -p reach-core --lib desktop::` 113 passed, 0 failed, 1 ignored; `cargo test -p reach-gateway` all passed; `cargo fmt --check` clean; clippy with `-D warnings` clean.
+
+NOT_RUN (lacking environment, not a product defect): real RDP against the jumphost after the new lifecycle (needs one Owner login): DPI and scaling, click and keyboard accuracy, input to screen latency, long session, multi-session isolation, artifact retention and re-fetch, and the auth-wait-expiry and normal-end events in the real journal. No new login link was issued.

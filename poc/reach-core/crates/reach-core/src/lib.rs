@@ -100,8 +100,12 @@ impl desktop_login::Backend for Unavailable {
     ) -> BoxFuture<'a, desktop_login::Outcome> {
         Box::pin(async { desktop_unavailable() })
     }
-    fn awaiting_credentials(&self, _: &str, _: &desktop_login::Target) -> bool {
-        false
+    fn check<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a desktop_login::Target,
+    ) -> BoxFuture<'a, desktop_login::Outcome> {
+        Box::pin(async { desktop_unavailable() })
     }
     fn submit<'a>(
         &'a self,
@@ -539,6 +543,7 @@ pub async fn run(
     let maintenance = {
         let workers = workers.clone();
         let desktops = desktop_manager.clone();
+        let login_sweep = desktop.clone();
         let stop = server_stop.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -551,6 +556,7 @@ pub async fn run(
                         workers.tick().await;
                         if let Some(desktops) = &desktops {
                             desktops.tick().await;
+                            login_sweep.sweep();
                         }
                     }
                 }

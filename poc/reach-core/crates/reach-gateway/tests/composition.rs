@@ -399,8 +399,8 @@ impl Backend for Desktop {
     fn begin<'a>(&'a self, _: &'a str, _: &'a desktop::Target) -> BoxFuture<'a, Outcome> {
         Box::pin(async { Outcome::new("AUTH_REQUIRED") })
     }
-    fn awaiting_credentials(&self, _: &str, _: &desktop::Target) -> bool {
-        true
+    fn check<'a>(&'a self, _: &'a str, _: &'a desktop::Target) -> BoxFuture<'a, Outcome> {
+        Box::pin(async { Outcome::new("AUTH_REQUIRED") })
     }
     fn submit<'a>(
         &'a self,
@@ -507,14 +507,16 @@ async fn desktop_node_exchanges_and_one_use_console_bound_credentials() {
 struct Scripted {
     answers: Mutex<Vec<Outcome>>,
     begun: AtomicUsize,
+    checked: AtomicUsize,
 }
 impl Backend for Scripted {
     fn begin<'a>(&'a self, _: &'a str, _: &'a desktop::Target) -> BoxFuture<'a, Outcome> {
         self.begun.fetch_add(1, Ordering::Relaxed);
         Box::pin(async { Outcome::new("AUTH_REQUIRED") })
     }
-    fn awaiting_credentials(&self, _: &str, _: &desktop::Target) -> bool {
-        true
+    fn check<'a>(&'a self, _: &'a str, _: &'a desktop::Target) -> BoxFuture<'a, Outcome> {
+        self.checked.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async { Outcome::new("AUTH_REQUIRED") })
     }
     fn submit<'a>(
         &'a self,
@@ -574,6 +576,7 @@ async fn a_failed_sign_in_explains_itself_and_a_typo_gets_a_new_one_use_form_whi
             },
         ]),
         begun: AtomicUsize::new(0),
+        checked: AtomicUsize::new(0),
     });
     let auth = member_auth();
     let alice = member_cookie(&auth, "alice");
@@ -637,8 +640,10 @@ async fn a_failed_sign_in_explains_itself_and_a_typo_gets_a_new_one_use_form_whi
         !spent.text.contains("<form"),
         "no form once the budget is spent"
     );
-    // The re-entry form came from a new connection (a connection with no credentials is not an attempt).
-    assert!(backend.begun.load(Ordering::Relaxed) >= 3);
+    // Neither the link nor the re-entry form holds a connection: the desktop is reached only when the person submits
+    // (two submissions, two connections), and a form is given on a check that starts nothing (the link and the re-entry).
+    assert_eq!(backend.begun.load(Ordering::Relaxed), 2);
+    assert_eq!(backend.checked.load(Ordering::Relaxed), 2);
 }
 
 struct Net;
