@@ -82,7 +82,7 @@ function commentInput(p){
    p.comment.startsWith("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: "+p.analysis_sha256+"\n")?
    Object.freeze(structuredClone(p)):null;
 }
-const commentScope=(p,d,mode,assigned_id)=>({mode,tenant_id:p.selected_tenant_id,analysis_sha256:p.analysis_sha256,
+const commentScope=(p,d,mode,assigned_id)=>({mode,tenant_id:p.selected_tenant_id,analysis_sha256:p.analysis_sha256,relation_revision:p.relation_revision,
  build_revision:d.build_revision,organization_id:d.organization_id,case_revision:d.case_revision,comments_revision:d.comments_revision,
  ...(mode==="reconcile"?{assigned_id}:{})});
 const watchlistName=v=>typeof v==="string"&&v.length<=256&&v.trim()===v&&/^[A-Za-z0-9 _.()-]+$/.test(v);
@@ -1202,7 +1202,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await page.evaluate(browserRead,{origin,op:{id:"case.comment.create",path:"/api/cases",method:"POST"},
       field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
-      parameters:{id:p.id,comment:p.comment},nativeCaseCommentPlan:{tenant_id:p.selected_tenant_id,analysis_sha256:p.analysis_sha256}});
+      parameters:{id:p.id,comment:p.comment},nativeCaseCommentPlan:{tenant_id:p.selected_tenant_id,analysis_sha256:p.analysis_sha256,relation_revision:p.relation_revision}});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(value?.status!=="NATIVE_PLAN")return readFailure(value);
     const d=value.data;

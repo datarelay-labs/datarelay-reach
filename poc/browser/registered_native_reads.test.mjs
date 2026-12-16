@@ -485,7 +485,7 @@ test("SOC comment plan binds inventory and rejects an unbound effect",async()=>{
  let phase="VERIFYING",mode="ok",reads=0,plans=0;
  const page={url:()=>origin,evaluate:async(_fn,args)=>{
    plans++;assert.equal(args.op.id,"case.comment.create");
-   assert.deepEqual(args.nativeCaseCommentPlan,{tenant_id:tenant,analysis_sha256:artifact});
+   assert.deepEqual(args.nativeCaseCommentPlan,{tenant_id:tenant,analysis_sha256:artifact,relation_revision:pin});
    assert.deepEqual(args.parameters,{id,comment});assert.equal(args.nativeEffect,undefined);
    return {status:"NATIVE_PLAN",data:{body:{comment},case_revision:pin,comments_revision:pin,
      tenant_id:mode==="foreign"?"tenant-b":tenant,organization_id:"org-a",build_revision:pin}};

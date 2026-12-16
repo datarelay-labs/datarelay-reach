@@ -6526,15 +6526,17 @@ test("selected case alert inventory verifies every retained SER and stable case 
 for(const role of ["tenant","root"])test("private SOC comment plan validates scope, existing comments and drift without a POST ("+role+")",async()=>{
  const origin="https://fixture.invalid",detail="/api/cases/case-1",target=detail+"/comments";
  const identity={name:"fixture",user_id:"fixture-id",user_role:role,...(role==="tenant"?{cust_id:"tenant-a"}:{}),org_id:"org-a"};
- const row={_id:"case-1",cust_id:"tenant-a",org_id:"org-a",status:"New"};
+ const row={_id:"case-1",cust_id:"tenant-a",org_id:"org-a",status:"New",severity:"Low",size:1};
  const digest=createHash("sha256").update("fixture-build").digest("hex");
  const pin=createHash("sha256").update(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,identity.cust_id??null])).digest("hex");
  const artifact="a".repeat(64),comment="DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: "+artifact+"\nSummary";
+ const refs=[{id:"alert-a",index:"aella-ser-fixture"}];
+ const relation=(org)=>createHash("sha256").update(JSON.stringify([pin,digest,"tenant-a","case-1",org,"New","Low",1,refs])).digest("hex");
  const request={origin,op:{id:"case.comment.create",path:"/api/cases",method:"POST"},field:"trusted_binding",
   expected:"fixture",denial:false,buildDigest:digest,binding:pin,parameters:{id:"case-1",comment},
-  nativeCaseCommentPlan:{tenant_id:"tenant-a",analysis_sha256:artifact}};
+  nativeCaseCommentPlan:{tenant_id:"tenant-a",analysis_sha256:artifact,relation_revision:relation("org-a")}};
  const savedLocation=globalThis.location,savedFetch=globalThis.fetch;
- let mode,caseReads,commentReads,rosterReads=0,ownerReads=0,writes=0,created=null;
+ let mode,caseReads,commentReads,rosterReads=0,ownerReads=0,relationReads=0,writes=0,created=null;
  const item={_id:"existing",case_id:"case-1",user:"other-user",comment:"Analyst note"};
  const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
@@ -6560,8 +6562,12 @@ for(const role of ["tenant","root"])test("private SOC comment plan validates sco
    return response({data:{cust_id:"tenant-a",org_id:mode==="owner-foreign"||mode==="owner-drift"&&ownerReads>1?"org-b":"org-a"}});
   }
   if(url===detail){caseReads++;return response({data:mode==="foreign"?{...row,cust_id:"tenant-b"}:
-    mode==="foreign-org"?{...row,org_id:"org-b"}:(mode==="no-org"||mode.startsWith("owner-")||role==="root"&&["effect","analyst-changed","wrong-author","roster-drift","roster-missing"].includes(mode))?{_id:row._id,cust_id:row.cust_id,status:row.status}:
+    mode==="foreign-org"?{...row,org_id:"org-b"}:(mode==="no-org"||mode.startsWith("owner-")||role==="root"&&["effect","effect-relation-late","analyst-changed","wrong-author","roster-drift","roster-missing"].includes(mode))?{_id:row._id,cust_id:row.cust_id,status:row.status,severity:row.severity,size:row.size}:
     mode==="case-drift"&&caseReads>1?{...row,status:"Resolved"}:row});}
+  if(url===detail+"/alerts"){
+   relationReads++;
+   return response({data:[{_id:mode==="relation-changed"||["relation-late","effect-relation-late"].includes(mode)&&relationReads>1?"alert-b":"alert-a",_index:"aella-ser-fixture"}]});
+  }
   assert.equal(url,target);commentReads++;
   if(mode==="hidden")return response({},403);
   if(mode==="duplicate")return response({data:[{...item,comment}]});
@@ -6571,11 +6577,13 @@ for(const role of ["tenant","root"])test("private SOC comment plan validates sco
  try{
   for(const [scenario,status] of [["ok","NATIVE_PLAN"],["foreign","FORBIDDEN"],["hidden","FORBIDDEN"],
     ["duplicate","CONFLICT"],["malformed","UPSTREAM_ERROR"],["case-drift","REVISION_CHANGED"],["comment-drift","REVISION_CHANGED"],
-    ["foreign-org","FORBIDDEN"],["no-org",role==="root"?"NATIVE_PLAN":"FORBIDDEN"],...(role==="root"?[
+    ["foreign-org","FORBIDDEN"],["relation-changed","REVISION_CHANGED"],["relation-late","REVISION_CHANGED"],["no-org",role==="root"?"NATIVE_PLAN":"FORBIDDEN"],...(role==="root"?[
     ["roster-missing","NOT_OBSERVED"],["roster-drift","NOT_OBSERVED"],["owner-denied","FORBIDDEN"],["owner-missing","FORBIDDEN"],
     ["owner-id","UPSTREAM_ERROR"],["owner-foreign","FORBIDDEN"],["owner-drift","FORBIDDEN"]]:[])]){
-    [mode,caseReads,commentReads,rosterReads,ownerReads]=[scenario,0,0,0,0];
-    const result=await browserRead(request);
+    [mode,caseReads,commentReads,rosterReads,ownerReads,relationReads]=[scenario,0,0,0,0,0];
+    const missing=mode==="no-org"||mode.startsWith("owner-")||(role==="root"&&mode.startsWith("roster-"));
+    const result=await browserRead({...request,nativeCaseCommentPlan:{...request.nativeCaseCommentPlan,relation_revision:relation(missing?null:"org-a")}});
+
     assert.equal(result.status,status,scenario);
     if(status==="NATIVE_PLAN"){assert.deepEqual(result.data.body,{comment});assert.equal(result.data.tenant_id,"tenant-a");
       assert.match(result.data.case_revision,/^[a-f0-9]{64}$/);assert.match(result.data.comments_revision,/^[a-f0-9]{64}$/);
@@ -6589,10 +6597,11 @@ for(const role of ["tenant","root"])test("private SOC comment plan validates sco
   assert.equal(writes,0);
   const explicit=await browserRead(request);
   if(role==="root"){mode="no-org";ownerReads=0;}
-  const baseline=await browserRead(request);
+  const scoped={...request,nativeCaseCommentPlan:{...request.nativeCaseCommentPlan,relation_revision:relation(role==="root"?null:"org-a")}};
+  const baseline=await browserRead(scoped);
   if(role==="root")assert.notEqual(baseline.data.case_revision,explicit.data.case_revision);
   const {case_revision,comments_revision,build_revision,organization_id}=baseline.data;
-  const scope={...request.nativeCaseCommentPlan,case_revision,comments_revision,build_revision,organization_id};
+  const scope={...scoped.nativeCaseCommentPlan,case_revision,comments_revision,build_revision,organization_id};
   const effect={...request,nativeEffect:"fixture-permit",nativeCaseCommentPlan:{...scope,mode:"effect"}};
   if(role==="root"){
    mode="owner-drift";ownerReads=0;
@@ -6600,7 +6609,9 @@ for(const role of ["tenant","root"])test("private SOC comment plan validates sco
    mode="roster-drift";rosterReads=0;
    assert.equal((await browserRead(effect)).status,"NOT_OBSERVED");assert.equal(writes,0);
   }
-  mode="effect";caseReads=commentReads=rosterReads=ownerReads=0;
+  mode="effect-relation-late";caseReads=commentReads=rosterReads=ownerReads=relationReads=0;
+  assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,0);
+  mode="effect";caseReads=commentReads=rosterReads=ownerReads=relationReads=0;
   assert.deepEqual(await browserRead(effect),{status:"NATIVE_CREATION_RECEIPT",data:{id:"assigned-comment"}});
   assert.equal(writes,1);
   assert.deepEqual(await browserRead(effect),{status:"CONFLICT"});assert.equal(writes,1);

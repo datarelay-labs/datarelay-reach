@@ -594,7 +594,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       // the legacy create path. This mode always returns before any POST.
       if(nativeCaseCommentPlan!==null){
         const m=nativeCaseCommentPlan,mode=m?.mode??"plan";
-        const keys=["tenant_id","analysis_sha256",...(Object.hasOwn(m??{},"mode")?["mode"]:[]),
+        const keys=["tenant_id","analysis_sha256","relation_revision",...(Object.hasOwn(m??{},"mode")?["mode"]:[]),
           ...(mode!=="plan"?["build_revision","organization_id","case_revision","comments_revision"]:[]),
           ...(mode==="reconcile"?["assigned_id"]:[])];
         const hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -602,7 +602,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !["plan","effect","reconcile"].includes(mode)||Reflect.ownKeys(m).length!==keys.length||
            !keys.every(k=>Object.hasOwn(m,k))||typeof m.tenant_id!=="string"||
            !/^[A-Za-z0-9_-]{1,128}$/.test(m.tenant_id)||["all","all-tenants","all_tenants","root"].includes(m.tenant_id.toLowerCase())||
-           !hex(m.analysis_sha256)||(mode==="effect"?typeof nativeEffect!=="string"||!nativeEffect:nativeEffect!==null)||
+           !hex(m.analysis_sha256)||!hex(m.relation_revision)||(mode==="effect"?typeof nativeEffect!=="string"||!nativeEffect:nativeEffect!==null)||
            (mode!=="plan"&&(![m.build_revision,m.case_revision,m.comments_revision].every(hex)||
              typeof m.organization_id!=="string"||!m.organization_id||m.organization_id.length>256))||
            (mode==="reconcile"&&(typeof m.assigned_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(m.assigned_id)))||
@@ -3655,6 +3655,31 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           }
           return {status:"OK",data:{cust_id:rbacTenant,items,profiles,completeness:"unverified"}};
         }
+        const readCaseRelations=async(detail,row,tenant)=>{
+          const response=await read(detail+"/alerts",262144);
+          if(!await sameIdentity()||response.status===401)return {status:"AUTH_REQUIRED"};
+          if(response.status===403)return {status:"FORBIDDEN"};
+          if(response.status===404)return {status:"NOT_OBSERVED"};
+          const rows=response.body?.data;
+          if(response.status!==200||!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
+          if(rows.length>1000)return {status:"LIMIT_EXCEEDED"};
+          if(rows.length>row.size)return {status:"REVISION_CHANGED"};
+          const refs=[],seen=new Set();
+          for(const r of rows){
+            if(typeof r?._id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(r._id)||
+               typeof r._index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(r._index))return {status:"UPSTREAM_ERROR"};
+            if((r.tenantid!==undefined&&r.tenantid!==tenant)||(r.cust_id!==undefined&&r.cust_id!==tenant)||
+               (r.org_id!==undefined&&r.org_id!==scopedOrganization))return {status:"FORBIDDEN"};
+            const key=r._index+"/"+r._id;
+            if(seen.has(key))return {status:"UPSTREAM_ERROR"};
+            seen.add(key);refs.push({id:r._id,index:r._index});
+          }
+          refs.sort((a,b)=>{const x=a.index+"/"+a.id,y=b.index+"/"+b.id;return x<y?-1:x>y?1:0;});
+          return {status:"OK",refs};
+        };
+        const caseRelationRevision=async(row,tenant,refs)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+          new TextEncoder().encode(JSON.stringify([binding,hash,tenant,row._id,row.org_id??null,row.status,row.severity,row.size,refs])))))
+          .map(x=>x.toString(16).padStart(2,"0")).join("");
         if(op.id==="case.detail"){
           if(alertRef&&!scopedTenant&&!selectedCase)return {status:"FORBIDDEN"};
           const detail=path+"/"+encodeURIComponent(detailId);
@@ -3673,34 +3698,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(selectedCase&&parameters.include_alerts===true){
             // Use the existing reviewed relationship GET and scoped SER
             // lookup, not an inferred pagination or alternate endpoint.
-            const readRelations=async()=>{
-              const response=await read(detail+"/alerts",262144);
-              if(!await sameIdentity()||response.status===401)return {status:"AUTH_REQUIRED"};
-              if(response.status===403)return {status:"FORBIDDEN"};
-              if(response.status===404)return {status:"NOT_OBSERVED"};
-              const rows=response.body?.data;
-              if(response.status!==200||!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
-              if(rows.length>1000)return {status:"LIMIT_EXCEEDED"};
-              if(rows.length>row.size)return {status:"REVISION_CHANGED"};
-              const refs=[],seen=new Set();
-              for(const r of rows){
-                if(typeof r?._id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(r._id)||
-                   typeof r._index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(r._index))return {status:"UPSTREAM_ERROR"};
-                if((r.tenantid!==undefined&&r.tenantid!==selected)||(r.cust_id!==undefined&&r.cust_id!==selected)||
-                   (r.org_id!==undefined&&r.org_id!==scopedOrganization))return {status:"FORBIDDEN"};
-                const key=r._index+"/"+r._id;
-                if(seen.has(key))return {status:"UPSTREAM_ERROR"};
-                seen.add(key);refs.push({id:r._id,index:r._index});
-              }
-              refs.sort((a,b)=>{const x=a.index+"/"+a.id,y=b.index+"/"+b.id;return x<y?-1:x>y?1:0;});
-              return {status:"OK",refs};
-            };
+            const readRelations=()=>readCaseRelations(detail,row,selected);
             const first=await readRelations();
             if(first.status!=="OK")return first;
             const offset=parameters.offset??0;
-            const relation_revision=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
-              new TextEncoder().encode(JSON.stringify([binding,hash,selected,detailId,row.org_id??null,row.status,row.severity,row.size,first.refs])))))
-                .map(x=>x.toString(16).padStart(2,"0")).join("");
+            const relation_revision=await caseRelationRevision(row,selected,first.refs);
             if(parameters.expected_revision!==undefined&&relation_revision!==parameters.expected_revision)return {status:"REVISION_CHANGED"};
             if(offset>0&&offset>=first.refs.length)return {status:"NOT_OBSERVED"};
             const associated_alerts=[];
@@ -3941,6 +3943,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               return {status:"OK",data:{id,assigned_id:m.assigned_id,tenant_id:tenant,organization_id:scopedOrganization,
                 build_revision:hash,analysis_sha256:m.analysis_sha256,comments_revision:m.comments_revision}};
             }
+            const checkRelations=async row=>{
+              if(!Number.isSafeInteger(row.size)||row.size<0)return {status:"UPSTREAM_ERROR"};
+              const relation=await readCaseRelations(detail,row,tenant);
+              if(relation.status!=="OK")return relation;
+              return {status:await caseRelationRevision(row,tenant,relation.refs)===m.relation_revision?"OK":"REVISION_CHANGED"};
+            };
+            const initialRelation=await checkRelations(before.body.data);
+            if(initialRelation.status!=="OK")return initialRelation;
             const case_revision=await caseDigest(before.body.data),comments_revision=await digest(order(rows));
             if(mode==="effect"&&(case_revision!==m.case_revision||comments_revision!==m.comments_revision))
               return {status:"REVISION_CHANGED"};
@@ -3955,6 +3965,10 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(finalOwner.status!=="OK")return finalOwner;
             const finalMembership=await membership();
             if(finalMembership.status!=="OK")return finalMembership;
+            // Check the original relationship inside the final evaluator,
+            // not just in the preceding Carrier inventory read.
+            const finalRelation=await checkRelations(last.body.data);
+            if(finalRelation.status!=="OK")return finalRelation;
             if(mode==="plan")return {status:"NATIVE_PLAN",data:{body:{comment},case_revision,comments_revision,
               tenant_id:tenant,organization_id:scopedOrganization,build_revision:hash}};
             try{
