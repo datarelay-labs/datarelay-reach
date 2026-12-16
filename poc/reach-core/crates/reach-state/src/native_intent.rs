@@ -1851,7 +1851,10 @@ impl NativeIntentKey {
         let material: Value = serde_json::from_slice(&intent.recovery)?;
         Ok(matches!(
             field(&material, "operation")?,
-            "ath.definition.create" | "query.saved.create" | "case.comment.create"
+            "ath.definition.create"
+                | "query.saved.create"
+                | "case.comment.create"
+                | "detection.profile.create"
         ))
     }
 

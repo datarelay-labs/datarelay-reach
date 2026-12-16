@@ -7144,3 +7144,34 @@ test("private enrichment list updates preserve existing entries and reconcile re
   }
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("private detection creation uses organization scope and server assigned receipt",async()=>{
+ const origin="https://fixture.invalid",path="/api/dms/profile",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,op:{id:"detection.profile.create",path,method:"POST"},field:"trusted_binding",expected:identity.name,
+  buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null])),parameters:{name:"Lab profile"}};
+ let rows=[{_id:"default",name:"Default Profile",org_id:"org-a",tenants:[]}],writes=0;
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};globalThis.fetch=async(url,options)=>{
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  assert.equal(url,path);
+  if(options.method==="GET")return reply({data:rows});
+  assert.equal(options.method,"POST");assert.deepEqual(JSON.parse(options.body),{name:"Lab profile"});
+  writes++;rows.push({_id:"created",name:"Lab profile",org_id:"org-a",tenants:[]});return reply({data:{_id:"created"}},201);
+ };
+ try{
+  const plan=await browserRead({...args,nativeDetectionCreate:{mode:"plan"}});
+  assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));assert.equal(Object.hasOwn(plan.data,"tenant_id"),false);
+  const {body,...scope}=plan.data;
+  const effect={...args,nativeEffect:"fixture-permit",nativeDetectionCreate:{mode:"effect",...scope}};
+  const receipt=await browserRead(effect);assert.deepEqual(receipt,{status:"NATIVE_CREATION_RECEIPT",data:{id:"created"}});
+  const reconcile=id=>browserRead({...args,nativeDetectionCreate:{mode:"reconcile",...scope,assigned_id:id}});
+  assert.equal((await reconcile("wrong")).status,"NOT_OBSERVED");
+  assert.deepEqual(await reconcile("created"),{status:"OK",data:{id:"created",...scope}});
+  assert.equal((await browserRead(effect)).status,"CONFLICT");assert.equal(writes,1);
+  rows[1].tenants=["tenant-a"];assert.equal((await reconcile("created")).status,"NOT_OBSERVED");
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});

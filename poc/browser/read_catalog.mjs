@@ -576,7 +576,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null}) {
+export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null,nativeDetectionCreate=null}) {
       const validPrivateIpCidr=value=>{
         if(typeof value!=="string"||!/^\d{1,3}(?:\.\d{1,3}){3}\/(?:[0-9]|[12][0-9]|3[0-2])$/u.test(value))return false;
         return value.split("/")[0].split(".").every(octet=>String(Number(octet))===octet&&Number(octet)<=255);
@@ -610,6 +610,19 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            nativeAthReconcile||nativeCreationInspection||nativeCreation!==null||nativeManualInspection||
            nativeManualEffect!==null||nativePinnedPreview||nativeHistoricalQuery!==null||nativeQueryRename!==null)
           return {status:"INVALID_INPUT"};
+      }
+      if(nativeDetectionCreate!==null){
+        const m=nativeDetectionCreate,hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+        if(op.id!=="detection.profile.create"||!m||Object.getPrototypeOf(m)!==Object.prototype||
+          !["plan","effect","reconcile"].includes(m.mode)||Reflect.ownKeys(m).length!==(m.mode==="plan"?1:m.mode==="effect"?3:4)||
+          (m.mode==="effect"?typeof nativeEffect!=="string"||!nativeEffect:nativeEffect!==null)||
+          (m.mode!=="plan"&&(!hex(m.build_revision)||typeof m.organization_id!=="string"||!m.organization_id||m.organization_id.length>256))||
+          (m.mode==="reconcile"&&(typeof m.assigned_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(m.assigned_id)))||
+          nativePlan||nativeCreateId!==null||nativeAthQueryRevision!==null||nativeAthReconcile||nativeCreationInspection||
+          nativeCreation!==null||nativeManualInspection||nativeManualEffect!==null||nativePinnedPreview||nativeHistoricalQuery!==null||
+          nativeQueryRename!==null||nativeCaseCommentPlan!==null||nativeWatchlistPlan!==null||nativeSensorAssignment!==null||
+          nativeLogSourcePlan!==null||nativeSensorConfig!==null||nativeConnectorConfig!==null||nativeReceiverConfig!==null||
+          nativeDetectionConfig!==null||nativeEnrichmentConfig!==null)return {status:"INVALID_INPUT"};
       }
       if(nativeEnrichmentConfig!==null){
         const m=nativeEnrichmentConfig,hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
@@ -2801,6 +2814,31 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             typeof profile.name==="string"&&profile.name!=="Default Profile";
           if(op.id==="detection.profile.create"){
             const {name}=detectionProfile;
+            if(nativeDetectionCreate){
+              const m=nativeDetectionCreate,validId=v=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
+              if(!explicitOrganization||name==="Default Profile"||new TextEncoder().encode(name).length>256)return {status:"FORBIDDEN"};
+              const scope={build_revision:hash,organization_id:scopedOrganization};
+              if(m.mode!=="plan"&&Object.keys(scope).some(k=>scope[k]!==m[k]))return {status:"REVISION_CHANGED"};
+              const auth=await read("/auth/is_authenticated",65536);
+              if(auth.status!==200||auth.body?.isAuthenticated!==true||!await sameIdentity())return {status:"AUTH_REQUIRED"};
+              if(rows.length>1000||rows.some(row=>!validId(row._id)||typeof row.name!=="string")||
+                 new Set(rows.map(row=>row._id)).size!==rows.length)return {status:"NOT_OBSERVED"};
+              if(m.mode==="reconcile"){
+                const exact=rows.filter(row=>row._id===m.assigned_id&&row.name===name);
+                if(exact.length!==1||!unassigned(exact[0])||rows.filter(row=>row.name===name).length!==1)return {status:"NOT_OBSERVED"};
+                return {status:"OK",data:{id:m.assigned_id,...scope}};
+              }
+              if(rows.some(row=>row.name===name))return {status:"CONFLICT"};
+              if(m.mode==="plan")return {status:"NATIVE_PLAN",data:{body:{name},...scope}};
+              try{
+                const response=await fetch(path,{method:"POST",credentials:"same-origin",redirect:"error",cache:"no-store",
+                  signal:AbortSignal.timeout(8000),headers:{"Content-Type":"application/json","X-ISOC-Native-Effect":nativeEffect},body:JSON.stringify({name})});
+                if(![200,201].includes(response.status)){await response.body?.cancel();return {status:"OUTCOME_UNKNOWN"};}
+                const receipt=await response.json(),id=receipt?.data?._id;
+                if(!await sameIdentity()||!validId(id)||rows.some(row=>row._id===id))return {status:"OUTCOME_UNKNOWN"};
+                return {status:"NATIVE_CREATION_RECEIPT",data:{id}};
+              }catch{return {status:"OUTCOME_UNKNOWN"};}
+            }
             if(rows.some(row=>row.name===name))return {status:"CONFLICT"};
             try{
               const created=await read(path,262144,{name}),id=created.body?.data?._id;

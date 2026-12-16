@@ -920,3 +920,7 @@ Verify organization-wide roster reservation, exact selected tenant delta and unt
 ### WP-C Enrichment list candidate
 
 Verify IPv4 CIDR and DNS domain add-only contracts, explicit scope, old list preservation, exact upsert and independently reconstructed sorted-set digest, drift denial, reordered readback after lost acknowledgement and no replay. Local evaluator covers both variants. Actual DP schema and operational verification remain.
+
+### WP-C Detection Profile creation candidate
+
+Verify organization-only Root scope, exact name POST, duplicate refusal, native assigned-ID receipt, independent exact ID/name/empty membership readback and no name-only recovery. Existing tenant-scoped ATH/Query creation remains compatible. Actual DP creation and full durable fault recovery remain unqualified.

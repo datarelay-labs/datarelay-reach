@@ -27,14 +27,19 @@ const logSourceOperation="log_source.routing.update",logSourceInspect="internal.
 const sensorOperation="sensor.profile.assign",sensorPlan="internal.config.sensor_assignment.plan",sensorReconcile="internal.config.sensor_assignment.reconcile";
 const watchlistOperation="watchlist.definition.update",watchlistInspect="internal.config.watchlist.inspect",watchlistPlan="internal.config.watchlist.plan",watchlistReconcile="internal.config.watchlist.reconcile";
 const renameOperation="query.saved.rename",renamePlan="internal.query.rename.plan",renameReconcile="internal.query.rename.reconcile";
-const creationOperations=Object.freeze({"internal.ath.create.plan":"ath.definition.create","internal.query.create.plan":"query.saved.create"});
-const creationReconciliations=Object.freeze({"internal.ath.create.reconcile":"ath.definition.create","internal.query.create.reconcile":"query.saved.create"});
-const creationPath=id=>id==="ath.definition.create"?"/api/alert_watchers":id==="query.saved.create"?"/api/queries":null;
+const creationOperations=Object.freeze({"internal.ath.create.plan":"ath.definition.create","internal.query.create.plan":"query.saved.create","internal.config.detection.create.plan":"detection.profile.create"});
+const creationReconciliations=Object.freeze({"internal.ath.create.reconcile":"ath.definition.create","internal.query.create.reconcile":"query.saved.create","internal.config.detection.create.reconcile":"detection.profile.create"});
+const creationPath=id=>id==="ath.definition.create"?"/api/alert_watchers":id==="query.saved.create"?"/api/queries":id==="detection.profile.create"?"/api/dms/profile":null;
 function creationScope(id,scope,mode,assigned_id){
  return {mode,build_revision:scope.build_revision,tenant_id:scope.tenant_id,organization_id:scope.organization_id,
    ...(mode==="reconcile"?{assigned_id}:{})};
 }
+function detectionCreationScope(scope,mode,assigned_id){
+ return {mode,...(mode==="plan"?{}:{build_revision:scope.build_revision,organization_id:scope.organization_id}),
+   ...(mode==="reconcile"?{assigned_id}:{})};
+}
 function creationInput(id,value){
+ if(id==="detection.profile.create")return plain(value)&&Reflect.ownKeys(value).length===1&&detectionName(value.name)?Object.freeze(structuredClone(value)):null;
  const ath=id==="ath.definition.create";
  if(!ath&&plain(value)&&Object.hasOwn(value,"expression"))
   return compileCreationQuery(value,buildDigest)?Object.freeze(structuredClone(value)):null;
@@ -732,8 +737,9 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    if(!plain(input.parameters))return fail("INVALID_INPUT");
    const {assigned_id,build_revision,tenant_id,organization_id,identity_binding,registry_revision,query_revision,...parameters}=input.parameters;
    const ath=reconcile==="ath.definition.create";
-   const scope={build_revision,tenant_id,organization_id,identity_binding,registry_revision,...(ath?{query_revision}:{})};
-   if(!creationInput(reconcile,parameters)||!nativeScope(scope)||!hex(identity_binding)||!hex(registry_revision)||
+   const detection=reconcile==="detection.profile.create";
+   const scope={build_revision,organization_id,identity_binding,registry_revision,...(detection?{}:{tenant_id}),...(ath?{query_revision}:{})};
+   if(!creationInput(reconcile,parameters)||(detection?Object.hasOwn(input.parameters,"tenant_id")||!hex(build_revision)||!routeName(organization_id):!nativeScope(scope))||!hex(identity_binding)||!hex(registry_revision)||
       !identifier(assigned_id)||assigned_id===parameters.clone_source?.id||(ath?!hex(query_revision):Object.hasOwn(input.parameters,"query_revision")))return fail("INVALID_INPUT");
    reconciliation={parameters,scope,assigned_id};
   }
@@ -1120,8 +1126,9 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await page.evaluate(browserRead,{origin,op:{id:reconcile,path:creationPath(reconcile),method:"POST"},
       field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,
-      nativeAthQueryRevision:scope.query_revision??null,nativeCreation:creationScope(reconcile,scope,"reconcile",assigned_id),
-      nativeCompiledQuery:compileCreationQuery(parameters,buildDigest)});
+      ...(reconcile==="detection.profile.create"?{nativeDetectionCreate:detectionCreationScope(scope,"reconcile",assigned_id)}:
+        {nativeAthQueryRevision:scope.query_revision??null,nativeCreation:creationScope(reconcile,scope,"reconcile",assigned_id),
+         nativeCompiledQuery:compileCreationQuery(parameters,buildDigest)})});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(value?.status!=="OK")return readFailure(value);
     const {identity_binding,registry_revision,...expectedScope}=scope;
@@ -1136,11 +1143,16 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    else if(creation){
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const compiled=compileCreationQuery(creationParameters,buildDigest);
-    const value=await active.raw.planCreation(creation,account,active.pin,creationParameters,compiled);
+    const value=creation==="detection.profile.create"?await page.evaluate(browserRead,{origin,op:{id:creation,path:creationPath(creation),method:"POST"},
+      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters:creationParameters,nativeDetectionCreate:{mode:"plan"}}):
+      await active.raw.planCreation(creation,account,active.pin,creationParameters,compiled);
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(value?.status!=="NATIVE_PLAN")return readFailure(value);
     const data=value.data,ath=creation==="ath.definition.create";
-    if(!plain(data)||Reflect.ownKeys(data).length!==(ath?5:4)||!nativeScope(data)||!plain(data.body)||
+    if(creation==="detection.profile.create"){
+     if(!plain(data)||Reflect.ownKeys(data).length!==3||!hex(data.build_revision)||!routeName(data.organization_id)||
+        !isDeepStrictEqual(data.body,{name:creationParameters.name}))return fail("UPSTREAM_ERROR");
+    }else if(!plain(data)||Reflect.ownKeys(data).length!==(ath?5:4)||!nativeScope(data)||!plain(data.body)||
        data.tenant_id!==data.body.cust_id||
        !(ath?hex(data.query_revision)&&inactiveAthBody(data.body,creationParameters,account):
         compiled?isDeepStrictEqual(data.body,{name:creationParameters.name,cust_id:data.tenant_id,conditions:compiled.conditions}):
@@ -1325,8 +1337,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     url:origin+creation,method:"POST",bodyJson:data.body_json,live,signal,
     run:marker=>page.evaluate(browserRead,{origin,op:{id:planned.operation,path:creation,method:"POST"},
       field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,
-      nativeEffect:marker,nativeAthQueryRevision:data.query_revision??null,
-      nativeCreation:creationScope(planned.operation,data,"effect"),nativeCompiledQuery:compileCreationQuery(parameters,buildDigest)}),
+      nativeEffect:marker,...(planned.operation==="detection.profile.create"?{nativeDetectionCreate:detectionCreationScope(data,"effect")}:
+      {nativeAthQueryRevision:data.query_revision??null,nativeCreation:creationScope(planned.operation,data,"effect"),nativeCompiledQuery:compileCreationQuery(parameters,buildDigest)})}),
    });
    return await runExactEffect(page,{
     url:origin+"/api/alert_watchers/"+encodeURIComponent(parameters.id),

@@ -448,6 +448,7 @@ enum WriteKind {
     Schedule,
     AthCreate,
     QueryCreate,
+    DetectionCreate,
     Manual,
     QueryRename,
     CaseComment,
@@ -466,6 +467,7 @@ impl WriteKind {
             SCHEDULE => Some(Self::Schedule),
             "ath.definition.create" => Some(Self::AthCreate),
             "query.saved.create" => Some(Self::QueryCreate),
+            "detection.profile.create" => Some(Self::DetectionCreate),
             "ath.run.manual" => Some(Self::Manual),
             "query.saved.rename" => Some(Self::QueryRename),
             "case.comment.create" => Some(Self::CaseComment),
@@ -485,6 +487,7 @@ impl WriteKind {
             Self::Schedule => PLAN,
             Self::AthCreate => CREATE_ATH_PLAN,
             Self::QueryCreate => CREATE_QUERY_PLAN,
+            Self::DetectionCreate => CREATE_DETECTION_PLAN,
             Self::Manual => "internal.ath.manual.plan",
             Self::QueryRename => "internal.query.rename.plan",
             Self::CaseComment => "internal.soc.case_comment.plan",
@@ -811,6 +814,7 @@ impl WritePlan {
                 let operation = match p.operation {
                     "ath.definition.create" => "internal.ath.create.reconcile",
                     "query.saved.create" => "internal.query.create.reconcile",
+                    "detection.profile.create" => "internal.config.detection.create.reconcile",
                     _ => return Err(denied()),
                 };
                 Ok(json!({"operation":operation,"parameters":parameters}))
@@ -1464,9 +1468,9 @@ impl ScheduleExecution<'_> {
         operation: &str,
     ) -> Value {
         match WriteKind::from_effect(operation) {
-            Some(kind @ (WriteKind::AthCreate | WriteKind::QueryCreate)) => {
-                self.run_kind(transport, kind).await
-            }
+            Some(
+                kind @ (WriteKind::AthCreate | WriteKind::QueryCreate | WriteKind::DetectionCreate),
+            ) => self.run_kind(transport, kind).await,
             _ => tools::status("INVALID_INPUT"),
         }
     }
@@ -1858,6 +1862,7 @@ fn recovery_parameters(input: &Value) -> io::Result<(Schedule, String)> {
 // Private creation plans share the schedule executor's durable boundary.
 const CREATE_ATH_PLAN: &str = "internal.ath.create.plan";
 const CREATE_QUERY_PLAN: &str = "internal.query.create.plan";
+const CREATE_DETECTION_PLAN: &str = "internal.config.detection.create.plan";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2025,6 +2030,15 @@ fn valid_name(value: &str) -> bool {
 }
 pub(super) fn valid_creation_input(operation: &str, value: &Value) -> bool {
     match operation {
+        CREATE_DETECTION_PLAN => {
+            value.as_object().is_some_and(|m| m.len() == 1)
+                && value["name"].as_str().is_some_and(|s| {
+                    valid_name(s)
+                        && s != "Default Profile"
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_ -".contains(&b))
+                })
+        }
         CREATE_ATH_PLAN => serde_json::from_value::<CreateAth>(value.clone()).is_ok_and(|p| {
             valid_name(&p.name)
                 && valid_id(&p.query_id)
@@ -2065,7 +2079,8 @@ struct CreationEvidence {
     build_revision: String,
     registry_revision: String,
     identity_binding: String,
-    tenant_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tenant_id: Option<String>,
     organization_id: String,
 }
 fn validate_creation_plan(
@@ -2088,7 +2103,12 @@ fn validate_creation_plan(
     if ![&e.build_revision, &e.registry_revision, &e.identity_binding]
         .into_iter()
         .all(|r| revision(r))
-        || !valid_id(&e.tenant_id)
+        || (if operation == CREATE_DETECTION_PLAN {
+            result["data"].get("tenant_id").is_some()
+                || result["data"].get("query_revision").is_some()
+        } else {
+            !e.tenant_id.as_deref().is_some_and(valid_id)
+        })
         || !bounded(&e.organization_id, 256)
         || e.body_json.len() > 32768
         || serde_json::from_str::<Value>(&e.body_json).ok().as_ref() != Some(&e.body)
@@ -2096,6 +2116,7 @@ fn validate_creation_plan(
         return false;
     }
     match operation {
+        CREATE_DETECTION_PLAN => e.body==json!({"name":parameters["name"]}),
         CREATE_ATH_PLAN => {
             let Ok(p) = serde_json::from_value::<CreateAth>(parameters.clone()) else {
                 return false;
@@ -2115,7 +2136,7 @@ fn validate_creation_plan(
                 &p.query_id,
                 p.interval_minutes,
                 p.minimum_hits,
-                &e.tenant_id,
+                e.tenant_id.as_deref().unwrap_or_default(),
                 conf,
             ) else {
                 return false;
@@ -2165,6 +2186,7 @@ impl CreationPlan {
         let (operation, resource_kind) = match operation {
             CREATE_ATH_PLAN => ("ath.definition.create", "ath.creation-name"),
             CREATE_QUERY_PLAN => ("query.saved.create", "query.creation-name"),
+            CREATE_DETECTION_PLAN => ("detection.profile.create", "detection.creation-name"),
             _ => return Err(denied()),
         };
         Ok(Self {
@@ -2209,7 +2231,7 @@ impl CreationPlan {
         f(&IntentMaterial {
             origin: &self.origin,
             actor: &e.identity_binding,
-            partition: &[&e.tenant_id],
+            partition: &[e.tenant_id.as_deref().unwrap_or(&e.organization_id)],
             resource_kind: self.resource_kind,
             resource_id: name,
             operation: self.operation,
@@ -2244,6 +2266,7 @@ impl CreationPlan {
         let operation = match material["operation"].as_str() {
             Some("ath.definition.create") => CREATE_ATH_PLAN,
             Some("query.saved.create") => CREATE_QUERY_PLAN,
+            Some("detection.profile.create") => CREATE_DETECTION_PLAN,
             _ => return Err(denied()),
         };
         let bytes: Vec<u8> =
@@ -2256,9 +2279,11 @@ impl CreationPlan {
             "build_revision":material["revisions"][0],
             "registry_revision":material["revisions"][1],
             "identity_binding":material["actor"],
-            "tenant_id":material["partition"][0],
             "organization_id":saved["organization_id"],
         });
+        if operation != CREATE_DETECTION_PLAN {
+            data["tenant_id"] = material["partition"][0].clone();
+        }
         if operation == CREATE_ATH_PLAN {
             data["query_revision"] = material["revisions"][2].clone();
         }
@@ -3774,10 +3799,33 @@ pub(crate) fn validate_inspection(
                 && recovery_parameters(&input["parameters"])
                     .is_ok_and(|(p, rev)| WitnessData::parse(&p, &rev, body).is_ok())
         }
-        (Some(op @ (CREATE_ATH_PLAN | CREATE_QUERY_PLAN)), Some("NATIVE_PLAN")) => {
-            exact_page() && CreationPlan::parse(site, op, &input["parameters"], body).is_ok()
+        (
+            Some(op @ (CREATE_ATH_PLAN | CREATE_QUERY_PLAN | CREATE_DETECTION_PLAN)),
+            Some("NATIVE_PLAN"),
+        ) => exact_page() && CreationPlan::parse(site, op, &input["parameters"], body).is_ok(),
+        (
+            Some(CREATE_ATH_PLAN | CREATE_QUERY_PLAN | CREATE_DETECTION_PLAN),
+            Some("OK" | "UNCHANGED"),
+        ) => false,
+        (Some("internal.config.detection.create.reconcile"), Some("OK")) => {
+            let p = &input["parameters"];
+            exact_page()
+                && eligible(site)
+                && p.as_object().is_some_and(|m| m.len() == 6)
+                && valid_creation_input(CREATE_DETECTION_PLAN, &json!({"name":p["name"]}))
+                && p["assigned_id"].as_str().is_some_and(valid_id)
+                && p["organization_id"]
+                    .as_str()
+                    .is_some_and(|s| bounded(s, 256) && !s.trim().is_empty())
+                && ["build_revision", "registry_revision", "identity_binding"]
+                    .iter()
+                    .all(|k| p[*k].as_str().is_some_and(revision))
+                && *body
+                    == json!({"status":"OK","data":{"id":p["assigned_id"],"build_revision":p["build_revision"],"organization_id":p["organization_id"],"identity_binding":p["identity_binding"],"registry_revision":p["registry_revision"]}})
         }
-        (Some(CREATE_ATH_PLAN | CREATE_QUERY_PLAN), Some("OK" | "UNCHANGED")) => false,
+        (Some("internal.config.detection.create.reconcile"), Some("UNCHANGED" | "NATIVE_PLAN")) => {
+            false
+        }
         (Some("internal.ath.manual.plan"), Some("NATIVE_PLAN")) => {
             exact_page() && valid_manual_plan(site, &input["parameters"], body)
         }
