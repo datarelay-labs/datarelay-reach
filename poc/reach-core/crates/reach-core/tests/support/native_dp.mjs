@@ -17,7 +17,7 @@ const sharedConditions={modifier:"or",conditions:[{modifier:"and",conditions:[
 
 let investigationMode="normal",investigationCaseReads=0,investigationRelationReads=0,investigationAlertReads=0;
 // Only the explicitly enabled loopback test has a writable Case and an
-// explicit organization witness. All other selected fixtures remain read-only.
+// explicit tenant-detail organization witness. All other selected fixtures remain read-only.
 let commentFixture=false,commentWrites=0;
 const analystNote={_id:"analyst-note",case_id:"case-tenant-a",user:"fixture-analyst",comment:"Existing analyst note"};
 const fixtureComments=[analystNote];
@@ -127,6 +127,8 @@ const server=https.createServer({key,cert},async(req,res)=>{
    if(req.method!=="GET"){selectedEffects++;return json({},403);}
    if(req.url==="/api/tenants?fields=cust_name,cust_id")
      return json({data:["tenant-a","tenant-b"].map(id=>({cust_id:id,cust_name:id}))});
+   if(commentFixture&&req.url==="/api/tenants/tenant-a")
+     return json({data:{cust_id:"tenant-a",org_id:identity.org_id}});
    const id=new URL(req.url,"https://fixture.invalid").searchParams.get("cust_id");
    if(["tenant-a","tenant-b"].includes(id)&&req.url==="/api/queries?cust_id="+id){
      selectedRequests.push(id);
@@ -211,7 +213,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
      selectedCaseReads++;
      investigationCaseReads++;
      const row=caseRow(req.url.slice("/api/cases/case-".length));
-     if(commentFixture&&row.cust_id==="tenant-a")row.org_id=identity.org_id;
+     // Case deliberately omits org_id; comment fixture proves owner via tenant detail.
      if(investigationMode==="case-drift"&&investigationCaseReads>1)row.status="In Progress";
      return json({data:row});
    }

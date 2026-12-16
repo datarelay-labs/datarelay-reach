@@ -3851,6 +3851,21 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           // delegation or implicit all-tenant scope is introduced.
           const tenant=rootComment?nativeCaseCommentPlan.tenant_id:scopedTenant;
           const membership=async()=>rootComment?selectedRoster(tenant):{status:"OK"};
+          // A Case may omit org_id on this DP build. In that specific
+          // Root-selected case, require positive ownership evidence from
+          // the existing exact tenant detail contract, not the roster alone.
+          const ownership=async row=>{
+            if(!nativeCaseCommentPlan)return {status:"OK"};
+            if(row.org_id===scopedOrganization)return {status:"OK",proof:null};
+            if(!rootComment||row.org_id!==undefined)return {status:"FORBIDDEN"};
+            const response=await read("/api/tenants/"+encodeURIComponent(tenant),262144);
+            if(!await sameIdentity()||response.status===401)return {status:"AUTH_REQUIRED"};
+            if(response.status===403)return {status:"FORBIDDEN"};
+            if(response.status===404)return {status:"NOT_OBSERVED"};
+            if(response.status!==200||response.body?.data?.cust_id!==tenant)return {status:"UPSTREAM_ERROR"};
+            if(response.body.data.org_id!==scopedOrganization)return {status:"FORBIDDEN"};
+            return {status:"OK",proof:{cust_id:tenant,org_id:response.body.data.org_id}};
+          };
           if(!tenant||(nativeCaseCommentPlan&&(!explicitOrganization||tenant!==nativeCaseCommentPlan.tenant_id)))
             return {status:"FORBIDDEN"};
           const initialMembership=await membership();
@@ -3863,8 +3878,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(before.status===403)return {status:"FORBIDDEN"};
           if(before.status===404)return {status:"NOT_OBSERVED"};
           if(before.status!==200||before.body?.data?._id!==id)return {status:"UPSTREAM_ERROR"};
-          if(!sameCase(before.body.data)||
-             (nativeCaseCommentPlan&&before.body.data.org_id!==scopedOrganization))return {status:"FORBIDDEN"};
+          if(!sameCase(before.body.data))return {status:"FORBIDDEN"};
+          const owner=await ownership(before.body.data);
+          if(owner.status!=="OK")return owner;
           const target=detail+"/comments";
           const existing=await read(target,262144);
           if(!await sameIdentity()||existing.status===401)return {status:"AUTH_REQUIRED"};
@@ -3874,7 +3890,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           const sameComment=row=>ownedComment(row)&&row.comment===comment;
           if(nativeCaseCommentPlan!==null){
             const m=nativeCaseCommentPlan,mode=m.mode??"plan",marker="Artifact SHA-256: "+m.analysis_sha256;
-            if(tenant!==m.tenant_id||!explicitOrganization||before.body.data.org_id!==scopedOrganization)
+            if(tenant!==m.tenant_id||!explicitOrganization)
               return {status:"FORBIDDEN"};
             if(mode!=="plan"&&(m.build_revision!==hash||m.organization_id!==scopedOrganization))
               return {status:"REVISION_CHANGED"};
@@ -3885,6 +3901,15 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
             const digest=async v=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
               new TextEncoder().encode(JSON.stringify(canonical(v)))))).map(x=>x.toString(16).padStart(2,"0")).join("");
+            // Bind the fallback proof into the existing durable revision.
+            // Keep the original revision format for explicit Case org_id.
+            const caseDigest=row=>digest(owner.proof===null?row:{case:row,tenant_ownership:owner.proof});
+            const confirmOwnership=async row=>{
+              const check=await ownership(row);
+              if(check.status!=="OK")return check;
+              return JSON.stringify(check.proof)===JSON.stringify(owner.proof)?
+                {status:"OK"}:{status:"REVISION_CHANGED"};
+            };
             const order=rows=>[...rows].sort((a,b)=>a._id<b._id?-1:a._id>b._id?1:0);
             const rows=existing.body.data,seen=new Set();
             for(const row of rows){
@@ -3906,15 +3931,17 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               if(!await sameIdentity()||last.status===401||lastComments.status===401)return {status:"AUTH_REQUIRED"};
               if(last.status===403||lastComments.status===403)return {status:"FORBIDDEN"};
               if(last.status!==200||lastComments.status!==200||!sameCase(last.body?.data)||
-                 last.body.data.org_id!==scopedOrganization||!Array.isArray(lastComments.body?.data)||
+                 !Array.isArray(lastComments.body?.data)||
                  await digest(last.body.data)!==await digest(before.body.data)||
                  await digest(order(lastComments.body.data))!==await digest(order(rows)))return {status:"REVISION_CHANGED"};
+              const finalOwner=await confirmOwnership(last.body.data);
+              if(finalOwner.status!=="OK")return finalOwner;
               const finalMembership=await membership();
               if(finalMembership.status!=="OK")return finalMembership;
               return {status:"OK",data:{id,assigned_id:m.assigned_id,tenant_id:tenant,organization_id:scopedOrganization,
                 build_revision:hash,analysis_sha256:m.analysis_sha256,comments_revision:m.comments_revision}};
             }
-            const case_revision=await digest(before.body.data),comments_revision=await digest(order(rows));
+            const case_revision=await caseDigest(before.body.data),comments_revision=await digest(order(rows));
             if(mode==="effect"&&(case_revision!==m.case_revision||comments_revision!==m.comments_revision))
               return {status:"REVISION_CHANGED"};
             const last=await read(detail,262144),lastComments=await read(target,262144);
@@ -3922,8 +3949,10 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(last.status===403||lastComments.status===403)return {status:"FORBIDDEN"};
             if(last.status!==200||lastComments.status!==200||!sameCase(last.body?.data)||!Array.isArray(lastComments.body?.data))
               return {status:"REVISION_CHANGED"};
-            if(await digest(last.body.data)!==case_revision||await digest(order(lastComments.body.data))!==comments_revision)
+            if(await caseDigest(last.body.data)!==case_revision||await digest(order(lastComments.body.data))!==comments_revision)
               return {status:"REVISION_CHANGED"};
+            const finalOwner=await confirmOwnership(last.body.data);
+            if(finalOwner.status!=="OK")return finalOwner;
             const finalMembership=await membership();
             if(finalMembership.status!=="OK")return finalMembership;
             if(mode==="plan")return {status:"NATIVE_PLAN",data:{body:{comment},case_revision,comments_revision,
