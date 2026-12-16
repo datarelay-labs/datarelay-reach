@@ -78,6 +78,30 @@ struct Entry {
 pub struct StateInstance {
     root: PathBuf,
     _lock: File,
+    owner_pid: u32,
+}
+
+impl Drop for StateInstance {
+    fn drop(&mut self) {
+        // The final Arc owner has completed all serving/maintenance work.
+        // A concurrent fork/exec can transiently inherit this open-file
+        // description before CLOEXEC closes its copy. Closing ours alone
+        // would then leave a spurious admission lock. Explicitly release
+        // only our own description at the owner's lifetime boundary.
+        // A fork child must not unlock the parent's admission.
+        if self.owner_pid == std::process::id() {
+            loop {
+                // SAFETY: _lock still owns this descriptor.
+                if unsafe { libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN) } == 0 {
+                    break;
+                }
+                if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    // Closing the descriptor remains the fail-closed fallback.
+                    break;
+                }
+            }
+        }
+    }
 }
 
 impl StateInstance {
@@ -115,7 +139,11 @@ impl StateInstance {
         if current.dev() != meta.dev() || current.ino() != meta.ino() || current.nlink() != 1 {
             return Err(invalid("state ownership lock changed"));
         }
-        Ok(Self { root, _lock: file })
+        Ok(Self {
+            root,
+            _lock: file,
+            owner_pid: std::process::id(),
+        })
     }
 
     /// Consume the unique instance admission; it cannot also be used for
@@ -1022,6 +1050,26 @@ mod tests {
             reopened.begin_read().unwrap().get("", "one.json").unwrap(),
             Some(b"1".as_slice())
         );
+    }
+
+    #[test]
+    fn instance_release_is_not_delayed_by_an_inherited_open_description() {
+        let dir = Directory::new();
+        let instance = StateInstance::acquire(&dir.0).unwrap();
+        // dup has the same open-file description as a descriptor transiently
+        // inherited by a concurrent fork/exec. CLOEXEC alone is not enough:
+        // another thread may release and reacquire before that exec happens.
+        let inherited = instance._lock.try_clone().unwrap();
+        let store = instance.open_metadata(true).unwrap();
+        let txn = store.begin_read().unwrap();
+        drop(store);
+        assert!(StateInstance::acquire(&dir.0).is_err());
+        drop(txn);
+        let successor = StateInstance::acquire(&dir.0).unwrap();
+        drop(inherited);
+        assert!(StateInstance::acquire(&dir.0).is_err());
+        drop(successor);
+        assert!(StateInstance::acquire(&dir.0).is_ok());
     }
 
     #[test]
