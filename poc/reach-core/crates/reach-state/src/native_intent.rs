@@ -76,6 +76,7 @@ fn workflow_rows(data: &Value) -> io::Result<Vec<Value>> {
 fn stored_workflows(txn: &Txn) -> io::Result<Vec<Value>> {
     workflow_rows(&history_data(txn)?)
 }
+#[cfg(test)]
 fn with_workflows(bytes: Vec<u8>, rows: &[Value]) -> io::Result<Vec<u8>> {
     if rows.is_empty() {
         return Ok(bytes);
@@ -154,26 +155,28 @@ fn archive_placements(rows: &[Value], workflows: &[Value]) -> io::Result<Archive
     })
 }
 fn archive_partition(
-    data: &Value,
+    mut data: Value,
 ) -> io::Result<(Value, std::collections::BTreeMap<String, Value>)> {
     use std::collections::BTreeMap;
-    let rows = data["records"]
-        .as_array()
-        .ok_or_else(|| invalid("invalid history rows"))?;
-    let workflows = workflow_rows(data)?;
-    let places = archive_placements(rows, &workflows)?;
+    let workflows = workflow_rows(&data)?;
+    let rows = std::mem::take(
+        data["records"]
+            .as_array_mut()
+            .ok_or_else(|| invalid("invalid history rows"))?,
+    );
+    let places = archive_placements(&rows, &workflows)?;
     let mut hot_records = vec![];
     let mut hot_workflows = vec![];
     let mut cold: BTreeMap<u8, Value> = BTreeMap::new();
-    for (row, dest) in rows.iter().zip(places.records) {
+    for (row, dest) in rows.into_iter().zip(places.records) {
         if let Some(bucket) = dest {
             cold.entry(bucket)
                 .or_insert_with(|| json!({"records":[],"workflows":[]}))["records"]
                 .as_array_mut()
                 .unwrap()
-                .push(row.clone());
+                .push(row);
         } else {
-            hot_records.push(row.clone());
+            hot_records.push(row);
         }
     }
     for (row, dest) in workflows.into_iter().zip(places.workflows) {
@@ -187,8 +190,11 @@ fn archive_partition(
             hot_workflows.push(row);
         }
     }
+    let mut hot = json!({"version":9,"archive":{}});
+    hot["records"] = Value::Array(hot_records);
+    hot["workflows"] = Value::Array(hot_workflows);
     Ok((
-        json!({"version":9,"records":hot_records,"workflows":hot_workflows,"archive":{}}),
+        hot,
         cold.into_iter()
             .map(|(bucket, part)| (archive_name(bucket), part))
             .collect(),
@@ -631,7 +637,11 @@ fn load_history(txn: &Txn) -> io::Result<LoadedHistory> {
     Ok(LoadedHistory { records, workflows })
 }
 
+#[cfg(test)]
 fn encode(records: &[Record]) -> io::Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&encode_data(records, &[])?)?)
+}
+fn encode_data(records: &[Record], workflows: &[Value]) -> io::Result<Value> {
     let rows: Vec<_> = records
         .iter()
         .map(|r| {
@@ -657,16 +667,22 @@ fn encode(records: &[Record]) -> io::Result<Vec<u8>> {
             row
         })
         .collect();
-    let version = if records.iter().any(|r| r.manual_ack.is_some()) {
+    let version = if !workflows.is_empty() {
+        8
+    } else if records.iter().any(|r| r.manual_ack.is_some()) {
         7
     } else if records.iter().any(|r| r.assigned_id.is_some()) {
         6
     } else {
         5
     };
-    Ok(serde_json::to_vec(
-        &json!({"version": version, "records": rows}),
-    )?)
+    let mut data = json!({"version":version});
+    data["records"] = Value::Array(rows);
+    if !workflows.is_empty() {
+        data["workflows"] = Value::Array(workflows.to_vec());
+        workflow_rows(&data)?;
+    }
+    Ok(data)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -705,60 +721,92 @@ impl HistoryUsage {
             && self.total_workflows <= before.total_workflows
     }
 }
-fn history_usage(bytes: &[u8]) -> io::Result<HistoryUsage> {
-    let data: Value = serde_json::from_slice(bytes)?;
-    let (hot, cold) = archive_partition(&data)?;
-    let records = hot["records"].as_array().unwrap();
-    let workflows = hot["workflows"].as_array().unwrap();
-    let ids: std::collections::HashSet<_> = records
-        .iter()
-        .filter_map(|r| r["request"].as_str())
-        .collect();
-    let missing = workflows
-        .iter()
-        .map(|r| {
-            ["create", "replace"]
-                .iter()
-                .filter(|k| !ids.contains(r[**k].as_str().unwrap_or("")))
-                .count()
-        })
-        .sum::<usize>();
-    let pending = records
-        .iter()
-        .filter(|r| matches!(r["phase"].as_str(), Some("reserved" | "dispatched")))
-        .count();
-    let committed_extra = pending
-        .saturating_mul(TRANSITION_HEADROOM)
-        .saturating_add(workflow_headroom(workflows));
-    let future_extra = missing.saturating_mul(CHILD_HEADROOM);
-    // Manifest overhead is bounded by 256 short name/hash entries. Reserve
-    // that fixed overhead once, not once per historical request.
-    let committed_active_bytes = serde_json::to_vec(&hot)?
-        .len()
-        .saturating_add(32 * 1024)
-        .saturating_add(committed_extra);
-    let mut committed_total_bytes = committed_active_bytes;
-    for part in cold.values() {
-        committed_total_bytes =
-            committed_total_bytes.saturating_add(serde_json::to_vec(part)?.len());
-    }
-    let active_bytes = committed_active_bytes.saturating_add(future_extra);
-    let total_bytes = committed_total_bytes.saturating_add(future_extra);
-    Ok(HistoryUsage {
-        committed_active_bytes,
-        committed_total_bytes,
-        active_bytes,
-        active_records: records.len().saturating_add(missing),
-        active_workflows: workflows.len(),
-        total_bytes,
-        total_records: data["records"]
-            .as_array()
-            .unwrap()
-            .len()
-            .saturating_add(missing),
-        total_workflows: workflow_rows(&data)?.len(),
-    })
+struct PreparedArchive {
+    hot: Value,
+    cold: std::collections::BTreeMap<String, Vec<u8>>,
+    total_records: usize,
+    total_workflows: usize,
 }
+impl PreparedArchive {
+    #[cfg(test)]
+    fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
+        Self::from_data(serde_json::from_slice(bytes)?)
+    }
+    fn from_data(data: Value) -> io::Result<Self> {
+        let total_records = data["records"]
+            .as_array()
+            .ok_or_else(|| invalid("invalid history rows"))?
+            .len();
+        let total_workflows = data
+            .get("workflows")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let (hot, cold) = archive_partition(data)?;
+        let cold = cold
+            .into_iter()
+            .map(|(name, part)| Ok((name, serde_json::to_vec(&part)?)))
+            .collect::<io::Result<_>>()?;
+        Ok(Self {
+            hot,
+            cold,
+            total_records,
+            total_workflows,
+        })
+    }
+
+    fn usage(&self) -> io::Result<HistoryUsage> {
+        let records = self.hot["records"].as_array().unwrap();
+        let workflows = self.hot["workflows"].as_array().unwrap();
+        let ids: std::collections::HashSet<_> = records
+            .iter()
+            .filter_map(|r| r["request"].as_str())
+            .collect();
+        let missing = workflows
+            .iter()
+            .map(|r| {
+                ["create", "replace"]
+                    .iter()
+                    .filter(|k| !ids.contains(r[**k].as_str().unwrap_or("")))
+                    .count()
+            })
+            .sum::<usize>();
+        let pending = records
+            .iter()
+            .filter(|r| matches!(r["phase"].as_str(), Some("reserved" | "dispatched")))
+            .count();
+        let committed_extra = pending
+            .saturating_mul(TRANSITION_HEADROOM)
+            .saturating_add(workflow_headroom(workflows));
+        let future_extra = missing.saturating_mul(CHILD_HEADROOM);
+        // Manifest overhead is bounded by 256 short name/hash entries. Reserve
+        // that fixed overhead once, not once per historical request.
+        let committed_active_bytes = serde_json::to_vec(&self.hot)?
+            .len()
+            .saturating_add(32 * 1024)
+            .saturating_add(committed_extra);
+        let mut committed_total_bytes = committed_active_bytes;
+        for part in self.cold.values() {
+            committed_total_bytes = committed_total_bytes.saturating_add(part.len());
+        }
+        let active_bytes = committed_active_bytes.saturating_add(future_extra);
+        let total_bytes = committed_total_bytes.saturating_add(future_extra);
+        Ok(HistoryUsage {
+            committed_active_bytes,
+            committed_total_bytes,
+            active_bytes,
+            active_records: records.len().saturating_add(missing),
+            active_workflows: workflows.len(),
+            total_bytes,
+            total_records: self.total_records.saturating_add(missing),
+            total_workflows: self.total_workflows,
+        })
+    }
+}
+#[cfg(test)]
+fn history_usage(bytes: &[u8]) -> io::Result<HistoryUsage> {
+    PreparedArchive::from_bytes(bytes)?.usage()
+}
+#[cfg(test)]
 fn fits_admission(bytes: &[u8]) -> io::Result<bool> {
     Ok(history_usage(bytes)?.fits())
 }
@@ -770,75 +818,101 @@ fn save(
     key: Option<&NativeIntentKey>,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    let bytes = with_workflows(encode(records)?, workflows)?;
-    write_history(txn, bytes, key, before_rename)
+    let data = encode_data(records, workflows)?;
+    if let Some(key) = key {
+        publish_archive(txn, PreparedArchive::from_data(data)?, key, before_rename)
+    } else {
+        publish_legacy(txn, serde_json::to_vec(&data)?, before_rename)
+    }
 }
 
+#[cfg(test)]
 fn write_history(
-    mut txn: Txn,
+    txn: Txn,
     bytes: Vec<u8>,
     key: Option<&NativeIntentKey>,
     before_rename: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    let bytes = if key.is_some() {
-        use sha2::Digest;
-        let data: Value = serde_json::from_slice(&bytes)?;
-        let (mut hot, cold) = archive_partition(&data)?;
-        let mut manifest = serde_json::Map::new();
-        let mut total = 0usize;
-        for (name, part) in cold {
-            let encoded = serde_json::to_vec(&part)?;
-            total = total.saturating_add(encoded.len());
-            manifest.insert(
-                name.clone(),
-                json!(format!("{:x}", Sha256::digest(&encoded))),
-            );
-            if let Some(previous) = txn.get(NS, &name)? {
-                if previous == encoded.as_slice() {
-                    continue;
-                }
-                let previous: Value = serde_json::from_slice(previous)?;
-                for field in ["records", "workflows"] {
-                    let rows = part[field].as_array().unwrap();
-                    let retained: std::collections::HashMap<_, _> =
-                        rows.iter().map(|r| (r["request"].as_str(), r)).collect();
-                    if previous[field].as_array().is_none_or(|rows| {
-                        rows.iter()
-                            .any(|r| retained.get(&r["request"].as_str()).copied() != Some(r))
-                    }) {
-                        return Err(invalid("native archive would alter retained history"));
-                    }
-                }
-            }
-            txn.put(NS, &name, encoded)?;
-        }
-        // No archive file may disappear. Terminal rows are never forgotten.
-        if txn
-            .keys(NS)?
-            .iter()
-            .any(|k| k.starts_with(ARCHIVE_PREFIX) && !manifest.contains_key(k))
-        {
-            return Err(invalid("native archive would lose retained history"));
-        }
-        hot["archive"] = manifest.into();
-        let encoded = serde_json::to_vec(&hot)?;
-        if encoded.len() > MAX_BYTES || total.saturating_add(encoded.len()) > MAX_HISTORY_BYTES {
-            return Err(invalid("native intent history too large"));
-        }
-        encoded
-    } else {
-        if bytes.len() > LEGACY_MAX_BYTES {
-            return Err(invalid("native intent ledger too large"));
-        }
-        bytes
-    };
     if let Some(key) = key {
-        use hmac::Mac;
-        let mut mac = key.mac(b"reach/native-intent/history/v1");
-        mac.update(&bytes);
-        txn.put(NS, HISTORY_MAC, mac.finalize().into_bytes().to_vec())?;
+        publish_archive(
+            txn,
+            PreparedArchive::from_bytes(&bytes)?,
+            key,
+            before_rename,
+        )
+    } else {
+        publish_legacy(txn, bytes, before_rename)
+    }
+}
+
+fn publish_legacy(
+    mut txn: Txn,
+    bytes: Vec<u8>,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    if bytes.len() > LEGACY_MAX_BYTES {
+        return Err(invalid("native intent ledger too large"));
     }
     txn.put(NS, FILE, bytes)?;
+    txn.commit_with(before_rename)
+}
+
+fn publish_archive(
+    mut txn: Txn,
+    prepared: PreparedArchive,
+    key: &NativeIntentKey,
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    use hmac::Mac;
+    use sha2::Digest;
+    let PreparedArchive { mut hot, cold, .. } = prepared;
+    let mut manifest = serde_json::Map::new();
+    let mut total = 0usize;
+    for (name, encoded) in cold {
+        total = total.saturating_add(encoded.len());
+        manifest.insert(
+            name.clone(),
+            json!(format!("{:x}", Sha256::digest(&encoded))),
+        );
+        if let Some(previous) = txn.get(NS, &name)? {
+            if previous == encoded.as_slice() {
+                continue;
+            }
+            // Only changed buckets need decoded append-only comparison.
+            let previous: Value = serde_json::from_slice(previous)?;
+            let part: Value = serde_json::from_slice(&encoded)?;
+            for field in ["records", "workflows"] {
+                let rows = part[field]
+                    .as_array()
+                    .ok_or_else(|| invalid("invalid native archive rows"))?;
+                let retained: std::collections::HashMap<_, _> =
+                    rows.iter().map(|r| (r["request"].as_str(), r)).collect();
+                if previous[field].as_array().is_none_or(|rows| {
+                    rows.iter()
+                        .any(|r| retained.get(&r["request"].as_str()).copied() != Some(r))
+                }) {
+                    return Err(invalid("native archive would alter retained history"));
+                }
+            }
+        }
+        txn.put(NS, &name, encoded)?;
+    }
+    if txn
+        .keys(NS)?
+        .iter()
+        .any(|k| k.starts_with(ARCHIVE_PREFIX) && !manifest.contains_key(k))
+    {
+        return Err(invalid("native archive would lose retained history"));
+    }
+    hot["archive"] = manifest.into();
+    let encoded = serde_json::to_vec(&hot)?;
+    if encoded.len() > MAX_BYTES || total.saturating_add(encoded.len()) > MAX_HISTORY_BYTES {
+        return Err(invalid("native intent history too large"));
+    }
+    let mut mac = key.mac(b"reach/native-intent/history/v1");
+    mac.update(&encoded);
+    txn.put(NS, HISTORY_MAC, mac.finalize().into_bytes().to_vec())?;
+    txn.put(NS, FILE, encoded)?;
     txn.commit_with(before_rename)
 }
 
@@ -1268,14 +1342,14 @@ impl NativeIntentKey {
             preview: None,
         };
         workflows.push(self.seal_workflow(request, owner, &checkpoint)?);
-        let bytes = with_workflows(encode(&records)?, &workflows)?;
-        if !fits_admission(&bytes)? {
+        let prepared = PreparedArchive::from_data(encode_data(&records, &workflows)?)?;
+        if !prepared.usage()?.fits() {
             return Err(io::Error::new(
                 io::ErrorKind::StorageFull,
                 "native workflow capacity",
             ));
         }
-        write_history(txn, bytes, Some(self), || Ok(()))?;
+        publish_archive(txn, prepared, self, || Ok(()))?;
         Ok(checkpoint)
     }
 
@@ -1314,7 +1388,7 @@ impl NativeIntentKey {
             records,
             mut workflows,
         } = self.verified_history(&txn)?;
-        let before = history_usage(&with_workflows(encode(&records)?, &workflows)?)?;
+        let before = PreparedArchive::from_data(encode_data(&records, &workflows)?)?.usage()?;
         let row = workflows
             .iter_mut()
             .find(|r| r["request"] == request.to_string())
@@ -1344,12 +1418,12 @@ impl NativeIntentKey {
             ..current
         };
         *row = self.seal_workflow(request, owner, &next)?;
-        let bytes = with_workflows(encode(&records)?, &workflows)?;
-        let after = history_usage(&bytes)?;
+        let prepared = PreparedArchive::from_data(encode_data(&records, &workflows)?)?;
+        let after = prepared.usage()?;
         if !after.fits() && !after.no_growth(before) {
             return Err(invalid("native workflow capacity"));
         }
-        write_history(txn, bytes, Some(self), || Ok(()))?;
+        publish_archive(txn, prepared, self, || Ok(()))?;
         Ok(next)
     }
 
@@ -2032,7 +2106,6 @@ fn reserve_inner(
     {
         return Ok(Admission::TargetBusy);
     }
-    let before = history_usage(&with_workflows(encode(&records)?, &workflows)?)?;
     let nonce = Uuid::new_v4();
     let (key, recovery, owner_tag, lease_tag) = match keyed_recovery {
         Some(r) => (
@@ -2057,12 +2130,36 @@ fn reserve_inner(
     });
     // Capacity is a normal admission refusal, not an ambiguous storage
     // failure. Never consume the headroom owed to existing pending rows.
-    let bytes = with_workflows(encode(&records)?, &workflows)?;
-    let after = history_usage(&bytes)?;
-    if !after.fits() && !(parent_found && after.no_growth(before)) {
-        return Ok(Admission::Capacity);
+    let data = encode_data(&records, &workflows)?;
+    let legacy_bytes = if key.is_none() {
+        Some(serde_json::to_vec(&data)?)
+    } else {
+        None
+    };
+    let prepared = PreparedArchive::from_data(data)?;
+    let after = prepared.usage()?;
+    if !after.fits() {
+        if !parent_found {
+            return Ok(Admission::Capacity);
+        }
+        // Only an already-admitted legacy parent may consume existing debt.
+        // The last row is the proposed reservation; the prior view is exact.
+        let before =
+            PreparedArchive::from_data(encode_data(&records[..records.len() - 1], &workflows)?)?
+                .usage()?;
+        if !after.no_growth(before) {
+            return Ok(Admission::Capacity);
+        }
     }
-    write_history(txn, bytes, key, before_rename)?;
+    if let Some(key) = key {
+        publish_archive(txn, prepared, key, before_rename)?;
+    } else {
+        publish_legacy(
+            txn,
+            legacy_bytes.ok_or_else(|| invalid("missing legacy history"))?,
+            before_rename,
+        )?;
+    }
     Ok(Admission::Reserved(DispatchPermit {
         root: store.root.clone(),
         request: intent.request,
