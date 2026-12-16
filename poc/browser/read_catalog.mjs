@@ -576,7 +576,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null}) {
+export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null}) {
       const validPrivateIpCidr=value=>{
         if(typeof value!=="string"||!/^\d{1,3}(?:\.\d{1,3}){3}\/(?:[0-9]|[12][0-9]|3[0-2])$/u.test(value))return false;
         return value.split("/")[0].split(".").every(octet=>String(Number(octet))===octet&&Number(octet)<=255);
@@ -609,6 +609,19 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            nativePlan||nativeCreateId!==null||nativeAthQueryRevision!==null||
            nativeAthReconcile||nativeCreationInspection||nativeCreation!==null||nativeManualInspection||
            nativeManualEffect!==null||nativePinnedPreview||nativeHistoricalQuery!==null||nativeQueryRename!==null)
+          return {status:"INVALID_INPUT"};
+      }
+      if(nativeConnectorConfig!==null){
+        const m=nativeConnectorConfig,hex=v=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+        if(!m||Object.getPrototypeOf(m)!==Object.prototype||!["inspect","plan","effect"].includes(m.mode)||
+          (m.mode==="inspect"?op.id!=="connector.ad.interval.update":!["connector.ad.interval.update","connector.filters.update"].includes(op.id))||
+          Reflect.ownKeys(m).length!==(m.mode==="effect"?6:1)||
+          (m.mode==="effect"?(typeof nativeEffect!=="string"||!nativeEffect||![m.definition_revision,m.desired_revision,m.build_revision].every(hex)||
+            typeof m.tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(m.tenant_id)||typeof m.organization_id!=="string"||
+            !m.organization_id||m.organization_id.length>256):nativeEffect!==null)||
+          nativePlan||nativeCreateId!==null||nativeAthQueryRevision!==null||nativeAthReconcile||nativeCreationInspection||
+          nativeCreation!==null||nativeManualInspection||nativeManualEffect!==null||nativePinnedPreview||nativeHistoricalQuery!==null||
+          nativeQueryRename!==null||nativeCaseCommentPlan!==null||nativeWatchlistPlan!==null||nativeSensorAssignment!==null||nativeLogSourcePlan!==null||nativeSensorConfig!==null)
           return {status:"INVALID_INPUT"};
       }
       if(nativeSensorConfig!==null){
@@ -1372,6 +1385,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !keys.every(key=>Object.hasOwn(p,key))||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
            !safeName(p.expected_name)||!safeName(p.name)||p.name.trim().length>200)return {status:"INVALID_INPUT"};
         caseRename={...p,name:p.name.trim()};
+      }else if(op.id==="connector.ad.interval.update"&&nativeConnectorConfig?.mode==="inspect"){
+        const p=parameters;
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||
+          typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id))return {status:"INVALID_INPUT"};
+        connectorFilters={id:p.id};
       }else if(op.id==="connector.ad.interval.update"){
         const p=parameters,keys=["id","expected_minutes","interval_minutes"];
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==keys.length||
@@ -3576,6 +3594,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(before.status!==200||row?._id!==id||!token(row.name)||!token(row.category)||
              typeof row.active!=="boolean")return {status:"UPSTREAM_ERROR"};
           if(row.cust_id!==tenant||(row.org_id!==undefined&&row.org_id!==scopedOrganization))return {status:"FORBIDDEN"};
+          const configMode=nativeConnectorConfig,inspectConfig=configMode?.mode==="inspect";
+          if(configMode&&(row.org_id!==scopedOrganization||!scopedOrganization))return {status:"FORBIDDEN"};
           if(connectorFilters||adInterval){
             if(row.is_collect!==true||row.type==="webhook-ingest"||
                (adInterval&&(row.type!=="ad"||row.is_respond!==false)))return {status:"FORBIDDEN"};
@@ -3610,7 +3630,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(baseline===null||!sameIds(existingIds(row.filter_list),baseline))return {status:"CONFLICT"};
             const data=adInterval?{id,interval_minutes:adInterval.interval_minutes,propagation:"NOT_VERIFIED"}:
               {id,filter_ids,propagation:"NOT_VERIFIED"};
-            if(connectorFilters&&sameIds(filter_ids,baseline))return {status:"UNCHANGED",data};
+            if(!inspectConfig&&connectorFilters&&sameIds(filter_ids,baseline))return {status:"UNCHANGED",data};
 
             const catalog=await read(path+"/configurations",4194304);
             if(!await sameIdentity()||catalog.status===401)return {status:"AUTH_REQUIRED"};
@@ -3646,6 +3666,21 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                (field.dependency!=="parent_value"||conf[field.parent_field]===field.parent_value))))
               return {status:"CONFLICT"};
 
+            const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
+            const digest=async b=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical({...b,conf:JSON.parse(b.conf),id,org_id:scopedOrganization,active:row.active})))))).map(x=>x.toString(16).padStart(2,"0")).join("");
+            const original={cust_id:tenant,name:row.name,category:row.category,type:row.type,is_collect:row.is_collect,is_respond:row.is_respond,run_on:row.run_on,
+              conf:row.conf,filter_list:baseline,advanced_setting};
+            let configScope;
+            if(configMode){
+              if(new TextEncoder().encode(JSON.stringify(original)).length>12000||!Array.isArray(baseline)||
+                baseline.length>256||new Set(baseline).size!==baseline.length||!baseline.every(x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(x)))
+                return {status:"LIMIT_EXCEEDED"};
+              configScope={build_revision:hash,tenant_id:tenant,organization_id:scopedOrganization,definition_revision:await digest(original)};
+              const auth=await read("/auth/is_authenticated",65536);
+              if(auth.status!==200||auth.body?.isAuthenticated!==true||!await sameIdentity())return {status:"AUTH_REQUIRED"};
+              if(inspectConfig)return {status:"OK",data:{id,...configScope,propagation:"NOT_VERIFIED"}};
+              if(configMode.mode==="effect"&&Object.keys(configScope).some(k=>configMode[k]!==configScope[k]))return {status:"REVISION_CHANGED"};
+            }
             if(adInterval){
               if(!activeFields.some(field=>field.field_name==="interval"&&field.type==="number"&&
                  field.backend_validator==="positive_integer"&&!field.dependency))return {status:"NOT_OBSERVED"};
@@ -3681,11 +3716,18 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             const before={cust_id:tenant,name,category:connectorCategory,type,is_collect,is_respond,run_on,
               conf:current.conf,filter_list:filter_ids,advanced_setting};
             const body=adInterval?{...before,conf:JSON.stringify({...conf,interval:adInterval.interval_minutes})}:before;
+            if(configMode){
+              if(new TextEncoder().encode(JSON.stringify(body)).length>12000||filter_ids.length>256)return {status:"LIMIT_EXCEEDED"};
+              const desired_revision=await digest(body);
+              if(desired_revision===configScope.definition_revision)return {status:"CONFLICT"};
+              if(configMode.mode==="plan")return {status:"NATIVE_PLAN",data:{body,before:original,...configScope,desired_revision,active:row.active}};
+              if(configMode.desired_revision!==desired_revision)return {status:"REVISION_CHANGED"};
+            }
             if(nativePlan&&adInterval)return {status:"NATIVE_PLAN",data:{body,before}};
             try{
               const response=await fetch(path,{method:"PUT",credentials:"same-origin",redirect:"error",cache:"no-store",
                 signal:AbortSignal.timeout(8000),headers:{"Content-Type":"application/json",
-                  ...(adInterval&&nativeEffect?{"X-ISOC-Native-Effect":nativeEffect}:{})},body:JSON.stringify(body)});
+                  ...((adInterval||configMode)&&nativeEffect?{"X-ISOC-Native-Effect":nativeEffect}:{})},body:JSON.stringify(body)});
               await response.body?.cancel();
               if(!await sameIdentity())return {status:"OUTCOME_UNKNOWN"};
               if(response.status===403)return {status:"FORBIDDEN"};

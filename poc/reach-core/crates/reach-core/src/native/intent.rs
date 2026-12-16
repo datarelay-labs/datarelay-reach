@@ -1,5 +1,6 @@
 //! Typed private ATH schedule evidence. No write admission or public tool
 //! is enabled by this parser. The Worker must establish native authority.
+mod connector_config;
 mod sensor_config;
 use super::{eligible, valid_id, AthRead};
 use crate::{
@@ -451,6 +452,7 @@ enum WriteKind {
     SensorAssignment,
     LogSourceUpdate,
     SensorConfig,
+    ConnectorConfig,
 }
 impl WriteKind {
     fn from_effect(op: &str) -> Option<Self> {
@@ -465,6 +467,7 @@ impl WriteKind {
             "sensor.profile.assign" => Some(Self::SensorAssignment),
             "log_source.routing.update" => Some(Self::LogSourceUpdate),
             "sensor.profile.configuration.update" => Some(Self::SensorConfig),
+            "connector.configuration.update" => Some(Self::ConnectorConfig),
             _ => None,
         }
     }
@@ -480,6 +483,7 @@ impl WriteKind {
             Self::SensorAssignment => "internal.config.sensor_assignment.plan",
             Self::LogSourceUpdate => "internal.config.log_source.plan",
             Self::SensorConfig => "internal.config.sensor_profile.plan",
+            Self::ConnectorConfig => "internal.config.connector.plan",
         }
     }
     fn valid(self, parameters: &Value) -> bool {
@@ -493,6 +497,7 @@ impl WriteKind {
             Self::SensorAssignment => valid_sensor_assignment_input(parameters),
             Self::LogSourceUpdate => valid_log_source_input(parameters),
             Self::SensorConfig => sensor_config::valid_input(parameters),
+            Self::ConnectorConfig => connector_config::valid_input(parameters),
             _ => valid_creation_input(self.plan(), parameters),
         }
     }
@@ -507,6 +512,7 @@ enum WritePlan {
     SensorAssignment(PinnedDefinitionPlan),
     LogSourceUpdate(PinnedDefinitionPlan),
     SensorConfig(PinnedDefinitionPlan),
+    ConnectorConfig(PinnedDefinitionPlan),
 }
 impl WritePlan {
     fn parse(kind: WriteKind, site: &Site, parameters: &Value, body: &Value) -> io::Result<Self> {
@@ -533,6 +539,9 @@ impl WritePlan {
             }
             WriteKind::SensorConfig => {
                 PinnedDefinitionPlan::parse(kind, site, parameters, body).map(Self::SensorConfig)
+            }
+            WriteKind::ConnectorConfig => {
+                PinnedDefinitionPlan::parse(kind, site, parameters, body).map(Self::ConnectorConfig)
             }
             _ => CreationPlan::parse(site, kind.plan(), parameters, body).map(Self::Creation),
         }
@@ -570,6 +579,10 @@ impl WritePlan {
             Some(kind @ WriteKind::SensorConfig) => {
                 PinnedDefinitionPlan::restore(kind, site, lease, recovered).map(Self::SensorConfig)
             }
+            Some(kind @ WriteKind::ConnectorConfig) => {
+                PinnedDefinitionPlan::restore(kind, site, lease, recovered)
+                    .map(Self::ConnectorConfig)
+            }
             Some(_) => CreationPlan::restore(site, lease, recovered).map(Self::Creation),
             None => Err(denied()),
         }
@@ -596,6 +609,9 @@ impl WritePlan {
                 kind == WriteKind::LogSourceUpdate && &p.parameters == parameters
             }
             Self::SensorConfig(p) => kind == WriteKind::SensorConfig && &p.parameters == parameters,
+            Self::ConnectorConfig(p) => {
+                kind == WriteKind::ConnectorConfig && &p.parameters == parameters
+            }
         }
     }
     fn reserve(&self, e: &ScheduleExecution<'_>) -> io::Result<(KeyedNativeIntent, Admission)> {
@@ -608,7 +624,8 @@ impl WritePlan {
             | Self::WatchlistUpdate(p)
             | Self::SensorAssignment(p)
             | Self::LogSourceUpdate(p)
-            | Self::SensorConfig(p) => p.reserve(e),
+            | Self::SensorConfig(p)
+            | Self::ConnectorConfig(p) => p.reserve(e),
         }
     }
     fn workflow_scope(&self) -> Option<Value> {
@@ -655,13 +672,17 @@ impl WritePlan {
             | Self::WatchlistUpdate(p)
             | Self::SensorAssignment(p)
             | Self::LogSourceUpdate(p)
-            | Self::SensorConfig(p) => {
+            | Self::SensorConfig(p)
+            | Self::ConnectorConfig(p) => {
                 json!({"operation":p.operation,"parameters":p.parameters,"plan":p.evidence})
             }
         }
     }
     fn readback(&self, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::ConnectorConfig(p) if assigned_id.is_none() => Ok(
+                json!({"operation":"internal.config.connector.reconcile","parameters":sensor_config::witness(&p.parameters,&p.evidence)}),
+            ),
             Self::SensorConfig(p) if assigned_id.is_none() => Ok(
                 json!({"operation":"internal.config.sensor_profile.reconcile","parameters":sensor_config::witness(&p.parameters,&p.evidence)}),
             ),
@@ -735,6 +756,14 @@ impl WritePlan {
     }
     fn witness(&self, result: &Value, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::ConnectorConfig(p) if assigned_id.is_none() => {
+                if *result
+                    != json!({"status":"OK","data":sensor_config::witness(&p.parameters,&p.evidence)})
+                {
+                    return Err(denied());
+                }
+                Ok(result["data"].clone())
+            }
             Self::SensorConfig(p) if assigned_id.is_none() => {
                 if *result
                     != json!({"status":"OK","data":sensor_config::witness(&p.parameters,&p.evidence)})
@@ -1381,6 +1410,12 @@ impl ScheduleExecution<'_> {
     pub(crate) async fn run_sensor_config(self, transport: &dyn NativeScheduleTransport) -> Value {
         self.run_kind(transport, WriteKind::SensorConfig).await
     }
+    pub(crate) async fn run_connector_config(
+        self,
+        transport: &dyn NativeScheduleTransport,
+    ) -> Value {
+        self.run_kind(transport, WriteKind::ConnectorConfig).await
+    }
     async fn run_kind(self, transport: &dyn NativeScheduleTransport, kind: WriteKind) -> Value {
         self.run_kind_scoped(transport, kind, None).await
     }
@@ -1547,6 +1582,7 @@ impl ScheduleExecution<'_> {
             | WritePlan::SensorAssignment(_)
             | WritePlan::LogSourceUpdate(_)
             | WritePlan::SensorConfig(_)
+            | WritePlan::ConnectorConfig(_)
                 if data.as_object().is_some_and(|o| o.len() == 2)
                     && matches!(
                         data["evaluator_status"].as_str(),
@@ -2197,6 +2233,11 @@ impl PinnedDefinitionPlan {
                 "sensor.profile.configuration.update",
                 "sensor.profile",
                 sensor_config::valid_plan(site, parameters, result),
+            ),
+            WriteKind::ConnectorConfig => (
+                "connector.configuration.update",
+                "connector.configuration",
+                connector_config::valid_plan(site, parameters, result),
             ),
             _ => return Err(denied()),
         };
@@ -3643,6 +3684,39 @@ pub(crate) fn validate_inspection(
             exact_page() && valid_case_comment_reconcile(site, &input["parameters"], body)
         }
         (Some("internal.soc.case_comment.reconcile"), Some("UNCHANGED")) => false,
+        (Some("internal.config.connector.inspect"), Some("OK")) => {
+            let p = &input["parameters"];
+            let d = &body["data"];
+            exact_page()
+                && eligible(site)
+                && p.as_object().is_some_and(|m| m.len() == 1)
+                && p["id"] == d["id"]
+                && body.as_object().is_some_and(|m| m.len() == 2)
+                && d.as_object().is_some_and(|m| m.len() == 6)
+                && sensor_config::valid_projection(d, "definition_revision")
+        }
+        (Some("internal.config.connector.plan"), Some("NATIVE_PLAN")) => {
+            exact_page() && connector_config::valid_plan(site, &input["parameters"], body)
+        }
+        (Some("internal.config.connector.reconcile"), Some("OK")) => {
+            let p = &input["parameters"];
+            exact_page()
+                && eligible(site)
+                && p.as_object().is_some_and(|m| m.len() == 8)
+                && sensor_config::valid_projection(p, "desired_revision")
+                && ["identity_binding", "registry_revision"]
+                    .iter()
+                    .all(|k| p[*k].as_str().is_some_and(revision))
+                && *body == json!({"status":"OK","data":p})
+        }
+        (
+            Some(
+                "internal.config.connector.inspect"
+                | "internal.config.connector.plan"
+                | "internal.config.connector.reconcile",
+            ),
+            Some("OK" | "UNCHANGED" | "NATIVE_PLAN"),
+        ) => false,
         (Some("internal.config.sensor_profile.inspect"), Some("OK")) => {
             let p = &input["parameters"];
             let d = &body["data"];

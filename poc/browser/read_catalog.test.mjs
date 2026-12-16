@@ -6858,3 +6858,50 @@ test("private sensor profile configuration pins all six setting families and pre
   saved.org_id="foreign";assert.equal((await inspect()).status,"FORBIDDEN");
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("private connector configuration pins interval and filter changes with read-only recovery",async()=>{
+ const origin="https://fixture.invalid",path="/api/connectors",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const args={origin,field:"trusted_binding",expected:identity.name,buildDigest:sha("fixture-build"),
+   binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"]))};
+ const schema={common_fields:[{field_name:"interval",type:"number",backend_validator:"positive_integer"},
+   {field_name:"ad_domain",type:"text"},{field_name:"use_ssl",type:"boolean",dependency:"advanced_setting"},{field_name:"password",type:"password"}]};
+ let saved={_id:"c1",name:"Lab AD",category:"idp",type:"ad",cust_id:"tenant-a",org_id:"org-a",active:true,run_on:"sensor-1",
+   is_collect:true,is_respond:false,modified_at:3,conf:JSON.stringify({interval:"5",ad_domain:"example.invalid",use_ssl:true}),filter_list:[{id:"f1"}]},writes=0;
+ const list=path+"?"+new URLSearchParams({name:saved.name,category:saved.category,cust_id:saved.cust_id});
+ const priorFetch=globalThis.fetch,priorLocation=globalThis.location;
+ const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  if(url===path+"/c1")return reply({data:saved});
+  if(url===list)return reply({data:[saved]});
+  if(url===path+"/configurations")return reply({data:{idp:{ad:schema}}});
+  if(url==="/api/logfwd_filters?cust_id=tenant-a")return reply({data:["f1","f2"].map(_id=>({_id,cust_id:"tenant-a",org_id:"org-a",content:'{"dev_type":""}'}))});
+  assert.equal(url,path);assert.equal(options.method,"PUT");
+  const b=JSON.parse(options.body);assert.equal(b.name,"Lab AD");assert.equal(b.run_on,"sensor-1");assert.equal(JSON.parse(b.conf).use_ssl,true);
+  assert.equal(b.is_collect,true);assert.equal(b.is_respond,false);
+  writes++;saved={...saved,conf:b.conf,filter_list:b.filter_list.map(id=>({id}))};throw Error("lost response");
+ };
+ const inspect=()=>browserRead({...args,op:{id:"connector.ad.interval.update",path,method:"PUT"},parameters:{id:"c1"},nativeConnectorConfig:{mode:"inspect"}});
+ try{
+  for(const [id,delta] of [["connector.ad.interval.update",{expected_minutes:5,interval_minutes:15}],["connector.filters.update",{expected:["f1"],filter_ids:["f1","f2"]}]]){
+   const prior=await inspect();assert.equal(prior.status,"OK",JSON.stringify(prior));assert.equal(Object.hasOwn(prior.data,"conf"),false);
+   const call={...args,op:{id,path,method:"PUT"},parameters:{id:"c1",...delta}};
+   const plan=await browserRead({...call,nativeConnectorConfig:{mode:"plan"}});
+   assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));assert.equal(plan.data.definition_revision,prior.data.definition_revision);
+   const {body,before,active,...scope}=plan.data;
+   const previous=structuredClone(saved);saved.conf=JSON.stringify({...JSON.parse(saved.conf),ad_domain:"drift.invalid"});
+   const n=writes;const effect={...call,nativeEffect:"fixture-permit",nativeConnectorConfig:{mode:"effect",...scope}};
+   assert.equal((await browserRead(effect)).status,"REVISION_CHANGED");assert.equal(writes,n);
+   saved=previous;assert.equal((await browserRead(effect)).status,"OUTCOME_UNKNOWN");
+   assert.equal((await inspect()).data.definition_revision,scope.desired_revision);
+   assert.notEqual((await browserRead(effect)).status,"OK");assert.equal(writes,n+1);
+  }
+  assert.equal(writes,2);assert.equal(JSON.parse(saved.conf).interval,15);assert.deepEqual(saved.filter_list,[{id:"f1"},{id:"f2"}]);
+  saved.conf=JSON.stringify({...JSON.parse(saved.conf),password:"fixture-only"});
+  assert.equal((await inspect()).status,"FORBIDDEN");assert.equal(writes,2);
+ }finally{globalThis.fetch=priorFetch;if(priorLocation===undefined)delete globalThis.location;else globalThis.location=priorLocation;}
+});

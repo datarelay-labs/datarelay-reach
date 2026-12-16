@@ -892,3 +892,7 @@ Verify exact scoped source identity, parser-only replacement, normalized IPv4/IP
 ### WP-C Sensor Profile detailed configuration candidate
 
 Six typed changes share one scoped full-profile digest, exact-body permit and independent Rust transformation; verify unrelated profile fields, receiver membership, masked-key rejection, drift before PUT, positive digest reconciliation without replay and explicit NOT_VERIFIED propagation. Network tuning uses closed field/range contracts; log filter selection checks native availability at dispatch. 12 KiB per profile body and existing intent material bounds apply. Packet forwarding with qualified receiver evidence, full Core/Worker fault tests and actual sensor application remain pending.
+
+### WP-C Connector configuration candidate
+
+AD interval and ordered filter assignment: verify scope, active state, unique name/category/tenant binding, current schema and preserved fields, explicit refusal of exposed password/encoded fields, drift denial, exact PUT, digest-only readback after lost acknowledgement and no replay. Core independently reconstructs allowed delta. Actual ingestion and end-to-end crash recovery remain unqualified. Receiver and activation contracts remain separate.
