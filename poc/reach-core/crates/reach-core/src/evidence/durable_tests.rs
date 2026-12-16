@@ -1,0 +1,581 @@
+//! What the vault keeps on disk survives what a Core goes through: a restart, a reboot (a start after nothing was told to
+//! the files), an upgrade, a save that was cut short, damage to what was kept, a full disk, and many members at once. The
+//! cipher is the real one; the "restart" is a new vault over the same directory with the same state key.
+use super::*;
+use crate::tools::{ArtifactAnswer, ArtifactOp};
+use reach_artifact::{Capture, RdpEvidence, ReadOptions, ReadOutcome};
+use std::{
+    os::unix::fs::{DirBuilderExt, FileExt},
+    thread,
+};
+
+const KEY: [u8; 32] = [7; 32];
+const MIB: usize = 1024 * 1024;
+
+fn durable(root: &Path) -> Durable {
+    Durable::new(root.to_path_buf(), &KEY)
+}
+
+fn vault_over(root: &Path) -> (Arc<EvidenceVault>, Arc<SharedUsage>) {
+    let usage = Arc::new(SharedUsage::default());
+    (
+        EvidenceVault::new(usage.clone(), Some(durable(root))),
+        usage,
+    )
+}
+
+fn session(dir: &Path, usage: &Arc<SharedUsage>, member: &str) -> ArtifactStore<VaultEnv> {
+    let spool = dir.join(format!("session-{member}"));
+    fs::create_dir_all(&spool).unwrap();
+    ArtifactStore::new(
+        VaultEnv,
+        StoreConfig {
+            origin: "rdp:desk".to_owned(),
+            evict_delivered: true,
+            spool: Some(Spool::new(spool, usage.clone())),
+            limits: Default::default(),
+            shared: usage.clone(),
+        },
+    )
+    .with_owner(member)
+}
+
+fn png(size: usize, mark: u8) -> Vec<u8> {
+    let mut out: Vec<u8> = (0..size.max(40))
+        .map(|n| ((n * 31 + mark as usize) % 251) as u8)
+        .collect();
+    out[..8].copy_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+    out[8..12].copy_from_slice(&13u32.to_be_bytes());
+    out[12..16].copy_from_slice(b"IHDR");
+    out[16..20].copy_from_slice(&800u32.to_be_bytes());
+    out[20..24].copy_from_slice(&600u32.to_be_bytes());
+    out
+}
+
+/// A picture of a page, held in memory by the session.
+fn page(live: &mut ArtifactStore<VaultEnv>, mark: u8) -> (String, Vec<u8>) {
+    let bytes = png(20_000, mark);
+    let reply = live.store_captures(
+        &[Capture {
+            bytes: bytes.clone(),
+            expected: Some((800, 600)),
+            tile: None,
+        }],
+        "page",
+        None,
+        None,
+        None,
+    );
+    assert_eq!(reply.status, "OK");
+    (
+        reply.data.unwrap()["id"].as_str().unwrap().to_owned(),
+        bytes,
+    )
+}
+
+/// A frame of a desktop, a file in the session's spool when it is over what fits in memory.
+fn frame(live: &mut ArtifactStore<VaultEnv>, size: usize, mark: u8) -> (String, Vec<u8>) {
+    let bytes = png(size, mark);
+    let reply = live.store_rdp_evidence(
+        &bytes,
+        "rdp",
+        &RdpEvidence {
+            width: 3840,
+            height: 2160,
+            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            captured_at: "2026-12-16T01:02:03.004Z".to_owned(),
+            region: None,
+            desktop_width: 3840,
+            desktop_height: 2160,
+        },
+    );
+    assert_eq!(reply.status, "OK");
+    (
+        reply.data.unwrap()["id"].as_str().unwrap().to_owned(),
+        bytes,
+    )
+}
+
+fn read_all(vault: &EvidenceVault, member: &str, id: &str, size: usize) -> Vec<u8> {
+    let store = vault.store(member);
+    let mut store = store.lock().unwrap();
+    let mut out = Vec::new();
+    while out.len() < size {
+        let options = ReadOptions {
+            offset: Some(out.len() as i64),
+            ..Default::default()
+        };
+        match store.read(id, &options) {
+            ReadOutcome::Data { bytes, .. } => out.extend_from_slice(&bytes),
+            other => panic!("unexpected read {other:?}"),
+        }
+    }
+    out
+}
+
+fn files_under(path: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
+fn plain_on_disk(root: &Path, bytes: &[u8]) -> bool {
+    let needle = &bytes[100..164];
+    files_under(root).iter().any(|path| {
+        fs::read(path).is_ok_and(|content| content.windows(64).any(|window| window == needle))
+    })
+}
+
+/// A kept picture, and the frames of a Full HD, a QHD and a UHD desktop (the last one over 14 MiB).
+fn keep_all(
+    vault: &EvidenceVault,
+    live: &mut ArtifactStore<VaultEnv>,
+    member: &str,
+) -> Vec<(String, Vec<u8>)> {
+    let kept = vec![
+        page(live, 1),
+        frame(live, 9 * MIB, 2),
+        frame(live, 12 * MIB, 3),
+        frame(live, 14 * MIB + 400_000, 4),
+    ];
+    for (id, _) in &kept {
+        let reply = vault.keep(live, member, "site-a", id);
+        assert_eq!(reply.status, "OK", "{id}");
+        assert_eq!(reply.data.unwrap()["preserved"], "member");
+    }
+    kept
+}
+
+fn record_of(root: &Path, id: &str) -> PathBuf {
+    files_under(root)
+        .into_iter()
+        .find(|path| {
+            path.file_name().is_some_and(|name| name == RECORD)
+                && path.parent().and_then(|parent| parent.file_name()) == Some(id.as_ref())
+        })
+        .unwrap()
+}
+
+fn blob_of(root: &Path, id: &str) -> PathBuf {
+    files_under(root)
+        .into_iter()
+        .find(|path| {
+            path.file_name().is_some_and(|name| name != RECORD)
+                && path.parent().and_then(|parent| parent.file_name()) == Some(id.as_ref())
+        })
+        .unwrap()
+}
+
+#[test]
+fn what_a_member_kept_is_there_after_a_restart_in_every_size_and_never_plain_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("evidence");
+    let (first, usage) = vault_over(&root);
+    let mut live = session(dir.path(), &usage, "alice");
+    let kept = keep_all(&first, &mut live, "alice");
+    // The session ends and then the process, with nothing said to the files.
+    live.close();
+    assert!(!files_under(dir.path())
+        .iter()
+        .any(|path| path.starts_with(dir.path().join("session-alice"))));
+    drop(first);
+    for (_, bytes) in &kept {
+        assert!(!plain_on_disk(&root, bytes), "plain bytes reached the disk");
+    }
+    // Every artifact is a sealed file and a sealed record, nothing else.
+    assert_eq!(files_under(&root).len(), 2 * kept.len());
+
+    let (second, usage) = vault_over(&root);
+    assert_eq!(
+        second.restore(),
+        Restored {
+            kept: 4,
+            discarded: 0
+        }
+    );
+    for (id, bytes) in &kept {
+        assert_eq!(&read_all(&second, "alice", id, bytes.len()), bytes);
+    }
+    assert_eq!(second.items("alice", "site-a").len(), 4);
+    assert_eq!(second.items("alice", "site-b").len(), 0);
+    assert!(second.items("bob", "").is_empty());
+    assert_eq!(
+        usage.owner_bytes("alice"),
+        kept.iter()
+            .map(|(_, bytes)| bytes.len() as u64)
+            .sum::<u64>()
+    );
+    // And once more, after the periodic cleanup has been over a member who holds only files on disk.
+    second.tick();
+    assert_eq!(second.items("alice", "").len(), 4);
+    let (id, bytes) = kept.last().unwrap();
+    assert_eq!(&read_all(&second, "alice", id, bytes.len()), bytes);
+}
+
+#[test]
+fn a_restart_with_another_key_takes_nothing_back_and_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("evidence");
+    let (first, usage) = vault_over(&root);
+    let mut live = session(dir.path(), &usage, "alice");
+    keep_all(&first, &mut live, "alice");
+    drop(first);
+    let other = EvidenceVault::new(
+        Arc::new(SharedUsage::default()),
+        Some(Durable::new(root.clone(), &[8; 32])),
+    );
+    assert_eq!(
+        other.restore(),
+        Restored {
+            kept: 0,
+            discarded: 4
+        }
+    );
+    assert!(files_under(&root).is_empty());
+    assert!(other.items("alice", "").is_empty());
+}
+
+#[test]
+fn what_a_save_that_did_not_end_left_is_removed_and_what_was_kept_before_it_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("evidence");
+    let (first, usage) = vault_over(&root);
+    let mut live = session(dir.path(), &usage, "alice");
+    let (id, bytes) = frame(&mut live, 9 * MIB, 5);
+    assert_eq!(first.keep(&mut live, "alice", "site-a", &id).status, "OK");
+    drop(first);
+    let member = root.join(member_dir("alice"));
+    // The process ended while the file was written: only its `.part`.
+    let cut = member.join(Uuid::new_v4().to_string());
+    fs::create_dir(&cut).unwrap();
+    fs::write(cut.join("frame.png.part"), b"half of it").unwrap();
+    // It ended after the file and before the record: a whole sealed file nobody committed.
+    let uncommitted = member.join(Uuid::new_v4().to_string());
+    fs::create_dir(&uncommitted).unwrap();
+    fs::copy(blob_of(&root, &id), uncommitted.join("frame.png")).unwrap();
+    // And something that is no artifact.
+    fs::write(member.join("stray"), b"x").unwrap();
+
+    let (second, _) = vault_over(&root);
+    assert_eq!(
+        second.restore(),
+        Restored {
+            kept: 1,
+            discarded: 3
+        }
+    );
+    assert!(!cut.exists() && !uncommitted.exists() && !member.join("stray").exists());
+    assert_eq!(files_under(&root).len(), 2);
+    assert_eq!(read_all(&second, "alice", &id, bytes.len()), bytes);
+}
+
+#[test]
+fn damaged_files_are_never_served_and_never_hide_the_sound_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("evidence");
+    let (first, usage) = vault_over(&root);
+    let mut live = session(dir.path(), &usage, "alice");
+    let kept = keep_all(&first, &mut live, "alice");
+    drop(first);
+    // A byte of the sealed file changed in the middle; another file cut short; a record that changed; one left alone.
+    let flipped = blob_of(&root, &kept[3].0);
+    let middle = fs::metadata(&flipped).unwrap().len() / 2;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&flipped)
+        .unwrap();
+    let mut byte = [0u8];
+    file.read_exact_at(&mut byte, middle).unwrap();
+    file.write_all_at(&[byte[0] ^ 1], middle).unwrap();
+    let cut = blob_of(&root, &kept[2].0);
+    let length = fs::metadata(&cut).unwrap().len();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&cut)
+        .unwrap()
+        .set_len(length - 1)
+        .unwrap();
+    let record = record_of(&root, &kept[1].0);
+    let mut sealed = fs::read(&record).unwrap();
+    let last = sealed.len() - 1;
+    sealed[last] ^= 1;
+    fs::write(&record, sealed).unwrap();
+
+    let (second, usage) = vault_over(&root);
+    assert_eq!(
+        second.restore(),
+        Restored {
+            kept: 1,
+            discarded: 3
+        }
+    );
+    let (id, bytes) = &kept[0];
+    assert_eq!(&read_all(&second, "alice", id, bytes.len()), bytes);
+    assert_eq!(second.items("alice", "").len(), 1);
+    for (gone, _) in &kept[1..] {
+        let store = second.store("alice");
+        let outcome = store.lock().unwrap().read(gone, &ReadOptions::default());
+        assert!(matches!(outcome, ReadOutcome::Status(_)), "{gone}");
+    }
+    assert_eq!(usage.owner_bytes("alice"), bytes.len() as u64);
+    assert_eq!(files_under(&root).len(), 2);
+}
+
+#[test]
+fn another_member_reaches_nothing_and_a_directory_moved_to_another_member_is_not_theirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("evidence");
+    let (first, usage) = vault_over(&root);
+    let mut live = session(dir.path(), &usage, "alice");
+    let (id, bytes) = frame(&mut live, 9 * MIB, 6);
+    assert_eq!(first.keep(&mut live, "alice", "site-a", &id).status, "OK");
+    let outcome = first
+        .store("bob")
+        .lock()
+        .unwrap()
+        .read(&id, &ReadOptions::default());
+    assert!(matches!(outcome, ReadOutcome::Status(_)));
+    assert!(first.items("bob", "").is_empty());
+    drop(first);
+
+    // Someone puts Alice's artifact in Bob's directory, with every byte of it as it was.
+    let bobs = root.join(member_dir("bob"));
+    fs::create_dir_all(&bobs).unwrap();
+    let from = root.join(member_dir("alice")).join(&id);
+    let to = bobs.join(&id);
+    fs::create_dir(&to).unwrap();
+    for file in fs::read_dir(&from).unwrap().flatten() {
+        fs::copy(file.path(), to.join(file.file_name())).unwrap();
+    }
+    let (second, _) = vault_over(&root);
+    assert_eq!(
+        second.restore(),
+        Restored {
+            kept: 1,
+            discarded: 1
+        }
+    );
+    assert!(second.items("bob", "").is_empty());
+    assert!(!to.exists());
+    assert_eq!(read_all(&second, "alice", &id, bytes.len()), bytes);
+}
+
+#[test]
+fn a_full_disk_refuses_what_does_not_fit_and_loses_nothing_of_the_session_or_of_what_was_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("evidence");
+    let usage = Arc::new(SharedUsage::default());
+    let vault = EvidenceVault::new(
+        usage.clone(),
+        Some(Durable::new(root.clone(), &KEY).with_cap(20 * MIB as u64)),
+    );
+    let mut live = session(dir.path(), &usage, "alice");
+    let (first, first_bytes) = frame(&mut live, 14 * MIB, 1);
+    let (second, second_bytes) = frame(&mut live, 9 * MIB, 2);
+    assert_eq!(
+        vault.keep(&mut live, "alice", "site-a", &first).status,
+        "OK"
+    );
+    let refused = vault.keep(&mut live, "alice", "site-a", &second);
+    assert_eq!(refused.status, "FILE_QUOTA");
+    assert!(live.holds(&second), "the session's own copy stays");
+    assert_eq!(files_under(&root).len(), 2);
+    assert_eq!(
+        read_all(&vault, "alice", &first, first_bytes.len()),
+        first_bytes
+    );
+    // Another member's room is the same room.
+    let mut other = session(dir.path(), &usage, "bob");
+    let (third, _) = frame(&mut other, 9 * MIB, 3);
+    assert_eq!(
+        vault.keep(&mut other, "bob", "site-a", &third).status,
+        "FILE_QUOTA"
+    );
+    // Room is made by what is given up, and then it fits.
+    vault.forget("alice");
+    assert!(files_under(&root).is_empty());
+    assert_eq!(
+        vault.keep(&mut live, "alice", "site-a", &second).status,
+        "OK"
+    );
+    assert_eq!(
+        read_all(&vault, "alice", &second, second_bytes.len()),
+        second_bytes
+    );
+}
+
+#[test]
+fn a_record_that_cannot_be_written_means_nothing_was_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("evidence");
+    let (vault, usage) = vault_over(&root);
+    let mut live = session(dir.path(), &usage, "alice");
+    let (id, bytes) = frame(&mut live, 9 * MIB, 7);
+    // Where the record is written, something else is.
+    let item = root.join(member_dir("alice")).join(&id);
+    fs::create_dir_all(item.parent().unwrap()).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&item).unwrap();
+    fs::create_dir(item.join(format!("{RECORD}.part"))).unwrap();
+    let reply = vault.keep(&mut live, "alice", "site-a", &id);
+    assert_ne!(reply.status, "OK");
+    assert!(live.holds(&id), "the session still holds it");
+    assert_eq!(
+        usage.owner_bytes("alice"),
+        bytes.len() as u64,
+        "only the session's"
+    );
+    assert!(files_under(&root).is_empty());
+    assert!(vault.items("alice", "").is_empty());
+}
+
+#[test]
+fn what_has_outlived_its_lifetime_is_not_taken_back_and_what_has_not_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("evidence");
+    let (first, usage) = vault_over(&root);
+    let mut live = session(dir.path(), &usage, "alice");
+    let (id, bytes) = frame(&mut live, 9 * MIB, 8);
+    assert_eq!(first.keep(&mut live, "alice", "site-a", &id).status, "OK");
+    drop(first);
+    let hour = 3_600_000;
+    let at = now() as i64;
+    let (late, _) = vault_over(&root);
+    assert_eq!(
+        late.restore_at(at + 25 * hour),
+        Restored {
+            kept: 0,
+            discarded: 1
+        }
+    );
+    assert!(files_under(&root).is_empty());
+
+    // The same, a restart that comes in time.
+    let (first, usage) = vault_over(&root);
+    let mut live = session(dir.path(), &usage, "alice");
+    let (id, bytes_again) = frame(&mut live, 9 * MIB, 8);
+    assert_eq!(bytes_again, bytes);
+    assert_eq!(first.keep(&mut live, "alice", "site-a", &id).status, "OK");
+    drop(first);
+    let (soon, _) = vault_over(&root);
+    assert_eq!(
+        soon.restore_at(now() as i64 + 23 * hour),
+        Restored {
+            kept: 1,
+            discarded: 0
+        }
+    );
+    assert_eq!(read_all(&soon, "alice", &id, bytes.len()), bytes);
+}
+
+#[test]
+fn signing_out_is_the_deletion_and_nothing_comes_back_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("evidence");
+    let (first, usage) = vault_over(&root);
+    let mut live = session(dir.path(), &usage, "alice");
+    let mut bobs = session(dir.path(), &usage, "bob");
+    keep_all(&first, &mut live, "alice");
+    let (bob_id, bob_bytes) = frame(&mut bobs, 9 * MIB, 9);
+    assert_eq!(first.keep(&mut bobs, "bob", "site-a", &bob_id).status, "OK");
+    first.forget("alice");
+    assert!(!root.join(member_dir("alice")).exists());
+    assert_eq!(usage.owner_bytes("alice"), 0);
+    assert!(first.items("alice", "").is_empty());
+    drop(first);
+    let (second, _) = vault_over(&root);
+    assert_eq!(
+        second.restore(),
+        Restored {
+            kept: 1,
+            discarded: 0
+        }
+    );
+    assert_eq!(
+        read_all(&second, "bob", &bob_id, bob_bytes.len()),
+        bob_bytes
+    );
+}
+
+#[test]
+fn members_that_save_and_ask_at_the_same_time_each_get_their_own_and_all_of_it_survives_a_restart()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("evidence");
+    let (vault, usage) = vault_over(&root);
+    let members = ["m0", "m1", "m2", "m3"];
+    let kept: Vec<(String, String, Vec<u8>)> = thread::scope(|scope| {
+        let workers: Vec<_> = members
+            .iter()
+            .enumerate()
+            .map(|(n, member)| {
+                let (vault, usage, dir) = (&vault, &usage, dir.path());
+                scope.spawn(move || {
+                    let mut live = session(dir, usage, member);
+                    let mut mine = Vec::new();
+                    for round in 0..3u8 {
+                        let (id, bytes) = if round == 0 {
+                            page(&mut live, n as u8 * 10 + round)
+                        } else {
+                            frame(&mut live, (9 + round as usize) * MIB, n as u8 * 10 + round)
+                        };
+                        assert_eq!(vault.keep(&mut live, member, "s", &id).status, "OK");
+                        // Asking while the others save.
+                        assert_eq!(vault.items(member, "s").len(), mine.len() + 1);
+                        assert_eq!(read_all(vault, member, &id, bytes.len()), bytes);
+                        mine.push((member.to_string(), id, bytes));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect()
+    });
+    assert_eq!(kept.len(), 12);
+    drop(vault);
+    let (second, _) = vault_over(&root);
+    assert_eq!(
+        second.restore(),
+        Restored {
+            kept: 12,
+            discarded: 0
+        }
+    );
+    for (member, id, bytes) in &kept {
+        assert_eq!(&read_all(&second, member, id, bytes.len()), bytes);
+    }
+}
+
+#[test]
+fn a_vault_without_a_place_on_disk_keeps_a_picture_in_memory_and_no_file_and_has_nothing_to_restore(
+) {
+    let usage = Arc::new(SharedUsage::default());
+    let vault = EvidenceVault::new(usage.clone(), None);
+    let mut live = ArtifactStore::new(
+        VaultEnv,
+        StoreConfig {
+            origin: "https://app.example".to_owned(),
+            evict_delivered: true,
+            spool: None,
+            limits: Default::default(),
+            shared: usage.clone(),
+        },
+    )
+    .with_owner("alice");
+    let (id, bytes) = page(&mut live, 1);
+    assert_eq!(vault.keep(&mut live, "alice", "s", &id).status, "OK");
+    assert_eq!(read_all(&vault, "alice", &id, bytes.len()), bytes);
+    assert_eq!(vault.restore(), Restored::default());
+    let answer = vault.serve::<VaultEnv>(None, "alice", "s", ArtifactOp::List);
+    assert!(matches!(answer, Ok(Some(ArtifactAnswer::Reply(_)))));
+}

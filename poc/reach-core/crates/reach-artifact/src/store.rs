@@ -416,6 +416,8 @@ struct Entry {
     size: u64,
     hash: Sha256,
     upload: Option<(String, String)>,
+    /// Its bytes are on disk sealed (kept evidence of a store that has a sealer).
+    sealed: bool,
 }
 
 impl Entry {
@@ -560,6 +562,43 @@ pub struct Evidence {
     entry: Entry,
 }
 
+impl Evidence {
+    /// How many bytes the artifact has.
+    pub fn size(&self) -> u64 {
+        self.entry
+            .data
+            .as_ref()
+            .map_or(self.entry.size, |data| data.len() as u64)
+    }
+}
+
+/// What puts an artifact that is kept for a long time on disk without a plain byte of it ever being there. The cipher and
+/// its key are the caller's; the store only says what is bound to the bytes (`aad`: whose, where it was taken, which one) and
+/// reads through it, so that a sealed file is never taken for another's.
+pub trait Sealer: Send + Sync {
+    /// Seals the file at `from` into `to` in one pass, and says how many bytes it had and their SHA-256.
+    fn seal_file(&self, from: &Path, to: &Path, aad: &[u8]) -> std::io::Result<(u64, String)>;
+    /// Seals bytes held in memory into `to`.
+    fn seal_bytes(&self, bytes: &[u8], to: &Path, aad: &[u8]) -> std::io::Result<()>;
+    /// Reads plain bytes `start..start + buf.len()` of what the sealed file at `path` holds; an error when any of them is
+    /// not what was sealed.
+    fn read_at(&self, path: &Path, aad: &[u8], buf: &mut [u8], start: u64) -> std::io::Result<()>;
+}
+
+/// What an operation that wrote to disk says when it failed.
+pub fn storage_status(error: &std::io::Error, fallback: &'static str) -> &'static str {
+    storage_error(error, fallback)
+}
+
+/// What a sealed file is bound to: whose it is, where it was taken, which one.
+pub fn seal_aad(owner: Option<&str>, site: &str, id: &str) -> Vec<u8> {
+    format!(
+        "reach-evidence-v1\0{}\0{site}\0{id}",
+        owner.unwrap_or_default()
+    )
+    .into_bytes()
+}
+
 /// What one store holds: pictures in memory and files on disk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StoreUsage {
@@ -587,6 +626,7 @@ pub struct ArtifactStore<E: Env> {
     next_serial: u64,
     next_batch: u64,
     owner: Option<String>,
+    sealer: Option<Arc<dyn Sealer>>,
     closed: bool,
     total: u64,
     file_bytes: u64,
@@ -619,6 +659,7 @@ impl<E: Env> ArtifactStore<E> {
             next_serial: 0,
             next_batch: 0,
             owner: None,
+            sealer: None,
             closed: false,
             total: 0,
             file_bytes: 0,
@@ -629,6 +670,13 @@ impl<E: Env> ArtifactStore<E> {
     /// The member the store belongs to: what the member holds in files over all sessions is limited together.
     pub fn with_owner(mut self, owner: impl Into<String>) -> Self {
         self.owner = Some(owner.into());
+        self
+    }
+
+    /// What a kept artifact is put on disk through: with it, `accept_evidence` writes only sealed bytes (a picture that was
+    /// held in memory included) and every read of such a file goes through it.
+    pub fn with_sealer(mut self, sealer: Arc<dyn Sealer>) -> Self {
+        self.sealer = Some(sealer);
         self
     }
 
@@ -1016,6 +1064,7 @@ impl<E: Env> ArtifactStore<E> {
             size: 0,
             hash: Sha256::new(),
             upload: None,
+            sealed: false,
         };
         self.file_items += 1;
         refresh(&mut entry, &self.limits, now);
@@ -1141,6 +1190,7 @@ impl<E: Env> ArtifactStore<E> {
             size: bytes.len() as u64,
             hash: Sha256::new(),
             upload: None,
+            sealed: false,
         };
         refresh(&mut entry, &self.limits, now);
         self.total += bytes.len() as u64;
@@ -1841,6 +1891,8 @@ impl<E: Env> ArtifactStore<E> {
         let limit = options.limit.unwrap_or(FILE_CHUNK);
         let evict_delivered = self.evict_delivered;
         let limits = self.limits.clone();
+        let sealer = self.sealer.clone();
+        let owner = self.owner.clone();
         let entry = &mut self.entries[index];
         let ticket = Ticket {
             id: entry.id.clone(),
@@ -1856,7 +1908,26 @@ impl<E: Env> ArtifactStore<E> {
                 return ReadOutcome::Status("ARTIFACT_READ_BUSY");
             }
             let mut bytes = vec![0u8; limit.min(size - start as u64) as usize];
-            if read_range(&path, &mut bytes, start as u64).is_err() {
+            let read = if entry.sealed {
+                let site = entry
+                    .metadata
+                    .as_ref()
+                    .and_then(|meta| meta.get("site_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                match &sealer {
+                    Some(sealer) => sealer.read_at(
+                        &path,
+                        &seal_aad(owner.as_deref(), site, &entry.id),
+                        &mut bytes,
+                        start as u64,
+                    ),
+                    None => Err(std::io::Error::other("no sealer")),
+                }
+            } else {
+                read_range(&path, &mut bytes, start as u64)
+            };
+            if read.is_err() {
                 return ReadOutcome::Status("ARTIFACT_UNAVAILABLE");
             }
             refresh(entry, &limits, now);
@@ -2009,7 +2080,11 @@ impl<E: Env> ArtifactStore<E> {
         if items >= MAX_EVIDENCE_ITEMS || self.total + self.file_bytes + size > MAX_EVIDENCE_BYTES {
             return Reply::status("ARTIFACT_LIMIT");
         }
-        if entry.data.is_none() {
+        if self.sealer.is_some() {
+            if let Err(status) = self.seal_in(&mut entry, size, site) {
+                return Reply::status(status);
+            }
+        } else if entry.data.is_none() {
             if let Err(status) = self.move_in(&mut entry, size) {
                 return Reply::status(status);
             }
@@ -2079,6 +2154,173 @@ impl<E: Env> ArtifactStore<E> {
         entry.directory = Some(directory);
         entry.reserved = size;
         Ok(())
+    }
+
+    /// Takes what was kept into this store's spool sealed, whatever it was in the session: a picture held in memory or the
+    /// file of a large frame, the latter streamed through the sealer in one pass that also yields its digest. Nothing plain
+    /// is written; a refusal leaves nothing behind in this spool and the session's copy where it was.
+    fn seal_in(&mut self, entry: &mut Entry, size: u64, site: &str) -> Result<(), &'static str> {
+        let (Some(spool), Some(sealer)) = (self.spool.as_ref(), self.sealer.clone()) else {
+            return Err("ARTIFACT_LIMIT");
+        };
+        let expected = entry
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get("sha256"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or("NOT_OBSERVED")?;
+        let name = entry
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("evidence");
+        let leaf = if entry.leaf.is_empty() {
+            safe_leaf(name)
+        } else {
+            entry.leaf.clone()
+        };
+        let directory = spool.directory.join(&entry.id);
+        let to = directory.join(&leaf);
+        let aad = seal_aad(self.owner.as_deref(), site, &entry.id);
+        private_directory(&directory).map_err(|error| storage_error(&error, "DOWNLOAD_FAILED"))?;
+        let sealed = match (&entry.data, &entry.path) {
+            (Some(bytes), _) => {
+                if format!("{:x}", Sha256::digest(bytes)) != expected {
+                    Err("FILE_HASH_MISMATCH")
+                } else {
+                    sealer
+                        .seal_bytes(bytes, &to, &aad)
+                        .map_err(|error| storage_error(&error, "DOWNLOAD_FAILED"))
+                }
+            }
+            (None, Some(from)) => match sealer.seal_file(from, &to, &aad) {
+                Ok((found_size, found)) if found_size == size && found == expected => Ok(()),
+                Ok(_) => Err("FILE_HASH_MISMATCH"),
+                Err(error) => Err(storage_error(&error, "DOWNLOAD_FAILED")),
+            },
+            (None, None) => Err("NOT_OBSERVED"),
+        };
+        if let Err(status) = sealed {
+            let _ = fs::remove_dir_all(&directory);
+            return Err(status);
+        }
+        self.charge(size);
+        self.file_items += 1;
+        entry.data = None;
+        entry.path = Some(to);
+        entry.directory = Some(directory);
+        entry.leaf = leaf;
+        entry.reserved = size;
+        entry.size = size;
+        entry.sealed = true;
+        Ok(())
+    }
+
+    /// What is needed to take a kept artifact back after a restart: who it is the member's, where it was taken, and what
+    /// the store knows of it. `None` unless it is a sealed file.
+    pub fn evidence_record(&self, id: &str) -> Option<Value> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|entry| entry.id == id && entry.sealed)?;
+        let metadata = entry.metadata.clone()?;
+        Some(json!({
+            "id": entry.id,
+            "member": self.owner,
+            "site": metadata.get("site_id").cloned().unwrap_or(Value::Null),
+            "leaf": entry.leaf,
+            "size": entry.size,
+            "created": entry.created,
+            "expires_at": entry.expires_at,
+            "metadata": Value::Object(metadata),
+        }))
+    }
+
+    /// Takes a kept artifact back from its record and the directory that holds its sealed file (after a restart). Nothing is
+    /// read: whether the bytes are still what was sealed is for the one who made the record to have checked. A record that
+    /// is not this member's, or whose file is not there under its own name, is refused.
+    pub fn adopt_sealed(&mut self, record: &Value, directory: &Path) -> Result<(), &'static str> {
+        if !self.authorized() {
+            return Err("AUTH_REQUIRED");
+        }
+        if self.sealer.is_none() {
+            return Err("ARTIFACT_UNAVAILABLE");
+        }
+        let field = |name: &str| record.get(name);
+        let id = field("id").and_then(Value::as_str).ok_or("INVALID_INPUT")?;
+        let leaf = field("leaf")
+            .and_then(Value::as_str)
+            .ok_or("INVALID_INPUT")?;
+        let size = field("size")
+            .and_then(Value::as_u64)
+            .ok_or("INVALID_INPUT")?;
+        let created = field("created")
+            .and_then(Value::as_i64)
+            .ok_or("INVALID_INPUT")?;
+        let expires_at = field("expires_at")
+            .and_then(Value::as_i64)
+            .ok_or("INVALID_INPUT")?;
+        let metadata = field("metadata")
+            .and_then(Value::as_object)
+            .cloned()
+            .ok_or("INVALID_INPUT")?;
+        if !is_file_id(id)
+            || safe_leaf(leaf) != leaf
+            || field("member").and_then(Value::as_str) != self.owner.as_deref()
+            || directory.file_name().and_then(|name| name.to_str()) != Some(id)
+            || metadata.get("id").and_then(Value::as_str) != Some(id)
+            || metadata.get("bytes").and_then(Value::as_u64) != Some(size)
+        {
+            return Err("ARTIFACT_UNAVAILABLE");
+        }
+        let path = directory.join(leaf);
+        if !fs::symlink_metadata(&path).is_ok_and(|found| found.is_file()) {
+            return Err("ARTIFACT_UNAVAILABLE");
+        }
+        if self.position(id).is_some() {
+            return Ok(());
+        }
+        let now = self.now();
+        let serial = self.bump_serial();
+        self.next_batch += 1;
+        self.access_order += 1;
+        let entry = Entry {
+            id: id.to_owned(),
+            serial,
+            kind: "",
+            retention: Retention::Pinned,
+            batch: self.next_batch,
+            data: None,
+            path: Some(path),
+            directory: Some(directory.to_path_buf()),
+            leaf: leaf.to_owned(),
+            reserved: size,
+            created: created.min(now),
+            last_access: self.access_order,
+            delivered: false,
+            delivered_at: 0,
+            redeliver_until: None,
+            ranges: Vec::new(),
+            expires_at,
+            metadata: Some(metadata),
+            uses: 0,
+            attachment: None,
+            size,
+            hash: Sha256::new(),
+            upload: None,
+            sealed: true,
+        };
+        self.charge(size);
+        self.file_items += 1;
+        self.entries.push(entry);
+        Ok(())
+    }
+
+    /// Gives an artifact up without a word to anyone (what was kept could not be made safe): its files and its counts go.
+    pub fn discard(&mut self, id: &str) {
+        self.remove(id, None);
     }
 
     /// What this store holds, for an operator.

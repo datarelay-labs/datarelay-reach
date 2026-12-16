@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/reach-state", "crates/reach-lease", "crates/reach-scheduler", "crates/reach-supervisor", "crates/reach-netproxy", "crates/reach-gateway", "crates/reach-artifact", "crates/reach-compose", "crates/reach-core"]
+members = ["crates/reach-state", "crates/reach-lease", "crates/reach-scheduler", "crates/reach-supervisor", "crates/reach-netproxy", "crates/reach-gateway", "crates/reach-artifact", "crates/reach-seal", "crates/reach-compose", "crates/reach-core"]
 resolver = "2"
 
 [workspace.package]
@@ -24,4 +24,9 @@ aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "a
 opt-level = 3
 
 [profile.dev.package.base64]
+opt-level = 3
+
+# Kept evidence is sealed and opened in chunks of tens of MiB. The cipher's generic code is compiled where it is used, so
+# it is used only here, and here it is always optimized.
+[profile.dev.package.reach-seal]
 opt-level = 3

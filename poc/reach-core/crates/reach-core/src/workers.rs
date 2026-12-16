@@ -4,7 +4,7 @@ use crate::{
     tools::{ArtifactAnswer, ArtifactOp, PageCall, PageOutcome},
 };
 mod public;
-use crate::evidence::{digest, EvidenceVault};
+use crate::evidence::{digest, Durable, EvidenceVault};
 use axum::http::HeaderMap;
 use futures_util::future::BoxFuture;
 use reach_artifact::{ArtifactStore, Env, SharedUsage, Spool, StoreConfig};
@@ -78,6 +78,8 @@ pub(crate) struct Settings {
     pub store: StateStore,
     pub state_key: Zeroizing<[u8; 32]>,
     pub artifact_root: PathBuf,
+    /// Where what members asked to keep is put, sealed, so that it outlives a restart of the Core.
+    pub evidence_root: PathBuf,
     pub idle: Duration,
     pub headless: bool,
     /// Saved sign-ins older than this are dropped (the Node `sessionState.maxAgeMs`).
@@ -448,7 +450,15 @@ fn decide_hand_back(
 impl Workers {
     pub fn new(settings: Settings, stopping: Arc<AtomicBool>) -> Arc<Self> {
         let usage = Arc::<SharedUsage>::default();
-        let evidence_root = settings.artifact_root.join("evidence");
+        let evidence = EvidenceVault::new(
+            usage.clone(),
+            Some(Durable::new(
+                settings.evidence_root.clone(),
+                &settings.state_key,
+            )),
+        );
+        // What a previous run kept is taken back before anything is served.
+        evidence.restore();
         Arc::new(Self {
             settings,
             stopping,
@@ -459,7 +469,7 @@ impl Workers {
             made_room: Default::default(),
             public: Default::default(),
             artifact_usage: std::sync::Mutex::new(usage.clone()),
-            evidence: EvidenceVault::new(usage, Some(evidence_root)),
+            evidence,
         })
     }
 

@@ -3077,7 +3077,7 @@ async fn a_frame_over_the_capture_limit_kept_on_request_outlives_the_desktop_ses
     h.manager
         .share_evidence(crate::evidence::EvidenceVault::new(
             h.manager.artifact_usage(),
-            Some(vault_root.clone()),
+            Some(crate::evidence::Durable::new(vault_root.clone(), &[7; 32])),
         ));
     h.fake
         .script(Script::standard().handling(|probe, operation, args, id| {
@@ -3175,7 +3175,7 @@ async fn a_kept_frame_stays_whole_when_the_worker_dies_and_it_is_the_members_alo
     h.manager
         .share_evidence(crate::evidence::EvidenceVault::new(
             h.manager.artifact_usage(),
-            Some(vault_root.clone()),
+            Some(crate::evidence::Durable::new(vault_root.clone(), &[7; 32])),
         ));
     h.fake.script(big_frames());
     let row = active(&h, "Jump").await;
@@ -3215,7 +3215,11 @@ async fn a_kept_frame_stays_whole_when_the_worker_dies_and_it_is_the_members_alo
     assert_eq!(items.len(), 1, "{after}");
     assert_eq!(items[0]["id"], json!(kept));
     assert_eq!(items[0]["sha256"], json!(sha));
-    assert_eq!(files_under(&vault_root), 1);
+    assert_eq!(
+        files_under(&vault_root),
+        2,
+        "a sealed file and its sealed record"
+    );
     let fetched = drive(&h, "artifact_fetch", json!({"site_id": "Jump", "id": kept})).await;
     assert_eq!(fetched["isError"], false, "{fetched}");
     assert_eq!(fetched["structuredContent"]["sha256"], json!(sha));

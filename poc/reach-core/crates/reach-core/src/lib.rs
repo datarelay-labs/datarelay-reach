@@ -246,8 +246,11 @@ fn assemble_with(
     let _instance = config::lock_state(&config.state_dir)?;
     let metadata_dir = config.state_dir.join("metadata");
     let artifact_root = config.state_dir.join("artifacts");
+    // What members asked to keep is not in the artifact root: that is swept at every start, and this is taken back.
+    let evidence_root = config.state_dir.join("evidence");
     private_dir(&metadata_dir)?;
     private_dir(&artifact_root)?;
+    private_dir(&evidence_root)?;
     // The lock above says no other Core runs on this state, and this one has not opened a session: whatever is
     // left in the artifact root belongs to a Core that did not end cleanly, and nothing can read it any more.
     let leftovers = sweep_artifact_root(&artifact_root);
@@ -342,6 +345,7 @@ fn assemble_with(
             store: store.clone(),
             state_key,
             artifact_root,
+            evidence_root,
             idle: Duration::from_millis(config.idle_ms),
             headless: !config.headed,
             session_max_age_ms: config.session_state.max_age_ms,
