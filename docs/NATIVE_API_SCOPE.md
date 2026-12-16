@@ -2,6 +2,10 @@
 
 Status: active development scope, 2026-12-15. Owner requires ATH automation as essential, broad configuration automation without duplicating infrequent Browser MCP work. Continuing the proposed priority order is the implementation interpretation; native endpoint and version availability are not established by this document.
 
+## O-21 execution priority (owner approved 2026-12-17)
+
+Follow ROADMAP O-21 G1–G5: ATH P0, independent on-premises SOC P0, selective repeatable configuration P1, integrated product and operating qualification P0. Existing private configuration candidates and the 66+5 compatibility baseline are preserved. No blanket endpoint-coverage target; low-frequency additional management operations remain Browser-first unless required by a concrete deployment workflow. P0 feature work must not wait for P1 catalog expansion. No changes to authorization or acceptance.
+
 ## Product boundary
 One Reach MCP, shared Native Login and authenticated Browser Worker. Use native APIs for repeated, high-volume, structured, deterministic and verifiable work. Use the universal Browser for infrequent administration, visual evidence and unsupported UI operations where authorized. No duplicate authentication, raw request tool or bypass of a native denial; no API-key dependency. Existing authorization and effect controls remain unchanged. Preserve the existing 66 operation and five helper public contracts through migration and regression; this is not evidence of live compatibility.
 

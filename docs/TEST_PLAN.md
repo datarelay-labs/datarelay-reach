@@ -1,5 +1,9 @@
 # DataRelay Reach — Verification and acceptance plan — Rev20
 
+## O-21 — Qualification scheduling
+
+Use ROADMAP O-21 G1–G5. Run essential affected contract checks during implementation; consolidate full integrated and operational qualification after in-scope feature completion. ATH/Custom Alert and independent on-premises SOC workflow exits take priority over additional management API coverage. Existing test identifiers, thresholds, real-client gates, lab authorization and release requirements remain unchanged; synthetic candidate tests do not establish operational acceptance.
+
 ## O-18 — Workflow coverage gate
 In addition to API-T01–08: P0 requires authorized index/field/sample discovery, compound saved-query round-trip, bounded historical test, native correlation/calculation/condition, complete ATH definition readback, schedule/lifecycle, non-effecting preview, controlled custom Alert action with source event and execution history witness, tenant isolation and negative cases for unsupported inputs. Run Now can execute actions; never treat it as dry run. Exercise supported versions on real lab DP and actual MCP clients; no destructive/external response action without required approval. P1/P2 inventory records each supported, Browser-first, unavailable or unverified capability with evidence; preserve frozen 66+5 regression.
 
