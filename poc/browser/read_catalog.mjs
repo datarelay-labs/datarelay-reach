@@ -1955,11 +1955,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           }
           return {status:"OK",rows,seen};
         };
-        const selectedRoster=async()=>{
+        const selectedRoster=async(tenant=selected)=>{
           const roster=parseRoster(await read("/api/tenants?fields=cust_name,cust_id",262144));
           if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
           if(roster.status!=="OK")return {status:roster.status};
-          return {status:roster.seen.has(selected)?"OK":"NOT_OBSERVED"};
+          return {status:roster.seen.has(tenant)?"OK":"NOT_OBSERVED"};
         };
         const projectSelectedQueries=rows=>{
           if(!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
@@ -3844,8 +3844,17 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           }catch{return {status:"OUTCOME_UNKNOWN"};}
         }
         if(caseComment){
-          const {id,comment,comment_id:existingId,expected_comment}=caseComment,tenant=scopedTenant,author=nativeUserId;
-          if(!tenant)return {status:"FORBIDDEN"};
+          const {id,comment,comment_id:existingId,expected_comment}=caseComment,author=nativeUserId;
+          const rootComment=!!nativeCaseCommentPlan&&nativeRole==="root";
+          // Only the private Artifact-bound candidate can select a Root
+          // tenant. The legacy operation stays account-bound; no Partner
+          // delegation or implicit all-tenant scope is introduced.
+          const tenant=rootComment?nativeCaseCommentPlan.tenant_id:scopedTenant;
+          const membership=async()=>rootComment?selectedRoster(tenant):{status:"OK"};
+          if(!tenant||(nativeCaseCommentPlan&&(!explicitOrganization||tenant!==nativeCaseCommentPlan.tenant_id)))
+            return {status:"FORBIDDEN"};
+          const initialMembership=await membership();
+          if(initialMembership.status!=="OK")return initialMembership;
           const detail=path+"/"+encodeURIComponent(id);
           const sameCase=row=>row?._id===id&&row.cust_id===tenant&&
             (row.org_id===undefined||row.org_id===scopedOrganization);
@@ -3854,7 +3863,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(before.status===403)return {status:"FORBIDDEN"};
           if(before.status===404)return {status:"NOT_OBSERVED"};
           if(before.status!==200||before.body?.data?._id!==id)return {status:"UPSTREAM_ERROR"};
-          if(!sameCase(before.body.data))return {status:"FORBIDDEN"};
+          if(!sameCase(before.body.data)||
+             (nativeCaseCommentPlan&&before.body.data.org_id!==scopedOrganization))return {status:"FORBIDDEN"};
           const target=detail+"/comments";
           const existing=await read(target,262144);
           if(!await sameIdentity()||existing.status===401)return {status:"AUTH_REQUIRED"};
@@ -3899,6 +3909,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                  last.body.data.org_id!==scopedOrganization||!Array.isArray(lastComments.body?.data)||
                  await digest(last.body.data)!==await digest(before.body.data)||
                  await digest(order(lastComments.body.data))!==await digest(order(rows)))return {status:"REVISION_CHANGED"};
+              const finalMembership=await membership();
+              if(finalMembership.status!=="OK")return finalMembership;
               return {status:"OK",data:{id,assigned_id:m.assigned_id,tenant_id:tenant,organization_id:scopedOrganization,
                 build_revision:hash,analysis_sha256:m.analysis_sha256,comments_revision:m.comments_revision}};
             }
@@ -3912,6 +3924,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               return {status:"REVISION_CHANGED"};
             if(await digest(last.body.data)!==case_revision||await digest(order(lastComments.body.data))!==comments_revision)
               return {status:"REVISION_CHANGED"};
+            const finalMembership=await membership();
+            if(finalMembership.status!=="OK")return finalMembership;
             if(mode==="plan")return {status:"NATIVE_PLAN",data:{body:{comment},case_revision,comments_revision,
               tenant_id:tenant,organization_id:scopedOrganization,build_revision:hash}};
             try{

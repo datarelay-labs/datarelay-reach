@@ -6523,18 +6523,18 @@ test("selected case alert inventory verifies every retained SER and stable case 
 });
 
 
-test("private SOC comment plan validates scope, existing comments and drift without a POST",async()=>{
+for(const role of ["tenant","root"])test("private SOC comment plan validates scope, existing comments and drift without a POST ("+role+")",async()=>{
  const origin="https://fixture.invalid",detail="/api/cases/case-1",target=detail+"/comments";
- const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
+ const identity={name:"fixture",user_id:"fixture-id",user_role:role,...(role==="tenant"?{cust_id:"tenant-a"}:{}),org_id:"org-a"};
  const row={_id:"case-1",cust_id:"tenant-a",org_id:"org-a",status:"New"};
  const digest=createHash("sha256").update("fixture-build").digest("hex");
- const pin=createHash("sha256").update(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,identity.cust_id])).digest("hex");
+ const pin=createHash("sha256").update(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,identity.cust_id??null])).digest("hex");
  const artifact="a".repeat(64),comment="DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: "+artifact+"\nSummary";
  const request={origin,op:{id:"case.comment.create",path:"/api/cases",method:"POST"},field:"trusted_binding",
   expected:"fixture",denial:false,buildDigest:digest,binding:pin,parameters:{id:"case-1",comment},
   nativeCaseCommentPlan:{tenant_id:"tenant-a",analysis_sha256:artifact}};
  const savedLocation=globalThis.location,savedFetch=globalThis.fetch;
- let mode,caseReads,commentReads,writes=0,created=null;
+ let mode,caseReads,commentReads,rosterReads=0,writes=0,created=null;
  const item={_id:"existing",case_id:"case-1",user:"other-user",comment:"Analyst note"};
  const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
@@ -6548,7 +6548,12 @@ test("private SOC comment plan validates scope, existing comments and drift with
   if(url==="/auth/build_hash")return response({data:"fixture-build"});
   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return response({data:identity});
+  if(url==="/api/tenants?fields=cust_name,cust_id"){
+   assert.equal(role,"root");rosterReads++;
+   return response({data:mode==="roster-missing"||mode==="roster-drift"&&rosterReads>1?[]:[{cust_id:"tenant-a",cust_name:"Lab A"},{cust_id:"tenant-b",cust_name:"Lab B"}]});
+  }
   if(url===detail){caseReads++;return response({data:mode==="foreign"?{...row,cust_id:"tenant-b"}:
+    mode==="foreign-org"?{...row,org_id:"org-b"}:mode==="no-org"?{_id:row._id,cust_id:row.cust_id,status:row.status}:
     mode==="case-drift"&&caseReads>1?{...row,status:"Resolved"}:row});}
   assert.equal(url,target);commentReads++;
   if(mode==="hidden")return response({},403);
@@ -6558,8 +6563,9 @@ test("private SOC comment plan validates scope, existing comments and drift with
  };
  try{
   for(const [scenario,status] of [["ok","NATIVE_PLAN"],["foreign","FORBIDDEN"],["hidden","FORBIDDEN"],
-    ["duplicate","CONFLICT"],["malformed","UPSTREAM_ERROR"],["case-drift","REVISION_CHANGED"],["comment-drift","REVISION_CHANGED"]]){
-    [mode,caseReads,commentReads]=[scenario,0,0];
+    ["duplicate","CONFLICT"],["malformed","UPSTREAM_ERROR"],["case-drift","REVISION_CHANGED"],["comment-drift","REVISION_CHANGED"],
+    ["foreign-org","FORBIDDEN"],["no-org","FORBIDDEN"],...(role==="root"?[["roster-missing","NOT_OBSERVED"],["roster-drift","NOT_OBSERVED"]]:[])]){
+    [mode,caseReads,commentReads,rosterReads]=[scenario,0,0,0];
     const result=await browserRead(request);
     assert.equal(result.status,status,scenario);
     if(status==="NATIVE_PLAN"){assert.deepEqual(result.data.body,{comment});assert.equal(result.data.tenant_id,"tenant-a");
@@ -6576,7 +6582,11 @@ test("private SOC comment plan validates scope, existing comments and drift with
   const {case_revision,comments_revision,build_revision,organization_id}=baseline.data;
   const scope={...request.nativeCaseCommentPlan,case_revision,comments_revision,build_revision,organization_id};
   const effect={...request,nativeEffect:"fixture-permit",nativeCaseCommentPlan:{...scope,mode:"effect"}};
-  mode="effect";caseReads=commentReads=0;
+  if(role==="root"){
+   mode="roster-drift";rosterReads=0;
+   assert.equal((await browserRead(effect)).status,"NOT_OBSERVED");assert.equal(writes,0);
+  }
+  mode="effect";caseReads=commentReads=rosterReads=0;
   assert.deepEqual(await browserRead(effect),{status:"NATIVE_CREATION_RECEIPT",data:{id:"assigned-comment"}});
   assert.equal(writes,1);
   assert.deepEqual(await browserRead(effect),{status:"CONFLICT"});assert.equal(writes,1);
@@ -6585,6 +6595,11 @@ test("private SOC comment plan validates scope, existing comments and drift with
   assert.equal(witness.status,"OK");assert.equal(witness.data.assigned_id,"assigned-comment");
   mode="analyst-changed";assert.equal((await browserRead(reconcile)).status,"REVISION_CHANGED");
   mode="wrong-author";assert.notEqual((await browserRead(reconcile)).status,"OK");
+  if(role==="root"){
+   mode="roster-missing";assert.equal((await browserRead(reconcile)).status,"NOT_OBSERVED");
+   const legacy={...request,nativeCaseCommentPlan:null};
+   assert.equal((await browserRead(legacy)).status,"FORBIDDEN");
+  }
   assert.equal(writes,1);
  }finally{
   globalThis.fetch=savedFetch;
