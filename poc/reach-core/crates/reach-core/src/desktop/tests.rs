@@ -2986,6 +2986,7 @@ async fn a_frame_kept_on_request_outlives_the_desktop_session_in_the_members_evi
     h.manager
         .share_evidence(crate::evidence::EvidenceVault::new(
             h.manager.artifact_usage(),
+            None,
         ));
     let row = active(&h, "Jump").await;
     let kept_id = {
@@ -3066,6 +3067,196 @@ async fn a_frame_kept_on_request_outlives_the_desktop_session_in_the_members_evi
             .map(|reply| reply["data"]["artifacts"].as_array().map_or(0, Vec::len)),
         Some(0)
     );
+}
+
+#[tokio::test]
+async fn a_frame_over_the_capture_limit_kept_on_request_outlives_the_desktop_session() {
+    let h = harness(4, 2);
+    let root = tempfile::tempdir().unwrap();
+    let vault_root = root.path().join("evidence");
+    h.manager
+        .share_evidence(crate::evidence::EvidenceVault::new(
+            h.manager.artifact_usage(),
+            Some(vault_root.clone()),
+        ));
+    h.fake
+        .script(Script::standard().handling(|probe, operation, args, id| {
+            if operation == "capture" {
+                let mut big = png_bytes(1920, 1080);
+                big.resize(9 * 1024 * 1024, 5);
+                return Some(probe.frame(id, args, 1920, 1080, &big));
+            }
+            well_behaved(probe, operation, args, id)
+        }));
+    let row = active(&h, "Jump").await;
+    let Captured::Stored {
+        stored, delivery, ..
+    } = h
+        .manager
+        .capture("rick", &row, CaptureRequest::default())
+        .await
+    else {
+        panic!("kept");
+    };
+    assert_eq!((stored.status, delivery), ("OK", "file"));
+    let id = stored.data.as_ref().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let sha = stored.data.as_ref().unwrap()["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Keeping a frame that is a file in the session's spool moves it to the member's evidence: it is not a promise that
+    // lasts only as long as the session.
+    let kept = drive(&h, "artifact_retain", json!({"site_id": "Jump", "id": id})).await;
+    assert_eq!(kept["status"], "OK", "{kept}");
+    assert_eq!(kept["data"]["preserved"], "member", "{kept}");
+    assert_eq!(h.manager.close("rick", &row).await, "OK");
+    let after = drive(&h, "artifact_list", json!({"site_id": "Jump"})).await;
+    let items = after["data"]["artifacts"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{after}");
+    assert_eq!(items[0]["id"], json!(id));
+    assert_eq!(items[0]["retained"], true);
+    assert_eq!(items[0]["sha256"], json!(sha));
+    assert_eq!(items[0]["bytes"], json!(9 * 1024 * 1024));
+    let fetched = drive(&h, "artifact_fetch", json!({"site_id": "Jump", "id": id})).await;
+    assert_eq!(fetched["isError"], false, "{fetched}");
+    assert_eq!(fetched["structuredContent"]["sha256"], json!(sha));
+}
+
+/// A desktop worker that answers every capture with a frame over the capture limit (so that it is a file in the session).
+fn big_frames() -> Script {
+    Script::standard().handling(|probe, operation, args, id| {
+        if operation == "capture" {
+            let mut big = png_bytes(1920, 1080);
+            big.resize(9 * 1024 * 1024, 5);
+            return Some(probe.frame(id, args, 1920, 1080, &big));
+        }
+        well_behaved(probe, operation, args, id)
+    })
+}
+
+fn files_under(directory: &std::path::Path) -> usize {
+    std::fs::read_dir(directory).map_or(0, |entries| {
+        entries
+            .flatten()
+            .map(|entry| {
+                let path = entry.path();
+                if path.is_dir() {
+                    files_under(&path)
+                } else {
+                    1
+                }
+            })
+            .sum()
+    })
+}
+
+#[tokio::test]
+async fn a_kept_frame_stays_whole_when_the_worker_dies_and_it_is_the_members_alone() {
+    let h = harness(4, 2);
+    let root = tempfile::tempdir().unwrap();
+    let vault_root = root.path().join("evidence");
+    h.manager
+        .share_evidence(crate::evidence::EvidenceVault::new(
+            h.manager.artifact_usage(),
+            Some(vault_root.clone()),
+        ));
+    h.fake.script(big_frames());
+    let row = active(&h, "Jump").await;
+    let probe = h.fake.probe(0);
+    let mut taken = Vec::new();
+    for _ in 0..2 {
+        let Captured::Stored { stored, .. } = h
+            .manager
+            .capture("rick", &row, CaptureRequest::default())
+            .await
+        else {
+            panic!("kept");
+        };
+        let data = stored.data.unwrap();
+        taken.push((
+            data["id"].as_str().unwrap().to_owned(),
+            data["sha256"].as_str().unwrap().to_owned(),
+        ));
+        advance(1);
+    }
+    let (kept, sha) = taken[0].clone();
+    let other = taken[1].0.clone();
+    let reply = drive(
+        &h,
+        "artifact_retain",
+        json!({"site_id": "Jump", "id": kept}),
+    )
+    .await;
+    assert_eq!(reply["data"]["preserved"], "member", "{reply}");
+
+    // The worker dies without a word: the session ends, its spool goes, and what was kept is still there, whole.
+    probe.die();
+    eventually(|| h.state("rick", "Jump").0 == "disconnected").await;
+    eventually(|| !probe.dir.exists()).await;
+    let after = drive(&h, "artifact_list", json!({"site_id": "Jump"})).await;
+    let items = after["data"]["artifacts"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{after}");
+    assert_eq!(items[0]["id"], json!(kept));
+    assert_eq!(items[0]["sha256"], json!(sha));
+    assert_eq!(files_under(&vault_root), 1);
+    let fetched = drive(&h, "artifact_fetch", json!({"site_id": "Jump", "id": kept})).await;
+    assert_eq!(fetched["isError"], false, "{fetched}");
+    assert_eq!(fetched["structuredContent"]["sha256"], json!(sha));
+    // What was only looked at went with the session, and is said to be gone rather than missing a promise.
+    assert_eq!(
+        drive(
+            &h,
+            "artifact_fetch",
+            json!({"site_id": "Jump", "id": other})
+        )
+        .await["status"],
+        "ARTIFACT_UNAVAILABLE"
+    );
+    // Another member reaches none of it, by the id or by the desktop.
+    let theirs = routed(
+        &h,
+        "tester2",
+        "artifact_fetch",
+        json!({"site_id": "Lab", "id": kept}),
+    )
+    .await;
+    assert!(
+        theirs.as_ref().is_none_or(
+            |reply| reply["status"] != "OK" && reply["structuredContent"]["status"] != "OK"
+        ),
+        "{theirs:?}"
+    );
+}
+
+#[tokio::test]
+async fn sessions_that_come_and_go_leave_no_directory_worker_or_byte_behind() {
+    let h = harness(4, 2);
+    h.fake.script(big_frames());
+    for round in 0..12 {
+        let row = active(&h, "Jump").await;
+        let probe = h.fake.probe(round);
+        let Captured::Stored { delivery, .. } = h
+            .manager
+            .capture("rick", &row, CaptureRequest::default())
+            .await
+        else {
+            panic!("kept in round {round}");
+        };
+        assert_eq!(delivery, "file");
+        assert_eq!(h.manager.live_count(), 1);
+        assert_eq!(h.manager.close("rick", &row).await, "OK");
+        eventually(|| probe.gone.load(Ordering::SeqCst) && !probe.dir.exists()).await;
+        assert_eq!(h.manager.live_count(), 0, "round {round}");
+        assert_eq!(
+            h.manager.artifact_usage().held_bytes(),
+            0,
+            "bytes held after round {round}"
+        );
+        advance(1);
+    }
 }
 
 #[tokio::test]

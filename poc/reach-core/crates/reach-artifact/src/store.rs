@@ -1263,8 +1263,9 @@ impl<E: Env> ArtifactStore<E> {
         fields.insert("source_kind".into(), json!(contract.kind));
         fields.insert("complete".into(), json!(true));
         let scope = self.scope(Some(surface));
+        let pieces: Vec<&[u8]> = chunks.iter().map(Vec::as_slice).collect();
         self.store_original_file(
-            chunks,
+            &pieces,
             &name,
             contract.bytes,
             &contract.sha256,
@@ -1326,7 +1327,7 @@ impl<E: Env> ArtifactStore<E> {
         }
         source.insert("complete".into(), json!(true));
         self.store_original_file(
-            &[png.to_vec()],
+            &[png],
             "rdp-frame.png",
             png.len() as u64,
             &evidence.sha256,
@@ -1339,7 +1340,7 @@ impl<E: Env> ArtifactStore<E> {
     #[allow(clippy::too_many_arguments)]
     fn store_original_file(
         &mut self,
-        chunks: &[Vec<u8>],
+        chunks: &[&[u8]],
         name: &str,
         bytes: u64,
         sha256: &str,
@@ -1954,10 +1955,10 @@ impl<E: Env> ArtifactStore<E> {
         self.position(id).is_some()
     }
 
-    /// A copy of a picture that was asked to be kept, for the member's evidence store. A file on disk cannot move out of its
-    /// session: it is kept for the session as `retain` does and `None` says so. The session's own copy stays until the evidence
-    /// store accepted the copy and `release_preserved` gives it up, so that a refusal loses nothing.
-    pub fn preserve(&mut self, id: &str) -> Result<Option<Evidence>, &'static str> {
+    /// A copy of an artifact that was asked to be kept, for the member's evidence store: a picture held in memory, or a file
+    /// in the session's spool (a large frame). The session's own copy stays until the evidence store accepted the copy and
+    /// `release_preserved` gives it up, so that a refusal loses nothing.
+    pub fn preserve(&mut self, id: &str) -> Result<Evidence, &'static str> {
         if !is_file_id(id) {
             return Err("INVALID_INPUT");
         }
@@ -1974,17 +1975,9 @@ impl<E: Env> ArtifactStore<E> {
         if self.entries[at].metadata.is_none() {
             return Err("NOT_OBSERVED");
         }
-        if self.entries[at].data.is_none() {
-            let reply = self.retain(id);
-            return if reply.status == "OK" {
-                Ok(None)
-            } else {
-                Err(reply.status)
-            };
-        }
         let mut copy = self.entries[at].clone();
         copy.retention = Retention::Pinned;
-        Ok(Some(Evidence { entry: copy }))
+        Ok(Evidence { entry: copy })
     }
 
     /// Gives up the session's copy of a picture its evidence store holds now.
@@ -2004,14 +1997,22 @@ impl<E: Env> ArtifactStore<E> {
                 self.entries[at].metadata.clone().unwrap_or_default(),
             ));
         }
-        let size = entry.data.as_ref().map_or(0, |data| data.len() as u64);
+        let size = entry
+            .data
+            .as_ref()
+            .map_or(entry.size, |data| data.len() as u64);
         let items = self
             .entries
             .iter()
-            .filter(|held| held.data.is_some())
+            .filter(|held| held.metadata.is_some())
             .count();
-        if items >= MAX_EVIDENCE_ITEMS || self.total + size > MAX_EVIDENCE_BYTES {
+        if items >= MAX_EVIDENCE_ITEMS || self.total + self.file_bytes + size > MAX_EVIDENCE_BYTES {
             return Reply::status("ARTIFACT_LIMIT");
+        }
+        if entry.data.is_none() {
+            if let Err(status) = self.move_in(&mut entry, size) {
+                return Reply::status(status);
+            }
         }
         let now = self.now();
         entry.serial = self.bump_serial();
@@ -2030,11 +2031,54 @@ impl<E: Env> ArtifactStore<E> {
             meta.insert("site_id".into(), Value::String(site.to_owned()));
         }
         refresh(&mut entry, &self.limits, now);
-        self.total += size;
-        self.track(&entry, true);
+        if entry.data.is_some() {
+            self.total += size;
+            self.track(&entry, true);
+        }
         let metadata = Value::Object(entry.metadata.clone().unwrap_or_default());
         self.entries.push(entry);
         Reply::ok(metadata)
+    }
+
+    /// Takes the file of a kept artifact into this store's spool. The bytes are read once to check them against the digest
+    /// the artifact was stored under; the file then changes directories with a rename (nothing is copied, nothing is held
+    /// in memory), or, when the two spools are on different file systems, is copied in pieces to a partial file that is
+    /// checked and renamed. A move that cannot be done leaves nothing behind in this spool and the file where it was.
+    fn move_in(&mut self, entry: &mut Entry, size: u64) -> Result<(), &'static str> {
+        let Some(spool) = self.spool.as_ref() else {
+            return Err("ARTIFACT_LIMIT");
+        };
+        let Some(from) = entry.path.clone() else {
+            return Err("NOT_OBSERVED");
+        };
+        let directory = spool.directory.join(&entry.id);
+        let to = directory.join(&entry.leaf);
+        let expected = entry
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.get("sha256"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or("NOT_OBSERVED")?;
+        let (found_size, found) =
+            file_digest(&from).map_err(|error| storage_error(&error, "DOWNLOAD_FAILED"))?;
+        if found_size != size || found != expected {
+            return Err("FILE_HASH_MISMATCH");
+        }
+        private_directory(&directory).map_err(|error| storage_error(&error, "DOWNLOAD_FAILED"))?;
+        if fs::rename(&from, &to).is_err() {
+            if let Err(status) = copy_verified(&from, &to, &expected) {
+                let _ = fs::remove_dir_all(&directory);
+                return Err(status);
+            }
+        }
+        // The bytes are counted here once the file is here; the session gives its count up when it lets go.
+        self.charge(size);
+        self.file_items += 1;
+        entry.path = Some(to);
+        entry.directory = Some(directory);
+        entry.reserved = size;
+        Ok(())
     }
 
     /// What this store holds, for an operator.
@@ -2274,6 +2318,62 @@ impl<E: Env> ArtifactStore<E> {
     }
 }
 
+/// The size and SHA-256 of a file, read in pieces.
+fn file_digest(path: &Path) -> std::io::Result<(u64, String)> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; FILE_CHUNK as usize];
+    let mut size = 0u64;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        size += read as u64;
+    }
+    Ok((size, hex(&hasher.finalize())))
+}
+
+/// Copies a file in pieces to a partial file next to `to`, checks its digest and renames it into place; nothing is left
+/// at `to` or beside it when the copy fails or the digest differs.
+fn copy_verified(from: &Path, to: &Path, expected: &str) -> Result<(), &'static str> {
+    let mut partial = to.as_os_str().to_owned();
+    partial.push(".part");
+    let partial = PathBuf::from(partial);
+    let copied = (|| -> std::io::Result<String> {
+        let mut source = fs::File::open(from)?;
+        let mut target = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&partial)?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0u8; FILE_CHUNK as usize];
+        loop {
+            let read = source.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+            target.write_all(&buffer[..read])?;
+        }
+        target.sync_all()?;
+        Ok(hex(&hasher.finalize()))
+    })();
+    let outcome = match copied {
+        Ok(digest) if digest == expected => {
+            fs::rename(&partial, to).map_err(|error| storage_error(&error, "DOWNLOAD_FAILED"))
+        }
+        Ok(_) => Err("FILE_HASH_MISMATCH"),
+        Err(error) => Err(storage_error(&error, "DOWNLOAD_FAILED")),
+    };
+    if outcome.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    outcome
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -2286,4 +2386,50 @@ fn safe_integer(value: &Value) -> Option<i64> {
             .map(|f| f as i64)
     })?;
     (number.abs() <= 9_007_199_254_740_991).then_some(number)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn directory(tag: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("reach-copy-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_copy_across_file_systems_is_checked_before_it_is_put_in_place() {
+        let root = directory("ok");
+        let from = root.join("from.bin");
+        let bytes = vec![7u8; 3 * FILE_CHUNK as usize + 11];
+        fs::write(&from, &bytes).unwrap();
+        let digest = hex(&Sha256::digest(&bytes));
+        let to = root.join("to.bin");
+        assert_eq!(copy_verified(&from, &to, &digest), Ok(()));
+        assert_eq!(fs::read(&to).unwrap(), bytes);
+        assert!(from.exists(), "the source is the caller's to remove");
+        assert!(!root.join("to.bin.part").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_copy_whose_digest_differs_leaves_nothing_behind() {
+        let root = directory("bad");
+        let from = root.join("from.bin");
+        fs::write(&from, b"some bytes").unwrap();
+        let to = root.join("to.bin");
+        assert_eq!(
+            copy_verified(&from, &to, &"0".repeat(64)),
+            Err("FILE_HASH_MISMATCH")
+        );
+        assert!(!to.exists() && !root.join("to.bin.part").exists());
+        assert_eq!(
+            copy_verified(&root.join("missing.bin"), &to, &"0".repeat(64)),
+            Err("DOWNLOAD_FAILED")
+        );
+        assert!(!to.exists() && !root.join("to.bin.part").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
 }

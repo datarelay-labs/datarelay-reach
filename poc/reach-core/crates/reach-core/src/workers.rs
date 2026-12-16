@@ -448,6 +448,7 @@ fn decide_hand_back(
 impl Workers {
     pub fn new(settings: Settings, stopping: Arc<AtomicBool>) -> Arc<Self> {
         let usage = Arc::<SharedUsage>::default();
+        let evidence_root = settings.artifact_root.join("evidence");
         Arc::new(Self {
             settings,
             stopping,
@@ -458,7 +459,7 @@ impl Workers {
             made_room: Default::default(),
             public: Default::default(),
             artifact_usage: std::sync::Mutex::new(usage.clone()),
-            evidence: EvidenceVault::new(usage),
+            evidence: EvidenceVault::new(usage, Some(evidence_root)),
         })
     }
 

@@ -1676,3 +1676,22 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod sweep_tests {
+    #[test]
+    fn what_a_core_that_did_not_end_cleanly_left_in_the_artifact_root_goes_with_the_evidence_files()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let session = root.path().join("lease-1").join("artifacts").join("id-1");
+        let evidence = root.path().join("evidence").join("abcdef").join("id-2");
+        for directory in [&session, &evidence] {
+            std::fs::create_dir_all(directory).unwrap();
+            std::fs::write(directory.join("frame.png"), vec![1u8; 4096]).unwrap();
+        }
+        assert_eq!(super::sweep_artifact_root(root.path()), 2);
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+        // A root that is not there is nothing to sweep.
+        assert_eq!(super::sweep_artifact_root(&root.path().join("missing")), 0);
+    }
+}

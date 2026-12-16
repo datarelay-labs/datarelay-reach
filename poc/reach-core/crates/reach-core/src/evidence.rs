@@ -9,11 +9,13 @@ use crate::{
     now,
     tools::{ArtifactAnswer, ArtifactOp},
 };
-use reach_artifact::{ArtifactStore, Env, Reply, SharedUsage, StoreConfig, StoreUsage};
+use reach_artifact::{ArtifactStore, Env, Reply, SharedUsage, Spool, StoreConfig, StoreUsage};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    fs,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 use uuid::Uuid;
@@ -40,15 +42,24 @@ pub(crate) type MemberEvidence = Arc<Mutex<ArtifactStore<VaultEnv>>>;
 
 pub(crate) struct EvidenceVault {
     usage: Arc<SharedUsage>,
+    /// Where a member's evidence that is a file is kept (one directory per member); without it only pictures that fit in
+    /// memory can be kept.
+    root: Option<PathBuf>,
     members: Mutex<HashMap<String, MemberEvidence>>,
 }
 
 impl EvidenceVault {
-    pub(crate) fn new(usage: Arc<SharedUsage>) -> Arc<EvidenceVault> {
+    pub(crate) fn new(usage: Arc<SharedUsage>, root: Option<PathBuf>) -> Arc<EvidenceVault> {
         Arc::new(EvidenceVault {
             usage,
+            root,
             members: Default::default(),
         })
+    }
+
+    /// The directory that holds a member's evidence files.
+    fn directory(&self, member: &str) -> Option<PathBuf> {
+        self.root.as_ref().map(|root| root.join(digest(member)))
     }
 
     /// The member's evidence store, made on first use.
@@ -64,7 +75,11 @@ impl EvidenceVault {
                         StoreConfig {
                             origin: "evidence".to_owned(),
                             evict_delivered: false,
-                            spool: None,
+                            spool: self.directory(member).and_then(|directory| {
+                                crate::config::private_dir(directory.parent()?).ok()?;
+                                crate::config::private_dir(&directory).ok()?;
+                                Some(Spool::new(directory, self.usage.clone()))
+                            }),
                             limits: Default::default(),
                             shared: self.usage.clone(),
                         },
@@ -95,9 +110,9 @@ impl EvidenceVault {
             .collect()
     }
 
-    /// Keeps a picture of a session's store for the member beyond that session. The session's own copy is given up only
-    /// once the vault holds the picture, so a refusal loses nothing. A file on disk cannot leave its session: it is kept
-    /// for the session only, and the answer says so.
+    /// Keeps an artifact of a session's store (a picture, or the file of a large frame) for the member beyond that session.
+    /// The session's own copy is given up only once the vault holds it, so a refusal loses nothing and is answered as a
+    /// refusal: a kept artifact is never reported kept unless it outlives the session.
     pub(crate) fn keep<E: Env>(
         &self,
         live: &mut ArtifactStore<E>,
@@ -107,14 +122,7 @@ impl EvidenceVault {
     ) -> Reply {
         match live.preserve(id) {
             Err(status) => Reply::refused(status),
-            Ok(None) => {
-                let mut reply = live.retain(id);
-                if let Some(Value::Object(data)) = reply.data.as_mut() {
-                    data.insert("preserved".into(), json!("session"));
-                }
-                reply
-            }
-            Ok(Some(picture)) => {
+            Ok(picture) => {
                 let store = self.store(member);
                 let mut vault = store.lock().unwrap();
                 let mut reply = vault.accept_evidence(picture, site);
@@ -203,14 +211,29 @@ impl EvidenceVault {
         }
     }
 
+    /// Removes a member's evidence directory once it is empty.
+    fn remove_directory(&self, member: &str) {
+        if let Some(directory) = self.directory(member) {
+            let _ = fs::remove_dir(directory);
+        }
+    }
+
     /// Ends what has outlived its lifetime, and forgets members who hold nothing.
     pub(crate) fn tick(&self) {
         let mut members = self.members.lock().unwrap();
-        members.retain(|_, store| {
+        let mut gone = Vec::new();
+        members.retain(|member, store| {
             let mut store = store.lock().unwrap();
             store.tick();
-            store.capture_usage().items > 0
+            let keep = store.capture_usage().items > 0;
+            if !keep {
+                gone.push(member.clone());
+            }
+            keep
         });
+        for member in gone {
+            self.remove_directory(&member);
+        }
     }
 
     /// The member signed out: nothing of theirs is kept.
@@ -218,6 +241,7 @@ impl EvidenceVault {
         if let Some(store) = self.members.lock().unwrap().remove(member) {
             store.lock().unwrap().close();
         }
+        self.remove_directory(member);
     }
 
     /// Every member's evidence: for an operator, with the member only as a short digest.
@@ -282,7 +306,7 @@ mod tests {
     #[test]
     fn what_a_member_kept_is_theirs_alone_and_outlives_the_session() {
         let usage = Arc::new(SharedUsage::default());
-        let vault = EvidenceVault::new(usage.clone());
+        let vault = EvidenceVault::new(usage.clone(), None);
         let mut mine = session(&usage, "alice");
         let kept = take(&mut mine, 1);
         let looked_at = take(&mut mine, 2);
@@ -325,7 +349,7 @@ mod tests {
     #[test]
     fn a_closed_site_still_answers_for_what_was_kept_of_it() {
         let usage = Arc::new(SharedUsage::default());
-        let vault = EvidenceVault::new(usage.clone());
+        let vault = EvidenceVault::new(usage.clone(), None);
         let mut open = session(&usage, "alice");
         let kept = take(&mut open, 1);
         let other = take(&mut open, 2);
@@ -395,7 +419,7 @@ mod tests {
     #[test]
     fn a_transfer_is_not_about_evidence_and_goes_back_to_the_session() {
         let usage = Arc::new(SharedUsage::default());
-        let vault = EvidenceVault::new(usage);
+        let vault = EvidenceVault::new(usage, None);
         let put =
             vault.serve::<VaultEnv>(None, "alice", "docs", ArtifactOp::Put { input: json!({}) });
         assert!(matches!(put, Err(ArtifactOp::Put { .. })));
@@ -404,7 +428,7 @@ mod tests {
     #[test]
     fn a_member_who_holds_nothing_is_forgotten_at_the_next_tick() {
         let usage = Arc::new(SharedUsage::default());
-        let vault = EvidenceVault::new(usage);
+        let vault = EvidenceVault::new(usage, None);
         let _ = vault.store("carol");
         assert!(vault.peek("carol").is_some());
         vault.tick();
@@ -414,7 +438,7 @@ mod tests {
     #[test]
     fn two_members_keep_their_own_and_are_counted_apart() {
         let usage = Arc::new(SharedUsage::default());
-        let vault = EvidenceVault::new(usage.clone());
+        let vault = EvidenceVault::new(usage.clone(), None);
         let mut a = session(&usage, "alice");
         let mut b = session(&usage, "bob");
         let (ia, ib) = (take(&mut a, 3), take(&mut b, 4));
