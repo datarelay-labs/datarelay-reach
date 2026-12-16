@@ -8,15 +8,60 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
+    fs::{self, File, OpenOptions},
     io,
-    path::PathBuf,
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt},
+    },
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 use uuid::Uuid;
 
 const NS: &str = "continuity-candidate";
 const MARKER: &str = "head.json";
+
+// Candidate-only conservative limits: include genesis, current and all
+// uncertain stages. No production quota or retention policy is selected.
+const STAGE_COUNT_LIMIT: usize = 8;
+const STAGE_BYTES_LIMIT: u64 = 512 * 1024 * 1024;
+
+fn add_bytes(a: u64, b: u64) -> io::Result<u64> {
+    a.checked_add(b)
+        .ok_or_else(|| invalid("stage size overflow"))
+}
+
+fn tree_backup_bytes(tree: &Tree) -> io::Result<u64> {
+    let bytes = tree.values().try_fold(0u64, |sum, entry| {
+        add_bytes(sum, entry.bytes.as_ref().map_or(0, |b| b.len() as u64))
+    })?;
+    add_bytes(bytes, serde_json::to_vec(&manifest(tree)?)?.len() as u64)
+}
+
+fn stage_bytes(path: &Path) -> io::Result<u64> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_file() {
+        Ok(meta.len())
+    } else if meta.is_dir() {
+        fs::read_dir(path)?.try_fold(0, |sum, entry| add_bytes(sum, stage_bytes(&entry?.path())?))
+    } else {
+        Err(invalid("invalid recovery stage entry"))
+    }
+}
+
+fn check_stage_budget(count: usize, bytes: u64, new_bytes: Option<u64>) -> io::Result<()> {
+    let count = count
+        .checked_add(usize::from(new_bytes.is_some()))
+        .ok_or_else(|| invalid("stage count overflow"))?;
+    if count > STAGE_COUNT_LIMIT || add_bytes(bytes, new_bytes.unwrap_or(0))? > STAGE_BYTES_LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            "recovery stage capacity",
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Head {
@@ -165,19 +210,23 @@ impl Guard {
 
     fn enroll_new(&self, store: &StateStore) -> io::Result<()> {
         let txn = self.stage_genesis(store.begin()?)?;
+        let directory = self.lock_stages()?;
         let head = commitment(&txn, &self.key, self.id)?;
         if self.witness.read_slot(self.id)?.is_some() {
             return Err(invalid("witness already enrolled"));
         }
         let path = self.genesis_path();
         match std::fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => store.backup(&path, &txn.tree)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.admit_stage(&directory, None, Some(tree_backup_bytes(&txn.tree)?))?;
+                store.backup(&path, &txn.tree)?;
+            }
             Err(e) => return Err(e),
-            Ok(_) => (),
+            Ok(_) => self.admit_stage(&directory, None, None)?,
         }
         // A previous stage is usable only for the exact same genesis and
         // predecessor. Never replace an uncertain enrollment stage.
-        if verified_backup(&path)? != txn.tree {
+        if self.verified_stage(&path)? != txn.tree {
             return Err(invalid("enrollment stage differs"));
         }
         self.witness.enroll(&head)?;
@@ -202,6 +251,7 @@ impl Guard {
     // no selection of arbitrary backup, no overwrite of partial history.
     fn recover_enrollment(&self, store: &StateStore) -> io::Result<()> {
         let lock = store.lock()?;
+        let _directory = self.lock_stages()?;
         let current = snapshot_txn(store, &lock, store.read_snapshot()?)?;
         let remote = self.get()?;
         if remote.current.seq != 0 || remote.pending.is_some() {
@@ -217,15 +267,145 @@ impl Guard {
             return Ok(());
         }
         let txn = self.stage_genesis(current)?;
-        let staged = verified_backup(&self.genesis_path())?;
+        let staged = self.verified_stage(&self.genesis_path())?;
         if staged != txn.tree || commitment(&txn, &self.key, self.id)? != remote.current {
             return Err(invalid("genesis recovery material differs"));
         }
         self.publish_genesis(txn, &remote.current)
     }
 
+    // Directory flock serializes staging and retirement across cooperating
+    // local copies sharing this recovery directory, after StateStore lock.
+    // It is not an execution authority or cross-host containment fence.
+    fn lock_stages(&self) -> io::Result<File> {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&self.stages)?;
+        let meta = file.metadata()?;
+        let current = fs::symlink_metadata(&self.stages)?;
+        // SAFETY: geteuid takes no arguments.
+        if meta.uid() != unsafe { libc::geteuid() }
+            || meta.mode() & 0o7777 != 0o700
+            || !current.is_dir()
+            || (meta.dev(), meta.ino()) != (current.dev(), current.ino())
+        {
+            return Err(invalid("recovery stage root is not owner-private"));
+        }
+        // SAFETY: file owns a live descriptor. Its lifetime holds the lock.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let current = fs::symlink_metadata(&self.stages)?;
+        if (meta.dev(), meta.ino()) != (current.dev(), current.ino()) {
+            return Err(invalid("recovery stage root changed"));
+        }
+        Ok(file)
+    }
+
+    fn verified_stage(&self, path: &Path) -> io::Result<Tree> {
+        let metadata = fs::symlink_metadata(path)?;
+        // SAFETY: geteuid takes no arguments.
+        if path.parent() != Some(self.stages.as_path())
+            || !metadata.is_dir()
+            || metadata.uid() != unsafe { libc::geteuid() }
+            || metadata.mode() & 0o7777 != 0o700
+        {
+            return Err(invalid("invalid recovery stage directory"));
+        }
+        verified_backup(path)
+    }
+
+    fn stage_tag(&self, body: &str) -> String {
+        self.key
+            .candidate_stage_tag(format!("{}:{body}", self.id).as_bytes())
+    }
+
     fn step_path(&self, step: &Transition) -> PathBuf {
-        self.stages.join(step.token.to_string())
+        let digest: String = step
+            .next
+            .digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let body = format!("stage.{}.{}.{}", step.next.seq, step.token, digest);
+        self.stages
+            .join(format!("{body}.{}", self.stage_tag(&body)))
+    }
+
+    fn stage_sequence(&self, name: &str) -> io::Result<u64> {
+        let (body, tag) = name
+            .rsplit_once('.')
+            .ok_or_else(|| invalid("unknown recovery stage"))?;
+        if self.stage_tag(body) != tag {
+            return Err(invalid("unauthenticated recovery stage name"));
+        }
+        let parts: Vec<_> = body.split('.').collect();
+        let ["stage", seq, token, digest] = parts.as_slice() else {
+            return Err(invalid("invalid recovery stage name"));
+        };
+        let n: u64 = seq.parse().map_err(|_| invalid("invalid stage sequence"))?;
+        let id = Uuid::parse_str(token).map_err(|_| invalid("invalid stage token"))?;
+        if n == 0
+            || n.to_string() != *seq
+            || id.is_nil()
+            || id.to_string() != *token
+            || digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(invalid("invalid recovery stage identity"));
+        }
+        Ok(n)
+    }
+
+    // Caller holds the stage directory lock. The current head must have
+    // just been matched against the canonical store and authenticated
+    // provider, with no pending transition. Strictly older sequence names
+    // cannot become current/pending again under that monotonic contract.
+    // Authenticated names bind identity, sequence, token and commitment, so
+    // interrupted deletion can be resumed without trusting partial bytes.
+    // Unknown names, same-sequence candidates and future stages never prune.
+    fn admit_stage(
+        &self,
+        directory: &File,
+        current: Option<&Head>,
+        new_bytes: Option<u64>,
+    ) -> io::Result<()> {
+        let mut obsolete = Vec::new();
+        let mut count = 0usize;
+        let mut bytes = 0u64;
+        for entry in fs::read_dir(&self.stages)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !entry.file_type()?.is_dir() {
+                return Err(invalid("invalid recovery stage layout"));
+            }
+            if path != self.genesis_path() {
+                let name = entry.file_name();
+                let seq = self.stage_sequence(
+                    name.to_str()
+                        .ok_or_else(|| invalid("invalid recovery stage name"))?,
+                )?;
+                if current.is_some_and(|head| head.store == self.id && seq < head.seq) {
+                    obsolete.push(path);
+                    continue;
+                }
+            }
+            count = count
+                .checked_add(1)
+                .ok_or_else(|| invalid("stage count overflow"))?;
+            bytes = add_bytes(bytes, stage_bytes(&path)?)?;
+        }
+        // Validate the complete inventory first. Do not remove anything if
+        // the budget is blocked or the inventory contains unknown material.
+        check_stage_budget(count, bytes, new_bytes)?;
+        for path in obsolete {
+            fs::remove_dir_all(path)?;
+        }
+        directory.sync_all()?;
+        Ok(())
     }
 
     fn get(&self) -> io::Result<Snapshot> {
@@ -268,6 +448,7 @@ impl Guard {
     ) -> io::Result<()> {
         // Same exclusive StateStore lock from read through remote finalize.
         // Recheck against actual durable predecessor, not mutated txn bytes.
+        let directory = self.lock_stages()?;
         let original = snapshot_txn(&txn.store, &txn._lock, txn.store.read_snapshot()?)?;
         let prior = self.require_current(&original)?;
         if txn.get(NS, MARKER)? != original.get(NS, MARKER)? {
@@ -290,10 +471,15 @@ impl Guard {
             next,
         };
         let stage = self.step_path(&step);
+        self.admit_stage(
+            &directory,
+            Some(&step.prior),
+            Some(tree_backup_bytes(&txn.tree)?),
+        )?;
         // Durable exact successor before prepare: randomness/nonce/ciphertext
         // must never be reconstructed from a request after an uncertain ack.
         txn.store.backup(&stage, &txn.tree)?;
-        let staged = verified_backup(&stage)?;
+        let staged = self.verified_stage(&stage)?;
         if staged != txn.tree {
             return Err(invalid("continuity stage readback differs"));
         }
@@ -320,6 +506,7 @@ impl Guard {
 
     fn recover(&self, store: &StateStore) -> io::Result<()> {
         let lock = store.lock()?;
+        let _directory = self.lock_stages()?;
         let current = snapshot_txn(store, &lock, store.read_snapshot()?)?;
         let local = commitment(&current, &self.key, self.id)?;
         let remote = self.get()?;
@@ -333,7 +520,8 @@ impl Guard {
         let tree = if local == step.prior {
             // No stage => deny. Never pick a previous backup or recreate a
             // request with a new random nonce/receipt.
-            let candidate = snapshot_txn(store, &lock, verified_backup(&self.step_path(&step))?)?;
+            let candidate =
+                snapshot_txn(store, &lock, self.verified_stage(&self.step_path(&step))?)?;
             if commitment(&candidate, &self.key, self.id)? != step.next {
                 return Err(invalid(
                     "continuity stage does not match prepared successor",
@@ -696,6 +884,161 @@ mod tests {
         assert_eq!(lab.state().current.seq, 0);
     }
 
+    fn recovery_stage_names(lab: &Lab) -> BTreeSet<PathBuf> {
+        fs::read_dir(&lab.guard.stages)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect()
+    }
+
+    fn commit_fixture(lab: &Lab, value: u64) -> io::Result<()> {
+        let mut t = lab.store.begin()?;
+        t.put("lease", "fixture.json", value.to_string().into_bytes())?;
+        t.commit()
+    }
+
+    #[test]
+    fn head_witness_retention_bounds_successful_transitions_and_keeps_latest() {
+        let lab = Lab::new();
+        for n in 1..=20 {
+            commit_fixture(&lab, n).unwrap();
+            assert_eq!(lab.state().current.seq, n);
+            let names = recovery_stage_names(&lab);
+            assert!(names.contains(&lab.guard.genesis_path()));
+            let sequences: BTreeSet<_> = names
+                .iter()
+                .filter(|p| **p != lab.guard.genesis_path())
+                .map(|p| {
+                    lab.guard
+                        .stage_sequence(p.file_name().unwrap().to_str().unwrap())
+                        .unwrap()
+                })
+                .collect();
+            let expected = if n == 1 {
+                BTreeSet::from([1])
+            } else {
+                BTreeSet::from([n - 1, n])
+            };
+            assert_eq!(sequences, expected);
+            assert_eq!(names.len(), sequences.len() + 1);
+            let current = lab.store.read_snapshot().unwrap();
+            assert!(names.iter().any(|p| p != &lab.guard.genesis_path()
+                && verified_backup(p).is_ok_and(|tree| tree == current)));
+        }
+        assert_eq!(recovery_stage_names(&lab).len(), 3);
+    }
+
+    #[test]
+    fn head_witness_retention_never_prunes_uncertain_or_unavailable_state() {
+        let lab = Lab::new();
+        commit_fixture(&lab, 1).unwrap();
+        commit_fixture(&lab, 2).unwrap();
+        *lab.authority.fault.lock().unwrap() = Some(AckFault::PrepareAfter);
+        assert!(commit_fixture(&lab, 3).is_err());
+        let step = lab.state().pending.unwrap();
+        let pending = lab.guard.step_path(&step);
+        assert!(pending.exists());
+        let before = recovery_stage_names(&lab);
+        assert!(commit_fixture(&lab, 4).is_err());
+        lab.authority.unavailable.store(true, Ordering::SeqCst);
+        assert!(lab.guard.recover(&lab.reopen()).is_err());
+        assert_eq!(recovery_stage_names(&lab), before);
+        lab.authority.unavailable.store(false, Ordering::SeqCst);
+        lab.guard.recover(&lab.reopen()).unwrap();
+        assert!(pending.exists());
+        assert_eq!(lab.state().current, step.next);
+        commit_fixture(&lab, 4).unwrap();
+        assert!(pending.exists()); // immediately preceding confirmed stage
+        commit_fixture(&lab, 5).unwrap();
+        assert!(!pending.exists()); // now strictly superseded
+    }
+
+    #[test]
+    fn head_witness_retention_capacity_fails_closed_without_discarding_uncertain_stages() {
+        let lab = Lab::new();
+        let before = lab.store.read_snapshot().unwrap();
+        // Repeated ambiguous pre-prepare responses may not authorize deleting
+        // any same/future-sequence candidate. Admission stops at the cap.
+        for n in 1..STAGE_COUNT_LIMIT {
+            *lab.authority.fault.lock().unwrap() = Some(AckFault::PrepareBefore);
+            assert!(commit_fixture(&lab, n as u64).is_err());
+        }
+        let names = recovery_stage_names(&lab);
+        assert_eq!(names.len(), STAGE_COUNT_LIMIT);
+        let err = commit_fixture(&lab, 99).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(recovery_stage_names(&lab), names);
+        assert!(lab.store.read_snapshot().unwrap() == before);
+        assert_eq!(lab.state().current.seq, 0);
+        assert!(lab.state().pending.is_none());
+        check_stage_budget(STAGE_COUNT_LIMIT - 1, STAGE_BYTES_LIMIT - 1, Some(1)).unwrap();
+        assert_eq!(
+            check_stage_budget(1, STAGE_BYTES_LIMIT, Some(1))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::StorageFull
+        );
+        assert_eq!(
+            check_stage_budget(STAGE_COUNT_LIMIT, 0, Some(0))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::StorageFull
+        );
+        assert!(check_stage_budget(1, u64::MAX, Some(1)).is_err());
+    }
+
+    #[test]
+    fn head_witness_retention_unknown_stage_blocks_and_partial_retirement_resumes() {
+        let lab = Lab::new();
+        commit_fixture(&lab, 1).unwrap();
+        commit_fixture(&lab, 2).unwrap();
+        let names = recovery_stage_names(&lab);
+        let retired = names
+            .iter()
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("stage.1.")
+            })
+            .unwrap();
+        // Simulate process loss part way through deleting an authenticated,
+        // already superseded fixture stage. Its name remains the proof.
+        fs::remove_file(retired.join(crate::MANIFEST)).unwrap();
+        let unknown = lab.guard.stages.join("unrecognized");
+        private_dir(&unknown).unwrap();
+        let before = recovery_stage_names(&lab);
+        assert!(commit_fixture(&lab, 3).is_err());
+        assert_eq!(recovery_stage_names(&lab), before);
+        assert_eq!(lab.state().current.seq, 2);
+        fs::remove_dir(&unknown).unwrap();
+        commit_fixture(&lab, 3).unwrap();
+        assert!(!retired.exists());
+        assert_eq!(lab.state().current.seq, 3);
+        // Tamper only the authenticated name of a future-stage candidate.
+        *lab.authority.fault.lock().unwrap() = Some(AckFault::PrepareBefore);
+        assert!(commit_fixture(&lab, 4).is_err());
+        let future = recovery_stage_names(&lab)
+            .into_iter()
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("stage.4.")
+            })
+            .unwrap();
+        let tampered = future.with_file_name(format!(
+            "{}x",
+            future.file_name().unwrap().to_str().unwrap()
+        ));
+        fs::rename(&future, &tampered).unwrap();
+        let before = recovery_stage_names(&lab);
+        assert!(commit_fixture(&lab, 4).is_err());
+        assert_eq!(recovery_stage_names(&lab), before);
+    }
+
     #[test]
     fn head_witness_stale_store_and_missing_guard_refuse_replay() {
         let lab = Lab::new();
@@ -819,6 +1162,9 @@ mod tests {
         let saved = lab.dir.join("held-stage");
         fs::rename(&stage, &saved).unwrap();
         assert!(lab.guard.recover(&lab.reopen()).is_err());
+        std::os::unix::fs::symlink(&saved, &stage).unwrap();
+        assert!(lab.guard.recover(&lab.reopen()).is_err());
+        fs::remove_file(&stage).unwrap();
         // A separately valid backup of the PREDECESSOR cannot stand in for
         // prepared successor material, even with a correct manifest.
         lab.store.backup(&stage, &lab.genesis).unwrap();

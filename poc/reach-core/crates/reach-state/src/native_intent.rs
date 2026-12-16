@@ -1088,6 +1088,14 @@ impl NativeIntentKey {
         mac
     }
 
+    #[cfg(test)]
+    pub(super) fn candidate_stage_tag(&self, material: &[u8]) -> String {
+        use hmac::Mac;
+        let mut mac = self.mac(b"reach/head-witness-candidate/stage-name/v1");
+        mac.update(material);
+        format!("{:x}", mac.finalize().into_bytes())
+    }
+
     /// Explicit first-use provisioning only; never call as an automatic
     /// recovery fallback. Complete state loss requires separate evidence
     /// before the owner can authorize provisioning again.
