@@ -219,8 +219,21 @@ pub(super) fn publish(
     changed: Option<&BTreeSet<PathBuf>>,
     before_commit: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
+    publish_configured(path, tree, changed, |_| Ok(()), before_commit)
+}
+
+// Exercise actual SQLite error handling using a per-connection page limit,
+// without exhausting the development host's real filesystem.
+fn publish_configured(
+    path: &Path,
+    tree: &Tree,
+    changed: Option<&BTreeSet<PathBuf>>,
+    configure: impl FnOnce(&Connection) -> io::Result<()>,
+    before_commit: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     validate_layout(tree)?;
     let mut db = connect(path)?;
+    configure(&db)?;
     let txn = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
@@ -269,6 +282,176 @@ pub(super) fn publish(
     txn.commit().map_err(db_error)
 }
 
+// Format transitions are deliberately test-only. The canonical root name and
+// its lock never move independently. A private sibling contains the staged
+// target; after exchange it contains the retired source, never an authority.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CutoverPoint {
+    Prepared,
+    Exchanged,
+    Durable,
+}
+
+fn no_sidecars(path: &Path) -> io::Result<()> {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        match fs::symlink_metadata(Path::new(&name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Ok(_) => return Err(invalid("candidate sidecar remains before cutover")),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn checkpoint_for_move(path: &Path) -> io::Result<()> {
+    let db = connect(path)?;
+    verify_schema(&db)?;
+    let (busy, _, _): (i64, i64, i64) = db
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .map_err(db_error)?;
+    if busy != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "candidate checkpoint busy",
+        ));
+    }
+    db.close().map_err(|(_, e)| db_error(e))?;
+    no_sidecars(path)?;
+    File::open(path)?.sync_all()
+}
+
+fn verify_locked_tree(
+    store: &StateStore,
+    lock: &File,
+    tree: Tree,
+    key: &native_intent::NativeIntentKey,
+) -> io::Result<Tree> {
+    validate_layout(&tree)?;
+    validate(&tree)?;
+    let snapshot = Txn {
+        store: store.clone(),
+        _lock: lock.try_clone()?,
+        tree,
+        changed: BTreeSet::new(),
+        native_json: std::sync::Mutex::new(BTreeMap::new()),
+    };
+    key.verify(&snapshot)?;
+    // Moving the tree out retains exact bytes; the duplicated file descriptor
+    // drops without releasing the original lock held by the caller.
+    Ok(snapshot.tree)
+}
+
+impl StateStore {
+    // Reopen only the canonical authority. An interrupted conversion may
+    // leave private retired/staged artifacts; none is a recovery source.
+    // Unlike StateStore::open, missing root must never provision an empty tree.
+    fn reopen_after_cutover(root: &Path, key: &native_intent::NativeIntentKey) -> io::Result<Self> {
+        let parent = root
+            .parent()
+            .ok_or_else(|| invalid("candidate parent missing"))?
+            .canonicalize()?;
+        if fs::symlink_metadata(&parent)?.permissions().mode() & 0o077 != 0 {
+            return Err(invalid("candidate parent is not private"));
+        }
+        let name = root
+            .file_name()
+            .ok_or_else(|| invalid("candidate name missing"))?;
+        let mut lock_name = name.to_os_string();
+        lock_name.push(".reach-lock");
+        let mut store = Self {
+            root: parent.join(name),
+            lock: parent.join(lock_name),
+            sqlite_candidate: false,
+        };
+        let lock = store.lock()?;
+        let metadata = fs::symlink_metadata(&store.root)?;
+        if metadata.is_file() {
+            store.sqlite_candidate = true;
+        } else if !metadata.is_dir() {
+            return Err(invalid("unknown canonical state format"));
+        }
+        if !store.sqlite_candidate {
+            no_sidecars(&store.root)?;
+        }
+        verify_locked_tree(&store, &lock, store.read_snapshot()?, key)?;
+        Ok(store)
+    }
+
+    // The caller must already have stopped the Core. The fixture holds the
+    // same admission lock for the source read, backup, staging, and exchange.
+    // The target is always rebuilt from CURRENT authenticated state; never
+    // re-activate an older retired tree or database during rollback.
+    fn convert_sqlite_candidate(
+        &self,
+        key: &native_intent::NativeIntentKey,
+        backup: &Path,
+        mut hook: impl FnMut(CutoverPoint) -> io::Result<()>,
+    ) -> io::Result<PathBuf> {
+        let _lock = self.lock()?;
+        let parent = self
+            .root
+            .parent()
+            .ok_or_else(|| invalid("candidate root parent missing"))?;
+        if fs::symlink_metadata(parent)?.permissions().mode() & 0o077 != 0 {
+            return Err(invalid("candidate parent is not private"));
+        }
+        let source = verify_locked_tree(self, &_lock, self.read_snapshot()?, key)?;
+        // Persist and independently re-read the exact current logical backup.
+        self.backup(backup, &source)?;
+        let verified = verified_backup(backup)?;
+        if verified != source {
+            return Err(invalid("candidate backup differs from source"));
+        }
+        // Never overwrite or reuse an earlier attempt, including one interrupted
+        // by process death. Retain the private staging directory as evidence.
+        let stage = parent.join(format!(".reach-format-{}", Uuid::new_v4()));
+        private_dir(&stage)?;
+        let target = stage.join("payload");
+        if self.sqlite_candidate {
+            private_dir(&target)?;
+            write_tree(&target, &verified)?;
+            if read_tree(&target)? != verified {
+                return Err(invalid("candidate rollback export differs from source"));
+            }
+            checkpoint_for_move(&self.root)?;
+        } else {
+            no_sidecars(&self.root)?;
+            let candidate = Self::open_sqlite_candidate(&target, true)?;
+            publish(&candidate.root, &verified, None, || Ok(()))?;
+            if read(&candidate.root)? != verified {
+                return Err(invalid("candidate import differs from source"));
+            }
+            checkpoint_for_move(&candidate.root)?;
+        }
+        no_sidecars(&self.root)?;
+        no_sidecars(&target)?;
+        File::open(&stage)?.sync_all()?;
+        File::open(parent)?.sync_all()?;
+        hook(CutoverPoint::Prepared)?;
+        // One atomic name exchange; canonical path is never missing. No
+        // fallback to the old source on ambiguous completion or sync failure.
+        exchange(&target, &self.root)?;
+        hook(CutoverPoint::Exchanged)?;
+        File::open(&stage)?.sync_all()?;
+        File::open(parent)?.sync_all()?;
+        hook(CutoverPoint::Durable)?;
+        // Verify the canonical result without re-entering the same lock.
+        let current = if self.sqlite_candidate {
+            read_tree(&self.root)?
+        } else {
+            read(&self.root)?
+        };
+        if verify_locked_tree(self, &_lock, current, key)? != source {
+            return Err(invalid("candidate cutover readback differs from source"));
+        }
+        Ok(stage)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,6 +491,241 @@ mod tests {
         let t = store.begin_read().unwrap();
         assert_eq!(t.get("lease", "state.json").unwrap(), Some(n));
         assert_eq!(t.get("native-intents", "ledger.json").unwrap(), Some(n));
+    }
+
+    fn fixture_key() -> native_intent::NativeIntentKey {
+        native_intent::NativeIntentKey::from_state_key(&[42; 32])
+    }
+
+    fn initialized_directory(lab: &Lab) -> StateStore {
+        let store = StateStore::open(lab.0.join("state")).unwrap();
+        fixture_key().provision_new(&store).unwrap();
+        let mut t = store.begin().unwrap();
+        t.put("lease", "fixture.json", b"1".to_vec()).unwrap();
+        t.put("nested", "path/fixture.bin", vec![0, 255, 128])
+            .unwrap();
+        t.commit().unwrap();
+        store
+    }
+
+    #[test]
+    fn sqlite_candidate_cutover_and_latest_state_rollback() {
+        use native_intent::{Admission, IntentMaterial};
+        let lab = Lab::new();
+        let directory = initialized_directory(&lab);
+        let key = fixture_key();
+        let owner = ("member-a", "site-a");
+        let first = Uuid::new_v4();
+        let before = key
+            .bind_workflow(
+                &directory,
+                first,
+                owner,
+                &serde_json::json!({"name":"before"}),
+                |_| Ok(()),
+            )
+            .unwrap();
+        let original = directory.read_snapshot().unwrap();
+        let initial_backup = lab.0.join("initial-backup");
+        let wrong_key = native_intent::NativeIntentKey::from_state_key(&[43; 32]);
+        assert!(directory
+            .convert_sqlite_candidate(&wrong_key, &initial_backup, |_| Ok(()))
+            .is_err());
+        assert!(!initial_backup.exists());
+        let retired = directory
+            .convert_sqlite_candidate(&key, &initial_backup, |_| Ok(()))
+            .unwrap();
+        assert!(read_tree(&retired.join("payload")).unwrap() == original);
+        assert!(StateStore::open(&directory.root).is_err());
+        assert!(directory.begin().is_err());
+        let db = lab.reopen();
+        assert!(db.read_snapshot().unwrap() == original);
+        assert_eq!(
+            key.bind_workflow(
+                &db,
+                first,
+                owner,
+                &serde_json::json!({"name":"before"}),
+                |_| Ok(())
+            )
+            .unwrap(),
+            before
+        );
+        let request = Uuid::new_v4();
+        let material = IntentMaterial {
+            origin: "https://dp.example",
+            actor: "synthetic",
+            partition: &["tenant-1"],
+            resource_kind: "ath-definition",
+            resource_id: "fixture-1",
+            operation: "ath.definition.schedule",
+            revisions: &["build-1"],
+            canonical_input: b"fixture",
+        };
+        let intent = key.derive_from_store(&db, request, &material).unwrap();
+        let permit = match key
+            .reserve(&db, &intent, owner, "lease-a", |_| Ok(()))
+            .unwrap()
+        {
+            Admission::Reserved(p) => p,
+            other => panic!("unexpected admission {other:?}"),
+        };
+        assert!(key
+            .begin_dispatch(&db, permit, "lease-a", |_| Ok(()))
+            .unwrap());
+        let mut t = db.begin().unwrap();
+        t.put("lease", "fixture.json", b"2".to_vec()).unwrap();
+        t.commit().unwrap();
+        assert!(db.restore_backup(&initial_backup).is_err());
+        let latest = db.read_snapshot().unwrap();
+        let rollback_backup = lab.0.join("latest-backup");
+        let retired_db = db
+            .convert_sqlite_candidate(&key, &rollback_backup, |_| Ok(()))
+            .unwrap();
+        assert!(db.begin().is_err());
+        let directory = StateStore::open(&db.root).unwrap();
+        assert!(directory.read_snapshot().unwrap() == latest);
+        assert!(verified_backup(&rollback_backup).unwrap() == latest);
+        assert!(read(&retired_db.join("payload")).unwrap() == latest);
+        assert!(directory.restore_backup(&initial_backup).is_err());
+        let recovered = key
+            .recover(&directory, request, owner, |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert!(recovered.dispatched);
+        assert_eq!(
+            key.reserve(&directory, &intent, owner, "lease-a", |_| Ok(()))
+                .unwrap(),
+            Admission::Pending
+        );
+        assert!(key
+            .recover(&directory, request, ("member-b", "site-a"), |_| Ok(()))
+            .is_err());
+        assert!(key
+            .recover(&directory, request, owner, |_| Err(invalid("revoked")))
+            .is_err());
+    }
+
+    #[test]
+    fn sqlite_candidate_cutover_crash_child() {
+        let Some(root) = std::env::var_os("REACH_SQLITE_CUTOVER_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let store = if root.is_dir() {
+            StateStore::open(&root).unwrap()
+        } else {
+            StateStore::open_sqlite_candidate(&root, false).unwrap()
+        };
+        let phase = std::env::var("REACH_SQLITE_CUTOVER_PHASE").unwrap();
+        let stop = match phase.as_str() {
+            "prepared" => CutoverPoint::Prepared,
+            "exchanged" => CutoverPoint::Exchanged,
+            "durable" => CutoverPoint::Durable,
+            _ => panic!("unknown fixture phase"),
+        };
+        let backup = root.with_extension("crash-backup");
+        store
+            .convert_sqlite_candidate(&fixture_key(), &backup, |point| {
+                if point == stop {
+                    File::create(root.with_extension("ready"))?.sync_all()?;
+                    loop {
+                        thread::park();
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        panic!("fixture did not stop");
+    }
+
+    #[test]
+    fn sqlite_candidate_cutover_process_death_both_directions() {
+        for reverse in [false, true] {
+            for phase in ["prepared", "exchanged", "durable"] {
+                let lab = Lab::new();
+                let directory = initialized_directory(&lab);
+                let key = fixture_key();
+                let source = if reverse {
+                    directory
+                        .convert_sqlite_candidate(&key, &lab.0.join("initial-backup"), |_| Ok(()))
+                        .unwrap();
+                    lab.reopen()
+                } else {
+                    directory
+                };
+                // A source-side write after any prior cutover must be preserved.
+                let request = Uuid::new_v4();
+                let owner = ("member-a", "site-a");
+                let input = serde_json::json!({"name":"crash-fixture"});
+                let expected = key
+                    .bind_workflow(&source, request, owner, &input, |_| Ok(()))
+                    .unwrap();
+                let tree = source.read_snapshot().unwrap();
+                let root = &source.root;
+                let ready = root.with_extension("ready");
+                let mut child = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "sqlite_candidate::tests::sqlite_candidate_cutover_crash_child",
+                    ])
+                    .env("REACH_SQLITE_CUTOVER_ROOT", root)
+                    .env("REACH_SQLITE_CUTOVER_PHASE", phase)
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let start = Instant::now();
+                while !ready.exists() && start.elapsed() < Duration::from_secs(10) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                let witnessed = ready.exists();
+                child.kill().unwrap();
+                assert!(!child.wait().unwrap().success());
+                assert!(witnessed, "cutover did not reach {phase}");
+                // Canonical name is the authority. No automatic rollback to
+                // retained stage or stale backup, even after process death.
+                let sqlite = if phase == "prepared" {
+                    reverse
+                } else {
+                    !reverse
+                };
+                let reopened = StateStore::reopen_after_cutover(root, &key).unwrap();
+                assert_eq!(reopened.sqlite_candidate, sqlite);
+                if sqlite {
+                    assert!(StateStore::open(root).is_err());
+                } else {
+                    assert!(StateStore::open_sqlite_candidate(root, false).is_err());
+                }
+                assert!(reopened.read_snapshot().unwrap() == tree);
+                assert!(verified_backup(&root.with_extension("crash-backup")).unwrap() == tree);
+                assert_eq!(
+                    key.bind_workflow(&reopened, request, owner, &input, |_| Ok(()))
+                        .unwrap(),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sqlite_candidate_recovery_refuses_missing_or_tampered_authority() {
+        let lab = Lab::new();
+        let key = fixture_key();
+        let directory = initialized_directory(&lab);
+        let retired = directory
+            .convert_sqlite_candidate(&key, &lab.0.join("backup"), |_| Ok(()))
+            .unwrap();
+        let db = StateStore::reopen_after_cutover(&directory.root, &key).unwrap();
+        let mut t = db.begin().unwrap();
+        t.put("native-intents", "ledger.json", b"{}".to_vec())
+            .unwrap();
+        t.commit().unwrap();
+        assert!(StateStore::reopen_after_cutover(&db.root, &key).is_err());
+        // Only mutate the synthetic fixture: emulate loss of canonical root.
+        fs::rename(&db.root, lab.0.join("lost-authority")).unwrap();
+        assert!(StateStore::reopen_after_cutover(&db.root, &key).is_err());
+        assert!(!db.root.exists());
+        assert!(retired.join("payload").is_dir());
     }
 
     #[test]
@@ -418,6 +836,85 @@ mod tests {
             "SQLITE_CANDIDATE_DELTA logical_bytes={} wal_bytes={wal_bytes}",
             128 * payload.len()
         );
+    }
+
+    #[test]
+    fn sqlite_candidate_sqlite_full_does_not_publish_partial_state() {
+        let lab = Lab::new();
+        let store = lab.create();
+        pair(&store, b"1", || Ok(())).unwrap();
+        let original = store.read_snapshot().unwrap();
+        let mut t = store.begin().unwrap();
+        t.put("lease", "state.json", b"2".to_vec()).unwrap();
+        t.put("native-intents", "ledger.json", b"2".to_vec())
+            .unwrap();
+        t.put("zz", "large.bin", vec![0x5a; 4 * 1024 * 1024])
+            .unwrap();
+        validate_contents(&t.tree, Some(&t.changed), None).unwrap();
+        let mut reached_commit = false;
+        let result = publish_configured(
+            &store.root,
+            &t.tree,
+            Some(&t.changed),
+            |db| {
+                let pages: i64 = db
+                    .query_row("PRAGMA page_count", [], |r| r.get(0))
+                    .map_err(db_error)?;
+                db.pragma_update(None, "max_page_count", pages)
+                    .map_err(db_error)
+            },
+            || {
+                reached_commit = true;
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
+        assert!(!reached_commit);
+        drop(t);
+        assert!(lab.reopen().read_snapshot().unwrap() == original);
+        pair(&store, b"3", || Ok(())).unwrap();
+        assert_pair(&lab.reopen(), b"3");
+    }
+
+    #[test]
+    fn sqlite_candidate_checkpoint_recycles_and_truncates_wal() {
+        let lab = Lab::new();
+        let store = lab.create();
+        let mut t = store.begin().unwrap();
+        t.put("fixture", "blob.bin", vec![0; 512 * 1024]).unwrap();
+        t.commit().unwrap();
+        let keeper = connect(&store.root).unwrap();
+        keeper
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        let mut wal = store.root.as_os_str().to_os_string();
+        wal.push("-wal");
+        let mut max_bytes = 0;
+        for i in 1..=24u8 {
+            let mut t = store.begin().unwrap();
+            t.put("fixture", "blob.bin", vec![i; 512 * 1024]).unwrap();
+            t.commit().unwrap();
+            max_bytes = max_bytes.max(fs::metadata(Path::new(&wal)).unwrap().len());
+        }
+        // 12MiB of updates with no long-lived read transaction, a 1000-page
+        // autocheckpoint and default page size. This is a workload bound,
+        // not a universal cap on WAL size.
+        assert!(
+            max_bytes < 8 * 1024 * 1024,
+            "unexpected WAL growth {max_bytes}"
+        );
+        drop(keeper);
+        checkpoint_for_move(&store.root).unwrap();
+        no_sidecars(&store.root).unwrap();
+        assert_eq!(
+            lab.reopen()
+                .begin()
+                .unwrap()
+                .get("fixture", "blob.bin")
+                .unwrap(),
+            Some(vec![24; 512 * 1024].as_slice())
+        );
+        eprintln!("SQLITE_CHECKPOINT max_wal_bytes={max_bytes}");
     }
 
     #[test]

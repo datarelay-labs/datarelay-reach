@@ -447,6 +447,8 @@ scenarios:
       - Native Workflow and authenticated archive contracts run against the unchanged StateStore transaction interface
       - Changed-key publication preserves unchanged bytes and modes, verified backup, cross-namespace atomicity and pre/post-commit process-death recovery
       - Unknown schema, corrupt logical tree and history rewind fail closed; no live migration or production selection
+      - Offline format conversion and latest-state rollback preserve authenticated dispatch history through process death in both directions
+      - SQLite page-quota FULL fails atomically, checkpoint recycles and clears WAL before format exchange; actual power loss and filesystem ENOSPC remain separate qualification
     release_gate: false
 
   - id: POC-NATIVE-PROCESS-001
