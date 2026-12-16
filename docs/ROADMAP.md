@@ -391,3 +391,16 @@ Start with R20-0, then A1 and A2 in parallel. A→B→C acceptance order. O-05: 
 2026-12-13 (O-16): the owner integrated the ChatGPT and Claude architecture audits; M-RUST is now the integrated architecture improvement (A0–A5) instead of a deferred milestone. The deployed dev runtime is `a0e2ed8` (C41–C42, C44); C43 (MCP error contract) is integrated and under test. No production deployment, release or authentication change is implied.
 
 2026-12-16 (final operations stabilization): the dev runtime is `504fefc`; `c8ea63a` (a reason for every discarded saved sign-in, a catalogue-driven routing contract test) is pushed and not deployed. The Browser sign-in loss after the last deploys was the upstream application sessions ending (about 1 hour), not the deploy: snapshots and key are byte-identical across both backups, and Gmail restored with no login. RDP `artifact_retain` routing is fixed and now guarded by a contract test; live `artifact_list`, retain, fetch, re-fetch after the session ends and a long-session run wait for the next RDP login. WP3 results stand (5 and 10 member sizes unchanged); `prod-atlas` sizing and the PR checks for `c8ea63a` are unverified. No Production change, no new login link.
+
+## Remaining development and operations stabilization (WP-A to WP-F), 2026-12-16
+
+Operational stabilization is not complete. Status words: PASS, PARTIAL, NOT_RUN, BLOCKED.
+
+| Work packet | Status | State |
+|---|---|---|
+| WP-A Browser sign-in state | PASS (dev, live) | `site_list` and `site_status` report a saved sign-in with no worker (`saved`, `expired`, `none`), `reauth_required`, `restorable`, `auth_evidence` and the end reason, in the same words as the journal. Read-only; no saved record is deleted by a listing. |
+| WP-B Artifact Engine, large frames | PARTIAL | A frame over 8 MiB kept with `artifact_retain` moves (rename, or verified copy) into the member evidence store and outlives the session; refusal never reports success. Code and tests done; live check NOT_RUN. Surviving a service restart is not provided (evidence is volatile by design): a sealed on-disk store is a design decision for the Owner. |
+| WP-C Native RDP fault recovery | PARTIAL | Windows-free faults covered at L2 (worker death, repeated close, session churn leaves nothing, startup sweep, isolation). Real Windows and customer-side faults NOT_RUN. |
+| WP-D Performance and long run | NOT_RUN | WP3 baselines stand (5 members about 2 cores and 1.6 GB PSS, 10 members about 3.3 cores and 3.0 GB PSS; 8 vCPU/16 GB and 16 vCPU/32 GB). No re-measure and no 24 h run in an approved environment yet. |
+| WP-E Real Windows environment | BLOCKED | No Windows VM, hypervisor or KVM is reachable from the development hosts. |
+| WP-F GitHub, PR, CI, documents | PARTIAL | PR #92 is a draft; latest CI for the head is still running; merges cleanly with the Native API branch and main. |
