@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import {mkdir, mkdtemp, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
+import {spawn} from "node:child_process";
 import {join} from "node:path";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
-import {main, runBenchmark} from "./worker_bench.mjs";
+import {main, profileNamesOf, runBenchmark} from "./worker_bench.mjs";
 import {assembleRun, compareRuns, parseOptions} from "./worker_bench_report.mjs";
 
 const environment = {commit_sha:"head", source_sha256:"source", node:"v24", chromium:"Chrome 155",
@@ -148,4 +149,25 @@ test("runs two members and two rounds through the C52 fake worker", {timeout:200
   assert.ok(Number.isFinite(report.window.cpu_seconds));
   assert.ok(report.window.peak_rss_bytes > 0);
   assert.equal(report.window.peak_chromium_processes, 0);
+});
+
+test("a profile directory is the run's own only if a process of its tree works in it", async t => {
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)", "--", "--user-data-dir=/dev/shm/isoc-playwright-AbC123/profile"],
+    {env:{...process.env, TMPDIR:"/dev/shm/isoc-playwright-ZyX987"}, stdio:"ignore"});
+  t.after(() => child.kill());
+  await new Promise(resolve => setTimeout(resolve, 200));
+  // The command line names one and the environment another; a name that is no profile name is not one.
+  assert.deepEqual([...profileNamesOf(child.pid)].sort(), ["isoc-playwright-AbC123", "isoc-playwright-ZyX987"]);
+  assert.deepEqual([...profileNamesOf(2 ** 22 + 12345)], []);
+});
+
+test("a profile directory that appears on the host without a process of the run's tree is not the run's leftover", {timeout:20000}, async t => {
+  const foreign = "/dev/shm/isoc-playwright-Fo" + String(process.pid % 10000).padStart(4, "0").slice(0, 4);
+  t.after(() => rm(foreign, {recursive:true, force:true}));
+  // Another service (a Core serving a member) makes it while the run is going.
+  const fixture = {origin:"http://fixture.test", policy:{}, close:async () => { await mkdir(foreign); }};
+  const worker = fileURLToPath(new URL("../fake_worker.mjs", import.meta.url));
+  const config = {...parseOptions(options).config, think_ms:0};
+  const report = await runBenchmark(config, {environment, fixture, worker});
+  assert.deepEqual(report.leftovers, {profile_directories:[], orphan_processes:[]});
 });

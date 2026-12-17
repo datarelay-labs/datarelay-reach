@@ -66,6 +66,26 @@ async function startFixture() {
     }};
 }
 
+/**
+ * The profile directories a process of the benchmark's own tree works in: the name shows in its command line
+ * (`--user-data-dir`) or in its environment (the worker's `TMPDIR`). Only these directories, and only the processes the
+ * benchmark's own tree held, are the benchmark's: a browser that the Core serves a member with, or another run's, is not
+ * a leak of this run even when it appears while this run is going.
+ */
+export function profileNamesOf(pid) {
+  const names = new Set();
+  for (const file of ["cmdline", "environ"]) {
+    let text;
+    try { text = readFileSync("/proc/" + pid + "/" + file, "utf8"); }
+    catch (error) {
+      if (!["ENOENT", "ESRCH", "EACCES", "EPERM"].includes(error.code)) throw error;
+      continue;
+    }
+    for (const part of text.split("\0")) for (const piece of part.split(/[=/]/u)) if (workerProfileName.test(piece)) names.add(piece);
+  }
+  return names;
+}
+
 function isChromium(pid) {
   try {
     // Linux comm is limited to 15 bytes, including for the headless shell.
@@ -105,7 +125,7 @@ export async function runBenchmark(config, {environment, fixture, worker} = {}) 
   const baselineProcesses = new Set((await browserProcessTable()).map(({pid, start}) => pid + ":" + start));
   fixture ??= await startFixture();
   const members = Array.from({length:config.members}, (_, index) => ({member:"bench-" + (index + 1)}));
-  const processSamples = [], samples = [], seen = new Set();
+  const processSamples = [], samples = [], seen = new Set(), ownProfiles = new Set();
   const histogram = monitorEventLoopDelay({resolution:10});
   let peakChromium = 0, peakRss = null;
   const sampleThread = new Worker(new URL("./sample_thread.mjs", import.meta.url), {workerData:{ticksPerSecond}});
@@ -124,7 +144,10 @@ export async function runBenchmark(config, {environment, fixture, worker} = {}) 
   async function sample() {
     const row = await requestSample();
     const identities = [...row.processes.keys()].filter(id => !baselineProcesses.has(id));
-    for (const id of identities) seen.add(id);
+    for (const id of identities) {
+      if (!seen.has(id)) for (const name of profileNamesOf(id.split(":")[0])) ownProfiles.add(name);
+      seen.add(id);
+    }
     peakChromium = Math.max(peakChromium, identities.filter(id => isChromium(id.split(":")[0])).length);
     if (!row.values.truncated && Number.isFinite(row.values.tree_rss_bytes))
       peakRss = Math.max(peakRss ?? 0, row.values.tree_rss_bytes);
@@ -192,13 +215,21 @@ export async function runBenchmark(config, {environment, fixture, worker} = {}) 
   const wall_ms = performance.now() - wallStart;
   await sampleThread.terminate();
   await fixture.close();
+  // What this run left: the profile directories and processes of its own tree that are still there. What is new on the host
+  // and was never in the tree (a member's browser the Core serves, another run) is told on stderr and does not fail the run.
+  const newProfiles = (await profileDirectories()).filter(name => !baselineProfiles.has(name));
+  const newProcesses = (await browserProcessTable()).filter(({pid, start}) => !baselineProcesses.has(pid + ":" + start));
   const leftovers = {
-    profile_directories:(await profileDirectories()).filter(name => !baselineProfiles.has(name)),
-    orphan_processes:(await browserProcessTable()).filter(({pid, start}) => {
-      const id = pid + ":" + start;
-      return !baselineProcesses.has(id) && (seen.has(id) || isChromium(pid));
-    }).map(({pid, start}) => ({pid, start}))
+    profile_directories:newProfiles.filter(name => ownProfiles.has(name)),
+    orphan_processes:newProcesses.filter(({pid, start}) => seen.has(pid + ":" + start)).map(({pid, start}) => ({pid, start}))
   };
+  const foreign = {
+    profile_directories:newProfiles.filter(name => !ownProfiles.has(name)),
+    processes:newProcesses.filter(({pid, start}) => !seen.has(pid + ":" + start) && isChromium(pid)).length
+  };
+  console.error("worker-bench: own profile directories seen " + ownProfiles.size + ", left " + leftovers.profile_directories.length + "; own processes left " + leftovers.orphan_processes.length);
+  if (foreign.profile_directories.length || foreign.processes)
+    console.error("worker-bench: not this run's own (not counted): " + JSON.stringify(foreign));
   if (runError) throw runError;
   const event_loop_delay_ms = {
     p50:histogram.count ? histogram.percentile(50) / 1e6 : null,
