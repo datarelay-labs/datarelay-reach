@@ -1,5 +1,8 @@
 # DataRelay Reach: operations and deployment readiness
 
+## O-23 future portal operations
+Use Foundation AdministrationHub to expose only implemented Reach health, member/grant revocation, work termination, capacity and audit operations. Preserve existing operator-controlled procedures until UI is verified. Do not expose target credentials or imply admin impersonation. See [O-23](PORTAL_AUTHENTICATION_CONTRACT.md).
+
 Status: written 2026-12-16 from what was measured and run on the development host (`dev-atlas`). Reach Core has never been deployed to Production; nothing here has been run on `prod-atlas`. Where a statement rests on a test or a live run, the TEST_PLAN row is named. Status words: VERIFIED (run, result recorded), DESIGNED (implemented, not run in the stated setting), UNVERIFIED.
 
 ## 1. What is supported and what has been verified
