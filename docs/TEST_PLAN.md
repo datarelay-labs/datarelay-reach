@@ -2,6 +2,30 @@
 
 Authority: the normative definition of cases, metrics and evidence. P5_ACCEPTANCE is only the run sheet for Stage A and does not redefine anything. Use .engineering/tests.yaml for affected deterministic regressions and the canonical Engineering System gates. Fixtures prove only the tested implementation behavior; real browser and real client acceptance is separate. Scope and order are in ROADMAP; the design under test is in DESIGN.
 
+## Work session isolation acceptance — O-22 (P0)
+
+Contract: WORK_SESSION_CONTRACT. Real verification is read-only on an approved PoC-APAC tenant with Reach Chat and AI-SOC Analyst Chat as two distinct work sessions; the directive is not approval for any new write. Mock and fixture tests alone never complete an item. Status words: IMPLEMENTED (in source), L1 (unit or fake-plane test passed), L2 (Chromium fixture), L3 (real chats, real site).
+
+| # | Case | Required result | Status |
+|---|---|---|---|
+| W1 | Two work sessions, different tenants, concurrent | 0 mixing of tenant, case, alert, search state | L3 NOT RUN |
+| W2 | Same tenant, different cases | 0 mixing | L3 NOT RUN |
+| W3 | Concurrent Threat Hunting, independent query and time range | Each keeps its own | L3 NOT RUN |
+| W4 | Navigation in one work session | The others' URL, page and state unchanged | L2 NOT RUN, L3 NOT RUN |
+| W5 | A DOM reference, page id or artifact of work A used in B | Rejected clearly, never resolved against B's page | L1 for artifact URI and plane scoping; L2 reference rejection NOT RUN |
+| W6 | `work_close` of one | The others stay open and signed in | L1 (plane close); L2 NOT RUN |
+| W7 | MCP reconnect on the same connection | The same work session and browser | L3 NOT RUN |
+| W8 | Core or worker restart | No mixing; generation moves; browsers reopen from the saved sign-in | L1 (registry); restart E2E NOT RUN |
+| W9 | Auth refresh and restore | Existing policy kept; older snapshot never overwrites a newer one | L1 (ordering); real refresh NOT RUN |
+| W10 | Screenshot and artifact provenance | 0 mixing; URI and answer carry the work session | L1 (stamping, URI parse); L3 NOT RUN |
+| W11 | 2, 5 and 10 work sessions of one member | Independent; compare CPU, PSS, p50/p95, success rate, context count and reclaim after close with the existing baseline | NOT RUN |
+| W12 | Native API tenant mismatch | Blocked by the plugin using the Scope interface | Depends on PR #98; NOT RUN |
+| W13 | RBAC and Credential Isolation | No regression: full existing suites unchanged and green | L1 in progress |
+
+Server-side evidence required on the real site (read-only, WS3): whether a restored sign-in shares the server session; where tenant selection lives (cookie, storage, server session, account); tenant consistency after reload and in API responses; token refresh races; effect of `work_close` versus a real site sign-out; concurrent save and restore of the saved sign-in. An unavoidable site-side limit is recorded with its evidence and the supported alternative; the auth policy is never bypassed and credential isolation is never weakened.
+
+Incident reference (2026-12-17 KST): `page_busy` at 10:10:24, 10:11:11, 10:11:35 and 10:16:09 on one site, page and session, and repeated `scan_deadline` of about 8.25 s with the main frame unresponsive. The `scan_deadline` events are a separate symptom (an unresponsive renderer) and are not assumed to be contention; per-chat attribution is unproven.
+
 ## Native RDP acceptance — O-12 (mandatory standalone platform gate)
 
 | Case | Required witness |

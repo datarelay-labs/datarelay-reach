@@ -19,6 +19,8 @@
 //! revocation independently of work completion. Worker cleanup is owned by
 //! the supervisor, independently of logical lease invalidation.
 
+pub mod work;
+
 use reach_state::StateStore;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -231,7 +233,7 @@ impl LeaseManager {
         ttl_ms: Option<u64>,
         clock: fn() -> u64,
     ) -> Result<Self, Error> {
-        if !(1..=20).contains(&max_connections)
+        if !(1..=512).contains(&max_connections)
             || !(1..=20).contains(&per_connection)
             || ttl_ms == Some(0)
         {

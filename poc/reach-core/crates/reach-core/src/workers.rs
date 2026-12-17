@@ -18,7 +18,7 @@ use reach_gateway::{
     sites::{Registry, Site},
     viewer::{DriverCall, Frame, LeaseOptions, SocketDriver, Viewer, ViewerDriver, ViewerStream},
 };
-use reach_lease::{Lease, LeaseManager};
+use reach_lease::{work::WorkRegistry, Lease, LeaseManager};
 use reach_netproxy::proxy::{Context, Destinations, PeerProbe, Proxy, ProxyConfig};
 use reach_scheduler::LinuxUsageReader;
 use reach_state::{legacy, StateStore};
@@ -66,12 +66,21 @@ fn site_lookup(records: Result<Vec<Site>, &'static str>, origin: &str) -> SiteLo
     }
 }
 
+/// The key of an open browser: (member, work session, site).
+pub(crate) type LiveKey = (String, String, String);
+
+/// The work session of the browsers the person opens from the console on their own (a sign-in link nobody asked an AI
+/// work session for). It is not a work session of the registry: no connector can name it.
+pub(crate) const CONSOLE_WORK: &str = "console";
+
 pub(crate) struct Settings {
     /// What the Core's per-worker proxy asks for an address, and how it reads a peer's certificate.
     pub destinations: Arc<dyn Destinations>,
     pub probe: Arc<dyn PeerProbe>,
     pub supervisor: Arc<Supervisor<LinuxUsageReader>>,
     pub leases: Arc<LeaseManager>,
+    /// The work sessions: who may use which scope, and for how long.
+    pub works: Arc<WorkRegistry>,
     pub registry: Registry,
     pub auth: MemberAuth,
     pub viewer: Viewer,
@@ -89,6 +98,9 @@ pub(crate) struct Settings {
     /// How many registered sites one member may have open at once (the Node `capacity`, three). Opening one more
     /// closes the least recently used, with its sign-in saved.
     pub site_capacity: usize,
+    /// How many registered-site browsers one member may have open at once across all of its work sessions. Opening
+    /// one more closes the member's least recently used idle one (any work session's), with its sign-in saved.
+    pub member_contexts: usize,
 }
 
 /// The browser to close for room, from (key, ended, the AI has it, last used): one that has already ended first, else the
@@ -117,25 +129,34 @@ fn eviction_victim<K>(candidates: impl IntoIterator<Item = (K, bool, bool, Insta
 pub(crate) struct Workers {
     pub settings: Settings,
     pub stopping: Arc<AtomicBool>,
-    /// The open registered sites, one browser each, by (member, site).
+    /// The open registered sites, one browser each, by (member, work session, site).
+    ///
+    /// The work session is part of the key: two jobs of the same member on the same site have two browsers, two cookie
+    /// jars, two page sets and two artifact stores, so nothing one does can reach the other's. What they share is only
+    /// what the member and the site own: the encrypted sign-in saved for (member, site).
     ///
     /// This lock guards the map and nothing else: it is held for a lookup, an insert or a removal, never across a browser
     /// starting, a sign-in being saved or a session being closed. Every tool call of every member routes through it, and so does
     /// the health check, so a slow opening must not be able to hold it.
-    live: tokio::sync::Mutex<HashMap<(String, String), Live>>,
+    live: tokio::sync::Mutex<HashMap<LiveKey, Live>>,
     /// One opening at a time per member (the member's capacity and room are decided by it), so that two openings of the same site
     /// cannot both start a browser. Routing never waits for it.
     opening: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Sites closed to make room for another, with whether their sign-in was saved first; kept until the site is
-    /// opened or closed again.
-    evicted: std::sync::Mutex<HashMap<(String, String), bool>>,
-    /// Why a site the member had open ended on its own (idle, expired, the worker's own reason), kept until the
+    /// opened or closed again in that work session.
+    evicted: std::sync::Mutex<HashMap<LiveKey, bool>>,
+    /// Why a site the work session had open ended on its own (idle, expired, the worker's own reason), kept until the
     /// site is opened or closed again.
-    ended: std::sync::Mutex<HashMap<(String, String), String>>,
-    /// What the member's latest opening closed to make room, until a reply has reported it once.
-    made_room: std::sync::Mutex<HashMap<String, Vec<(String, bool)>>>,
+    ended: std::sync::Mutex<HashMap<LiveKey, String>>,
+    /// What the work session's latest opening closed to make room, until a reply has reported it once.
+    made_room: std::sync::Mutex<MadeRoom>,
+    /// The work session a person's console request about (member, site) is for: the one that asked for the sign-in or
+    /// for the hand-over. The site's stable link has no work session in it, so this is how it finds its browser.
+    attention: std::sync::Mutex<HashMap<(String, String), String>>,
+    /// When the registry last looked for idle work sessions.
+    last_work_check: std::sync::Mutex<Instant>,
     /// The members' public Web contexts (see [`public`]).
-    public: tokio::sync::Mutex<HashMap<String, public::PublicLive>>,
+    public: tokio::sync::Mutex<HashMap<(String, String), public::PublicLive>>,
     /// Byte counters every artifact store of the Core shares (browser sessions and desktops alike), so that the
     /// server-wide and the per-member limits count what the member holds in both.
     artifact_usage: std::sync::Mutex<Arc<SharedUsage>>,
@@ -155,6 +176,9 @@ struct Live {
     spool: PathBuf,
     viewer_url: String,
 }
+
+/// What each (member, work session)'s latest opening closed to make room: the site and whether its sign-in was saved.
+type MadeRoom = HashMap<(String, String), Vec<(String, bool)>>;
 
 /// What a connector may learn about a member's open site.
 pub(crate) struct LiveState {
@@ -467,6 +491,8 @@ impl Workers {
             evicted: Default::default(),
             ended: Default::default(),
             made_room: Default::default(),
+            attention: Default::default(),
+            last_work_check: std::sync::Mutex::new(Instant::now()),
             public: Default::default(),
             artifact_usage: std::sync::Mutex::new(usage.clone()),
             evidence,
@@ -482,7 +508,9 @@ impl Workers {
         self.evidence.clone()
     }
 
-    /// Opens a site for the member whose console request is in flight (the trusted sign-in route).
+    /// Opens a site for the member whose console request is in flight (the trusted sign-in route). The browser is the
+    /// one the person's request is about: the work session that asked for the sign-in or the hand-over, else the
+    /// member's most recently used browser for the site, else one of the console's own.
     async fn open(&self, member: &str, id: &str) -> SiteActivation {
         let current = || {
             !self.stopping.load(Ordering::Acquire)
@@ -492,21 +520,80 @@ impl Workers {
                     })
                     .unwrap_or(false)
         };
-        self.open_while(member, id, &current).await
+        let work = self.console_work(member, id).await;
+        self.open_while(member, &work, id, &current).await
     }
 
-    /// Opens a site for a connector call: the connection's grant names the member, who must still exist.
-    pub(crate) async fn open_for_connection(&self, member: &str, id: &str) -> SiteActivation {
+    /// Opens a site in a work session for a connector call: the connection's grant names the member, who must still exist.
+    pub(crate) async fn open_for_connection(
+        &self,
+        member: &str,
+        work: &str,
+        id: &str,
+    ) -> SiteActivation {
         let current = || {
             !self.stopping.load(Ordering::Acquire)
                 && self.settings.auth.member_fingerprint(member).is_some()
         };
-        self.open_while(member, id, &current).await
+        self.open_while(member, work, id, &current).await
+    }
+
+    /// The work session whose browser a person's console request about (member, site) is for.
+    async fn console_work(&self, member: &str, site: &str) -> String {
+        let named = self
+            .attention
+            .lock()
+            .unwrap()
+            .get(&(member.to_owned(), site.to_owned()))
+            .cloned();
+        let live = self.live.lock().await;
+        let open = |entry: &Live| !entry.control.closed.load(Ordering::Acquire);
+        if let Some(work) = named.filter(|work| {
+            live.get(&(member.to_owned(), work.clone(), site.to_owned()))
+                .is_some_and(open)
+        }) {
+            return work;
+        }
+        live.iter()
+            .filter(|((owner, _, id), entry)| owner == member && id == site && open(entry))
+            .max_by_key(|(_, entry)| *entry.control.last_activity.lock().unwrap())
+            .map_or_else(|| CONSOLE_WORK.to_owned(), |((_, work, _), _)| work.clone())
+    }
+
+    /// Records that the person's next console request about the site is for this work session's browser.
+    fn attend(&self, member: &str, work: &str, site: &str) {
+        self.attention
+            .lock()
+            .unwrap()
+            .insert((member.to_owned(), site.to_owned()), work.to_owned());
+    }
+
+    /// The sign-in another work session's browser for the same site is waiting for, as its viewer address: the one
+    /// browser the person signs in on. A second browser asking for the same sign-in would make the person sign in twice,
+    /// and two sign-ins at once are two sessions at the site; the others restore the saved sign-in once it is there.
+    async fn login_elsewhere(
+        &self,
+        member: &str,
+        work: &str,
+        site: &str,
+    ) -> Option<(String, String)> {
+        let live = self.live.lock().await;
+        live.iter()
+            .find(|((owner, other, id), entry)| {
+                owner == member
+                    && id == site
+                    && other != work
+                    && !entry.control.closed.load(Ordering::Acquire)
+                    && !entry.control.ready.load(Ordering::Acquire)
+                    && !entry.control.handoff.load(Ordering::Acquire)
+            })
+            .map(|((_, other, _), entry)| (other.clone(), entry.viewer_url.clone()))
     }
 
     async fn open_while(
         &self,
         member: &str,
+        work: &str,
         id: &str,
         current: &(dyn Fn() -> bool + Sync),
     ) -> SiteActivation {
@@ -524,7 +611,7 @@ impl Workers {
         if !current() {
             return SiteActivation::SiteUnavailable;
         }
-        let key = (member.to_owned(), id.to_owned());
+        let key = (member.to_owned(), work.to_owned(), id.to_owned());
         {
             let live = self.live.lock().await;
             if let Some(entry) = live.get(&key) {
@@ -532,12 +619,23 @@ impl Workers {
                     return SiteActivation::SiteBusy;
                 }
                 entry.control.touch();
-                return if entry.control.ready.load(Ordering::Acquire) {
-                    SiteActivation::Ready
-                } else {
-                    SiteActivation::Login(entry.viewer_url.clone())
-                };
+                if entry.control.ready.load(Ordering::Acquire) {
+                    return SiteActivation::Ready;
+                }
+                let viewer = entry.viewer_url.clone();
+                drop(live);
+                self.attend(member, work, id);
+                return SiteActivation::Login(viewer);
             }
+        }
+        // Another work session of the member is already waiting for this site's sign-in: it is the one the person signs
+        // in on, once. Nothing starts here; this work session opens from the saved sign-in when the person is done.
+        if let Some((holder, viewer)) = self.login_elsewhere(member, work, id).await {
+            crate::observe::event(
+                "login_held_by_other_work",
+                &[("site", &id), ("work", &work), ("holder", &holder)],
+            );
+            return SiteActivation::Login(viewer);
         }
         let Ok(sites) = self.settings.registry.list(member) else {
             return SiteActivation::SiteUnavailable;
@@ -559,14 +657,13 @@ impl Workers {
         if target.origin != site.origin || !current() {
             return SiteActivation::SiteUnavailable;
         }
-        if let Some(refusal) = self.make_room(member, id).await {
+        if let Some(refusal) = self.make_room(member, work, id).await {
             return refusal;
         }
         let settings = &self.settings;
-        let Ok(session) = settings
-            .leases
-            .open_session(member, &Uuid::new_v4().to_string())
-        else {
+        // The work session is the lease's connection: its browsers are leased under it, so the lease state says whose
+        // each one is, and the work session's own limit is the lease manager's per-connection limit.
+        let Ok(session) = settings.leases.open_session(member, work) else {
             return SiteActivation::LimitExceeded;
         };
         let Ok(lease) = settings.leases.acquire_site(&session, id) else {
@@ -586,7 +683,12 @@ impl Workers {
                 } else {
                     SiteActivation::Login(entry.viewer_url.clone())
                 };
+                let waiting = !entry.control.ready.load(Ordering::Acquire);
                 live.insert(key, entry);
+                drop(live);
+                if waiting {
+                    self.attend(member, work, id);
+                }
                 outcome
             }
             Err(failure) => {
@@ -596,38 +698,46 @@ impl Workers {
         }
     }
 
-    /// Closes the member's least recently used browser, with its sign-in saved, while opening one more would pass the
-    /// member's site capacity. A browser the person holds (a sign-in or a hand-over) is never taken from them; when
-    /// every browser is held that way, nothing is closed and the opening is refused.
-    async fn make_room(&self, member: &str, id: &str) -> Option<SiteActivation> {
-        self.made_room.lock().unwrap().remove(member);
-        self.evicted
+    /// Closes browsers to make room for one more of the work session: first while the work session holds as many as
+    /// it may (its own least recently used), then while the member holds as many as it may across all of its work sessions
+    /// (the member's, whichever work session had it). The browser closed has its sign-in saved. A browser the person holds
+    /// (a sign-in or a hand-over) is never taken from them; when every candidate is held that way, nothing is closed and
+    /// the opening is refused.
+    async fn make_room(&self, member: &str, work: &str, id: &str) -> Option<SiteActivation> {
+        let own = (member.to_owned(), work.to_owned(), id.to_owned());
+        self.made_room
             .lock()
             .unwrap()
-            .remove(&(member.to_owned(), id.to_owned()));
-        self.ended
-            .lock()
-            .unwrap()
-            .remove(&(member.to_owned(), id.to_owned()));
+            .remove(&(member.to_owned(), work.to_owned()));
+        self.evicted.lock().unwrap().remove(&own);
+        self.ended.lock().unwrap().remove(&own);
         loop {
             // The victim leaves the map under the lock; its sign-in is saved and its browser closed after the lock is let go.
             let (victim, entry) = {
                 let mut live = self.live.lock().await;
-                let mine = live.keys().filter(|(owner, _)| owner == member).count();
-                if mine < self.settings.site_capacity {
+                let in_work = live
+                    .keys()
+                    .filter(|(owner, other, _)| owner == member && other == work)
+                    .count();
+                let in_member = live.keys().filter(|(owner, _, _)| owner == member).count();
+                let work_full = in_work >= self.settings.site_capacity;
+                if !work_full && in_member < self.settings.member_contexts {
                     return None;
                 }
-                let victim =
-                    eviction_victim(live.iter().filter(|((owner, _), _)| owner == member).map(
-                        |(key, entry)| {
+                let victim = eviction_victim(
+                    live.iter()
+                        .filter(|((owner, other, _), _)| {
+                            owner == member && (!work_full || other == work)
+                        })
+                        .map(|(key, entry)| {
                             (
                                 key.clone(),
                                 entry.control.closed.load(Ordering::Acquire),
                                 entry.control.ready.load(Ordering::Acquire),
                                 *entry.control.last_activity.lock().unwrap(),
                             )
-                        },
-                    ));
+                        }),
+                );
                 let Some(victim) = victim else {
                     return Some(SiteActivation::LimitExceeded);
                 };
@@ -643,7 +753,8 @@ impl Workers {
             crate::observe::event(
                 "session_closed_for_room",
                 &[
-                    ("site", &victim.1),
+                    ("site", &victim.2),
+                    ("work", &victim.1),
                     ("signed_in", &signed_in),
                     ("saved", &saved),
                 ],
@@ -652,9 +763,9 @@ impl Workers {
             self.made_room
                 .lock()
                 .unwrap()
-                .entry(member.to_owned())
+                .entry((member.to_owned(), work.to_owned()))
                 .or_default()
-                .push((victim.1, saved));
+                .push((victim.2, saved));
         }
     }
 
@@ -668,12 +779,12 @@ impl Workers {
     }
 
     /// Why a site the member had open ended on its own, and whether a saved sign-in is kept for it.
-    pub(crate) fn ended(&self, member: &str, site: &str) -> Option<(String, bool)> {
+    pub(crate) fn ended(&self, member: &str, work: &str, site: &str) -> Option<(String, bool)> {
         let reason = self
             .ended
             .lock()
             .unwrap()
-            .get(&(member.to_owned(), site.to_owned()))
+            .get(&(member.to_owned(), work.to_owned(), site.to_owned()))
             .cloned()?;
         let saved = self
             .settings
@@ -715,20 +826,20 @@ impl Workers {
     }
 
     /// Whether a site the member had open was closed to make room for another, and kept its sign-in.
-    pub(crate) fn evicted(&self, member: &str, site: &str) -> Option<bool> {
+    pub(crate) fn evicted(&self, member: &str, work: &str, site: &str) -> Option<bool> {
         self.evicted
             .lock()
             .unwrap()
-            .get(&(member.to_owned(), site.to_owned()))
+            .get(&(member.to_owned(), work.to_owned(), site.to_owned()))
             .copied()
     }
 
     /// What the member's latest opening closed to make room; reported once.
-    pub(crate) fn take_made_room(&self, member: &str) -> Vec<(String, bool)> {
+    pub(crate) fn take_made_room(&self, member: &str, work: &str) -> Vec<(String, bool)> {
         self.made_room
             .lock()
             .unwrap()
-            .remove(member)
+            .remove(&(member.to_owned(), work.to_owned()))
             .unwrap_or_default()
     }
 
@@ -1021,23 +1132,29 @@ impl Workers {
         });
     }
 
-    /// The member's open browser for the site, with its control; nothing once it has ended.
-    async fn route(&self, member: &str, site: &str) -> Option<(Arc<WorkerHandle>, Arc<Control>)> {
+    /// The work session's open browser for the site, with its control; nothing once it has ended. Another work
+    /// session's browser is never found here, even for the same member and site.
+    async fn route(
+        &self,
+        member: &str,
+        work: &str,
+        site: &str,
+    ) -> Option<(Arc<WorkerHandle>, Arc<Control>)> {
         {
             let live = self.live.lock().await;
             if let Some(entry) = live
-                .get(&(member.to_owned(), site.to_owned()))
+                .get(&(member.to_owned(), work.to_owned(), site.to_owned()))
                 .filter(|entry| !entry.control.closed.load(Ordering::Acquire))
             {
                 return Some((entry.worker.clone(), entry.control.clone()));
             }
         }
-        self.route_public(member, site).await
+        self.route_public(member, work, site).await
     }
 
     /// The pages the member's open browser for the site has now.
-    pub(crate) async fn pages(&self, member: &str, site: &str) -> Option<Vec<String>> {
-        let (worker, control) = self.route(member, site).await?;
+    pub(crate) async fn pages(&self, member: &str, work: &str, site: &str) -> Option<Vec<String>> {
+        let (worker, control) = self.route(member, work, site).await?;
         tokio::task::spawn_blocking(move || {
             let reply = request(&worker, "pages", json!({}), 10_000);
             let result = reply
@@ -1064,10 +1181,10 @@ impl Workers {
 
     /// The locale and time zone of the member's open browser for the site (or of the public context), asked of the
     /// worker the first time.
-    pub(crate) async fn settings_of(&self, member: &str, site: &str) -> Option<Value> {
-        let (_, control) = self.route(member, site).await?;
+    pub(crate) async fn settings_of(&self, member: &str, work: &str, site: &str) -> Option<Value> {
+        let (_, control) = self.route(member, work, site).await?;
         if control.settings.lock().unwrap().is_none() {
-            self.pages(member, site).await?;
+            self.pages(member, work, site).await?;
         }
         let settings = control.settings.lock().unwrap().clone();
         settings
@@ -1075,8 +1192,14 @@ impl Workers {
 
     /// Runs one page operation in the member's open browser for the site. The operation keeps the browser awake;
     /// it ends with the caller's cancellation, and the worker's own deadline bounds it.
-    pub(crate) async fn page_call(&self, member: &str, site: &str, call: PageCall) -> PageOutcome {
-        let Some((worker, control)) = self.route(member, site).await else {
+    pub(crate) async fn page_call(
+        &self,
+        member: &str,
+        work: &str,
+        site: &str,
+        call: PageCall,
+    ) -> PageOutcome {
+        let Some((worker, control)) = self.route(member, work, site).await else {
             return PageOutcome::Gone;
         };
         control.touch();
@@ -1129,13 +1252,15 @@ impl Workers {
             && self.settings.auth.member_fingerprint(member).is_some()
     }
 
-    /// The member's open registered sites that have not ended, the one used most recently first.
-    pub(crate) async fn live_states(&self, member: &str) -> Vec<LiveState> {
+    /// The work session's open registered sites that have not ended, the one used most recently first. A site whose
+    /// sign-in another work session of the member is waiting for is listed as waiting for a sign-in too: this work
+    /// session has no browser for it yet, and the sign-in the person is to complete is that one.
+    pub(crate) async fn live_states(&self, member: &str, work: &str) -> Vec<LiveState> {
         let live = self.live.lock().await;
         let mut open: Vec<(Instant, LiveState)> = live
             .iter()
-            .filter(|((owner, _), entry)| {
-                owner == member && !entry.control.closed.load(Ordering::Acquire)
+            .filter(|((owner, own, _), entry)| {
+                owner == member && own == work && !entry.control.closed.load(Ordering::Acquire)
             })
             .map(|(_, entry)| {
                 (
@@ -1149,6 +1274,31 @@ impl Workers {
                 )
             })
             .collect();
+        let mine: std::collections::HashSet<String> =
+            open.iter().map(|(_, state)| state.site.clone()).collect();
+        let waiting: Vec<(Instant, LiveState)> = live
+            .iter()
+            .filter(|((owner, own, _), entry)| {
+                owner == member
+                    && own != work
+                    && !entry.control.closed.load(Ordering::Acquire)
+                    && !entry.control.ready.load(Ordering::Acquire)
+                    && !entry.control.handoff.load(Ordering::Acquire)
+                    && !mine.contains(&entry.site.site_id.to_string())
+            })
+            .map(|(_, entry)| {
+                (
+                    *entry.control.last_activity.lock().unwrap(),
+                    LiveState {
+                        site: entry.site.site_id.to_string(),
+                        ready: false,
+                        restored: false,
+                        restore_failure: None,
+                    },
+                )
+            })
+            .collect();
+        open.extend(waiting);
         open.sort_by_key(|entry| std::cmp::Reverse(entry.0));
         open.into_iter().map(|(_, state)| state).collect()
     }
@@ -1156,11 +1306,11 @@ impl Workers {
     /// Hands the member's signed-in browser for the site to the person: the same browser, page and sign-in. The worker
     /// shows a viewer for one new lease, the AI has no page until the person returns control (the same hand-back as a
     /// first sign-in), and the site's stable link opens that viewer.
-    pub(crate) async fn take_control(&self, member: &str, site: &str) -> Takeover {
+    pub(crate) async fn take_control(&self, member: &str, work: &str, site: &str) -> Takeover {
         let (worker, control, origin) = {
             let live = self.live.lock().await;
             let Some(entry) = live
-                .get(&(member.to_owned(), site.to_owned()))
+                .get(&(member.to_owned(), work.to_owned(), site.to_owned()))
                 .filter(|entry| !entry.control.closed.load(Ordering::Acquire))
             else {
                 return Takeover::Required;
@@ -1233,11 +1383,14 @@ impl Workers {
         };
         let mut live = self.live.lock().await;
         match live
-            .get_mut(&(member.to_owned(), site.to_owned()))
+            .get_mut(&(member.to_owned(), work.to_owned(), site.to_owned()))
             .filter(|entry| Arc::ptr_eq(&entry.worker, &worker))
         {
             Some(entry) => {
                 entry.viewer_url = url;
+                drop(live);
+                // The site's stable link now opens this work session's browser.
+                self.attend(member, work, site);
                 Takeover::Taken
             }
             None => Takeover::Unavailable,
@@ -1269,6 +1422,7 @@ impl Workers {
     }
 
     pub async fn tick(&self) {
+        self.expire_works().await;
         self.tick_public().await;
         self.evidence.tick();
         let mut live = self.live.lock().await;
@@ -1442,6 +1596,7 @@ impl Workers {
     pub(crate) async fn artifact(
         &self,
         member: &str,
+        work: &str,
         site: &str,
         operation: ArtifactOp,
     ) -> Option<ArtifactAnswer> {
@@ -1449,7 +1604,7 @@ impl Workers {
         // (bounded by the worker's 60 s take deadline) never holds up another member's call or the health check.
         let session = {
             let live = self.live.lock().await;
-            live.get(&(member.to_owned(), site.to_owned()))
+            live.get(&(member.to_owned(), work.to_owned(), site.to_owned()))
                 .filter(|entry| !entry.control.closed.load(Ordering::Acquire))
                 .map(|entry| {
                     entry.control.touch();
@@ -1504,14 +1659,14 @@ impl Workers {
         let sessions: Vec<Value> = {
             let live = self.live.lock().await;
             live.iter()
-                .map(|((member, site), entry)| match entry.artifacts.try_lock() {
+                .map(|((member, work, site), entry)| match entry.artifacts.try_lock() {
                     Ok(store) => {
                         let held = store.capture_usage();
-                        json!({"member":digest(member),"site":site,"captures":held.items,
+                        json!({"member":digest(member),"work":digest(work),"site":site,"captures":held.items,
                                "capture_bytes":held.bytes,"preserved_items":held.pinned_items,
                                "files":held.file_items,"file_bytes":held.file_bytes})
                     }
-                    Err(_) => json!({"member":digest(member),"site":site,"busy":true}),
+                    Err(_) => json!({"member":digest(member),"work":digest(work),"site":site,"busy":true}),
                 })
                 .collect()
         };
@@ -1579,16 +1734,125 @@ impl Workers {
     }
 }
 
+impl Workers {
+    /// Ends one work session's browser for the site and keeps the saved sign-in for the next opening. `true` when
+    /// nothing of it remains. No other work session's browser is touched.
+    pub(crate) async fn close_work_site(&self, member: &str, work: &str, site: &str) -> bool {
+        let key = (member.to_owned(), work.to_owned(), site.to_owned());
+        let entry = self.live.lock().await.remove(&key);
+        self.evicted.lock().unwrap().remove(&key);
+        self.ended.lock().unwrap().remove(&key);
+        self.attention
+            .lock()
+            .unwrap()
+            .retain(|(owner, id), held| !(owner == member && id == site && held == work));
+        match entry {
+            Some(entry) => self.close(entry, true).await,
+            None => true,
+        }
+    }
+
+    /// Ends every browser of the member for the site, whichever work session had it: a sign-out, a removal or a new
+    /// destination ends what the site's session was, for all of them. `true` when nothing of them remains.
+    pub(crate) async fn close_site_everywhere(&self, member: &str, site: &str) -> bool {
+        let entries: Vec<Live> = {
+            let mut live = self.live.lock().await;
+            let keys: Vec<_> = live
+                .keys()
+                .filter(|(owner, _, id)| owner == member && id == site)
+                .cloned()
+                .collect();
+            keys.iter().filter_map(|key| live.remove(key)).collect()
+        };
+        self.evicted
+            .lock()
+            .unwrap()
+            .retain(|(owner, _, id), _| !(owner == member && id == site));
+        self.ended
+            .lock()
+            .unwrap()
+            .retain(|(owner, _, id), _| !(owner == member && id == site));
+        self.attention
+            .lock()
+            .unwrap()
+            .remove(&(member.to_owned(), site.to_owned()));
+        let results = futures_util::future::join_all(
+            entries.into_iter().map(|entry| self.close(entry, true)),
+        )
+        .await;
+        results.into_iter().all(|clean| clean)
+    }
+
+    /// Ends every browser and the public context of a work session. What the member saved stays saved: closing a job
+    /// signs nobody out of anything.
+    pub(crate) async fn close_work(&self, member: &str, work: &str) -> bool {
+        let public = self.close_public(member, work).await;
+        let entries: Vec<Live> = {
+            let mut live = self.live.lock().await;
+            let keys: Vec<_> = live
+                .keys()
+                .filter(|(owner, own, _)| owner == member && own == work)
+                .cloned()
+                .collect();
+            keys.iter().filter_map(|key| live.remove(key)).collect()
+        };
+        self.evicted
+            .lock()
+            .unwrap()
+            .retain(|(owner, own, _), _| !(owner == member && own == work));
+        self.ended
+            .lock()
+            .unwrap()
+            .retain(|(owner, own, _), _| !(owner == member && own == work));
+        self.made_room
+            .lock()
+            .unwrap()
+            .remove(&(member.to_owned(), work.to_owned()));
+        self.attention
+            .lock()
+            .unwrap()
+            .retain(|(owner, _), held| !(owner == member && held == work));
+        let results = futures_util::future::join_all(
+            entries.into_iter().map(|entry| self.close(entry, true)),
+        )
+        .await;
+        public && results.into_iter().all(|clean| clean)
+    }
+
+    /// Ends the work sessions the registry has let go of (idle past the limit), at most every half minute.
+    async fn expire_works(&self) {
+        {
+            let mut last = self.last_work_check.lock().unwrap();
+            if last.elapsed() < Duration::from_secs(30) {
+                return;
+            }
+            *last = Instant::now();
+        }
+        let Ok(ended) = self.settings.works.expire() else {
+            return;
+        };
+        for record in ended {
+            crate::observe::event(
+                "work_session_ended",
+                &[("work", &record.id), ("reason", &"idle")],
+            );
+            let _ = self.close_work(&record.member, &record.id).await;
+        }
+    }
+}
+
 impl Workspace for Workers {
     fn revoke<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             self.evidence.forget(member);
-            let public = self.close_public(member).await;
+            // Every work session of the member ends with the member's access.
+            let _ = self.settings.works.revoke_member(member);
+            let public = self.close_public_of(member).await;
             let mine: Vec<Live> = {
                 let mut live = self.live.lock().await;
                 let keys: Vec<_> = live
                     .keys()
-                    .filter(|(owner, _)| owner == member)
+                    .filter(|(owner, _, _)| owner == member)
                     .cloned()
                     .collect();
                 keys.iter().filter_map(|key| live.remove(key)).collect()
@@ -1600,12 +1864,19 @@ impl Workspace for Workers {
             self.evicted
                 .lock()
                 .unwrap()
-                .retain(|(owner, _), _| owner != member);
+                .retain(|(owner, _, _), _| owner != member);
             self.ended
                 .lock()
                 .unwrap()
+                .retain(|(owner, _, _), _| owner != member);
+            self.made_room
+                .lock()
+                .unwrap()
                 .retain(|(owner, _), _| owner != member);
-            self.made_room.lock().unwrap().remove(member);
+            self.attention
+                .lock()
+                .unwrap()
+                .retain(|(owner, _), _| owner != member);
             let deleted = (|| {
                 let sites = self
                     .settings
@@ -1626,27 +1897,25 @@ impl Workspace for Workers {
         Box::pin(self.open(member, site))
     }
 
+    /// The person closes the site from the console: it ends for every work session of the member.
     fn close_site<'a>(&'a self, member: &'a str, site: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(async move {
-            let key = (member.to_owned(), site.to_owned());
-            let entry = self.live.lock().await.remove(&key);
-            self.evicted.lock().unwrap().remove(&key);
-            self.ended.lock().unwrap().remove(&key);
-            if let Some(entry) = entry {
-                return self.close(entry, true).await;
-            }
-            true
-        })
+        Box::pin(self.close_site_everywhere(member, site))
     }
 
     fn site_status(&self, member: &str, site: &str) -> Option<&'static str> {
         let live = self.live.try_lock().ok()?;
-        let entry = live.get(&(member.to_owned(), site.to_owned()))?;
-        Some(if entry.control.ready.load(Ordering::Acquire) {
-            "OK"
-        } else {
-            "AUTH_REQUIRED"
-        })
+        // Signed in when any work session's browser for the site is; waiting for a sign-in when one is.
+        let mut found = None;
+        for ((owner, _, id), entry) in live.iter() {
+            if owner != member || id != site || entry.control.closed.load(Ordering::Acquire) {
+                continue;
+            }
+            if entry.control.ready.load(Ordering::Acquire) {
+                return Some("OK");
+            }
+            found = Some("AUTH_REQUIRED");
+        }
+        found
     }
 }
 
@@ -2042,6 +2311,7 @@ fn save_state(
     lease: &Lease,
     site: &Site,
 ) -> io::Result<Save> {
+    let captured = Instant::now();
     let snapshot = request(worker, "close", json!({"phase":"snapshot"}), 10_000);
     if !snapshot.is_ok() {
         // Why the browser gave nothing is the one thing a journal line has to say: a worker that did not answer in time, one
@@ -2062,9 +2332,36 @@ fn save_state(
     if !registered.contains(site) {
         return Ok(Save::Skipped("site_not_registered"));
     }
-    persist_state(store, key, &lease.member, site, result)
-        .map_err(|error| io::Error::other(known_word(&error, "persist_failed")))
+    persist_in_order(&lease.member, &site.site_id.to_string(), captured, || {
+        persist_state(store, key, &lease.member, site, result)
+            .map_err(|error| io::Error::other(known_word(&error, "persist_failed")))
+    })
 }
+
+/// Browsers of several work sessions save the one sign-in of the site. A snapshot taken before another browser's was
+/// written is older than what is saved: written last, it would put an older cookie jar (a refresh token the site has
+/// already replaced) over the newer one. Writes are ordered by when their snapshot was taken, and the older is skipped.
+fn persist_in_order(
+    member: &str,
+    site: &str,
+    captured: Instant,
+    persist: impl FnOnce() -> io::Result<Save>,
+) -> io::Result<Save> {
+    let mut order = SAVED_CAPTURE.lock().unwrap();
+    let key = (member.to_owned(), site.to_owned());
+    if order.get(&key).is_some_and(|saved| *saved > captured) {
+        return Ok(Save::Skipped("stale"));
+    }
+    let saved = persist()?;
+    if matches!(saved, Save::Written | Save::WrittenPartial) {
+        order.insert(key, captured);
+    }
+    Ok(saved)
+}
+
+/// When the snapshot behind each saved sign-in was taken (this run only; a restart has no browser of an earlier run).
+static SAVED_CAPTURE: std::sync::LazyLock<std::sync::Mutex<HashMap<(String, String), Instant>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// The reason words a failed save may carry into the journal; anything else is reported as `fallback`.
 const SAVE_WORDS: [&str; 7] = [
@@ -2094,7 +2391,8 @@ enum Save {
     /// good save was kept in its place.
     WrittenPartial,
     /// Nothing was written, for one reason: `no_state` (the browser had nothing to hand over), `session_end_passed`
-    /// (the session's own end or the application's has passed or is not a time) or `site_not_registered`.
+    /// (the session's own end or the application's has passed or is not a time), `site_not_registered` or `stale`
+    /// (another browser of the site saved a snapshot taken after this one).
     Skipped(&'static str),
 }
 
@@ -2245,6 +2543,47 @@ fn persist_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_snapshot_never_replaces_a_newer_saved_sign_in() {
+        let (older, newer) = (Instant::now(), Instant::now() + Duration::from_millis(5));
+        let written = |save: Save| move || -> io::Result<Save> { Ok(save) };
+        // Another site and another member are ordered on their own.
+        assert_eq!(
+            persist_in_order("m-order", "s-1", newer, written(Save::Written)).unwrap(),
+            Save::Written
+        );
+        assert_eq!(
+            persist_in_order("m-order", "s-1", older, || panic!(
+                "an older snapshot is not written"
+            ))
+            .unwrap(),
+            Save::Skipped("stale")
+        );
+        assert_eq!(
+            persist_in_order("m-order", "s-2", older, written(Save::Written)).unwrap(),
+            Save::Written
+        );
+        assert_eq!(
+            persist_in_order("m-other", "s-1", older, written(Save::WrittenPartial)).unwrap(),
+            Save::WrittenPartial
+        );
+        // A snapshot taken later, or the same one again, is written; a failed or skipped write orders nothing.
+        let later = newer + Duration::from_millis(5);
+        assert_eq!(
+            persist_in_order("m-order", "s-1", later, written(Save::Skipped("no_state"))).unwrap(),
+            Save::Skipped("no_state")
+        );
+        assert_eq!(
+            persist_in_order("m-order", "s-1", newer, written(Save::Written)).unwrap(),
+            Save::Written
+        );
+        assert!(persist_in_order("m-order", "s-1", later, || Err(io::Error::other("x"))).is_err());
+        assert_eq!(
+            persist_in_order("m-order", "s-1", later, written(Save::Written)).unwrap(),
+            Save::Written
+        );
+    }
 
     #[test]
     fn artifact_identities_are_in_the_stores_own_form() {

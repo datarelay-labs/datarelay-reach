@@ -101,7 +101,22 @@ pub(crate) trait Plane: Send + Sync {
         id: &'a str,
         fresh: bool,
     ) -> BoxFuture<'a, SiteActivation>;
+    /// Ends this work session's browser for the site; the saved sign-in stays. Other work sessions' browsers stay open.
     fn close<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, bool>;
+    /// Ends the member's browsers for the site in every work session: what a sign-out or a fresh sign-in ends is the
+    /// site's session, not one job's.
+    fn close_everywhere<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, bool> {
+        self.close(member, id)
+    }
+    /// Ends everything of one work session: its browsers, public context, pages and artifacts. Saved sign-ins stay.
+    fn close_work<'a>(&'a self, _member: &'a str, _work: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { true })
+    }
+    /// The same plane for one work session: its browsers, pages, references and artifacts, nobody else's. A plane that
+    /// has no work sessions (a test's stand-in) answers `None` and serves every call itself.
+    fn scoped(&self, _work: &str) -> Option<Arc<dyn Plane>> {
+        None
+    }
     fn forget_saved_sign_in(&self, member: &str, id: &str) -> bool;
     fn link(&self, id: &str) -> String;
     /// The pages the member's open browser for the site has now; `None` when that site is not open.
@@ -800,8 +815,13 @@ async fn managed(
             if !input.is_empty() {
                 return invalid();
             }
-            let mut clean = plane.close(member, &id).await;
-            // A logout also ends the saved sign-in; closing keeps it for the next opening.
+            // Closing ends this work session's browser and keeps the saved sign-in for the next opening. A logout ends the
+            // site's session: every work session's browser for it, and the saved sign-in.
+            let mut clean = if name == "logout" {
+                plane.close_everywhere(member, &id).await
+            } else {
+                plane.close(member, &id).await
+            };
             if name == "logout" {
                 clean = plane.forget_saved_sign_in(member, &id) && clean;
             }
@@ -885,6 +905,9 @@ async fn update(plane: &dyn Plane, member: &str, site: Site, patch: &Map<String,
 pub(crate) struct CorePlane {
     pub(crate) registry: Registry,
     pub(crate) workers: Arc<Workers>,
+    /// The work session this plane serves. Empty for the plane the runtime holds: that one has no browsers, only
+    /// the member's registered sites, and hands out a plane per work session (`scoped`).
+    pub(crate) work: String,
 }
 
 impl Plane for CorePlane {
@@ -892,15 +915,23 @@ impl Plane for CorePlane {
         self.registry.list(member)
     }
 
+    fn scoped(&self, work: &str) -> Option<Arc<dyn Plane>> {
+        Some(Arc::new(CorePlane {
+            registry: self.registry.clone(),
+            workers: self.workers.clone(),
+            work: work.to_owned(),
+        }))
+    }
+
     fn lives<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Vec<LiveState>> {
-        Box::pin(self.workers.live_states(member))
+        Box::pin(self.workers.live_states(member, &self.work))
     }
 
     fn closed_for_room(&self, member: &str, id: &str) -> Option<bool> {
-        self.workers.evicted(member, id)
+        self.workers.evicted(member, &self.work, id)
     }
     fn ended(&self, member: &str, id: &str) -> Option<(String, bool)> {
-        self.workers.ended(member, id)
+        self.workers.ended(member, &self.work, id)
     }
     fn saved_standing(&self, member: &str, id: &str) -> Saved {
         self.workers.saved_standing(member, id)
@@ -911,15 +942,15 @@ impl Plane for CorePlane {
         member: &'a str,
         id: &'a str,
     ) -> BoxFuture<'a, Option<Value>> {
-        Box::pin(self.workers.settings_of(member, id))
+        Box::pin(self.workers.settings_of(member, &self.work, id))
     }
 
     fn take_made_room(&self, member: &str) -> Vec<(String, bool)> {
-        self.workers.take_made_room(member)
+        self.workers.take_made_room(member, &self.work)
     }
 
     fn take_control<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, Takeover> {
-        Box::pin(self.workers.take_control(member, id))
+        Box::pin(self.workers.take_control(member, &self.work, id))
     }
 
     fn register<'a>(
@@ -986,20 +1017,30 @@ impl Plane for CorePlane {
     ) -> BoxFuture<'a, SiteActivation> {
         Box::pin(async move {
             if fresh {
-                // Starting over: end the browser, then forget what it saved.
-                if !self.workers.close_site(member, id).await {
+                // Starting over: end the site's browsers, whichever work session had them, then forget what they saved.
+                if !self.workers.close_site_everywhere(member, id).await {
                     return SiteActivation::OutcomeUnknown;
                 }
                 if !self.workers.forget_saved_sign_in(member, id) {
                     return SiteActivation::OutcomeUnknown;
                 }
             }
-            self.workers.open_for_connection(member, id).await
+            self.workers
+                .open_for_connection(member, &self.work, id)
+                .await
         })
     }
 
     fn close<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(self.workers.close_site(member, id))
+        Box::pin(self.workers.close_work_site(member, &self.work, id))
+    }
+
+    fn close_everywhere<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(self.workers.close_site_everywhere(member, id))
+    }
+
+    fn close_work<'a>(&'a self, member: &'a str, work: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(self.workers.close_work(member, work))
     }
 
     fn forget_saved_sign_in(&self, member: &str, id: &str) -> bool {
@@ -1011,19 +1052,19 @@ impl Plane for CorePlane {
     }
 
     fn pages<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, Option<Vec<String>>> {
-        Box::pin(self.workers.pages(member, id))
+        Box::pin(self.workers.pages(member, &self.work, id))
     }
 
     fn public_context<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Option<String>> {
-        Box::pin(self.workers.public_context(member))
+        Box::pin(self.workers.public_context(member, &self.work))
     }
 
     fn open_public<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Result<String, &'static str>> {
-        Box::pin(self.workers.open_public(member))
+        Box::pin(self.workers.open_public(member, &self.work))
     }
 
     fn close_public<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(self.workers.close_public(member))
+        Box::pin(self.workers.close_public(member, &self.work))
     }
 
     fn page_call<'a>(
@@ -1032,7 +1073,7 @@ impl Plane for CorePlane {
         id: &'a str,
         call: PageCall,
     ) -> BoxFuture<'a, PageOutcome> {
-        Box::pin(self.workers.page_call(member, id, call))
+        Box::pin(self.workers.page_call(member, &self.work, id, call))
     }
 
     fn artifact<'a>(
@@ -1041,7 +1082,7 @@ impl Plane for CorePlane {
         id: &'a str,
         operation: ArtifactOp,
     ) -> BoxFuture<'a, Option<ArtifactAnswer>> {
-        Box::pin(self.workers.artifact(member, id, operation))
+        Box::pin(self.workers.artifact(member, &self.work, id, operation))
     }
 }
 
@@ -1120,6 +1161,8 @@ pub(crate) mod tests {
         /// How many times the person was asked to take the AI's browser.
         pub(crate) takeovers: u32,
         pub(crate) forgotten: Vec<String>,
+        /// The work sessions whose browsers were ended.
+        pub(crate) closed_works: Vec<String>,
         pub(crate) registered: Vec<Entry>,
         pub(crate) amended: Vec<(Uuid, Option<Change>)>,
         pub(crate) pages: Option<Vec<String>>,
@@ -1162,6 +1205,8 @@ pub(crate) mod tests {
         pub(crate) lent_serial: AtomicU64,
         /// What asking the person to take over the AI's browser comes to (nothing, unless the test says so).
         pub(crate) takeover: Mutex<Option<Takeover>>,
+        /// The stand-in for each work session a test scopes it to: its own world, nobody else's.
+        pub(crate) scopes: Mutex<HashMap<String, std::sync::Arc<Fake>>>,
     }
 
     /// The browser as the receiver of lent files: records what it is given and keeps nothing.
@@ -1224,7 +1269,18 @@ pub(crate) mod tests {
                 lend_refused: Mutex::new(None),
                 lent_serial: AtomicU64::new(0),
                 takeover: Mutex::new(None),
+                scopes: Mutex::new(HashMap::new()),
             }
+        }
+        /// The stand-in the work session's calls reach (made on first use), to set up and inspect it.
+        pub(crate) fn scope(&self, work: &str) -> std::sync::Arc<Fake> {
+            let sites = self.world.lock().unwrap().sites.clone();
+            self.scopes
+                .lock()
+                .unwrap()
+                .entry(work.to_owned())
+                .or_insert_with(|| std::sync::Arc::new(Fake::new(sites)))
+                .clone()
         }
         /// Handing the AI's browser to the person ends this way.
         pub(crate) fn taking(self, outcome: Takeover) -> Self {
@@ -1368,6 +1424,19 @@ pub(crate) mod tests {
     }
 
     impl Plane for Fake {
+        fn scoped(&self, work: &str) -> Option<std::sync::Arc<dyn Plane>> {
+            Some(self.scope(work))
+        }
+        fn close_work<'a>(&'a self, _: &'a str, work: &'a str) -> BoxFuture<'a, bool> {
+            Box::pin(async {
+                self.world
+                    .lock()
+                    .unwrap()
+                    .closed_works
+                    .push(work.to_owned());
+                true
+            })
+        }
         fn sites(&self, _: &str) -> Result<Vec<Site>, Status> {
             Ok(self.world.lock().unwrap().sites.clone())
         }

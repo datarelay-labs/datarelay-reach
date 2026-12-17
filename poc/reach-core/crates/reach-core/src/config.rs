@@ -43,6 +43,15 @@ pub struct Config {
     /// How many registered sites one member may have open at once. 3 by default, the Node gateway's capacity; opening
     /// one more closes the least recently used with its sign-in saved.
     pub(crate) member_sites: Option<usize>,
+    /// How many work sessions (independent AI jobs, each with browsers of its own) one member may hold open at once.
+    /// 12 by default.
+    pub(crate) work_sessions: Option<usize>,
+    /// How many registered-site browsers one member may have open at once across all of its work sessions. 16 by
+    /// default; opening one more closes the member's least recently used idle one with its sign-in saved.
+    pub(crate) member_contexts: Option<usize>,
+    /// How long a work session nobody uses stays open, in milliseconds. A day by default.
+    #[serde(default = "work_idle_ms")]
+    pub(crate) work_idle_ms: u64,
     #[serde(default)]
     pub(crate) headed: bool,
     /// The RDP worker runtime. Required when the roster defines desktop targets.
@@ -166,6 +175,10 @@ pub(crate) struct DesktopTarget {
 
 fn idle_ms() -> u64 {
     900_000
+}
+
+fn work_idle_ms() -> u64 {
+    86_400_000
 }
 
 #[derive(Deserialize)]
@@ -313,6 +326,13 @@ impl Config {
             || self
                 .member_sites
                 .is_some_and(|limit| !(1..=4).contains(&limit))
+            || self
+                .work_sessions
+                .is_some_and(|limit| !(1..=64).contains(&limit))
+            || self
+                .member_contexts
+                .is_some_and(|limit| !(1..=64).contains(&limit))
+            || !(60_000..=2_147_483_647).contains(&self.work_idle_ms)
             || ![
                 &self.state_dir,
                 &self.state_key_file,
@@ -630,6 +650,42 @@ mod tests {
             None,
             "unset means the default of three"
         );
+    }
+
+    #[test]
+    fn work_session_limits_have_defaults_and_bounds() {
+        let load = |key: &str, value: serde_json::Value| {
+            let mut config = base();
+            config[key] = value;
+            serde_json::from_value::<Config>(config).map(|config| config.validate())
+        };
+        let unset = serde_json::from_value::<Config>(base()).unwrap();
+        assert_eq!(
+            (
+                unset.work_sessions,
+                unset.member_contexts,
+                unset.work_idle_ms
+            ),
+            (None, None, 86_400_000),
+            "unset means twelve work sessions, sixteen browsers and a day, set where they are used"
+        );
+        for key in ["work_sessions", "member_contexts"] {
+            for accepted in [1, 12, 64] {
+                assert!(
+                    load(key, json!(accepted)).unwrap().is_ok(),
+                    "{key} {accepted}"
+                );
+            }
+            for refused in [0, 65] {
+                assert!(
+                    load(key, json!(refused)).unwrap().is_err(),
+                    "{key} {refused}"
+                );
+            }
+            assert!(load(key, json!(-1)).is_err());
+        }
+        assert!(load("work_idle_ms", json!(60_000)).unwrap().is_ok());
+        assert!(load("work_idle_ms", json!(59_999)).unwrap().is_err());
     }
 
     #[test]
