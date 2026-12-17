@@ -1,5 +1,8 @@
 # DataRelay Reach — Current decisions — Rev20
 
+## O-23 — Owner-accepted portal direction (2026-12-17)
+Reuse Foundation public SDK and common login/admin UX. Reach retains Identity, MCP OAuth, registry and runtime authority. One gateway, per-member grants/connections; Browser/Native API reuse compatible same-account auth, other providers independently authenticate. Default no saved passwords; optional Vault separately gated. [Contract](PORTAL_AUTHENTICATION_CONTRACT.md); ROADMAP PH1–PH6. No historical evidence or existing gates superseded.
+
 Authority: [PROJECT_CHARTER](PROJECT_CHARTER.md) holds the ten owner-confirmed decisions R20-D01–D10. This register records their engineering consequences, the engineering decisions already taken from evidence, the dependencies that genuinely remain, and the decisions still to settle from evidence. It is not a second product scope and authorizes no implementation or release.
 
 ## O-12 — Owner-confirmed direct Native RDP replacement
