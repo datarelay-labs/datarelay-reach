@@ -2,8 +2,8 @@
 //! source receipts. No DP write permit or public MCP registration.
 use super::*;
 use crate::native::{
-    load_alert_comment_plans, load_case_comment_plan, package_from_receipts, AnalysisSource,
-    NativeScheduleTransport, NativeSourceWitness, SocRead,
+    load_alert_comment_observation, load_alert_comment_plans, load_case_comment_plan,
+    package_from_receipts, AnalysisSource, NativeScheduleTransport, NativeSourceWitness, SocRead,
 };
 use sha2::{Digest, Sha256};
 
@@ -445,6 +445,112 @@ impl Workers {
             _ => crate::tools::status(reply.status),
         };
         self.finish_native_artifact(scope, answer)
+    }
+
+    /// Exact read-only observation from an immutable, previously generated
+    /// Alert plan. No public registration or write/effect reconciliation.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_alert_comment_observe(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        manifest: &AnalysisSource<'_>,
+        id: &str,
+        index: &str,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(transport) = self.pin_native(scope, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
+        let Some(artifacts) = transport.artifacts().await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let check = || {
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                return Err("DEADLINE_REACHED");
+            }
+            if !transport.tenant_current(page, tenant) {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            Ok(())
+        };
+        let plan = tokio::task::block_in_place(|| {
+            check()?;
+            load_alert_comment_observation(
+                &mut artifacts.lock().unwrap(),
+                manifest,
+                tenant,
+                site,
+                page,
+                &allocation_digest(scope, &transport.lease, &transport.record),
+                id,
+                index,
+            )
+        });
+        let plan = match plan {
+            Ok(v) => v,
+            Err(code) => return crate::tools::status(code),
+        };
+        if !transport.current().await {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        }
+        let input = plan.input(tenant);
+        let remaining = bounds
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        if remaining <= 1100 {
+            return crate::tools::status("DEADLINE_REACHED");
+        }
+        let outcome = transport
+            .call(PageCall {
+                operation: "native_read".into(),
+                page: page.into(),
+                input: input.clone(),
+                deadline_ms: remaining - 1100,
+                cancellation: bounds.cancellation.clone(),
+            })
+            .await;
+        if !transport.current().await {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        }
+        if let Err(code) = check() {
+            return crate::tools::status(code);
+        }
+        let body =
+            match crate::native::validate_inspection(&transport.record, page, &input, outcome) {
+                PageOutcome::Done { body, pages }
+                    if pages.iter().any(|p| p == page) && body["status"] == "OK" =>
+                {
+                    body
+                }
+                PageOutcome::Done { body, .. } | PageOutcome::Bare(body)
+                    if body["status"] != "OK" =>
+                {
+                    return crate::tools::status(
+                        body["status"].as_str().unwrap_or("UPSTREAM_ERROR"),
+                    )
+                }
+                PageOutcome::Timeout | PageOutcome::Cancelled => {
+                    return crate::tools::status("DEADLINE_REACHED")
+                }
+                PageOutcome::Busy => return crate::tools::status("BROWSER_BUSY"),
+                _ => return crate::tools::status("ROUTE_UNAVAILABLE"),
+            };
+        let mut data = match plan.observe(tenant, &body) {
+            Ok(v) => v,
+            Err(code) => return crate::tools::status(code),
+        };
+        data["manifest_sha256"] = json!(manifest.sha256);
+        self.finish_native_artifact(
+            scope,
+            crate::pages::annotate(json!({"status":"OK","data":data}), site, Some(page)),
+        )
     }
 
     #[allow(dead_code, clippy::too_many_arguments)]

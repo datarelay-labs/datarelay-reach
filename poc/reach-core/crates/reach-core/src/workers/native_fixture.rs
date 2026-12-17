@@ -2477,6 +2477,108 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(manifest["effect"], "none");
             assert_eq!(manifest["wire_contract"], "unverified");
             assert_eq!(manifest["native_ai_field"], false);
+            let plan_receipt = crate::native::AnalysisSource {
+                id: alert_manifest["data"]["id"].as_str().unwrap(),
+                sha256: alert_manifest["data"]["sha256"].as_str().unwrap(),
+            };
+            let observed_id = reference["id"].as_str().unwrap();
+            let observed_index = reference["index"].as_str().unwrap();
+            let exact = json!({"comment_time":1700000000000u64,"comment_user":"fixture-analyst","comment":manifest["items"][0]["comment"]});
+            let unrelated = json!({"comment_time":1700000000001u64,"comment_user":"fixture-analyst","comment":"Existing unrelated note"});
+            let check_observation = || {
+                workers.native_soc_alert_comment_observe(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &plan_receipt,
+                    observed_id,
+                    observed_index,
+                    bounds(),
+                )
+            };
+            for (rows, state, count) in [
+                (Value::Null, "not_returned", Value::Null),
+                (json!([unrelated]), "not_observed", json!(0)),
+                (json!([unrelated, exact]), "observed_exact_once", json!(1)),
+                (json!([exact, exact]), "ambiguous_duplicate", json!(2)),
+                (
+                    json!([{"comment":exact["comment"]}]),
+                    "UPSTREAM_ERROR",
+                    Value::Null,
+                ),
+            ] {
+                writeln!(fixture.0.stdin.as_mut().unwrap(), "alert-readback {rows}").unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"ready":true})
+                );
+                let result = check_observation().await;
+                if state == "UPSTREAM_ERROR" {
+                    assert_eq!(result, json!({"status":"UPSTREAM_ERROR"}), "{result}");
+                } else {
+                    assert_eq!(result["status"], "OK", "{result}");
+                    assert_eq!(result["data"]["observation"], state, "{result}");
+                    assert_eq!(result["data"]["exact_match_count"], count);
+                    assert_eq!(result["data"]["effect"], "none");
+                    assert_eq!(result["data"]["wire_contract"], "unverified");
+                    assert!(!result.to_string().contains("Existing unrelated note"));
+                    assert!(result["data"].get("comment").is_none());
+                }
+            }
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "alert-readback null").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"ready":true})
+            );
+            let bad = crate::native::AnalysisSource {
+                id: plan_receipt.id,
+                sha256: &"0".repeat(64),
+            };
+            let result = workers
+                .native_soc_alert_comment_observe(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &bad,
+                    observed_id,
+                    observed_index,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(result, json!({"status":"ARTIFACT_UNAVAILABLE"}));
+            let result = workers
+                .native_soc_alert_comment_observe(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-b",
+                    &plan_receipt,
+                    observed_id,
+                    observed_index,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(result, json!({"status":"FORBIDDEN"}));
+            let result = workers
+                .native_soc_alert_comment_observe(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &plan_receipt,
+                    "unrelated",
+                    observed_index,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(result, json!({"status":"NOT_OBSERVED"}));
+            eprintln!("ALERT_COMMENT_READBACK absent, unmatched, exact once, duplicate, malformed, wrong receipt/tenant/object refused; read-only");
             let rejected = workers
                 .native_soc_alert_comment_plans(
                     &scope,

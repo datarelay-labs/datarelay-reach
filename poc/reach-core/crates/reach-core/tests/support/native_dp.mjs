@@ -27,6 +27,7 @@ const evidenceRefs=tenant=>Array.from({length:caseEvidenceFault==="empty"||caseE
 // Only the explicitly enabled loopback test has a writable Case and an
 // explicit tenant-detail organization witness. All other selected fixtures remain read-only.
 let commentFixture=false,commentWrites=0;
+let alertReadbackComments;
 const analystNote={_id:"analyst-note",case_id:"case-tenant-a",user:"fixture-analyst",comment:"Existing analyst note"};
 const fixtureComments=[analystNote];
 
@@ -142,7 +143,8 @@ const server=https.createServer({key,cert},async(req,res)=>{
      selectedEventRequests.push([tenant,isAlert?"alert":"events"]);
      if(isAlert)investigationAlertReads++;
      const row={...ref,_source:{tenantid:selectedForeign||investigationMode==="foreign-alert"?"foreign":tenant,timestamp:1500,
-       score:investigationMode==="alert-drift"&&investigationAlertReads>=4?81:80,...(investigationMode==="source-drift"?{source_only_change:true}:{})}};
+       score:investigationMode==="alert-drift"&&investigationAlertReads>=4?81:80,...(investigationMode==="source-drift"?{source_only_change:true}:{}),
+       ...(isAlert&&alertReadbackComments!==undefined?{comments:alertReadbackComments}:{})}};
      return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[row]}}});
    }
    if(commentFixture&&req.url==="/api/cases/case-tenant-a/comments"){
@@ -482,6 +484,11 @@ commands.on("line",line=>{
      selectedReportRequests=[];
      process.stdout.write(JSON.stringify({mode})+"\n");
    }
+ }
+ if(line.startsWith("alert-readback ")){
+   const value=JSON.parse(line.slice("alert-readback ".length));
+   alertReadbackComments=value===null?undefined:value;
+   process.stdout.write(JSON.stringify({ready:true})+"\n");
  }
  if(line==="case-comment-fixture"){commentFixture=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="case-comment-count")process.stdout.write(JSON.stringify({writes:commentWrites,effects:selectedEffects,comments:fixtureComments})+"\n");

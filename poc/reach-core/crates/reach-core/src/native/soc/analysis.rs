@@ -1699,6 +1699,135 @@ pub(crate) fn load_alert_comment_plans<E: reach_artifact::Env>(
     alert_comment_projection(&v, source, tenant, site, page, allocation, now_ms)
 }
 
+/// Readback is independent of the pre-write source digest: a successful
+/// comment changes that digest. Admit the already generated immutable plan,
+/// not a new caller-authored comment, and check only the exact current SER.
+pub(crate) struct AlertCommentObservation {
+    reference: EvidenceRef,
+    comment: String,
+}
+impl AlertCommentObservation {
+    pub(crate) fn input(&self, tenant: &str) -> Value {
+        json!({"operation":"internal.soc.selected_alert","parameters":{
+            "selected_tenant_id":tenant,"id":self.reference.id,"index":self.reference.index,"include_source":true}})
+    }
+    pub(crate) fn observe(&self, tenant: &str, result: &Value) -> Result<Value, &'static str> {
+        if !valid_result(
+            "internal.soc.selected_alert",
+            &self.input(tenant)["parameters"],
+            result,
+        ) {
+            return Err("UPSTREAM_ERROR");
+        }
+        let source = &result["data"]["source"];
+        let (state, count, matches) = match source.get("comments") {
+            None => ("not_returned", Value::Null, Value::Null),
+            Some(value) => {
+                let rows = value
+                    .as_array()
+                    .filter(|r| r.len() <= 1000)
+                    .ok_or("UPSTREAM_ERROR")?;
+                let mut exact = 0u64;
+                for row in rows {
+                    // Only the documented observation shape is admitted.
+                    // Additional non-authority fields are not exposed.
+                    if !row["comment_time"]
+                        .as_u64()
+                        .is_some_and(|t| (1..=MAX_SAFE).contains(&t))
+                        || !row["comment_user"]
+                            .as_str()
+                            .is_some_and(|s| bounded_text(s, 512))
+                        || !row["comment"].is_string()
+                    {
+                        return Err("UPSTREAM_ERROR");
+                    }
+                    if row["comment"] == self.comment {
+                        exact += 1;
+                    }
+                }
+                (
+                    match exact {
+                        0 => "not_observed",
+                        1 => "observed_exact_once",
+                        _ => "ambiguous_duplicate",
+                    },
+                    json!(rows.len()),
+                    json!(exact),
+                )
+            }
+        };
+        Ok(json!({"alert":self.reference,"selected_tenant_id":tenant,
+            "observation":state,"observed_comment_count":count,"exact_match_count":matches,
+            "source_record_family":"ser","completeness":"unverified",
+            "execution_authority":"unverified","wire_contract":"unverified","effect":"none"}))
+    }
+}
+#[allow(clippy::too_many_arguments)]
+fn alert_comment_observation(
+    manifest: &Value,
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    id: &str,
+    index: &str,
+) -> Result<AlertCommentObservation, &'static str> {
+    if manifest["format"] != "reach-native-soc-alert-comment-plans-v1"
+        || manifest["selected_tenant_id"] != tenant
+        || manifest["site_id"] != site
+        || manifest["page_id"] != page
+        || manifest["allocation_sha256"] != allocation
+        || manifest["execution_authority"] != "unverified"
+        || manifest["wire_contract"] != "unverified"
+        || manifest["effect"] != "none"
+        || manifest["native_ai_field"] != false
+        || manifest["completeness"] != "unverified"
+        || !super::super::valid_selected_tenant(tenant)
+    {
+        return Err("ARTIFACT_UNAVAILABLE");
+    }
+    let reference = json!({"id":id,"index":index});
+    if !super::reference(&reference) {
+        return Err("INVALID_INPUT");
+    }
+    let rows = manifest["items"]
+        .as_array()
+        .filter(|r| r.len() <= 1000)
+        .ok_or("INVALID_INPUT")?;
+    let mut matches = rows.iter().filter(|r| r["alert"] == reference);
+    let item = matches.next().ok_or("NOT_OBSERVED")?;
+    if matches.next().is_some() || item["status"] != "PREPARED" || item["effect"] != "none" {
+        return Err("INVALID_INPUT");
+    }
+    let sha = manifest["analysis_artifact"]["sha256"]
+        .as_str()
+        .filter(|s| super::super::valid_revision(s))
+        .ok_or("INVALID_INPUT")?;
+    let prefix = format!("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: {sha}\nAlert: {index}/{id}\n");
+    let comment = item["comment"]
+        .as_str()
+        .filter(|s| bounded_text(s, 4000) && s.starts_with(&prefix))
+        .ok_or("INVALID_INPUT")?;
+    Ok(AlertCommentObservation {
+        reference: evidence_ref(&reference).ok_or("INVALID_INPUT")?,
+        comment: comment.to_owned(),
+    })
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_alert_comment_observation<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    source: &AnalysisSource<'_>,
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    id: &str,
+    index: &str,
+) -> Result<AlertCommentObservation, &'static str> {
+    let manifest = read_admitted_analysis(store, source)?;
+    alert_comment_observation(&manifest, tenant, site, page, allocation, id, index)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn load_case_comment_plan<E: reach_artifact::Env>(
     store: &mut reach_artifact::ArtifactStore<E>,
