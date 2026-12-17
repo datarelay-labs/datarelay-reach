@@ -29,6 +29,48 @@ fn private_file(path: &Path, data: &[u8]) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
+// Hosted and native runners may install Node outside /usr/bin. Resolve the
+// fixture's executable once so the synthetic DP and Core use the same Node.
+fn fixture_executable(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").expect("fixture PATH unavailable");
+    fixture_executable_in(name, &path)
+        .unwrap_or_else(|| panic!("fixture executable unavailable on PATH: {name}"))
+}
+
+fn fixture_executable_in(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter_map(|dir| dir.join(name).canonicalize().ok())
+        .find(|candidate| {
+            fs::metadata(candidate)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+}
+
+#[test]
+fn fixture_executables_use_path_order_and_skip_non_executable_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let unusable = first.join("node");
+    let executable = second.join("node");
+    private_file(&unusable, b"not executable");
+    fs::write(&executable, b"fixture").unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = std::env::join_paths([&first, &second]).unwrap();
+    assert_eq!(
+        fixture_executable_in("node", &path),
+        Some(executable.canonicalize().unwrap())
+    );
+    fs::set_permissions(&unusable, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        fixture_executable_in("node", &path),
+        Some(unusable.canonicalize().unwrap())
+    );
+    assert_eq!(fixture_executable_in("missing", &path), None);
+}
+
 // A private copy of the reviewed runtime, with only the fixture's build
 // digest substituted in its own catalog. Production config/catalog/code are
 // never changed and the copied worker cannot route to an external fixture.
@@ -566,8 +608,10 @@ async fn run_fixture(mode: Fault) {
         );
     let project = Path::new(env!("CARGO_MANIFEST_DIR"));
     let poc = project.join("../../..").canonicalize().unwrap();
+    let node = fixture_executable("node");
+    let openssl = fixture_executable("openssl");
     let mut fixture = Fixture(
-        Command::new("node")
+        Command::new(&node)
             .arg(project.join("tests/support/native_dp.mjs"))
             .args(review.then_some("--selected-query-review"))
             .args(investigation.then_some("--selected-soc-composite"))
@@ -659,7 +703,7 @@ async fn run_fixture(mode: Fault) {
     let config = root.path().join("config.json");
     fs::write(&config, json!({
         "listen":"127.0.0.1:0","origin":"https://reach.example","state_dir":root.path().join("state"),
-        "state_key_file":key_file,"members_file":roster,"node":"/usr/bin/node","openssl":"/usr/bin/openssl",
+        "state_key_file":key_file,"members_file":roster,"node":node,"openssl":openssl,
         "worker_script":worker,"native_reads":true,
         "network":{"allow_cidrs":["127.0.0.1/32"],"allow_hosts":["127.0.0.1"],"approved_pins":[{"address":format!("127.0.0.1:{port}"),"pin_file":pin_file}]}
     }).to_string()).unwrap();
