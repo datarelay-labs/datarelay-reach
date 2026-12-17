@@ -2144,7 +2144,61 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                   action_condition_count:actions.filter(a=>plain(a.condition)).length,
                   total_hits_gte:thresholds.sort((a,b)=>a-b),semantics:"unverified"};
               };
-              const configuration_evidence=simple?null:actionShape();
+              // Actual tenant-owned Custom Alert definitions differ from the
+              // shared default: generated logical ID, reference-only search,
+              // absent default flag, named condition, event + deduplication.
+              // Project only the witnessed single-action contract; never
+              // export scripts or infer permission to create/run the watcher.
+              const customAlertShape=()=>{
+                const plain=v=>v!==null&&typeof v==="object"&&Object.getPrototypeOf(v)===Object.prototype;
+                const exact=(v,keys)=>plain(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+                const positive=v=>Number.isSafeInteger(v)&&v>0;
+                const bounded=v=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+                const interval=conf?.trigger?.schedule?.interval,metadata=conf?.metadata,search=conf?.input?.search;
+                if(item.scope!=="selected"||item.organization_evidence!=="matched"||
+                   (row.default!==undefined&&row.default!==false)||!Array.isArray(row.recipients)||row.recipients.length||
+                   !Array.isArray(row.custom_sec_events)||row.custom_sec_events.length!==1||
+                   !/^custom_[a-z0-9_]{1,121}$/.test(row.custom_sec_events[0])||
+                   !ident(query_id)||row.query_ids.length!==1||row.query_ids[0]!==query_id||
+                   typeof interval!=="string"||!/^[1-9][0-9]{0,14}m$/.test(interval)||!bounded(conf.trigger.timezone)||
+                   !exact(conf.condition,["always"])||!exact(conf.condition.always,[])||
+                   !exact(search,["reference","time_range","indices","aggs"])||
+                   !Array.isArray(search.indices)||search.indices.length!==1||search.indices[0]!=="aella-ser-*"||!exact(search.aggs,[])||
+                   JSON.stringify(canonical(search.time_range))!==JSON.stringify(canonical({range:{write_time:{
+                     gte:"{{ctx.trigger.scheduled_time}}||-"+interval,lte:"{{ctx.trigger.scheduled_time}}"}}}))||
+                   !plain(metadata)||metadata.query_id!==query_id||metadata.interval?.type!=="m"||metadata.interval?.value!==Number(interval.slice(0,-1))||
+                   !plain(conf.actions)||Object.keys(conf.actions).length!==1||!plain(metadata.actions)||
+                   !exact(metadata.additionalExtractedFields,[])||metadata.firewall!=="[]"||metadata.slack!=="[]")return null;
+                let conditions,aggs;
+                try{conditions=JSON.parse(metadata.conditions);aggs=JSON.parse(metadata.aggs);}catch{return null;}
+                if(!plain(conditions)||Object.keys(conditions).length!==1||!Array.isArray(aggs)||aggs.length)return null;
+                const [actionId,action]=Object.entries(conf.actions)[0],predicate=Object.values(conditions)[0];
+                if(!ident(actionId)||!exact(metadata.actions,[actionId])||!plain(predicate)||!bounded(predicate.name)||
+                   metadata.actions[actionId]!==predicate.name||predicate.type!=="compare_value"||
+                   predicate.condition_value_path!=="hits.total.value"||predicate.input_comparator!=="gte"||
+                   predicate.input_value_type!=="number"||!positive(predicate.input_value)||
+                   !exact(action,["condition","event","deduplication","transform"])||
+                   !exact(action.condition,["compare"])||!exact(action.condition.compare,["ctx.payload.hits.total.value"])||
+                   !exact(action.condition.compare["ctx.payload.hits.total.value"],["gte"])||
+                   action.condition.compare["ctx.payload.hits.total.value"].gte!==predicate.input_value||
+                   !plain(action.transform?.script)||typeof action.transform.script.source!=="string")return null;
+                const e=action.event,d=action.deduplication;
+                if(!exact(e,["name","event_combine","event_fidelity","event_severity","event_source"])||
+                   e.name!==row.custom_sec_events[0]||e.event_source!=="playbook"||typeof e.event_combine!=="boolean"||
+                   !positive(e.event_fidelity)||!positive(e.event_severity)||
+                   !exact(d,["deduplicate","default_config","time_window","add_to_incident","whitelist_fields"])||
+                   !["deduplicate","default_config","add_to_incident"].every(k=>typeof d[k]==="boolean")||
+                   typeof d.time_window!=="string"||!/^[1-9][0-9]{0,14}m$/.test(d.time_window)||
+                   !Array.isArray(d.whitelist_fields)||d.whitelist_fields.length!==0)return null;
+                return {layout:"custom_alert_action_local",default_definition:row.default===false?false:"not_returned",
+                  interval_minutes:Number(interval.slice(0,-1)),calculation_count:0,condition_count:1,action_count:1,
+                  email_action_count:0,action_condition_count:1,total_hits_gte:[predicate.input_value],semantics:"unverified",
+                  custom_alert:{event_name:e.name,event_source:e.event_source,event_combine:e.event_combine,
+                    event_fidelity:e.event_fidelity,event_severity:e.event_severity,deduplicate:d.deduplicate,
+                    default_config:d.default_config,time_window:d.time_window,add_to_incident:d.add_to_incident,
+                    whitelist_field_count:0,condition_name:predicate.name,timezone:conf.trigger.timezone}};
+              };
+              const configuration_evidence=simple?null:customAlertShape()??actionShape();
               const definition={...item,definition_revision,
                 definition_kind:simple?"single_query_threshold_actionless":"unrecognized",query_ids:[...row.query_ids],
                 ...(simple?{interval_minutes,minimum_hits}:configuration_evidence?{configuration_evidence}:{})};

@@ -37,10 +37,16 @@ const selectedLifecycleArgs=object({selected_tenant_id:id,id:watcherHandle,desir
  ["selected_tenant_id","id","desired_active"]);
 const selectedDefinitionBase={...selectedWatcherRow.properties,definition_revision:revision,query_ids:{type:"array",maxItems:16,uniqueItems:true,items:id}};
 const shapeCount={type:"integer",minimum:0,maximum:64};
-const actionConfiguration=object({layout:{const:"action_local_conditions"},default_definition:{type:"boolean"},
- interval_minutes:time,calculation_count:shapeCount,condition_count:shapeCount,action_count:{type:"integer",minimum:1,maximum:64},
- email_action_count:shapeCount,action_condition_count:shapeCount,total_hits_gte:{type:"array",maxItems:64,items:time},
- semantics:{const:"unverified"}});
+const actionConfigurationBase={interval_minutes:time,calculation_count:shapeCount,condition_count:shapeCount,
+ action_count:{type:"integer",minimum:1,maximum:64},email_action_count:shapeCount,action_condition_count:shapeCount,
+ total_hits_gte:{type:"array",maxItems:64,items:time},semantics:{const:"unverified"}};
+const actionConfiguration={oneOf:[
+ object({layout:{const:"action_local_conditions"},default_definition:{type:"boolean"},...actionConfigurationBase}),
+ object({layout:{const:"custom_alert_action_local"},default_definition:{enum:[false,"not_returned"]},...actionConfigurationBase,
+  custom_alert:object({event_name:{type:"string",pattern:"^custom_[a-z0-9_]{1,121}$"},event_source:{const:"playbook"},
+   event_combine:{type:"boolean"},event_fidelity:time,event_severity:time,deduplicate:{type:"boolean"},default_config:{type:"boolean"},
+   time_window:{type:"string",pattern:"^[1-9][0-9]{0,14}m$"},add_to_incident:{type:"boolean"},whitelist_field_count:{const:0},
+   condition_name:name,timezone:name})})]};
 const selectedDefinition={oneOf:[
  object({...selectedDefinitionBase,definition_kind:{const:"single_query_threshold_actionless"},interval_minutes:time,minimum_hits:time}),
  object({...selectedDefinitionBase,definition_kind:{const:"unrecognized"},configuration_evidence:actionConfiguration},
@@ -123,7 +129,12 @@ const conditionEvidence=data=>data.conditions.conditions.reduce((n,b)=>n+b.condi
 const actionEvidence=v=>!v||(v.email_action_count<=v.action_count&&v.action_condition_count<=v.action_count&&
  v.total_hits_gte.length<=v.action_condition_count&&v.total_hits_gte.every((n,i)=>i===0||v.total_hits_gte[i-1]<=n));
 const watcherEvidence=w=>row(w)&&w.name.trim().length>0&&w.logical_id===w.logical_id.trim()&&
- (w.definition_kind!=="single_query_threshold_actionless"||w.query_ids.length===1)&&actionEvidence(w.configuration_evidence);
+ (w.definition_kind!=="single_query_threshold_actionless"||w.query_ids.length===1)&&actionEvidence(w.configuration_evidence)&&
+ (w.configuration_evidence?.layout!=="custom_alert_action_local"||(w.scope==="selected"&&w.organization_evidence==="matched"&&
+  w.query_ids.length===1&&w.configuration_evidence.action_count===1&&w.configuration_evidence.condition_count===1&&
+  w.configuration_evidence.action_condition_count===1&&w.configuration_evidence.email_action_count===0&&
+  w.configuration_evidence.calculation_count===0&&w.configuration_evidence.total_hits_gte.length===1&&
+  text(w.configuration_evidence.custom_alert.condition_name)&&text(w.configuration_evidence.custom_alert.timezone)));
 const selectedQueryEvidence=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&detail(a,d)&&
   conditionEvidence(d.conditions.modifier==="and"?{conditions:{conditions:[d.conditions]}}:d)&&
   (d.execution_shape!=="bare_conditions"||d.conditions.modifier==="or"&&d.conditions.conditions.every(b=>b.conditions.every(l=>!Object.hasOwn(l,"caseSensitive"))));

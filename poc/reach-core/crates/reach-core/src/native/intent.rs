@@ -3443,10 +3443,63 @@ fn valid_action_configuration(w: &Value) -> bool {
     let Some(conditions) = count("action_condition_count").filter(|n| *n <= actions) else {
         return false;
     };
+    let custom = v["layout"] == "custom_alert_action_local";
+    let custom_valid = if custom {
+        let c = &v["custom_alert"];
+        w["scope"] == "selected"
+            && w["organization_evidence"] == "matched"
+            && w["query_ids"].as_array().is_some_and(|a| a.len() == 1)
+            && (v["default_definition"] == false || v["default_definition"] == "not_returned")
+            && actions == 1
+            && conditions == 1
+            && count("condition_count") == Some(1)
+            && count("email_action_count") == Some(0)
+            && count("calculation_count") == Some(0)
+            && v["total_hits_gte"].as_array().is_some_and(|a| a.len() == 1)
+            && c.as_object().is_some_and(|o| o.len() == 12)
+            && c["event_name"].as_str().is_some_and(|s| {
+                s.strip_prefix("custom_").is_some_and(|n| {
+                    (1..=121).contains(&n.len())
+                        && n.bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                })
+            })
+            && c["event_source"] == "playbook"
+            && [
+                "event_combine",
+                "deduplicate",
+                "default_config",
+                "add_to_incident",
+            ]
+            .iter()
+            .all(|k| c[*k].is_boolean())
+            && ["event_fidelity", "event_severity"]
+                .iter()
+                .all(|k| c[*k].as_u64().is_some_and(|n| (1..=MAX_SAFE).contains(&n)))
+            && c["time_window"].as_str().is_some_and(|s| {
+                s.strip_suffix('m').is_some_and(|n| {
+                    (1..=15).contains(&n.len())
+                        && !n.starts_with('0')
+                        && n.bytes().all(|b| b.is_ascii_digit())
+                })
+            })
+            && c["whitelist_field_count"] == 0
+            && ["condition_name", "timezone"].iter().all(|k| {
+                c[*k]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty() && bounded(s, 256))
+            })
+    } else {
+        false
+    };
     w["definition_kind"] == "unrecognized"
-        && v.as_object().is_some_and(|o| o.len() == 10)
-        && v["layout"] == "action_local_conditions"
-        && v["default_definition"].is_boolean()
+        && v.as_object()
+            .is_some_and(|o| o.len() == 10 + usize::from(custom))
+        && (if custom {
+            custom_valid
+        } else {
+            v["layout"] == "action_local_conditions" && v["default_definition"].is_boolean()
+        })
         && v["interval_minutes"]
             .as_u64()
             .is_some_and(|n| (1..=999_999_999_999_999).contains(&n))
@@ -4568,6 +4621,31 @@ mod tests {
         w["definition_kind"] = json!("single_query_threshold_actionless");
         assert!(!valid_action_configuration(&w));
     }
+    #[test]
+    fn observed_custom_alert_structure_is_selected_read_evidence_only() {
+        let mut w = json!({"definition_kind":"unrecognized","scope":"selected","organization_evidence":"matched","query_ids":["q1"],"configuration_evidence":{
+            "layout":"custom_alert_action_local","default_definition":"not_returned","interval_minutes":60,
+            "calculation_count":0,"condition_count":1,"action_count":1,"email_action_count":0,"action_condition_count":1,"total_hits_gte":[2],"semantics":"unverified",
+            "custom_alert":{"event_name":"custom_fixture","event_source":"playbook","event_combine":false,"event_fidelity":1,"event_severity":1,
+                "deduplicate":true,"default_config":true,"time_window":"5m","add_to_incident":false,"whitelist_field_count":0,"condition_name":"LabHits","timezone":"Asia/Seoul"}}});
+        assert!(valid_action_configuration(&w));
+        for (key, bad) in [
+            ("event_name", json!("shared")),
+            ("event_fidelity", json!(0)),
+            ("time_window", json!("0m")),
+            ("whitelist_field_count", json!(1)),
+        ] {
+            let mut drift = w.clone();
+            drift["configuration_evidence"]["custom_alert"][key] = bad;
+            assert!(!valid_action_configuration(&drift));
+        }
+        w["scope"] = json!("shared");
+        assert!(!valid_action_configuration(&w));
+        w["scope"] = json!("selected");
+        w["definition_kind"] = json!("single_query_threshold_actionless");
+        assert!(!valid_action_configuration(&w));
+    }
+
     #[test]
     fn selected_watcher_checks_storage_handle_and_logical_identity() {
         let p = json!({"selected_tenant_id":"tenant-a","id":"aaaaaaaaaaaaaaaaaaaaaaaa"});

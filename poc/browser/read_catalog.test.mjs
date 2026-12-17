@@ -7374,6 +7374,29 @@ test("selected actionful ATH exposes bounded structure without treating it as an
   detailReads=0;drift=true;assert.equal((await run()).status,"REVISION_CHANGED");
   drift=false;detailReads=0;row.conf=JSON.stringify({...conf,metadata:{conditions:"invalid",aggs:"[]"}});
   const unknown=await run();assert.equal(unknown.status,"OK");assert.equal(unknown.data.definition.configuration_evidence,undefined);
+  const event={name:"custom_fixture",event_combine:false,event_fidelity:1,event_severity:1,event_source:"playbook"};
+  const deduplication={deduplicate:true,default_config:true,time_window:"5m",add_to_incident:false,whitelist_fields:[]};
+  const action={condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},event,deduplication,transform:{script:{source:"not returned"}}};
+  const custom={trigger:{schedule:{interval:"60m"},timezone:"Asia/Seoul"},condition:{always:{}},
+   input:{search:{reference:"q1",indices:["aella-ser-*"],aggs:{},time_range:{range:{write_time:{gte:"{{ctx.trigger.scheduled_time}}||-60m",lte:"{{ctx.trigger.scheduled_time}}"}}}}},
+   actions:{a:action},metadata:{query_id:"q1",interval:{type:"m",value:60},actions:{a:"LabHits"},additionalExtractedFields:{},firewall:"[]",slack:"[]",
+    conditions:JSON.stringify({c:{name:"LabHits",type:"compare_value",condition_value_path:"hits.total.value",input_comparator:"gte",input_value_type:"number",input_value:2}}),aggs:"[]"}};
+  row={...row,cust_id:"tenant-a",org_id:"org-a",tenants:["tenant-a"],recipients:[],custom_sec_events:["custom_fixture"],conf:JSON.stringify(custom)};
+  delete row.default;
+  const saved=await run();assert.equal(saved.status,"OK",JSON.stringify(saved));
+  assert.equal(saved.data.definition.definition_kind,"unrecognized");assert.equal(saved.data.execution_authority,"unverified");
+  assert.deepEqual(saved.data.definition.configuration_evidence,{layout:"custom_alert_action_local",default_definition:"not_returned",
+   interval_minutes:60,calculation_count:0,condition_count:1,action_count:1,email_action_count:0,action_condition_count:1,total_hits_gte:[2],semantics:"unverified",
+   custom_alert:{event_name:"custom_fixture",event_source:"playbook",event_combine:false,event_fidelity:1,event_severity:1,
+    deduplicate:true,default_config:true,time_window:"5m",add_to_incident:false,whitelist_field_count:0,condition_name:"LabHits",timezone:"Asia/Seoul"}});
+  assert.equal(JSON.stringify(saved).includes("not returned"),false);
+  for(const bad of [{...custom,metadata:{...custom.metadata,actions:{a:"foreign"}}},
+    {...custom,actions:{a:{...action,event:{...event,name:"custom_other"}}}},
+    {...custom,actions:{a:{...action,deduplication:{...deduplication,whitelist_fields:["unknown"]}}}},
+    {...custom,actions:{a:{...action,condition:{compare:{"ctx.payload.hits.total.value":{gte:3}}}}}}]){
+   row.conf=JSON.stringify(bad);
+   const result=await run();assert.equal(result.status,"OK");assert.equal(result.data.definition.configuration_evidence,undefined);
+  }
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 
