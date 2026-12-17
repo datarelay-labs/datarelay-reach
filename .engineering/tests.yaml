@@ -657,6 +657,27 @@ scenarios:
       - "Isolated loopback Case without org_id, with exact tenant-detail org ownership: admitted analysis, read-only Worker plan, exactly one Artifact-bound Root comment POST, assigned-ID durable receipt and positive readback; duplicate request and same artifact replay denied; original analyst note unchanged"
     release_gate: false
 
+  - id: POC-NATIVE-INGESTION-CONFIG-REVIEW-001
+    cost: medium
+    estimated_seconds: 70
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Private bounded ingestion configuration readback
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_ingestion_configuration_review -- --ignored --test-threads=1"
+    invariants:
+      - "Fixed-account Sensor Profile, Connector and Log Source review and separate explicit selected-tenant Receiver review reuse one pinned allocation and existing verified inspectors; exact match, drift and absent object distinguished"
+      - "Foreign organization/tenant, duplicate/mixed scope and changed expected build denied; no partial data on denial, all-missing cannot claim observed scope; no upstream mutation, propagation or ingestion claim"
+    release_gate: false
+
   - id: POC-NATIVE-CASE-EVIDENCE-001
     cost: medium
     estimated_seconds: 90

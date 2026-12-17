@@ -229,6 +229,18 @@ async fn private_native_case_evidence_workflow() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_ingestion_configuration_review_fixed() {
+    run_fixture(Fault::ConfigReview(false)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_ingestion_configuration_review_selected() {
+    run_fixture(Fault::ConfigReview(true)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_receipt_epoch_continuity() {
     run_fixture(Fault::ReceiptEpoch).await;
 }
@@ -457,6 +469,7 @@ enum Fault {
     WorkTenantBinding,
     SelectedInvestigation,
     CaseEvidence,
+    ConfigReview(bool),
     ReceiptEpoch,
     SelectedQueryReview,
     SelectedAthLeaves,
@@ -483,15 +496,22 @@ async fn run_fixture(mode: Fault) {
     let lifecycle = mode == Fault::AthLifecycle;
     let receipt_epoch = mode == Fault::ReceiptEpoch;
     let case_evidence = mode == Fault::CaseEvidence;
+    let config_review = matches!(mode, Fault::ConfigReview(_));
+    let selected_config = mode == Fault::ConfigReview(true);
     let investigation = mode == Fault::SelectedInvestigation || receipt_epoch;
     let selected_leaves = mode == Fault::SelectedAthLeaves;
     let review = mode == Fault::SelectedQueryReview || selected_leaves;
     let work_tenant = mode == Fault::WorkTenantBinding;
-    let selected =
-        mode == Fault::SelectedQueries || investigation || review || work_tenant || case_evidence;
+    let selected = mode == Fault::SelectedQueries
+        || investigation
+        || review
+        || work_tenant
+        || case_evidence
+        || selected_config;
     let fault = mode != Fault::None
         && !soc
         && !lifecycle
+        && !config_review
         && !selected
         && !compound
         && !edit
@@ -552,6 +572,7 @@ async fn run_fixture(mode: Fault) {
             .args(review.then_some("--selected-query-review"))
             .args(investigation.then_some("--selected-soc-composite"))
             .args(case_evidence.then_some("--case-evidence"))
+            .args(config_review.then_some("--config-review"))
             .args(workflow_loss.map(|stage| match stage {
                 0 => "--workflow-hold-create",
                 1 => "--workflow-hold-preview",
@@ -1172,6 +1193,191 @@ async fn run_fixture(mode: Fault) {
                 (&scope, page.as_str())
             }
         };
+        if config_review {
+            use crate::native::{ConfigKind, ConfigReview, ConfigTarget};
+            let observations = if selected_config {
+                vec![(
+                    ConfigKind::Receiver,
+                    "r1",
+                    workers
+                        .native_receiver_config_revision(
+                            &scope,
+                            &id,
+                            &page,
+                            "r1",
+                            "tenant-a",
+                            bounds(),
+                        )
+                        .await,
+                )]
+            } else {
+                vec![
+                    (
+                        ConfigKind::SensorProfile,
+                        "profile-1",
+                        workers
+                            .native_sensor_config_revision(
+                                &scope,
+                                &id,
+                                &page,
+                                "profile-1",
+                                bounds(),
+                            )
+                            .await,
+                    ),
+                    (
+                        ConfigKind::Connector,
+                        "c1",
+                        workers
+                            .native_connector_config_revision(&scope, &id, &page, "c1", bounds())
+                            .await,
+                    ),
+                    (
+                        ConfigKind::LogSource,
+                        "log-1",
+                        workers
+                            .native_log_source_revision(&scope, &id, &page, "log-1", bounds())
+                            .await,
+                    ),
+                ]
+            };
+            for (_, _, v) in &observations {
+                assert_eq!(v["status"], "OK", "{v}");
+            }
+            let targets = observations
+                .iter()
+                .map(|(kind, id, v)| ConfigTarget {
+                    kind: *kind,
+                    id,
+                    expected_revision: v["data"]["definition_revision"].as_str().unwrap(),
+                })
+                .collect::<Vec<_>>();
+            let first = &observations[0].2["data"];
+            let review = ConfigReview {
+                tenant: if selected_config {
+                    "tenant-a"
+                } else {
+                    "tenant-fixture"
+                },
+                organization: "org-fixture",
+                build_revision: first["build_revision"].as_str().unwrap(),
+                selected: selected_config,
+                targets: &targets,
+            };
+            for (mode, expected) in [
+                ("normal", "OK"),
+                ("drift", "OK"),
+                ("missing", "OK"),
+                ("foreign", "FORBIDDEN"),
+            ] {
+                writeln!(
+                    fixture.0.stdin.as_mut().unwrap(),
+                    "config-review-mode {mode}"
+                )
+                .unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"mode":mode})
+                );
+                let v = workers
+                    .native_ingestion_configuration_review(&scope, &id, &page, &review, bounds())
+                    .await;
+                assert_eq!(v["status"], expected, "{mode}: {v}");
+                if expected == "OK" {
+                    let d = &v["data"];
+                    let n = targets.len();
+                    assert_eq!(d["requested_count"], n);
+                    assert_eq!(d["matched_count"], if mode == "normal" { n } else { n - 1 });
+                    assert_eq!(d["drifted_count"], usize::from(mode == "drift"));
+                    assert_eq!(d["not_observed_count"], usize::from(mode == "missing"));
+                    assert_eq!(d["scope_observed"], mode != "missing" || !selected_config);
+                    assert_eq!(
+                        d["configuration_readback"],
+                        if mode == "normal" {
+                            "ALL_REQUESTED_MATCHED"
+                        } else {
+                            "NOT_ALL_REQUESTED_MATCHED"
+                        }
+                    );
+                    assert_eq!(d["propagation"], "NOT_VERIFIED");
+                    assert_eq!(d["ingestion"], "NOT_VERIFIED");
+                    assert_eq!(d["effect"], "none");
+                    assert_eq!(v["work_session"], scope.work);
+                    assert!(!v.to_string().contains("example.invalid"));
+                } else {
+                    assert_eq!(v, json!({"status":"FORBIDDEN"}));
+                }
+                writeln!(fixture.0.stdin.as_mut().unwrap(), "config-review-count").unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                let counts: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(counts["effects"], 0);
+                eprintln!("CONFIG_REVIEW selected={selected_config} {mode}: {expected} {counts}");
+            }
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "config-review-mode normal"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let duplicate = [targets[0], targets[0]];
+            let invalid = ConfigReview {
+                targets: &duplicate,
+                ..review
+            };
+            assert_eq!(
+                workers
+                    .native_ingestion_configuration_review(&scope, &id, &page, &invalid, bounds())
+                    .await,
+                json!({"status":"INVALID_INPUT"})
+            );
+            let mixed = [ConfigTarget {
+                kind: if selected_config {
+                    ConfigKind::Connector
+                } else {
+                    ConfigKind::Receiver
+                },
+                ..targets[0]
+            }];
+            let invalid = ConfigReview {
+                targets: &mixed,
+                ..review
+            };
+            assert_eq!(
+                workers
+                    .native_ingestion_configuration_review(&scope, &id, &page, &invalid, bounds())
+                    .await,
+                json!({"status":"INVALID_INPUT"})
+            );
+            let bad = ConfigReview {
+                build_revision: &"0".repeat(64),
+                ..review
+            };
+            assert_eq!(
+                workers
+                    .native_ingestion_configuration_review(&scope, &id, &page, &bad, bounds())
+                    .await,
+                json!({"status":"REVISION_CHANGED"})
+            );
+            if let Some((peer, peer_page)) = &selected_peer {
+                assert_eq!(
+                    workers
+                        .native_ingestion_configuration_review(
+                            peer,
+                            &id,
+                            peer_page,
+                            &review,
+                            bounds()
+                        )
+                        .await,
+                    json!({"status":"FORBIDDEN"})
+                );
+            }
+            return;
+        }
         if work_tenant {
             use crate::native::AthRead;
             let (peer, peer_page) = selected_peer.as_ref().unwrap();

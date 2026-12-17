@@ -6,6 +6,15 @@ import {createRelayCertificate} from "../../../../../browser/pinned_browser_prox
 const {key,cert,pin}=await createRelayCertificate();
 const build="reach-private-native-process-fixture-v1";
 const selectedMode=process.argv.includes("--selected-query-read");
+const configReview=process.argv.includes("--config-review");
+let configFault="normal",configReads=0,configEffects=0;
+const configProfile={id:"profile-1",cust_id:"tenant-fixture",org_id:"org-fixture",name:"Lab",type:"modular_sensor",receiver_ids:["r1"],
+ dev_conf:JSON.stringify({enabled_modules:{module_list:["network traffic","log forwarder","sandbox"]},ipport_groups:{HOME_NET:"any",EXTERNAL_NET:"any"},sensor:{log_forwarder:{worker_num:2,batch_size:100,filter_list:[]}},pre_dpi:{traffic_filtering_enabled:0,traffic_filtering_select:"accept",traffic_filtering_expression:[]},dpi:{classify_enabled:1,metadata_enabled:1}})};
+const configConnector={_id:"c1",name:"Lab AD",category:"idp",type:"ad",cust_id:"tenant-fixture",org_id:"org-fixture",active:true,run_on:"sensor-1",
+ is_collect:true,is_respond:false,modified_at:3,conf:JSON.stringify({interval:"5",ad_domain:"example.invalid",use_ssl:true}),filter_list:[]};
+const configLog={_id:"log-1",cust_id:"tenant-fixture",org_id:"org-fixture",addresses:["192.0.2.1"],ingestion_port:514,tls:false,udp:true,parser_port:5523,parser_port_name:"AIX"};
+const configReceiver={id:"r1",name:"Lab",cust_id:"tenant-a",org_id:"org-fixture",type:"json",dr_name:"",ip:"receiver.example.invalid",port:8088,
+ receiver_conf:JSON.stringify({transport:"http",retained_option:"preserve"})};
 const reviewMode=process.argv.includes("--selected-query-review");
 const compositeMode=process.argv.includes("--selected-soc-composite");
 const selectedRef=tenant=>({_id:compositeMode?
@@ -90,6 +99,20 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/auth/build_hash"&&req.method==="GET")return json({data:build});
  if(!authenticated)return json({},401);
  if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
+ if(configReview){
+   if(req.method!=="GET"){configEffects++;return json({},403);}
+   if(req.url==="/api/sifter_policies/profile-1?cust_id=tenant-fixture"){configReads++;return json({data:configProfile});}
+   if(req.url==="/api/connectors/c1"){configReads++;return configFault==="missing"?json({},404):json({data:configConnector});}
+   if(req.url==="/api/connectors?"+new URLSearchParams({name:configConnector.name,category:configConnector.category,cust_id:configConnector.cust_id}))return json({data:[configConnector]});
+   if(req.url==="/api/connectors/configurations")return json({data:{idp:{ad:{common_fields:[
+      {field_name:"interval",type:"number",backend_validator:"positive_integer"},{field_name:"ad_domain",type:"text"},{field_name:"use_ssl",type:"boolean",dependency:"advanced_setting"}]}}}});
+   if(req.url==="/api/logfwd_ingestion_ports?cust_id=tenant-fixture"){configReads++;return json({data:[{...configLog,
+     ...(configFault==="drift"?{parser_port:5568,parser_port_name:"Versa"}:{}),
+     ...(configFault==="foreign"?{org_id:"foreign"}:{})}]});}
+   if(req.url==="/api/data_refinery")return json({data:[]});
+   if(req.url==="/api/receivers/r1"){configReads++;return configFault==="missing"?json({},404):json({data:{...configReceiver,
+      ...(configFault==="drift"?{port:8889}:{}),...(configFault==="foreign"?{cust_id:"tenant-b"}:{})}});}
+ }
  if(selectedMode){
    if(reviewMode&&req.method!=="GET"){reviewPosts++;return json({},403);}
    if(req.method==="POST"&&req.url==="/api/asset_events"){
@@ -477,6 +500,11 @@ const server=https.createServer({key,cert},async(req,res)=>{
 server.listen(0,"127.0.0.1",()=>process.stdout.write(JSON.stringify({port:server.address().port,pin:"sha256//"+pin,build})+"\n"));
 const commands=createInterface({input:process.stdin});
 commands.on("line",line=>{
+ if(line.startsWith("config-review-mode ")){
+   const mode=line.slice("config-review-mode ".length);
+   if(["normal","drift","missing","foreign"].includes(mode)){configFault=mode;configReads=0;process.stdout.write(JSON.stringify({mode})+"\n");}
+ }
+ if(line==="config-review-count")process.stdout.write(JSON.stringify({reads:configReads,effects:configEffects})+"\n");
  if(line==="selected-history-foreign"){selectedHistoryForeign=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-history-normal"){selectedHistoryForeign=false;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-lifecycle-query-drift"){selectedLifecycleQueryDrift=true;selectedLifecycleQueryReads=0;process.stdout.write(JSON.stringify({ready:true})+"\n");}

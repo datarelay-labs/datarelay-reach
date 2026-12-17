@@ -1308,6 +1308,40 @@ impl Workers {
         self.finish_native_scope(scope, answer)
     }
 
+    /// Existing revision inspectors, one pinned allocation, no new wire.
+    #[allow(dead_code)]
+    pub(crate) async fn native_ingestion_configuration_review(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        review: &crate::native::ConfigReview<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        if !review.valid() {
+            return crate::tools::status("INVALID_INPUT");
+        }
+        let Some(transport) = self.pin_native(scope, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if review.selected && !transport.tenant_current(page, review.tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
+        let answer = review
+            .observe(&transport, &transport.record, page, &bounds)
+            .await;
+        if !transport.current().await {
+            return self.finish_native_scope(scope, crate::tools::status("ROUTE_UNAVAILABLE"));
+        }
+        if review.selected && !transport.tenant_current(page, review.tenant) {
+            return self.finish_native_scope(scope, crate::tools::status("FORBIDDEN"));
+        }
+        if answer["status"] != "OK" {
+            return self.finish_native_scope(scope, answer);
+        }
+        self.finish_native_artifact(scope, crate::pages::annotate(answer, site, Some(page)))
+    }
+
     #[allow(dead_code)]
     pub(crate) async fn native_log_source_revision(
         &self,
