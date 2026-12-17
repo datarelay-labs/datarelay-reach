@@ -131,8 +131,8 @@ const server=https.createServer({key,cert},async(req,res)=>{
    if(req.method!=="GET"){selectedEffects++;return json({},403);}
    if(req.url==="/api/tenants?fields=cust_name,cust_id")
      return json({data:["tenant-a","tenant-b"].map(id=>({cust_id:id,cust_name:id}))});
-   if(commentFixture&&req.url==="/api/tenants/tenant-a")
-     return json({data:{cust_id:"tenant-a",org_id:identity.org_id}});
+   if(["/api/tenants/tenant-a","/api/tenants/tenant-b"].includes(req.url))
+     return json({data:{cust_id:req.url.split("/").pop(),org_id:identity.org_id}});
    const id=new URL(req.url,"https://fixture.invalid").searchParams.get("cust_id");
    if(["tenant-a","tenant-b"].includes(id)&&req.url==="/api/queries?cust_id="+id){
      selectedRequests.push(id);

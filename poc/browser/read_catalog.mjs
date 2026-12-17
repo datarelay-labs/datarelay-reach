@@ -1959,11 +1959,23 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           }
           return {status:"OK",rows,seen};
         };
-        const selectedRoster=async(tenant=selected)=>{
+        const selectedRoster=async(tenant=selected,verifyOwner=selectedCase||selectedEvent)=>{
           const roster=parseRoster(await read("/api/tenants?fields=cust_name,cust_id",262144));
           if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
           if(roster.status!=="OK")return {status:roster.status};
-          return {status:roster.seen.has(tenant)?"OK":"NOT_OBSERVED"};
+          if(!roster.seen.has(tenant))return {status:"NOT_OBSERVED"};
+          // Root roster membership is discovery, not proof of organization
+          // ownership. The exact tenant detail GET is already witnessed.
+          // Check before the SOC read and again before returning its result.
+          if(verifyOwner){
+            const owner=await read("/api/tenants/"+encodeURIComponent(tenant),262144);
+            if(!await sameIdentity()||owner.status===401)return {status:"AUTH_REQUIRED"};
+            if(owner.status===403)return {status:"FORBIDDEN"};
+            if(owner.status===404)return {status:"NOT_OBSERVED"};
+            if(owner.status!==200||owner.body?.data?.cust_id!==tenant)return {status:"UPSTREAM_ERROR"};
+            if(owner.body.data.org_id!==scopedOrganization)return {status:"FORBIDDEN"};
+          }
+          return {status:"OK"};
         };
         const projectSelectedQueries=async rows=>{
           if(!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
@@ -3896,7 +3908,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(selectedRead){
             const after=await read("/auth/is_authenticated",65536);
             if(after.status!==200||after.body?.isAuthenticated!==true)return {status:"AUTH_REQUIRED"};
-            const membership=await selectedRoster();
+            // A nested Case page already checks exact ownership on entry
+            // and exit. Do not add one owner GET per associated Alert.
+            const membership=await selectedRoster(tenant,!selectedCase);
             if(membership.status!=="OK")return membership;
           }
           const projected={id,index,timestamp:row.timestamp,...(selectedRead?{selected_tenant_id:selected,tenantid:row.tenantid,execution_authority:"unverified"}:{})};

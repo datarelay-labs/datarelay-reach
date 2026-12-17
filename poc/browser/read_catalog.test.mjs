@@ -6470,10 +6470,54 @@ test("selected lab query preserves flat AND, multivalue and tenant detail owners
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 
+test("root selected SOC list and event pages require exact organization ownership before and after read",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const tenant="tenant-a";let mode="ok",owners=0,reads=0;
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;globalThis.location={origin};
+ globalThis.fetch=async(url,opts)=>{
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[{cust_id:tenant,cust_name:"Lab"}]});
+  if(url==="/api/tenants/"+tenant){
+   owners++;assert.equal(opts.method,"GET");
+   if(mode==="denied")return reply({},403);
+   if(mode==="removed")return reply({},404);
+   return reply({data:{cust_id:mode==="wrong-id"?"other":tenant,org_id:mode==="wrong-org"||mode==="late-org"&&owners>1?"org-b":"org-a"}});
+  }
+  reads++;
+  if(url==="/api/cases?limit=50&include_details=false"){
+   assert.equal(opts.method,"GET");
+   return reply({data:{cases:[{_id:"case-1",name:"Lab Case",cust_id:tenant,status:"New",severity:"Low",score:10,created_at:1000}],total:1}});
+  }
+  assert.equal(url,"/api/asset_events");assert.equal(opts.method,"POST");
+  assert.ok(JSON.parse(opts.body).query.query.constant_score.filter.bool.must.some(m=>m.term?.["tenantid.keyword"]===tenant));
+  return reply({data:{timed_out:false,_shards:{failed:0},hits:{hits:[{_id:"event-1",_index:"aella-ser-fixture",_source:{tenantid:tenant,timestamp:1000}}]}}});
+ };
+ const base={origin,field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+  binding:sha(JSON.stringify(["u1","fixture","root","org-a",null])),strictSocInventory:true};
+ try{
+  for(const req of [
+   {op:{id:"case.list",path:"/api/cases?limit=50&include_details=false",method:"GET"},parameters:{selected_tenant_id:tenant}},
+   {op:{id:"event.search",path:"/api/asset_events",method:"POST"},parameters:{selected_tenant_id:tenant,start:0,end:2000,offset:0,limit:5}}
+  ]){
+   for(const [m,status,expectedReads] of [["ok","OK",1],["wrong-org","FORBIDDEN",0],["wrong-id","UPSTREAM_ERROR",0],
+    ["denied","FORBIDDEN",0],["removed","NOT_OBSERVED",0],["late-org","FORBIDDEN",1]]){
+    mode=m;owners=reads=0;
+    const result=await browserRead({...base,...req});
+    assert.equal(result.status,status,JSON.stringify({m,result}));assert.equal(reads,expectedReads);
+    if(m==="ok")assert.equal(owners,2);
+   }
+  }
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
+
 test("selected case alert inventory verifies every retained SER and stable case relationships",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- let tenant="tenant-a",mode="normal",relations=0,details=0,lookups=0,mutations=0;
+ let tenant="tenant-a",mode="normal",relations=0,details=0,lookups=0,mutations=0,owners=0;
  const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;globalThis.location={origin};
  const composite=i=>"12345678-1234-4123-8123-123456789abc"+String(1797468000000+i)+"-"+btoa("aella-ser-fixture");
@@ -6483,6 +6527,10 @@ test("selected case alert inventory verifies every retained SER and stable case 
   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return response({data:identity});
   if(url==="/api/tenants?fields=cust_name,cust_id")return response({data:["tenant-a","tenant-b"].map(cust_id=>({cust_id,cust_name:cust_id}))});
+  if(url==="/api/tenants/"+tenant){
+   owners++;assert.equal(opts.method,"GET");
+   return response({data:{cust_id:tenant,org_id:mode==="owner-foreign"||mode==="owner-drift"&&owners>1?"org-b":"org-a"}});
+  }
   if(url==="/api/cases/case-1"){
    details++;assert.equal(opts.method,"GET");
    return response({data:{_id:"case-1",cust_id:tenant,org_id:"org-a",status:mode==="case-drift"&&details===2?"Resolved":"New",
@@ -6511,7 +6559,7 @@ test("selected case alert inventory verifies every retained SER and stable case 
   }
   mutations++;assert.fail("unexpected request "+url);
  };
- const run=async(m,overrides={})=>{mode=m;relations=details=lookups=0;
+ const run=async(m,overrides={})=>{mode=m;relations=details=lookups=owners=0;
   return browserRead({origin,op:{id:"case.detail",path:"/api/cases",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,
     buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,null])),
     strictSocInventory:true,parameters:{selected_tenant_id:tenant,id:"case-1",include_alerts:true,...overrides}});
@@ -6522,8 +6570,10 @@ test("selected case alert inventory verifies every retained SER and stable case 
    assert.deepEqual(good.data.associated_alerts.map(r=>r.id),["alert-00","alert-01"]);
    assert.ok(good.data.associated_alerts.every(r=>r.tenantid===tenant));
    assert.equal(good.data.association_coverage,"count_matched");assert.equal(good.data.completeness,"unverified");
-   assert.deepEqual([details,relations,lookups],[2,2,2]);
+   assert.deepEqual([details,relations,lookups,owners],[2,2,2,2]);
   }
+  assert.deepEqual(await run("owner-foreign"),{status:"FORBIDDEN"});assert.equal(lookups,0);
+  assert.deepEqual(await run("owner-drift"),{status:"FORBIDDEN"});assert.equal(lookups,2);
   const compositePage=await run("composite");assert.equal(compositePage.status,"OK",JSON.stringify(compositePage));
   assert.deepEqual(compositePage.data.associated_alerts.map(r=>r.id),[composite(0),composite(1)]);
   assert.equal(compositePage.data.association_coverage,"count_matched");
@@ -7481,13 +7531,18 @@ test("selected alert source reads exact tenant document and preserves nested nat
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex"),reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  const source={tenantid:"tenant-a",timestamp:1000,score:80,event_type:"fixture",nested:{items:[{label:"example",count:2}]}};
- let row=structuredClone(source),mode="normal",requests=0,include=true;
+ let row=structuredClone(source),mode="normal",requests=0,include=true,owners=0;
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
   if(url==="/auth/build_hash")return reply({data:"fixture-build"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[{cust_id:"tenant-a",cust_name:"Lab"}]});
+  if(url==="/api/tenants/tenant-a"){
+   owners++;assert.equal(options.method,"GET");
+   if(mode==="owner-denied")return reply({},403);
+   return reply({data:{cust_id:"tenant-a",...(mode==="owner-missing"?{}:{org_id:mode==="owner-foreign"||mode==="owner-drift"&&owners>1?"org-b":"org-a"})}});
+  }
   assert.equal(url,"/api/asset_events");assert.equal(options.method,"POST");requests++;
   const q=JSON.parse(options.body).query;
   assert.deepEqual(q._source,include?true:["tenantid","timestamp","score","severity"]);
@@ -7505,5 +7560,9 @@ test("selected alert source reads exact tenant document and preserves nested nat
   row=source;mode="denied";assert.equal((await run()).status,"FORBIDDEN");
   mode="normal";include=false;const minimal=await run(false);assert.equal(minimal.status,"OK");assert.equal(Object.hasOwn(minimal.data,"source"),false);
   assert.equal(requests,5);
+  for(const m of ["owner-denied","owner-missing","owner-foreign"]){
+   mode=m;owners=0;assert.equal((await run(false)).status,"FORBIDDEN");assert.equal(requests,5);
+  }
+  mode="owner-drift";owners=0;assert.equal((await run(false)).status,"FORBIDDEN");assert.equal(requests,6);
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
