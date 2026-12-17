@@ -81,6 +81,14 @@ pub(crate) enum AthRead<'a> {
         tenant: &'a str,
         id: &'a str,
     },
+    SelectedQueryDefinition {
+        tenant: &'a str,
+        id: &'a str,
+    },
+    SelectedWatcherReferences {
+        tenant: &'a str,
+        id: &'a str,
+    },
     SelectedQueryReview {
         tenant: &'a str,
         id: &'a str,
@@ -260,6 +268,22 @@ impl AthRead<'_> {
             Self::SelectedQuery { tenant, id } if valid_selected_tenant(tenant) && valid_id(id) => {
                 (
                     "internal.query.selected_detail",
+                    json!({"selected_tenant_id":tenant,"id":id}),
+                )
+            }
+            Self::SelectedQueryDefinition { tenant, id }
+                if valid_selected_tenant(tenant) && valid_id(id) =>
+            {
+                (
+                    "internal.query.selected_definition",
+                    json!({"selected_tenant_id":tenant,"id":id}),
+                )
+            }
+            Self::SelectedWatcherReferences { tenant, id }
+                if valid_selected_tenant(tenant) && valid_watcher_handle(id) =>
+            {
+                (
+                    "internal.ath.selected_references",
                     json!({"selected_tenant_id":tenant,"id":id}),
                 )
             }

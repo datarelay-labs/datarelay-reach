@@ -233,6 +233,12 @@ async fn private_native_selected_query_review() {
     run_fixture(Fault::SelectedQueryReview).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_selected_ath_leaves() {
+    run_fixture(Fault::SelectedAthLeaves).await;
+}
+
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_ath_lifecycle() {
@@ -446,6 +452,7 @@ enum Fault {
     SelectedInvestigation,
     ReceiptEpoch,
     SelectedQueryReview,
+    SelectedAthLeaves,
     ManualDispatch(bool),
     QueryRename(u8),
 }
@@ -469,7 +476,8 @@ async fn run_fixture(mode: Fault) {
     let lifecycle = mode == Fault::AthLifecycle;
     let receipt_epoch = mode == Fault::ReceiptEpoch;
     let investigation = mode == Fault::SelectedInvestigation || receipt_epoch;
-    let review = mode == Fault::SelectedQueryReview;
+    let selected_leaves = mode == Fault::SelectedAthLeaves;
+    let review = mode == Fault::SelectedQueryReview || selected_leaves;
     let work_tenant = mode == Fault::WorkTenantBinding;
     let selected = mode == Fault::SelectedQueries || investigation || review || work_tenant;
     let fault = mode != Fault::None
@@ -1260,6 +1268,99 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(counts["requests"].as_array().unwrap().len(), 4, "{counts}");
             assert_eq!(counts["effects"], 0);
             eprintln!("WORK_TENANT_BINDING inherited UI confirmed; concurrent A/B; 4 authorized reads, 0 effects; replacement proof required; closed work denied");
+            return;
+        }
+        if selected_leaves {
+            use crate::native::AthRead;
+            let (peer, peer_page) = selected_peer.as_ref().unwrap();
+            let read_a = |op| workers.read_native_ath(&scope, &id, &page, op, bounds());
+            let read_b = |op| workers.read_native_ath(peer, &id, peer_page, op, bounds());
+            let a = read_a(AthRead::SelectedQueryDefinition {
+                tenant: "tenant-a",
+                id: "q-tenant-a",
+            })
+            .await;
+            let b = read_b(AthRead::SelectedQueryDefinition {
+                tenant: "tenant-b",
+                id: "q-tenant-b",
+            })
+            .await;
+            for (r, t, q) in [
+                (&a, "tenant-a", "q-tenant-a"),
+                (&b, "tenant-b", "q-tenant-b"),
+            ] {
+                assert_eq!(r["status"], "OK", "{r}");
+                assert_eq!(r["data"]["selected_tenant_id"], t);
+                assert_eq!(r["data"]["id"], q);
+                assert_eq!(r["data"]["execution_authority"], "unverified");
+            }
+            let shared = read_a(AthRead::SelectedQueryDefinition {
+                tenant: "tenant-a",
+                id: "q-shared",
+            })
+            .await;
+            assert_eq!(shared["status"], "OK", "{shared}");
+            assert_eq!(shared["data"]["scope"], "shared");
+            let own = "dddddddddddddddddddddddd";
+            let references = || AthRead::SelectedWatcherReferences {
+                tenant: "tenant-a",
+                id: own,
+            };
+            assert_eq!(read_a(references()).await["status"], "OK");
+            assert_eq!(read_b(references()).await["status"], "FORBIDDEN");
+            assert_eq!(
+                read_b(AthRead::SelectedQueryDefinition {
+                    tenant: "tenant-b",
+                    id: "q-tenant-a"
+                })
+                .await["status"],
+                "NOT_OBSERVED"
+            );
+            assert_eq!(
+                read_b(AthRead::SelectedWatcherReferences {
+                    tenant: "tenant-b",
+                    id: own
+                })
+                .await["status"],
+                "NOT_OBSERVED"
+            );
+            for (variant, expected) in [
+                ("custom-alert", "OK"),
+                ("custom-alert-drift", "REVISION_CHANGED"),
+            ] {
+                writeln!(fixture.0.stdin.as_mut().unwrap(), "review-mode {variant}").unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"mode":variant})
+                );
+                let r = read_a(references()).await;
+                assert_eq!(r["status"], expected, "{variant}: {r}");
+                if expected == "OK" {
+                    let config = &r["data"]["definition"]["configuration_evidence"];
+                    assert_eq!(config["layout"], "custom_alert_action_local");
+                    assert_eq!(config["custom_alert"]["event_name"], "custom_fixture");
+                    assert_eq!(config["total_hits_gte"], json!([2]));
+                    assert_eq!(r["data"]["execution_authority"], "unverified");
+                    assert!(!r.to_string().contains("fixture-script-not-returned"));
+                } else {
+                    assert!(r.get("data").is_none());
+                }
+            }
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"review-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let counts: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(counts["posts"], 0);
+            assert_eq!(counts["effects"], 0);
+            eprintln!("SELECTED_ATH_LEAF_WITNESS two Work scopes, own/shared definition reads, foreign reference refused, Custom Alert structure and revision drift verified, zero POST/effect");
             return;
         }
         if review {
@@ -3085,6 +3186,99 @@ async fn run_fixture(mode: Fault) {
         }
         if lifecycle {
             use crate::native::AthRead;
+            // Exercise real Chromium, the bound Worker and the independently
+            // validating Core. The fake DP changes only its returned scope.
+            let read = |op| workers.read_native_ath(&scope, &id, &page, op, bounds());
+            for (fault, operations) in [
+                (
+                    "normal",
+                    vec![
+                        AthRead::SavedQueries,
+                        AthRead::SavedQuery("query-1"),
+                        AthRead::SavedDefinition("query-1"),
+                        AthRead::Watchers,
+                        AthRead::Watcher("watcher-1"),
+                        AthRead::WatcherDefinition("watcher-1"),
+                        AthRead::RunHistory {
+                            id: "watcher-1",
+                            manual: true,
+                        },
+                    ],
+                ),
+                (
+                    "foreign-query",
+                    vec![
+                        AthRead::SavedQueries,
+                        AthRead::SavedQuery("query-1"),
+                        AthRead::SavedDefinition("query-1"),
+                    ],
+                ),
+                (
+                    "foreign-query-org",
+                    vec![
+                        AthRead::SavedQueries,
+                        AthRead::SavedQuery("query-1"),
+                        AthRead::SavedDefinition("query-1"),
+                    ],
+                ),
+                (
+                    "foreign-watcher",
+                    vec![
+                        AthRead::Watchers,
+                        AthRead::Watcher("watcher-1"),
+                        AthRead::WatcherDefinition("watcher-1"),
+                    ],
+                ),
+                (
+                    "foreign-watcher-org",
+                    vec![
+                        AthRead::Watchers,
+                        AthRead::Watcher("watcher-1"),
+                        AthRead::WatcherDefinition("watcher-1"),
+                    ],
+                ),
+                (
+                    "foreign-history",
+                    vec![
+                        AthRead::RunHistory {
+                            id: "watcher-1",
+                            manual: true,
+                        },
+                        AthRead::RunHistory {
+                            id: "watcher-1",
+                            manual: false,
+                        },
+                    ],
+                ),
+            ] {
+                writeln!(
+                    fixture.0.stdin.as_mut().unwrap(),
+                    "fixed-leaf-fault {fault}"
+                )
+                .unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"fault":fault})
+                );
+                for op in operations {
+                    let result = read(op).await;
+                    if fault == "normal" {
+                        assert_eq!(result["status"], "OK", "{result}");
+                    } else {
+                        assert_eq!(result, json!({"status":"FORBIDDEN"}), "{fault}: {result}");
+                    }
+                }
+            }
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "fixed-leaf-fault normal").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"fault":"normal"})
+            );
+            eprintln!("FIXED_ATH_LEAF_WITNESS seven positive operations; fourteen foreign tenant/organization/history responses denied with no data");
             let initial = workers
                 .read_native_ath(
                     &scope,

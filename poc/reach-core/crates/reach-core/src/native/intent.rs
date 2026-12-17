@@ -3245,28 +3245,104 @@ fn valid_ath_lifecycle(p: &Value, body: &Value) -> bool {
         if h["state"] == "not_observed" {
             return h.as_object().is_some_and(|o| o.len() == 1);
         }
-        let r = &h["run"];
         h["state"] == "observed"
             && h.as_object().is_some_and(|o| o.len() == 2)
-            && r.as_object().is_some_and(|o| o.len() == 5)
-            && r["id"] == p["id"]
-            && r["kind"] == *kind
-            && positive(&r["start_ts"])
-            && positive(&r["end_ts"])
-            && r["end_ts"].as_u64() >= r["start_ts"].as_u64()
-            && r["stages"].as_object().is_some_and(|o| {
-                !o.is_empty()
-                    && o.iter().all(|(k, v)| {
-                        matches!(
-                            k.as_str(),
-                            "schedule" | "check" | "input" | "condition" | "action"
-                        ) && matches!(
-                            v.as_str(),
-                            Some("success" | "failure" | "partial" | "skipped")
-                        )
-                    })
-            })
+            && valid_fixed_run(&p["id"], kind, &h["run"])
     })
+}
+
+fn valid_fixed_run(id: &Value, kind: &str, r: &Value) -> bool {
+    let positive = |v: &Value| v.as_u64().is_some_and(|n| (1..=MAX_SAFE).contains(&n));
+    matches!(kind, "manual" | "scheduled")
+        && r.as_object().is_some_and(|o| o.len() == 5)
+        && r["id"] == *id
+        && r["kind"] == kind
+        && positive(&r["start_ts"])
+        && positive(&r["end_ts"])
+        && r["end_ts"].as_u64() >= r["start_ts"].as_u64()
+        && r["stages"].as_object().is_some_and(|o| {
+            !o.is_empty()
+                && o.iter().all(|(k, v)| {
+                    matches!(
+                        k.as_str(),
+                        "schedule" | "check" | "input" | "condition" | "action"
+                    ) && matches!(
+                        v.as_str(),
+                        Some("success" | "failure" | "partial" | "skipped")
+                    )
+                })
+        })
+}
+
+/// Independently check every fixed-account ATH leaf before consuming it in
+/// Core. Worker-side authorization and account proof remain mandatory.
+fn valid_fixed_ath_leaf(op: &str, p: &Value, body: &Value) -> bool {
+    let d = &body["data"];
+    let keys = |v: &Value, n: usize| v.as_object().is_some_and(|o| o.len() == n);
+    let name = |v: &Value| v.as_str().is_some_and(|s| bounded(s, 256));
+    let id = |v: &Value| v.as_str().is_some_and(valid_id);
+    let positive = |v: &Value| v.as_u64().is_some_and(|n| (1..=MAX_SAFE).contains(&n));
+    let summary = |v: &Value, watcher: bool| {
+        keys(v, if watcher { 3 } else { 2 })
+            && id(&v["id"])
+            && name(&v["name"])
+            && (!watcher || v["active"].is_boolean())
+    };
+    if !keys(body, 2) {
+        return false;
+    }
+    match op {
+        "query.saved.list" | "alert.watcher.list" => {
+            let mut seen = std::collections::HashSet::new();
+            keys(p, 0)
+                && keys(d, 2)
+                && d["completeness"] == "unverified"
+                && d["items"].as_array().is_some_and(|rows| {
+                    rows.len() <= 1000
+                        && rows.iter().all(|v| {
+                            summary(v, op == "alert.watcher.list")
+                                && seen.insert(v["id"].as_str().unwrap())
+                        })
+                })
+        }
+        "query.saved.detail" | "alert.watcher.detail" => {
+            keys(p, 1)
+                && id(&p["id"])
+                && d["id"] == p["id"]
+                && summary(d, op == "alert.watcher.detail")
+        }
+        "ath.run.history" => {
+            keys(p, 2)
+                && id(&p["id"])
+                && p["kind"]
+                    .as_str()
+                    .is_some_and(|k| valid_fixed_run(&p["id"], k, d))
+        }
+        "query.saved.definition" => {
+            keys(p, 1)
+                && id(&p["id"])
+                && keys(d, 5)
+                && d["id"] == p["id"]
+                && name(&d["name"])
+                && d["definition_revision"].as_str().is_some_and(revision)
+                && d["semantics"] == "unverified"
+                && selected_condition_evidence(&d["conditions"], true)
+        }
+        "ath.definition.read" => {
+            keys(p, 1)
+                && id(&p["id"])
+                && keys(d, 8)
+                && d["id"] == p["id"]
+                && name(&d["name"])
+                && d["active"].is_boolean()
+                && id(&d["query_id"])
+                && positive(&d["interval_minutes"])
+                && positive(&d["minimum_hits"])
+                && d["definition_revision"].as_str().is_some_and(revision)
+                && d["definition_kind"] == "single_query_threshold_actionless"
+        }
+        _ => false,
+    }
 }
 
 fn valid_selected_inventory(p: &Value, body: &Value, detail: bool) -> bool {
@@ -3301,6 +3377,29 @@ fn valid_selected_inventory(p: &Value, body: &Value, detail: bool) -> bool {
         })
 }
 
+fn valid_selected_watcher_summary(row: &Value) -> bool {
+    row.as_object().is_some_and(|o| o.len() == 6)
+        && row["id"].as_str().is_some_and(super::valid_watcher_handle)
+        && row["logical_id"].as_str().is_some_and(|id| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id.trim() == id
+                && id.as_bytes()[0].is_ascii_alphanumeric()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-'))
+        })
+        && row["name"]
+            .as_str()
+            .is_some_and(|n| !n.trim().is_empty() && bounded(n, 256))
+        && row["active"].is_boolean()
+        && matches!(row["scope"].as_str(), Some("selected" | "shared"))
+        && matches!(
+            row["organization_evidence"].as_str(),
+            Some("matched" | "not_returned")
+        )
+}
+
 fn valid_selected_watchers(p: &Value, body: &Value, detail: bool) -> bool {
     let d = &body["data"];
     let mut ids = std::collections::HashSet::new();
@@ -3321,31 +3420,9 @@ fn valid_selected_watchers(p: &Value, body: &Value, detail: bool) -> bool {
             rows.len() <= 1000
                 && (!detail || (rows.len() == 1 && rows[0]["id"] == p["id"]))
                 && rows.iter().all(|row| {
-                    row.as_object().is_some_and(|o| o.len() == 6)
-                        && row["id"]
-                            .as_str()
-                            .is_some_and(|id| super::valid_watcher_handle(id) && ids.insert(id))
-                        && row["logical_id"].as_str().is_some_and(|id| {
-                            !id.is_empty()
-                                && id.len() <= 128
-                                && id.trim() == id
-                                && id.as_bytes()[0].is_ascii_alphanumeric()
-                                && id.bytes().all(|b| {
-                                    b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-')
-                                })
-                                && logical.insert(id)
-                        })
-                        && row["name"].as_str().is_some_and(|n| {
-                            !n.trim().is_empty()
-                                && n.len() <= 256
-                                && !n.chars().any(char::is_control)
-                        })
-                        && row["active"].is_boolean()
-                        && matches!(row["scope"].as_str(), Some("selected" | "shared"))
-                        && matches!(
-                            row["organization_evidence"].as_str(),
-                            Some("matched" | "not_returned")
-                        )
+                    valid_selected_watcher_summary(row)
+                        && ids.insert(row["id"].as_str().unwrap())
+                        && logical.insert(row["logical_id"].as_str().unwrap())
                 })
         })
 }
@@ -3558,11 +3635,63 @@ fn valid_embedded_conditions(q: &Value, w: &Value) -> bool {
             }
 }
 
+// A selected definition is structural evidence only. Reuse the same
+// validator whether it appears in a lifecycle, dependency or leaf result.
+fn valid_selected_definition(w: &Value) -> bool {
+    let Some(ids) = w["query_ids"].as_array() else {
+        return false;
+    };
+    let simple = w["definition_kind"] == "single_query_threshold_actionless";
+    let mut seen = std::collections::HashSet::new();
+    let summary = json!({"id":w["id"],"logical_id":w["logical_id"],"name":w["name"],
+        "active":w["active"],"scope":w["scope"],"organization_evidence":w["organization_evidence"]});
+    valid_selected_watcher_summary(&summary)
+        && valid_action_configuration(w)
+        && w.as_object().is_some_and(|o| {
+            o.len()
+                == if simple {
+                    11
+                } else {
+                    9 + usize::from(w.get("configuration_evidence").is_some())
+                }
+        })
+        && w["definition_revision"].as_str().is_some_and(revision)
+        && ids.len() <= 16
+        && ids
+            .iter()
+            .all(|id| id.as_str().is_some_and(|s| valid_id(s) && seen.insert(s)))
+        && if simple {
+            ids.len() == 1
+                && ["interval_minutes", "minimum_hits"]
+                    .iter()
+                    .all(|k| w[*k].as_u64().is_some_and(|n| (1..=MAX_SAFE).contains(&n)))
+        } else {
+            w["definition_kind"] == "unrecognized"
+                && w.get("interval_minutes").is_none()
+                && w.get("minimum_hits").is_none()
+        }
+}
+
+fn valid_selected_references(p: &Value, body: &Value) -> bool {
+    let d = &body["data"];
+    p.as_object().is_some_and(|o| o.len() == 2)
+        && p["selected_tenant_id"]
+            .as_str()
+            .is_some_and(super::valid_selected_tenant)
+        && p["id"].as_str().is_some_and(super::valid_watcher_handle)
+        && body.as_object().is_some_and(|o| o.len() == 2)
+        && d.as_object().is_some_and(|o| o.len() == 5)
+        && d["selected_tenant_id"] == p["selected_tenant_id"]
+        && d["snapshot"] == "non_atomic"
+        && d["completeness"] == "unverified"
+        && d["execution_authority"] == "unverified"
+        && d["definition"]["id"] == p["id"]
+        && valid_selected_definition(&d["definition"])
+}
+
 fn valid_selected_lifecycle(p: &Value, body: &Value) -> bool {
     let d = &body["data"];
     let w = &d["definition"];
-    let simple = w["definition_kind"] == "single_query_threshold_actionless";
-    let positive = |v: &Value| v.as_u64().is_some_and(|n| (1..=MAX_SAFE).contains(&n));
     let Some(ids) = w["query_ids"].as_array() else {
         return false;
     };
@@ -3589,43 +3718,8 @@ fn valid_selected_lifecycle(p: &Value, body: &Value) -> bool {
         && d["execution_authority"] == "unverified"
         && d["snapshot"] == "non_atomic"
         && d["completeness"] == "unverified"
-        && valid_action_configuration(w)
-        && w.as_object().is_some_and(|o| {
-            o.len()
-                == if simple {
-                    11
-                } else {
-                    9 + usize::from(w.get("configuration_evidence").is_some())
-                }
-        })
+        && valid_selected_definition(w)
         && w["id"] == p["id"]
-        && w["active"].is_boolean()
-        && w["definition_revision"].as_str().is_some_and(revision)
-        && w["logical_id"].as_str().is_some_and(|id| {
-            !id.is_empty()
-                && id.len() <= 128
-                && id.trim() == id
-                && id.as_bytes()[0].is_ascii_alphanumeric()
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-'))
-        })
-        && w["name"]
-            .as_str()
-            .is_some_and(|n| !n.trim().is_empty() && bounded(n, 256))
-        && matches!(w["scope"].as_str(), Some("selected" | "shared"))
-        && matches!(
-            w["organization_evidence"].as_str(),
-            Some("matched" | "not_returned")
-        )
-        && (if simple {
-            ids.len() == 1 && positive(&w["interval_minutes"]) && positive(&w["minimum_hits"])
-        } else {
-            w["definition_kind"] == "unrecognized"
-                && w.get("interval_minutes").is_none()
-                && w.get("minimum_hits").is_none()
-        })
-        && ids.len() <= 16
         && ids.len() == queries.len()
         && ids.iter().zip(queries).all(|(id, q)| {
             id.as_str()
@@ -3846,33 +3940,8 @@ fn valid_selected_query_review(p: &Value, body: &Value) -> bool {
                 let Some(ids) = w["query_ids"].as_array() else {
                     return false;
                 };
-                let mut seen = std::collections::HashSet::new();
-                let simple = w["definition_kind"] == "single_query_threshold_actionless";
-                if !valid_action_configuration(w)
-                    || !w.as_object().is_some_and(|o| {
-                        o.len()
-                            == if simple {
-                                11
-                            } else {
-                                9 + usize::from(w.get("configuration_evidence").is_some())
-                            }
-                    })
-                    || !w["definition_revision"].as_str().is_some_and(revision)
-                    || ids.len() > 16
-                    || !ids
-                        .iter()
-                        .all(|id| id.as_str().is_some_and(|s| valid_id(s) && seen.insert(s)))
+                if !valid_selected_definition(w)
                     || ids.contains(&p["id"]) != (category == "references")
-                    || if simple {
-                        ids.len() != 1
-                            || !["interval_minutes", "minimum_hits"].iter().all(|k| {
-                                w[*k].as_u64().is_some_and(|n| (1..=MAX_SAFE).contains(&n))
-                            })
-                    } else {
-                        w["definition_kind"] != "unrecognized"
-                            || w.get("interval_minutes").is_some()
-                            || w.get("minimum_hits").is_some()
-                    }
                 {
                     return false;
                 }
@@ -3989,6 +4058,43 @@ pub(crate) fn validate_inspection(
         return outcome;
     };
     let exact_page = || pages.iter().any(|id| id == page);
+    if matches!(
+        operation,
+        Some(
+            "query.saved.list"
+                | "query.saved.detail"
+                | "alert.watcher.list"
+                | "alert.watcher.detail"
+                | "ath.run.history"
+                | "query.saved.definition"
+                | "ath.definition.read"
+                | "internal.query.selected_definition"
+                | "internal.ath.selected_references"
+        )
+    ) && body["status"] != "OK"
+    {
+        let status = body["status"].as_str().filter(|s| {
+            matches!(
+                *s,
+                "AUTH_REQUIRED"
+                    | "FORBIDDEN"
+                    | "CONFLICT"
+                    | "NOT_OBSERVED"
+                    | "REVISION_CHANGED"
+                    | "INVALID_INPUT"
+                    | "UPSTREAM_ERROR"
+                    | "LIMIT_EXCEEDED"
+                    | "DEADLINE_REACHED"
+                    | "BROWSER_BUSY"
+                    | "ROUTE_UNAVAILABLE"
+            )
+        });
+        return PageOutcome::Bare(tools::status(if exact_page() && eligible(site) {
+            status.unwrap_or("UPSTREAM_ERROR")
+        } else {
+            "UPSTREAM_ERROR"
+        }));
+    }
     let valid = match (operation, body["status"].as_str()) {
         (Some("internal.work.tenant.verify"), Some("OK")) => {
             let p = &input["parameters"];
@@ -4410,6 +4516,33 @@ pub(crate) fn validate_inspection(
             exact_page() && valid_rename_plan(site, &input["parameters"], body)
         }
         (Some("internal.query.rename.plan"), Some("OK" | "UNCHANGED")) => false,
+        (
+            Some(
+                op @ ("query.saved.list"
+                | "query.saved.detail"
+                | "alert.watcher.list"
+                | "alert.watcher.detail"
+                | "ath.run.history"
+                | "query.saved.definition"
+                | "ath.definition.read"),
+            ),
+            Some("OK"),
+        ) => exact_page() && eligible(site) && valid_fixed_ath_leaf(op, &input["parameters"], body),
+        (Some("internal.query.selected_definition"), Some("OK")) => {
+            let p = &input["parameters"];
+            exact_page()
+                && eligible(site)
+                && p.as_object().is_some_and(|o| o.len() == 2)
+                && p["id"].as_str().is_some_and(valid_id)
+                && p["selected_tenant_id"]
+                    .as_str()
+                    .is_some_and(super::valid_selected_tenant)
+                && body.as_object().is_some_and(|o| o.len() == 2)
+                && valid_selected_query_definition(p, &body["data"])
+        }
+        (Some("internal.ath.selected_references"), Some("OK")) => {
+            exact_page() && eligible(site) && valid_selected_references(&input["parameters"], body)
+        }
         (Some("internal.query.selected_review"), Some("OK")) => {
             exact_page()
                 && eligible(site)
@@ -4520,6 +4653,130 @@ mod tests {
             assert!(matches!(check(bad, "page"), PageOutcome::Bare(_)));
         }
         assert!(matches!(check(body, "foreign-page"), PageOutcome::Bare(_)));
+    }
+
+    #[test]
+    fn ath_leaf_routes_independently_reject_substituted_projection() {
+        let site = site(
+            "fixture",
+            "https://fixture.invalid",
+            Kind::Dp,
+            Some("fixture"),
+        );
+        let rev = "a".repeat(64);
+        let query = json!({"id":"query-1","name":"Fixture query"});
+        let watcher = json!({"id":"watcher-1","name":"Fixture ATH","active":false});
+        let conditions = json!({"modifier":"or","conditions":[{"modifier":"and","conditions":[
+            {"field":"event_type","type":"string","op":"==","value":["dns"]}]}]});
+        let selected_id = "0123456789abcdef01234567";
+        let selected = json!({"id":selected_id,"logical_id":"Selected ATH","name":"Fixture ATH","active":false,
+            "scope":"selected","organization_evidence":"matched","definition_revision":rev,
+            "definition_kind":"single_query_threshold_actionless","query_ids":["query-1"],
+            "interval_minutes":5,"minimum_hits":2});
+        let scenarios = [
+            (
+                "query.saved.list",
+                json!({}),
+                json!({"items":[query],"completeness":"unverified"}),
+            ),
+            ("query.saved.detail", json!({"id":"query-1"}), query.clone()),
+            (
+                "alert.watcher.list",
+                json!({}),
+                json!({"items":[watcher],"completeness":"unverified"}),
+            ),
+            (
+                "alert.watcher.detail",
+                json!({"id":"watcher-1"}),
+                watcher.clone(),
+            ),
+            (
+                "ath.run.history",
+                json!({"id":"watcher-1","kind":"manual"}),
+                json!({"id":"watcher-1","kind":"manual","start_ts":1000,"end_ts":2000,"stages":{"input":"success","action":"skipped"}}),
+            ),
+            (
+                "query.saved.definition",
+                json!({"id":"query-1"}),
+                json!({"id":"query-1","name":"Fixture query","conditions":conditions,"definition_revision":rev,"semantics":"unverified"}),
+            ),
+            (
+                "ath.definition.read",
+                json!({"id":"watcher-1"}),
+                json!({"id":"watcher-1","name":"Fixture ATH","active":false,"query_id":"query-1","interval_minutes":5,
+                    "minimum_hits":2,"definition_revision":rev,"definition_kind":"single_query_threshold_actionless"}),
+            ),
+            (
+                "internal.query.selected_definition",
+                json!({"selected_tenant_id":"tenant-a","id":"query-1"}),
+                json!({"selected_tenant_id":"tenant-a","id":"query-1","name":"Fixture query","scope":"selected",
+                    "conditions":conditions,"definition_revision":rev,"build_revision":rev,"execution_shape":"bare_conditions",
+                    "semantics":"unverified","execution_authority":"unverified"}),
+            ),
+            (
+                "internal.ath.selected_references",
+                json!({"selected_tenant_id":"tenant-a","id":selected_id}),
+                json!({"selected_tenant_id":"tenant-a","definition":selected,"snapshot":"non_atomic","completeness":"unverified","execution_authority":"unverified"}),
+            ),
+        ];
+        for (op, parameters, data) in scenarios {
+            let input = json!({"operation":op,"parameters":parameters});
+            let check = |body: Value, page: &str| {
+                validate_inspection(
+                    &site,
+                    "page",
+                    &input,
+                    PageOutcome::Done {
+                        body,
+                        pages: vec![page.into()],
+                    },
+                )
+            };
+            let good = json!({"status":"OK","data":data});
+            assert!(
+                matches!(check(good.clone(), "page"), PageOutcome::Done { .. }),
+                "{op}: {good}"
+            );
+            let bad = |body| {
+                assert!(
+                    matches!(check(body,"page"),PageOutcome::Bare(ref v) if v == &json!({"status":"UPSTREAM_ERROR"})),
+                    "{op}"
+                )
+            };
+            assert!(
+                matches!(check(good.clone(), "foreign-page"), PageOutcome::Bare(_)),
+                "{op}"
+            );
+            let mut extra = good.clone();
+            extra["data"]["tenant_secret"] = json!("foreign");
+            bad(extra);
+            let mut modified = good.clone();
+            match op {
+                "query.saved.list" | "alert.watcher.list" => {
+                    modified["data"]["items"] = json!([data["items"][0], data["items"][0]]);
+                }
+                "ath.run.history" => modified["data"]["end_ts"] = json!(999),
+                "query.saved.definition" => {
+                    modified["data"]["conditions"]["conditions"][0]["conditions"][0]
+                        ["caseSensitive"] = json!(false)
+                }
+                "ath.definition.read" => modified["data"]["minimum_hits"] = json!(0),
+                "internal.query.selected_definition" => {
+                    modified["data"]["selected_tenant_id"] = json!("tenant-b")
+                }
+                "internal.ath.selected_references" => {
+                    modified["data"]["definition"]["query_ids"] = json!(["query-1", "query-1"])
+                }
+                _ => modified["data"]["id"] = json!("foreign"),
+            }
+            bad(modified);
+            bad(json!({"status":"UNCHANGED","data":data}));
+            assert!(
+                matches!(check(json!({"status":"FORBIDDEN","data":{"tenant_secret":"foreign"}}),"page"),
+                PageOutcome::Bare(ref v) if v == &json!({"status":"FORBIDDEN"})),
+                "{op}"
+            );
+        }
     }
 
     #[test]

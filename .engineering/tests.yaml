@@ -654,6 +654,27 @@ scenarios:
       - "Isolated loopback Case without org_id, with exact tenant-detail org ownership: admitted analysis, read-only Worker plan, exactly one Artifact-bound Root comment POST, assigned-ID durable receipt and positive readback; duplicate request and same artifact replay denied; original analyst note unchanged"
     release_gate: false
 
+  - id: POC-NATIVE-SELECTED-ATH-LEAVES-001
+    cost: medium
+    estimated_seconds: 60
+    timeout_seconds: 180
+    agent_default: false
+    scope: integration
+    name: Private Selected ATH definition and reference evidence
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_selected_ath_leaves -- --ignored --test-threads=1"
+    invariants:
+      - "Private typed Selected query-definition and ATH-reference leaves use the original Work/tenant/page and independent Core projection validator, with shared definition distinguished from owned definition"
+      - "Actual Chromium Worker reads synthetic selected Custom Alert structural evidence, discards script content, refuses changed revision and foreign Work/tenant/definition; zero upstream POST or effect; no executable or public capability promotion"
+    release_gate: false
+
   - id: POC-NATIVE-RECEIPT-EPOCH-001
     cost: medium
     estimated_seconds: 60
@@ -696,6 +717,7 @@ scenarios:
       - "Actionless ATH active state and exact definition plus saved query revisions verified before and after separate observed history reads"
       - "Manual and scheduled history distinct; missing is not_observed, forbidden or changed scope/revision refuses evidence; no causal attribution or atomic snapshot claim"
       - "Synthetic upstream inactive to active transition with old revision refusal; no Native mutation or run request"
+      - "Seven legacy fixed-account ATH leaf projections independently checked in Rust Core and exercised through the actual Chromium Worker; foreign query/watcher tenant and organization and foreign run history refused without data; original lifecycle remains read-only"
     release_gate: false
 
   - id: POC-NATIVE-SOC-001
