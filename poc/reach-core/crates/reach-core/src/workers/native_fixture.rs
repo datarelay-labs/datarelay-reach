@@ -1376,6 +1376,102 @@ async fn run_fixture(mode: Fault) {
                     json!({"status":"FORBIDDEN"})
                 );
             }
+
+            if !selected_config {
+                let evidence = json!({"tenant_id":review.tenant,"organization_id":review.organization,
+                    "build_revision":review.build_revision,"sensor_id":"sensor-1","profile_id":"profile-1",
+                    "source":"fixture-source","parser":"AIX","event_type":"fixture-event","start":100000,"end":200000});
+                for (mode, status, assignment, normalized, errors, queries) in [
+                    (
+                        "normal",
+                        "OK",
+                        "SAVED_AND_ASSIGNED",
+                        "normalized_match",
+                        "not_observed",
+                        2,
+                    ),
+                    (
+                        "ingestion-empty",
+                        "OK",
+                        "SAVED_AND_ASSIGNED",
+                        "not_observed",
+                        "not_observed",
+                        2,
+                    ),
+                    (
+                        "ingestion-error",
+                        "OK",
+                        "SAVED_AND_ASSIGNED",
+                        "normalized_match",
+                        "parser_error",
+                        2,
+                    ),
+                    (
+                        "assignment-mismatch",
+                        "OK",
+                        "ASSIGNMENT_MISMATCH",
+                        "normalized_match",
+                        "not_observed",
+                        2,
+                    ),
+                    ("drift", "OK", "", "", "", 0),
+                    ("assignment-drift", "REVISION_CHANGED", "", "", "", 2),
+                    ("post-ingestion-drift", "REVISION_CHANGED", "", "", "", 2),
+                    ("ingestion-foreign", "UPSTREAM_ERROR", "", "", "", 1),
+                    ("ingestion-auth", "AUTH_REQUIRED", "", "", "", 1),
+                ] {
+                    writeln!(
+                        fixture.0.stdin.as_mut().unwrap(),
+                        "config-review-mode {mode}"
+                    )
+                    .unwrap();
+                    line.clear();
+                    output.read_line(&mut line).unwrap();
+                    assert_eq!(
+                        serde_json::from_str::<Value>(&line).unwrap(),
+                        json!({"mode":mode})
+                    );
+                    let v = workers
+                        .native_ingestion_install_review(
+                            &scope,
+                            &id,
+                            &page,
+                            &review,
+                            evidence.clone(),
+                            bounds(),
+                        )
+                        .await;
+                    assert_eq!(v["status"], status, "{mode}: {v}");
+                    if status == "OK" {
+                        let d = &v["data"];
+                        assert_eq!(d["propagation"], "NOT_VERIFIED");
+                        assert_eq!(d["effect"], "none");
+                        if mode == "drift" {
+                            assert_eq!(d["installation"], "CONFIGURATION_MISMATCH");
+                            assert_eq!(d["ingestion"], "NOT_RUN");
+                        } else {
+                            assert_eq!(d["installation"], "OBSERVATIONS_COLLECTED");
+                            assert_eq!(d["runtime_observation"]["assignment"], assignment);
+                            assert_eq!(
+                                d["runtime_observation"]["normalized"]["sample"],
+                                normalized
+                            );
+                            assert_eq!(d["runtime_observation"]["parser_errors"]["sample"], errors);
+                            assert_eq!(d["causality"], "unverified");
+                        }
+                        assert!(!v.to_string().contains("synthetic parse error"));
+                    } else {
+                        assert_eq!(v, json!({"status":status}));
+                    }
+                    writeln!(fixture.0.stdin.as_mut().unwrap(), "config-review-count").unwrap();
+                    line.clear();
+                    output.read_line(&mut line).unwrap();
+                    let c: Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(c["effects"], 0);
+                    assert_eq!(c["queries"], queries);
+                    eprintln!("INSTALL_REVIEW {mode}: {status} {c}");
+                }
+            }
             return;
         }
         if work_tenant {

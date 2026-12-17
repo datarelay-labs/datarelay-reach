@@ -192,3 +192,159 @@ impl ConfigReview<'_> {
         }})
     }
 }
+
+/// Fixed-account installation evidence. A saved assignment and a matching
+/// normalized sample are distinct from proof of propagation or causality.
+pub(crate) const INGESTION_OBSERVE: &str = "internal.config.ingestion.observe";
+
+pub(crate) fn valid_ingestion_parameters(p: &Value) -> bool {
+    let scalar = |k: &str| {
+        p[k].as_str().is_some_and(|s| {
+            !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)
+        })
+    };
+    p.as_object().is_some_and(|o| o.len() == 10)
+        && p["tenant_id"].as_str().is_some_and(valid_selected_tenant)
+        && p["build_revision"].as_str().is_some_and(valid_revision)
+        && ["sensor_id", "profile_id"]
+            .iter()
+            .all(|k| p[*k].as_str().is_some_and(valid_id))
+        && ["organization_id", "source", "parser", "event_type"]
+            .iter()
+            .all(|k| scalar(k))
+        && p["start"]
+            .as_u64()
+            .zip(p["end"].as_u64())
+            .is_some_and(|(s, e)| {
+                e > s && e - s <= 3600000 && e <= crate::now() && e <= 9_007_199_254_740_991
+            })
+}
+
+pub(crate) fn valid_ingestion_result(p: &Value, body: &Value) -> bool {
+    let d = &body["data"];
+    let sample = |v: &Value, allowed: &[&str]| {
+        v.as_object().is_some_and(|o| o.len() == 5)
+            && v["window_start"] == p["start"]
+            && v["window_end"] == p["end"]
+            && v["completeness"] == "unverified"
+            && v["reported_total"].as_u64().is_some_and(|n| {
+                n <= 9_007_199_254_740_991
+                    && if n == 0 {
+                        v["sample"] == "not_observed"
+                    } else {
+                        v["sample"].as_str().is_some_and(|s| allowed.contains(&s))
+                    }
+            })
+    };
+    valid_ingestion_parameters(p)
+        && body.as_object().is_some_and(|o| o.len() == 2)
+        && body["status"] == "OK"
+        && d.as_object().is_some_and(|o| o.len() == 12)
+        && [
+            "tenant_id",
+            "organization_id",
+            "build_revision",
+            "sensor_id",
+        ]
+        .iter()
+        .all(|k| d[*k] == p[*k])
+        && d["expected_profile_id"] == p["profile_id"]
+        && d["observed_profile_id"].as_str().is_some_and(valid_id)
+        && d["assignment"]
+            == if d["observed_profile_id"] == p["profile_id"] {
+                "SAVED_AND_ASSIGNED"
+            } else {
+                "ASSIGNMENT_MISMATCH"
+            }
+        && sample(&d["normalized"], &["normalized_match", "parser_error"])
+        && sample(&d["parser_errors"], &["parser_error", "empty_error_field"])
+        && d["propagation"] == "NOT_VERIFIED"
+        && d["causality"] == "unverified"
+        && d["effect"] == "none"
+}
+
+impl ConfigReview<'_> {
+    pub(crate) async fn installation(
+        &self,
+        transport: &dyn NativeScheduleTransport,
+        site: &Site,
+        page: &str,
+        bounds: &Bounds,
+        evidence: Value,
+    ) -> Value {
+        if self.selected
+            || !self.valid()
+            || !valid_ingestion_parameters(&evidence)
+            || evidence["tenant_id"] != self.tenant
+            || evidence["organization_id"] != self.organization
+            || evidence["build_revision"] != self.build_revision
+            || !self
+                .targets
+                .iter()
+                .any(|t| t.kind == ConfigKind::SensorProfile && evidence["profile_id"] == t.id)
+            || !self.targets.iter().any(|t| t.kind == ConfigKind::LogSource)
+        {
+            return tools::status("INVALID_INPUT");
+        }
+        let before = self.observe(transport, site, page, bounds).await;
+        if before["status"] != "OK" {
+            return before;
+        }
+        if before["data"]["configuration_readback"] != "ALL_REQUESTED_MATCHED" {
+            return json!({"status":"OK","data":{"configuration":before["data"],"installation":"CONFIGURATION_MISMATCH","ingestion":"NOT_RUN","propagation":"NOT_VERIFIED","effect":"none"}});
+        }
+        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+            return tools::status("DEADLINE_REACHED");
+        }
+        if !transport.current().await {
+            return tools::status("ROUTE_UNAVAILABLE");
+        }
+        let remaining = bounds
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        if remaining <= 1100 {
+            return tools::status("DEADLINE_REACHED");
+        }
+        let input = json!({"operation":INGESTION_OBSERVE,"parameters":evidence});
+        let outcome = transport
+            .call(PageCall {
+                operation: "native_read".into(),
+                page: page.into(),
+                input: input.clone(),
+                deadline_ms: remaining - 1100,
+                cancellation: bounds.cancellation.clone(),
+            })
+            .await;
+        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+            return tools::status("DEADLINE_REACHED");
+        }
+        if !transport.current().await {
+            return tools::status("ROUTE_UNAVAILABLE");
+        }
+        let observed = match validate_inspection(site, page, &input, outcome) {
+            PageOutcome::Done { body, pages }
+                if pages.iter().any(|p| p == page) && body["status"] == "OK" =>
+            {
+                body
+            }
+            PageOutcome::Done { body, .. } | PageOutcome::Bare(body) if body["status"] != "OK" => {
+                return tools::status(body["status"].as_str().unwrap_or("UPSTREAM_ERROR"))
+            }
+            PageOutcome::Busy => return tools::status("BROWSER_BUSY"),
+            PageOutcome::Timeout | PageOutcome::Cancelled => {
+                return tools::status("DEADLINE_REACHED")
+            }
+            _ => return tools::status("ROUTE_UNAVAILABLE"),
+        };
+        let after = self.observe(transport, site, page, bounds).await;
+        if after["status"] != "OK" {
+            return after;
+        }
+        if before != after {
+            return tools::status("REVISION_CHANGED");
+        }
+        json!({"status":"OK","data":{"configuration":after["data"],"installation":"OBSERVATIONS_COLLECTED",
+            "runtime_observation":observed["data"],"propagation":"NOT_VERIFIED","snapshot":"non_atomic","causality":"unverified","effect":"none"}})
+    }
+}

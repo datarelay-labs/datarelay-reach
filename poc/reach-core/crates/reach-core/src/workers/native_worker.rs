@@ -1343,6 +1343,31 @@ impl Workers {
     }
 
     #[allow(dead_code)]
+    pub(crate) async fn native_ingestion_install_review(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        review: &crate::native::ConfigReview<'_>,
+        evidence: Value,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(transport) = self.pin_native(scope, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let result = review
+            .installation(&transport, &transport.record, page, &bounds, evidence)
+            .await;
+        if !transport.current().await {
+            return self.finish_native_scope(scope, crate::tools::status("ROUTE_UNAVAILABLE"));
+        }
+        if result["status"] != "OK" {
+            return self.finish_native_scope(scope, result);
+        }
+        self.finish_native_artifact(scope, crate::pages::annotate(result, site, Some(page)))
+    }
+
+    #[allow(dead_code)]
     pub(crate) async fn native_log_source_revision(
         &self,
         scope: &reach_lease::work::Scope,

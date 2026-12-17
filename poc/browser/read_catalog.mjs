@@ -576,7 +576,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null,nativeDetectionCreate=null,nativeTrafficConfig=null}) {
+export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null,nativeDetectionCreate=null,nativeTrafficConfig=null,nativeIngestionScope=null}) {
       // Exact observed UUID + timestamp + base64(index) SER identity. No generic ID relaxation.
       const validSerReference=(id,index)=>{
         if(typeof id!=="string"||typeof index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(index))return false;
@@ -1938,6 +1938,15 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return true;
         };
         if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+        if(nativeIngestionScope!==null){
+          const scope=nativeIngestionScope;
+          if(!["sensor.profile.assigned","ingestion.syslog.verify","ingestion.syslog.errors"].includes(op.id)||
+             !scope||Object.getPrototypeOf(scope)!==Object.prototype||Reflect.ownKeys(scope).length!==3)
+            return {status:"INVALID_INPUT"};
+          if(!explicitOrganization||!scopedTenant||scope.tenant_id!==scopedTenant||scope.organization_id!==scopedOrganization)
+            return {status:"FORBIDDEN"};
+          if(scope.build_revision!==hash)return {status:"REVISION_CHANGED"};
+        }
         // Invocation-local selection; never change the account-bound scope.
         const selectedQuery=strictAthInventory&&["query.saved.list","query.saved.detail"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
         const selectedCase=strictSocInventory&&["case.list","case.detail"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
@@ -5974,7 +5983,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           const data=result.body?.data;
           if(result.status!==200||!Number.isSafeInteger(data?.total)||data.total<0||
              !Array.isArray(data.results)||data.results.length!==Math.min(data.total,1))return {status:"UPSTREAM_ERROR"};
-          const common={window_start:start,window_end:end,reported_total:data.total,completeness:"unverified"};
+          const common={window_start:start,window_end:end,reported_total:data.total,completeness:"unverified",
+            ...(nativeIngestionScope?{tenant_id:scopedTenant,organization_id:scopedOrganization,build_revision:hash}:{})};
           if(!data.results.length)return {status:"OK",data:{...common,sample:"not_observed"}};
           const sample=data.results[0]?._source;
           const origin=sample?.msg_origin;
@@ -6827,10 +6837,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(r.status===404)return {status:"NOT_OBSERVED"};
           const token=v=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
           if(r.status!==200||d?.engid!==detailId)return {status:"UPSTREAM_ERROR"};
-          if((scopedTenant&&d.cust_id!==scopedTenant)||(d.org_id!==undefined&&d.org_id!==scopedOrganization))
+          if((scopedTenant&&d.cust_id!==scopedTenant)||(d.org_id!==undefined&&d.org_id!==scopedOrganization)||
+             (nativeIngestionScope&&d.org_id!==scopedOrganization))
             return {status:"FORBIDDEN"};
           if(!token(d.sifter_policy_id)||!token(d.sifter_policy))return {status:"UPSTREAM_ERROR"};
-          return {status:"OK",data:{engid:detailId,profile_id:d.sifter_policy_id,policy_group:d.sifter_policy}};
+          return {status:"OK",data:{engid:detailId,profile_id:d.sifter_policy_id,policy_group:d.sifter_policy,
+            ...(nativeIngestionScope?{tenant_id:scopedTenant,organization_id:scopedOrganization,build_revision:hash}:{})}};
         }
         if(op.id==="sensor.profile.defaults"){
           const size=d?.mt_max_file_size;

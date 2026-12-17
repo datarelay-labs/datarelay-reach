@@ -4095,6 +4095,40 @@ pub(crate) fn validate_inspection(
             "UPSTREAM_ERROR"
         }));
     }
+    if operation == Some(super::config_review::INGESTION_OBSERVE) {
+        if !exact_page()
+            || !eligible(site)
+            || !super::config_review::valid_ingestion_parameters(&input["parameters"])
+        {
+            return PageOutcome::Bare(tools::status("UPSTREAM_ERROR"));
+        }
+        if body["status"] == "OK" {
+            return if super::config_review::valid_ingestion_result(&input["parameters"], body) {
+                outcome
+            } else {
+                PageOutcome::Bare(tools::status("UPSTREAM_ERROR"))
+            };
+        }
+        let code = body["status"]
+            .as_str()
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "AUTH_REQUIRED"
+                        | "FORBIDDEN"
+                        | "NOT_OBSERVED"
+                        | "REVISION_CHANGED"
+                        | "INVALID_INPUT"
+                        | "UPSTREAM_ERROR"
+                        | "LIMIT_EXCEEDED"
+                        | "DEADLINE_REACHED"
+                        | "BROWSER_BUSY"
+                        | "ROUTE_UNAVAILABLE"
+                )
+            })
+            .unwrap_or("UPSTREAM_ERROR");
+        return PageOutcome::Bare(tools::status(code));
+    }
     let valid = match (operation, body["status"].as_str()) {
         (Some("internal.work.tenant.verify"), Some("OK")) => {
             let p = &input["parameters"];

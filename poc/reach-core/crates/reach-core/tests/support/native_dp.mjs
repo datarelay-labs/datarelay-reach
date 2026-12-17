@@ -7,7 +7,7 @@ const {key,cert,pin}=await createRelayCertificate();
 const build="reach-private-native-process-fixture-v1";
 const selectedMode=process.argv.includes("--selected-query-read");
 const configReview=process.argv.includes("--config-review");
-let configFault="normal",configReads=0,configEffects=0;
+let configFault="normal",configReads=0,configEffects=0,configAssignmentReads=0,configQueries=0;
 const configProfile={id:"profile-1",cust_id:"tenant-fixture",org_id:"org-fixture",name:"Lab",type:"modular_sensor",receiver_ids:["r1"],
  dev_conf:JSON.stringify({enabled_modules:{module_list:["network traffic","log forwarder","sandbox"]},ipport_groups:{HOME_NET:"any",EXTERNAL_NET:"any"},sensor:{log_forwarder:{worker_num:2,batch_size:100,filter_list:[]}},pre_dpi:{traffic_filtering_enabled:0,traffic_filtering_select:"accept",traffic_filtering_expression:[]},dpi:{classify_enabled:1,metadata_enabled:1}})};
 const configConnector={_id:"c1",name:"Lab AD",category:"idp",type:"ad",cust_id:"tenant-fixture",org_id:"org-fixture",active:true,run_on:"sensor-1",
@@ -100,14 +100,39 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(!authenticated)return json({},401);
  if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
  if(configReview){
+   if(req.method==="POST"&&req.url==="/api/queries/_test"){
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     let b;try{b=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
+     const leaves=b?.conditions?.conditions?.[0]?.conditions;
+     const errors=leaves?.[3]?.field==="parser_err_msg";
+     const expected=[
+       {field:"msg_origin.source",type:"string",op:"==",value:["fixture-source"]},
+       {field:"msg_origin.processor.type",type:"string",op:"==",value:["log_forwarder"]},
+       {field:"msg_origin.processor.name",type:"string",op:"==",value:["AIX"]},
+       errors?{field:"parser_err_msg",type:"string",op:"exists"}:{field:"event_type",type:"string",op:"==",value:["fixture-event"]}
+     ];
+     if(!isDeepStrictEqual(b,{type:"query",cust_id:"tenant-fixture",data_source:["aella-syslog-*"],time_range:{type:"absolute",from:100,to:200},
+         conditions:{modifier:"or",conditions:[{modifier:"and",conditions:expected}]},limit:1}))return json({},400);
+     configQueries++;
+     if(configFault==="ingestion-auth")return json({},401);
+     if(configFault==="ingestion-empty"||errors&&configFault!=="ingestion-error")return json({data:{total:0,results:[]}});
+     return json({data:{total:1,results:[{_source:{tenantid:configFault==="ingestion-foreign"?"foreign":"tenant-fixture",
+       timestamp:150000,event_type:"fixture-event",msg_origin:{source:"fixture-source",processor:{type:"log_forwarder",name:"AIX"}},
+       ...(errors?{parser_err_msg:"synthetic parse error"}:{})}}]}});
+   }
    if(req.method!=="GET"){configEffects++;return json({},403);}
+   if(req.url==="/api/devices/sensor-1"){
+     configAssignmentReads++;
+     return json({data:{engid:"sensor-1",cust_id:"tenant-fixture",org_id:"org-fixture",
+       sifter_policy_id:configFault==="assignment-mismatch"||configFault==="assignment-drift"&&configAssignmentReads>1?"profile-other":"profile-1",sifter_policy:"Lab"}});
+   }
    if(req.url==="/api/sifter_policies/profile-1?cust_id=tenant-fixture"){configReads++;return json({data:configProfile});}
    if(req.url==="/api/connectors/c1"){configReads++;return configFault==="missing"?json({},404):json({data:configConnector});}
    if(req.url==="/api/connectors?"+new URLSearchParams({name:configConnector.name,category:configConnector.category,cust_id:configConnector.cust_id}))return json({data:[configConnector]});
    if(req.url==="/api/connectors/configurations")return json({data:{idp:{ad:{common_fields:[
       {field_name:"interval",type:"number",backend_validator:"positive_integer"},{field_name:"ad_domain",type:"text"},{field_name:"use_ssl",type:"boolean",dependency:"advanced_setting"}]}}}});
    if(req.url==="/api/logfwd_ingestion_ports?cust_id=tenant-fixture"){configReads++;return json({data:[{...configLog,
-     ...(configFault==="drift"?{parser_port:5568,parser_port_name:"Versa"}:{}),
+     ...(configFault==="drift"||configFault==="post-ingestion-drift"&&configQueries>0?{parser_port:5568,parser_port_name:"Versa"}:{}),
      ...(configFault==="foreign"?{org_id:"foreign"}:{})}]});}
    if(req.url==="/api/data_refinery")return json({data:[]});
    if(req.url==="/api/receivers/r1"){configReads++;return configFault==="missing"?json({},404):json({data:{...configReceiver,
@@ -502,9 +527,9 @@ const commands=createInterface({input:process.stdin});
 commands.on("line",line=>{
  if(line.startsWith("config-review-mode ")){
    const mode=line.slice("config-review-mode ".length);
-   if(["normal","drift","missing","foreign"].includes(mode)){configFault=mode;configReads=0;process.stdout.write(JSON.stringify({mode})+"\n");}
+   if(["normal","drift","missing","foreign","ingestion-empty","ingestion-error","ingestion-foreign","assignment-mismatch","assignment-drift","post-ingestion-drift","ingestion-auth"].includes(mode)){configFault=mode;configReads=0;configAssignmentReads=0;configQueries=0;process.stdout.write(JSON.stringify({mode})+"\n");}
  }
- if(line==="config-review-count")process.stdout.write(JSON.stringify({reads:configReads,effects:configEffects})+"\n");
+ if(line==="config-review-count")process.stdout.write(JSON.stringify({reads:configReads,effects:configEffects,queries:configQueries,assignments:configAssignmentReads})+"\n");
  if(line==="selected-history-foreign"){selectedHistoryForeign=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-history-normal"){selectedHistoryForeign=false;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-lifecycle-query-drift"){selectedLifecycleQueryDrift=true;selectedLifecycleQueryReads=0;process.stdout.write(JSON.stringify({ready:true})+"\n");}

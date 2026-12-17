@@ -907,6 +907,15 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(!detectionWitness({...projection,definition_revision:desired_revision}))return fail("INVALID_INPUT");
    }
   }
+  const ingestion=input.operation==="internal.config.ingestion.observe",ip=input.parameters;
+  if(ingestion){
+   const keys=["tenant_id","organization_id","build_revision","sensor_id","profile_id","source","parser","event_type","start","end"];
+   if(!plain(ip)||Reflect.ownKeys(ip).length!==keys.length||!keys.every(k=>Object.hasOwn(ip,k))||
+      !nativeScope(ip)||!identifier(ip.sensor_id)||!identifier(ip.profile_id)||
+      ![ip.source,ip.parser,ip.event_type].every(routeName)||
+      !Number.isSafeInteger(ip.start)||!Number.isSafeInteger(ip.end)||ip.start<0||ip.end<=ip.start||
+      ip.end-ip.start>3600000||ip.end>Date.now())return fail("INVALID_INPUT");
+  }
   const receiver=[receiverInspect,receiverPlan,receiverReconcile].includes(input.operation),rp=input.parameters;
   if(receiver){
    if(input.operation===receiverPlan&&!receiverInput(rp))return fail("INVALID_INPUT");
@@ -989,7 +998,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const manual=input.operation===manualPlanOperation;
   const m=input.parameters;
   if(manual&&!manualInput(m))return fail("INVALID_INPUT");
-  if(!workTenant&&!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!sensor&&!logSource&&!profile&&!connector&&!receiver&&!detection&&!enrichment&&!traffic&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  if(!workTenant&&!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!sensor&&!logSource&&!profile&&!connector&&!receiver&&!detection&&!enrichment&&!traffic&&!ingestion&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
@@ -1115,6 +1124,42 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       result={status:"OK",data:witness};
      }else result={status:"OK",data:d};
     }
+   }
+   else if(ingestion){
+    const {tenant_id,organization_id,build_revision,sensor_id,profile_id,source,parser,event_type,start,end}=ip;
+    const scope={tenant_id,organization_id,build_revision};
+    const leaf=async(id,path,method,parameters)=>{
+     if(!active.live()||phase()!=="AI"||(await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+     const v=await page.evaluate(browserRead,{origin,op:{id,path,method},field:"trusted_binding",expected:account,
+       denial:false,buildDigest,binding:active.pin,parameters,nativeIngestionScope:scope});
+     if(!active.live()||phase()!=="AI"||(await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+     if(v?.status!=="OK")return readFailure(v);
+     if(!plain(v.data)||Object.keys(scope).some(k=>v.data[k]!==scope[k]))return fail("FORBIDDEN");
+     return v;
+    };
+    const assignment=()=>leaf("sensor.profile.assigned","/api/devices","GET",{id:sensor_id});
+    const first=await assignment();
+    if(first.status!=="OK")return first;
+    if(first.data.engid!==sensor_id||!identifier(first.data.profile_id))return fail("UPSTREAM_ERROR");
+    const verify=await leaf("ingestion.syslog.verify","/api/queries/_test","POST",{source,parser,event_type,start,end});
+    if(verify.status!=="OK")return verify;
+    const errors=await leaf("ingestion.syslog.errors","/api/queries/_test","POST",{source,parser,start,end});
+    if(errors.status!=="OK")return errors;
+    const last=await assignment();
+    if(last.status!=="OK")return last;
+    if(!isDeepStrictEqual(first.data,last.data))return fail("REVISION_CHANGED");
+    const sample=(v,allowed)=>{
+     const d=v.data;
+     return Reflect.ownKeys(d).length===8&&d.window_start===start&&d.window_end===end&&
+       Number.isSafeInteger(d.reported_total)&&d.reported_total>=0&&d.completeness==="unverified"&&
+       (d.reported_total===0?d.sample==="not_observed":allowed.includes(d.sample))?
+       {window_start:start,window_end:end,reported_total:d.reported_total,sample:d.sample,completeness:"unverified"}:null;
+    };
+    const normalized=sample(verify,["normalized_match","parser_error"]),parser_errors=sample(errors,["parser_error","empty_error_field"]);
+    if(!normalized||!parser_errors)return fail("UPSTREAM_ERROR");
+    result={status:"OK",data:{...scope,sensor_id,expected_profile_id:profile_id,observed_profile_id:first.data.profile_id,
+      assignment:first.data.profile_id===profile_id?"SAVED_AND_ASSIGNED":"ASSIGNMENT_MISMATCH",
+      normalized,parser_errors,propagation:"NOT_VERIFIED",causality:"unverified",effect:"none"}};
    }
    else if(connector){
     const recovery=input.operation===connectorReconcile,plan=input.operation===connectorPlan;

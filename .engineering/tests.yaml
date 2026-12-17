@@ -676,6 +676,7 @@ scenarios:
     invariants:
       - "Fixed-account Sensor Profile, Connector and Log Source review and separate explicit selected-tenant Receiver review reuse one pinned allocation and existing verified inspectors; exact match, drift and absent object distinguished"
       - "Foreign organization/tenant, duplicate/mixed scope and changed expected build denied; no partial data on denial, all-missing cannot claim observed scope; no upstream mutation, propagation or ingestion claim"
+      - "Fixed-account installation review: existing stored configuration revision before/after, exact sensor assignment before/after, two bounded Syslog queries (normalization and error field), no query after initial config mismatch; distinguish empty sample, parser error and stable assignment mismatch; discard drift/foreign/terminal-auth failures; no causality or propagation claim"
     release_gate: false
 
   - id: POC-NATIVE-CASE-EVIDENCE-001
