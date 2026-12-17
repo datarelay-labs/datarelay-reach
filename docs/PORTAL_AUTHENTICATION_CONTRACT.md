@@ -30,4 +30,4 @@ Public-document comparison, not a paid-console or cryptographic audit: Browserba
 - PH4 P0: integrate O-22, O-21, RDP, Sessions/Artifacts and admin health/capacity/audit; preserve standalone and native priorities and existing gates, no competing execution plane.
 - PH5 P0: exact candidate component/contract tests and same-candidate Surface Reconciliation, Full User E2E, real clients/sites, multi-user isolation, revoke/restart/rollback, secret exclusion, tenant/refresh races, mobile accessibility, Foundation conformance and existing concurrency targets (five typical, ten qualification).
 - PH6 P1: official independent API auth and external Vault feasibility; persistent passwords/key-management/unattended login separately gated. P2 only on demand.
-All phases PLANNED. Preserve historical evidence and active branch ownership.
+PH1 IN PROGRESS: [source inventory and adapter map](PORTAL_FOUNDATION_INVENTORY.md); exact SDK qualification, complete endpoint contract and migration acceptance remain pending. PH2–PH6 PLANNED. Preserve historical evidence and active branch ownership.

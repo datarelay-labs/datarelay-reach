@@ -2,7 +2,7 @@
 
 ## O-23 — Foundation-backed self-service portal and unified authentication (owner decision, 2026-12-17)
 
-**State: PLANNED — documentation only.** [Portal/authentication contract](PORTAL_AUTHENTICATION_CONTRACT.md): PH1–PH5 P0 inventory/SDK, connection/auth model, user portal/MCP self-service, integrated admin/runtime, acceptance; PH6 P1 independent API credentials and external vault feasibility; persistent target passwords only after separate security design and owner approval. P2 enterprise authentication/optimization on demand. Preserve O-22, O-21 ATH/SOC, standalone Browser/IronRDP and release gates. Coordinate Foundation PF-5B/PF-8 upstream. No implementation/deploy/auth-policy change claimed.
+**State: PH1 IN PROGRESS — source inventory recorded; no runtime implementation.** [PH1 inventory](PORTAL_FOUNDATION_INVENTORY.md) records existing member console, registry, OAuth, work authority, SDK dependency and remaining migration/conformance gates. [Portal/authentication contract](PORTAL_AUTHENTICATION_CONTRACT.md): PH1–PH5 P0 inventory/SDK, connection/auth model, user portal/MCP self-service, integrated admin/runtime, acceptance; PH6 P1 independent API credentials and external vault feasibility; persistent target passwords only after separate security design and owner approval. P2 enterprise authentication/optimization on demand. Preserve O-22, O-21 ATH/SOC, standalone Browser/IronRDP and release gates. Coordinate Foundation PF-5B/PF-8 upstream. No implementation/deploy/auth-policy change claimed.
 
 ## O-22 — P0 Independent AI Work Session Isolation (owner directive, 2026-12-17)
 
