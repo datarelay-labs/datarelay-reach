@@ -94,7 +94,7 @@ export const socReadRegistry=createNativeRegistry([
  spec("internal.soc.selected_case_alerts","Collect bounded verified associated alerts from an exact selected case",caseAlertsInput,selectedCaseAlerts),
  spec("internal.soc.selected_events","Read bounded events using explicit roster selection and row scope",obj({...page,selected_tenant_id:id},["start","end","limit","offset","selected_tenant_id"]),selectedEventPage),
  spec("internal.soc.selected_alert","Read exact SER reference in an explicit selected tenant, optionally including its bounded native JSON source",obj({id:serId,index,selected_tenant_id:id,include_source:{const:true}},["id","index","selected_tenant_id"]),selectedAlertDetail),
- spec("internal.soc.selected_asset_context","Read exact asset tags from the signed-in tenant, without claiming an event relationship",obj({id:assetId,selected_tenant_id:id}),assetContext),
+ spec("internal.soc.selected_asset_context","Read exact asset tags within verified tenant scope, without claiming an event relationship",obj({id:assetId,selected_tenant_id:id}),assetContext),
  spec("internal.soc.selected_collection","Collect bounded selected event pages and derive a retained-row timeline",obj({...window,selected_tenant_id:id},["start","end","selected_tenant_id"]),selectedCollection),
  spec("internal.soc.selected_investigation","Investigate an observed selected case-alert relationship with bounded event evidence",
    obj({selected_tenant_id:id,case_id:id,alert:ref,...window},["selected_tenant_id","case_id","alert","start","end"]),selectedInvestigation),

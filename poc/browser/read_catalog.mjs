@@ -2600,8 +2600,17 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           }catch{return {status:"OUTCOME_UNKNOWN"};}
         }
         if(assetTags){
-          const tenant=scopedTenant,{id,expected:baseline,tags}=assetTags;
+          const {id,expected:baseline,tags}=assetTags;
+          // Only the private read-only SOC context may select a Root tenant.
+          // Keep legacy reads and every mutation account-bound.
+          const rootSelected=tags===undefined&&strictSocInventory&&nativeRole==="root"&&assetTags.selected_tenant_id!==undefined;
+          const tenant=rootSelected?assetTags.selected_tenant_id:scopedTenant;
           if(!tenant||assetTags.selected_tenant_id!==undefined&&assetTags.selected_tenant_id!==tenant)return {status:"FORBIDDEN"};
+          if(rootSelected){
+            if(!explicitOrganization)return {status:"FORBIDDEN"};
+            const membership=await selectedRoster(tenant,true);
+            if(membership.status!=="OK")return membership;
+          }
           const url=path+"/"+encodeURIComponent(id);
           const load=async()=>{
             const result=await read(url,262144),asset=result.body?.data;
@@ -2624,6 +2633,10 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                 return {status:"UPSTREAM_ERROR"};
               const after=await read("/auth/is_authenticated",65536);
               if(after.status!==200||after.body?.isAuthenticated!==true||!await sameIdentity())return {status:"AUTH_REQUIRED"};
+              if(rootSelected){
+                const membership=await selectedRoster(tenant,true);
+                if(membership.status!=="OK")return membership;
+              }
               return {status:"OK",data:{id,tags:prior.tags,selected_tenant_id:tenant,tenantid:tenant,
                 execution_authority:"unverified",completeness:"unverified"}};
             }

@@ -6757,6 +6757,46 @@ test("private SOC asset context binds the actual signed-in tenant and exposes on
  }finally{globalThis.fetch=savedFetch;if(savedLocation===undefined)delete globalThis.location;else globalThis.location=savedLocation;}
 });
 
+test("private root SOC asset context reuses exact tenant ownership and never authorizes mutation",async()=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
+ const sha=v=>createHash("sha256").update(v).digest("hex"),tenant="tenant-a",asset="asset-1";
+ const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;globalThis.location={origin};
+ let mode="ok",owners=0,reads=0;
+ globalThis.fetch=async(url,opts)=>{
+  assert.equal(opts.method,"GET");
+  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return reply({data:identity});
+  if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:mode==="missing"?[]:[{cust_id:tenant,cust_name:"Lab"}]});
+  if(url==="/api/tenants/"+tenant){
+   owners++;if(mode==="denied")return reply({},403);
+   return reply({data:{cust_id:tenant,org_id:mode==="foreign-owner"||mode==="owner-drift"&&owners>1?"org-b":"org-a"}});
+  }
+  assert.equal(url,"/api/assets/"+asset);reads++;
+  return reply({data:{id:mode==="wrong-id"?"other":asset,tenantid:mode==="foreign-asset"?"tenant-b":tenant,
+    org_id:mode==="foreign-asset-org"?"org-b":"org-a",tag:["server"],other:"not projected"}});
+ };
+ const base={origin,field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+  binding:sha(JSON.stringify(["fixture-id","fixture","root","org-a",null])),strictSocInventory:true};
+ const run=()=>browserRead({...base,op:{id:"asset.tags.read",path:"/api/assets",method:"GET"},parameters:{id:asset,selected_tenant_id:tenant}});
+ try{
+  for(const [m,status,count] of [["ok","OK",1],["missing","NOT_OBSERVED",0],["denied","FORBIDDEN",0],
+   ["foreign-owner","FORBIDDEN",0],["owner-drift","FORBIDDEN",1],["wrong-id","UPSTREAM_ERROR",1],
+   ["foreign-asset","FORBIDDEN",1],["foreign-asset-org","FORBIDDEN",1]]){
+   mode=m;owners=reads=0;const r=await run();assert.equal(r.status,status,JSON.stringify({m,r}));assert.equal(reads,count);
+   if(m==="ok"){assert.equal(owners,2);assert.deepEqual(r.data,{id:asset,tags:["server"],selected_tenant_id:tenant,tenantid:tenant,
+    execution_authority:"unverified",completeness:"unverified"});}
+  }
+  mode="ok";reads=0;
+  const legacy=await browserRead({...base,op:{id:"asset.tags.read",path:"/api/assets",method:"GET"},parameters:{id:asset}});
+  assert.equal(legacy.status,"FORBIDDEN");assert.equal(reads,0);
+  const invalid=await browserRead({...base,op:{id:"asset.tags.update",path:"/api/assets",method:"PUT"},
+   parameters:{id:asset,expected:["server"],tags:["changed"],selected_tenant_id:tenant}});
+  assert.notEqual(invalid.status,"OK");assert.equal(reads,0);
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
+
 test("private ATH activation changes only pinned actionless active state and reconciles",async()=>{
  const origin="https://fixture.invalid",path="/api/alert_watchers";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
