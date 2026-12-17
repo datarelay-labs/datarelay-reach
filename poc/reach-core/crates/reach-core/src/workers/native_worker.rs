@@ -51,12 +51,16 @@ pub(super) struct PinnedNative<'a> {
     pub(super) lease: Lease,
     pub(super) record: Site,
     pub(super) generation: u64,
+    control_epoch: u64,
     _operation: Operation,
 }
 
 impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
     fn current(&self) -> BoxFuture<'_, bool> {
         Box::pin(async move {
+            if !self.control_epoch_current() {
+                return false;
+            }
             self.workers
                 .native_route(self.scope, self.site)
                 .await
@@ -66,6 +70,7 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
                         && worker.generation() == self.generation
                         && lease == self.lease
                         && record == self.record
+                        && self.control_epoch_current()
                 })
         })
     }
@@ -84,7 +89,7 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
             if call.input["parameters"].get("selected_tenant_id").is_some() && selected.is_none() {
                 return PageOutcome::Bare(crate::tools::status("INVALID_INPUT"));
             }
-            let epoch = self.control.native_epoch.load(Ordering::Acquire);
+            let epoch = self.control_epoch;
             // Explicit verification is the only way to initialize this binding.
             // Bound work cannot invoke implicit-account operations that do not
             // identify a tenant. Existing unbound fixed-account paths remain
@@ -116,7 +121,7 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
             let cancellation = call.cancellation.clone();
             let outcome =
                 Workers::call_on_worker(self.worker.clone(), self.control.clone(), call).await;
-            if self.control.native_epoch.load(Ordering::Acquire) != epoch || !self.ready() {
+            if !self.ready() {
                 return PageOutcome::Gone;
             }
             if !verify {
@@ -151,6 +156,12 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
 }
 
 impl PinnedNative<'_> {
+    // A plan, read, receipt or effect that started before a handoff cannot
+    // become current again just because the same allocation returns to AI.
+    fn control_epoch_current(&self) -> bool {
+        self.control.native_epoch.load(Ordering::Acquire) == self.control_epoch
+    }
+
     pub(super) fn tenant_current(&self, page: &str, tenant: &str) -> bool {
         self.ready()
             && self
@@ -163,7 +174,7 @@ impl PinnedNative<'_> {
                     b.matches(
                         self.scope.generation,
                         self.generation,
-                        self.control.native_epoch.load(Ordering::Acquire),
+                        self.control_epoch,
                         page,
                         tenant,
                     )
@@ -178,7 +189,8 @@ impl PinnedNative<'_> {
             .expect("validated native scope")
     }
     pub(super) fn ready(&self) -> bool {
-        self.workers.settings.works.current(self.scope)
+        self.control_epoch_current()
+            && self.workers.settings.works.current(self.scope)
             && self.workers.connection_current(&self.scope.member)
             && self.worker.generation() == self.generation
             && self.control.ready.load(Ordering::Acquire)
@@ -245,6 +257,7 @@ impl Workers {
     ) -> Option<PinnedNative<'a>> {
         let (worker, control, lease, record) = self.native_route(scope, site).await?;
         let generation = worker.generation();
+        let control_epoch = control.native_epoch.load(Ordering::Acquire);
         let operation = Operation::begin(&control);
         Some(PinnedNative {
             _operation: operation,
@@ -256,6 +269,7 @@ impl Workers {
             lease,
             record,
             generation,
+            control_epoch,
         })
     }
 

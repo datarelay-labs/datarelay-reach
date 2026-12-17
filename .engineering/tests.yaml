@@ -512,6 +512,8 @@ scenarios:
       - "After post-commit 503 and restart, eight observed nonmatching action, assignment, scope and definition readbacks remain PENDING with no terminal receipt; only restored exact witness settles, one total PUT"
       - "Forced loss of the original Worker after upstream commit and before its reply remains pending until actual child/profile reap and closed drained proxy are confirmed; a new Worker reconciles without a second PUT"
       - "Actual caller cancellation after upstream commit leaves the dispatched row pending without quiescence until confirmed allocation retirement; replacement readback settles with one total PUT"
+      - "Explicit named Work close after committed PUT returns work_session_ended; another same-member fixed-account Work remains readable, cannot recover foreign intent, and cannot dispatch the still-reserved target; one total PUT"
+      - "A pre-handoff pinned Native execution stays invalid after the Core control transition; fresh execution can read; real Native Preview runtime refuses omitted Work, foreign Work and foreign page before one exact authorized upstream read"
       - "Hard Core subprocess loss after committed PUT but before closure evidence keeps original intent PENDING and new same-target change TARGET_BUSY even after a replacement Worker opens; one total PUT; isolated fixture cleanup is not a recovery receipt"
       - "Actual Core/Worker deadline expires with held post-commit response without caller cancellation; no local completion is inferred; confirmed retirement and readback settle with one total PUT"
     release_gate: false

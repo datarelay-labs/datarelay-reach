@@ -89,6 +89,12 @@ async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_aft
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_after_work_close() {
+    run_fixture(Fault::WorkClose).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_after_cancellation() {
     run_fixture(Fault::Cancellation).await;
 }
@@ -408,6 +414,7 @@ enum Fault {
     None,
     Response503,
     WorkerLoss,
+    WorkClose,
     Cancellation,
     Deadline,
     CoreLoss,
@@ -505,7 +512,9 @@ async fn run_fixture(mode: Fault) {
         "validWrites"
     };
     let worker_loss = mode == Fault::WorkerLoss;
+    let work_close = mode == Fault::WorkClose;
     let held = worker_loss
+        || work_close
         || matches!(
             mode,
             Fault::Cancellation | Fault::Deadline | Fault::CoreLoss
@@ -613,7 +622,17 @@ async fn run_fixture(mode: Fault) {
     )
     .unwrap();
     let workers = &app.workers;
-    let scope = fixture_scope(workers, "fixture-member");
+    let scope = if work_close {
+        reach_lease::work::Scope::from(
+            &workers
+                .settings
+                .works
+                .open("fixture-member", "native-fixture", "closing-effect")
+                .unwrap(),
+        )
+    } else {
+        fixture_scope(workers, "fixture-member")
+    };
     let site = Site {
         site_id: Uuid::new_v4(),
         alias: "Synthetic DP".into(),
@@ -4741,6 +4760,28 @@ async fn run_fixture(mode: Fault) {
         }
         let (original_worker, _, original_lease, _) =
             workers.native_route(&scope, &id).await.unwrap();
+        let close_peer = if work_close {
+            let peer = reach_lease::work::Scope::from(
+                &workers
+                    .settings
+                    .works
+                    .open(member, "native-fixture-peer", "surviving-effect")
+                    .unwrap(),
+            );
+            assert!(matches!(
+                workers.open_for_connection(member, &peer.work, &id).await,
+                SiteActivation::Ready
+            ));
+            let peer_page = workers
+                .pages(member, &peer.work, &id)
+                .await
+                .unwrap()
+                .remove(0);
+            assert_ne!(page, peer_page);
+            Some((peer, peer_page))
+        } else {
+            None
+        };
         let answer = if held {
             // Poll the independent synthetic server, never an inferred timing.
             // Kill only this test's own Worker after the server has committed,
@@ -4800,11 +4841,7 @@ async fn run_fixture(mode: Fault) {
                 let pending = workers
                     .settings
                     .leases
-                    .scoped_native_ledger(
-                        &original_lease,
-                        &workers.settings.works,
-                        &fixture_scope(workers, &original_lease.member),
-                    )
+                    .scoped_native_ledger(&original_lease, &workers.settings.works, &scope)
                     .unwrap()
                     .discover_native(&key)
                     .unwrap();
@@ -4814,18 +4851,23 @@ async fn run_fixture(mode: Fault) {
                     let recovered = workers
                         .settings
                         .leases
-                        .scoped_native_ledger(
-                            &original_lease,
-                            &workers.settings.works,
-                            &fixture_scope(workers, &original_lease.member),
-                        )
+                        .scoped_native_ledger(&original_lease, &workers.settings.works, &scope)
                         .unwrap()
                         .recover_native(&key, request)
                         .unwrap()
                         .unwrap();
                     assert!(recovered.assigned_id.is_none());
                 }
-                if worker_loss {
+                if work_close {
+                    workers
+                        .settings
+                        .works
+                        .close(member, "native-fixture", &scope.work)
+                        .unwrap();
+                    let _ = workers.close_work(member, &scope.work).await;
+                    assert!(!workers.settings.works.current(&scope));
+                    assert!(workers.native_route(&scope, &id).await.is_none());
+                } else if worker_loss {
                     let worker = original_worker.clone();
                     assert!(
                         tokio::task::spawn_blocking(move || worker.close(CloseMode::Immediate))
@@ -4863,6 +4905,170 @@ async fn run_fixture(mode: Fault) {
                 .execute_native_schedule(&scope, &id, &page, request, params.clone(), bounds())
                 .await
         };
+        if let Some((peer, peer_page)) = close_peer {
+            use crate::native::NativeScheduleTransport;
+            use reach_gateway::mcp::{BindingReply, BindingRuntime, Identity, ToolCall};
+            assert_eq!(answer, crate::work::ended(&scope.work));
+            assert!(workers.discover_native_pending(&scope, &id).await.is_none());
+            assert!(workers
+                .discover_native_pending(&peer, &id)
+                .await
+                .unwrap()
+                .is_empty());
+            assert!(workers
+                .native_schedule_receipt(&peer, &id, request)
+                .await
+                .is_none());
+            assert_eq!(
+                workers
+                    .reconcile_native_schedule(&peer, &id, &peer_page, request, bounds())
+                    .await["status"],
+                "OUTCOME_UNKNOWN"
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"healthy\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"healthy":true})
+            );
+            let observed = workers
+                .read_native_ath(
+                    &peer,
+                    &id,
+                    &peer_page,
+                    crate::native::AthRead::WatcherDefinition("watcher-1"),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(observed["status"], "OK", "{observed}");
+            assert_eq!(observed["data"]["interval_minutes"], 8);
+
+            // Drive the actual Core control transition while retaining an
+            // existing fixed-account operation. The fixture does not simulate
+            // successful viewer authentication or an upstream identity change.
+            let old = workers.pin_native(&peer, &id).await.unwrap();
+            assert!(old.current().await);
+            assert!(old.control.claim_for_person());
+            assert!(!old.current().await);
+            old.control.returned_to_ai();
+            assert!(
+                !old.current().await,
+                "the original operation must not revive after handback"
+            );
+            assert!(matches!(
+                old.call(PageCall {
+                    operation: "native_read".into(),
+                    page: peer_page.clone(),
+                    input: json!({"operation":"query.saved.list","parameters":{}}),
+                    deadline_ms: 15_000,
+                    cancellation: tokio_util::sync::CancellationToken::new()
+                })
+                .await,
+                PageOutcome::Gone
+            ));
+            drop(old);
+            let fresh = workers.pin_native(&peer, &id).await.unwrap();
+            assert!(
+                fresh.current().await,
+                "a new operation may use the current allocation"
+            );
+            drop(fresh);
+
+            // Exercise the real public Native Preview dispatch and scoped
+            // Plane, not a new private surface or a mock Worker.
+            let runtime = crate::runtime::CoreRuntime::new(app.auth.clone())
+                .with_works(workers.settings.works.clone())
+                .with_plane(Arc::new(crate::tools::CorePlane {
+                    registry: workers.settings.registry.clone(),
+                    workers: app.workers.clone(),
+                    work: String::new(),
+                }))
+                .with_binding(crate::config::WorkBinding::Required)
+                .with_native_reads(true);
+            let identity = Identity {
+                member: member.into(),
+                connection: "native-fixture-peer".into(),
+            };
+            let preview = |arguments| {
+                runtime.tool(ToolCall {
+                    identity: &identity,
+                    session: "fixture-session",
+                    name: "native_preview_query",
+                    arguments,
+                    deadline: Instant::now() + Duration::from_secs(30),
+                    cancellation: tokio_util::sync::CancellationToken::new(),
+                    resource_links: false,
+                })
+            };
+            let args = json!({"site_id":id,"page_id":peer_page,"kind":"saved_query","id":"query-1","start":1000,"end":2000});
+            let BindingReply::Status(omitted) = preview(args.clone()).await else {
+                panic!("expected status")
+            };
+            assert_eq!(omitted["data"]["reason"], "work_session_required");
+            let mut foreign = args.clone();
+            foreign["work_session"] = json!(scope.work);
+            let BindingReply::Status(refused) = preview(foreign).await else {
+                panic!("expected status")
+            };
+            assert_eq!(refused["status"], "FORBIDDEN", "{refused}");
+            let mut own = args;
+            own["work_session"] = json!(peer.work);
+            let mut crossed = own.clone();
+            crossed["page_id"] = json!(page);
+            let BindingReply::Status(refused) = preview(crossed).await else {
+                panic!("expected status")
+            };
+            assert_eq!(refused["status"], "ROUTE_UNAVAILABLE", "{refused}");
+            let BindingReply::Status(allowed) = preview(own).await else {
+                panic!("expected status")
+            };
+            assert_eq!(allowed["status"], "OK", "{allowed}");
+            assert_eq!(allowed["work_session"], json!(peer.work));
+            assert_eq!(allowed["page_id"], json!(peer_page));
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"preview-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let count: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(count["previewRequests"], 1, "{count}");
+            assert_eq!(count["validPreviews"], 1, "{count}");
+            eprintln!("FIXED_ACCOUNT_SCOPE_WITNESS old control epoch refused; public preview requires own work and page; one authorized read");
+
+            let mut next = params.clone();
+            next["expected_minutes"] = json!(8);
+            next["interval_minutes"] = json!(9);
+            let competing = workers
+                .execute_native_schedule(&peer, &id, &peer_page, Uuid::new_v4(), next, bounds())
+                .await;
+            assert_eq!(competing["status"], "TARGET_BUSY", "{competing}");
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"writes":1,"validWrites":1,"minutes":8})
+            );
+            eprintln!("WORK_CLOSE_WITNESS named Work ended after committed PUT; peer read survives; no foreign recovery or duplicate PUT");
+            return;
+        }
         assert_eq!(
             answer["status"],
             if fault { "PENDING" } else { "VERIFIED" },
@@ -4989,7 +5195,7 @@ async fn run_fixture(mode: Fault) {
     if let Err(error) = result {
         std::panic::resume_unwind(error);
     }
-    if competing {
+    if competing || work_close {
         return;
     }
     if fault {
