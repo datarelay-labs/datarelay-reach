@@ -2293,8 +2293,30 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                     stages[stage]=code;
                   }
                   if(!Object.keys(stages).length)return {status:"NOT_OBSERVED"};
+                  // Report bounded upstream counters, not inferred delivery or attribution.
+                  const metricKeys=["hits","emitted_events","duration_ms"];
+                  const metrics=run.metrics;
+                  let outcome_evidence;
+                  if(metrics!==undefined){
+                    if(!metrics||typeof metrics!=="object"||Array.isArray(metrics)||
+                       metricKeys.some(k=>Object.hasOwn(metrics,k)&&(!Number.isSafeInteger(metrics[k])||metrics[k]<0)))
+                      return {status:"UPSTREAM_ERROR"};
+                    if(metricKeys.every(k=>Object.hasOwn(metrics,k))){
+                      outcome_evidence=Object.fromEntries(metricKeys.map(k=>[k,metrics[k]]));
+                      const post=run.stages?.post;
+                      if(post?.overall_state==="skipped"&&post.execution_summary?.completion_status==="completed"&&
+                         ["no_hits","check_failed"].includes(post.skip_reason)){
+                        if(metrics.hits!==0||metrics.emitted_events!==0||
+                           (post.skip_reason==="no_hits"&&(stages.input!=="success"||stages.condition!=="skipped"))||
+                           (post.skip_reason==="check_failed"&&stages.check!=="failure"))
+                          return {status:"UPSTREAM_ERROR"};
+                        outcome_evidence.terminal_skip=post.skip_reason;
+                      }
+                    }
+                  }
                   history.runs.push({kind,run_id_sha256:await digest(run.run_id),config_token_sha256:await digest(run.config_hash),
-                    start_ts:run.start_ts,end_ts:run.end_ts,scope_evidence:run.cust_id===undefined?"history_row_only":"matched",stages});
+                    start_ts:run.start_ts,end_ts:run.end_ts,scope_evidence:run.cust_id===undefined?"history_row_only":"matched",stages,
+                    ...(outcome_evidence?{outcome_evidence}:{})});
                 }
                 history.state="observed";history.scope=item.scope;
               }

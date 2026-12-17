@@ -3401,7 +3401,10 @@ fn valid_selected_history(h: &Value, w: &Value) -> bool {
             .as_u64()
             .zip(r["end_ts"].as_u64())
             .is_some_and(|(s, e)| s > 0 && s <= e && e <= MAX_SAFE);
-        if !r.as_object().is_some_and(|o| o.len() == 7)
+        if !r
+            .as_object()
+            .is_some_and(|o| o.len() == 7 + usize::from(o.contains_key("outcome_evidence")))
+            || !valid_selected_run_outcome(r)
             || !times
             || !r["run_id_sha256"]
                 .as_str()
@@ -3428,6 +3431,37 @@ fn valid_selected_history(h: &Value, w: &Value) -> bool {
         }
     }
     manual <= 1 && scheduled <= 32
+}
+
+fn valid_selected_run_outcome(run: &Value) -> bool {
+    let Some(e) = run.get("outcome_evidence") else {
+        return true;
+    };
+    let Some(o) = e.as_object() else {
+        return false;
+    };
+    if o.len() != 3 + usize::from(o.contains_key("terminal_skip"))
+        || !["hits", "emitted_events", "duration_ms"]
+            .iter()
+            .all(|k| e[*k].as_u64().is_some_and(|n| n <= MAX_SAFE))
+    {
+        return false;
+    }
+    match e.get("terminal_skip") {
+        None => true,
+        Some(reason) => {
+            e["hits"] == 0
+                && e["emitted_events"] == 0
+                && match reason.as_str() {
+                    Some("no_hits") => {
+                        run["stages"]["input"] == "success"
+                            && run["stages"]["condition"] == "skipped"
+                    }
+                    Some("check_failed") => run["stages"]["check"] == "failure",
+                    _ => false,
+                }
+        }
+    }
 }
 
 // Independent bounds and cross-field checks for optional read-only shape
@@ -4569,6 +4603,16 @@ mod tests {
             "desired_active":true,"change_required":true,"wire_contract":"unverified","execution_authority":"unverified",
             "snapshot":"non_atomic","completeness":"unverified"}});
         assert!(valid_selected_lifecycle(&p, &body));
+        let run = &mut body["data"]["history"]["runs"][0];
+        run["outcome_evidence"] =
+            json!({"hits":0,"emitted_events":0,"duration_ms":11,"terminal_skip":"check_failed"});
+        assert!(valid_selected_lifecycle(&p, &body));
+        body["data"]["history"]["runs"][0]["outcome_evidence"]["emitted_events"] = json!(1);
+        assert!(!valid_selected_lifecycle(&p, &body));
+        body["data"]["history"]["runs"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("outcome_evidence");
         body["data"]["change_required"] = json!(false);
         assert!(!valid_selected_lifecycle(&p, &body));
         body["data"]["change_required"] = json!(true);

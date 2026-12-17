@@ -7410,7 +7410,7 @@ test("selected lifecycle compares embedded saved-query condition trees without g
  const tree={modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_name",type:"string",op:"==",value:["fixture"],caseSensitive:false}]}]};
  const conf={input:{search:{reference:qid,query_builder:{conditions:tree}}},condition:{always:{}},actions:{},metadata:{}};
  const row={_id:id,id:logical,name:logical,cust_id:"all-tenants",default:true,active:false,tenants:["all-tenants"],tenant_grps:[],per_tenant:false,query_ids:[qid],conf:JSON.stringify(conf)};
- let query={id:qid,name:"Shared Query",cust_id:"all-tenants",org_id:"org-a",type:"query",conditions:structuredClone(tree)},reads=0,drift=false,initializedOnly=false;
+ let query={id:qid,name:"Shared Query",cust_id:"all-tenants",org_id:"org-a",type:"query",conditions:structuredClone(tree)},reads=0,drift=false,initializedOnly=false,outcomeMode="";
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
@@ -7423,7 +7423,14 @@ test("selected lifecycle compares embedded saved-query condition trees without g
   if(url==="/api/alert_watchers")return reply({data:[row]});
   if(url==="/api/alert_watchers/"+encodeURIComponent(logical))return reply({data:row});
   if(url==="/api/queries?cust_id=tenant-a")return reply({data:[query]});
-  if(url==="/api/watch_status?cust_id=tenant-a")return reply({data:{run_history:initializedOnly?[{track_rule_id:logical,track_rule_name:logical,cust_id:"all-tenants",org_id:"org-a",last_init:{successful:true}}]:[]}});
+  if(url==="/api/watch_status?cust_id=tenant-a"){
+   const h={track_rule_id:logical,track_rule_name:logical,cust_id:"all-tenants",org_id:"org-a",last_init:{successful:true}};
+   if(outcomeMode)h.last_manual={track_rule_id:logical,track_rule_name:logical,org_id:"org-a",run_type:"manual",run_id:"fixture-run",config_hash:"opaque",start_ts:1000,end_ts:2237,
+     metrics:{hits:outcomeMode==="positive_counters"?2:0,emitted_events:["contradiction","positive_counters"].includes(outcomeMode)?1:0,duration_ms:1237},
+     stages:{schedule:{summary:{status:"success"}},check:{summary:{status:"success"}},input:{summary:{status:"success"}},condition:{summary:{status:"skipped"}},
+       ...(outcomeMode==="positive_counters"?{}:{post:{overall_state:"skipped",skip_reason:"no_hits",execution_summary:{completion_status:"completed"}}})}};
+   return reply({data:{run_history:initializedOnly||outcomeMode?[h]:[]}});
+  }
   assert.equal(url,"/api/queries/"+qid);reads++;
   if(drift&&reads===2){const changed=structuredClone(query);changed.conditions.conditions[0].conditions[0].caseSensitive=true;return reply({data:changed});}
   return reply({data:query});
@@ -7438,6 +7445,13 @@ test("selected lifecycle compares embedded saved-query condition trees without g
   initializedOnly=true;
   const init=await run();assert.equal(init.status,"OK");assert.deepEqual(init.data.history.runs,[]);
   assert.equal(init.data.history.completeness,"unverified");initializedOnly=false;
+  outcomeMode="no_hits";const observed=await run();assert.equal(observed.status,"OK");
+  assert.deepEqual(observed.data.history.runs[0].outcome_evidence,{hits:0,emitted_events:0,duration_ms:1237,terminal_skip:"no_hits"});
+  assert.equal(observed.data.history.attribution,"unverified");
+  outcomeMode="contradiction";assert.equal((await run()).status,"UPSTREAM_ERROR");
+  outcomeMode="positive_counters";const counters=await run();assert.equal(counters.status,"OK");
+  assert.deepEqual(counters.data.history.runs[0].outcome_evidence,{hits:2,emitted_events:1,duration_ms:1237});
+  assert.equal(counters.data.history.attribution,"unverified");outcomeMode="";
   query.conditions.conditions[0].conditions[0].caseSensitive=true;
   const different=await run();assert.equal(different.status,"OK");assert.equal(different.data.queries[0].embedded_conditions.comparison,"different");
   assert.notEqual(different.data.queries[0].embedded_conditions.embedded_sha256,different.data.queries[0].embedded_conditions.saved_sha256);

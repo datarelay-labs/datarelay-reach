@@ -67,8 +67,17 @@ const selectedQueryReview=object({...selectedSnapshot,query:selectedQueryDefinit
  unresolved:{type:"array",maxItems:32,items:object({...selectedWatcherRow.properties,reason:{enum:["not_observed","upstream_error"]}})},
  preview:object({state:{const:"not_executed"},reason:{enum:["shared_definition","extended_definition","profile_unqualified","selected_wire_unverified"]},
   profile_revision:revision},["state","reason"])});
-const selectedRun=object({kind,run_id_sha256:revision,config_token_sha256:revision,start_ts:time,end_ts:time,
- scope_evidence:{enum:["history_row_only","matched"]},stages:stageSchema});
+const counter={type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER};
+const outcomeEvidence=object({hits:counter,emitted_events:counter,duration_ms:counter,terminal_skip:{enum:["no_hits","check_failed"]}},
+ ["hits","emitted_events","duration_ms"]);
+const selectedRunBase={kind,run_id_sha256:revision,config_token_sha256:revision,start_ts:time,end_ts:time,
+ scope_evidence:{enum:["history_row_only","matched"]},stages:stageSchema};
+const selectedRun=object({...selectedRunBase,outcome_evidence:outcomeEvidence},Object.keys(selectedRunBase));
+const validRunOutcome=r=>{
+ const e=r.outcome_evidence;
+ return !e||!e.terminal_skip||(e.hits===0&&e.emitted_events===0&&
+  (e.terminal_skip==="no_hits"?r.stages.input==="success"&&r.stages.condition==="skipped":r.stages.check==="failure"));
+};
 const selectedHistoryBase={runs:{type:"array",maxItems:33,items:selectedRun},attribution:{const:"unverified"},completeness:{const:"unverified"}};
 const selectedHistory={oneOf:[
  object({...selectedHistoryBase,state:{const:"not_observed"},runs:{type:"array",maxItems:0}}),
@@ -169,7 +178,7 @@ export const athReadHandlers=Object.freeze({
       (d.history.state!=="observed"||d.history.scope===w.scope)&&
       new Set(d.history.runs.map(r=>r.run_id_sha256)).size===d.history.runs.length&&
       d.history.runs.filter(r=>r.kind==="manual").length<=1&&d.history.runs.filter(r=>r.kind==="scheduled").length<=32&&
-      d.history.runs.every(r=>r.end_ts>=r.start_ts);
+      d.history.runs.every(r=>r.end_ts>=r.start_ts&&validRunOutcome(r));
    }
  }),
  "internal.ath.lifecycle":rule((a,d)=>{
