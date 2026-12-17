@@ -3990,6 +3990,21 @@ pub(crate) fn validate_inspection(
     };
     let exact_page = || pages.iter().any(|id| id == page);
     let valid = match (operation, body["status"].as_str()) {
+        (Some("internal.work.tenant.verify"), Some("OK")) => {
+            let p = &input["parameters"];
+            let d = &body["data"];
+            exact_page()
+                && eligible(site)
+                && p.as_object().is_some_and(|o| o.len() == 1)
+                && p["selected_tenant_id"]
+                    .as_str()
+                    .is_some_and(super::valid_selected_tenant)
+                && matches!(d["role"].as_str(), Some("root" | "partner" | "tenant"))
+                && *body
+                    == json!({"status":"OK","data":{"selected_tenant_id":p["selected_tenant_id"],
+                    "role":d["role"],"source":"native_roster","authorization":"unverified"}})
+        }
+        (Some("internal.work.tenant.verify"), Some("UNCHANGED" | "NATIVE_PLAN")) => false,
         (Some(PLAN), Some("NATIVE_PLAN")) => {
             exact_page() && AthPlan::parse(site, &input["parameters"], body).is_ok()
         }
@@ -4468,6 +4483,44 @@ mod tests {
     use crate::tools::tests::site;
     use reach_gateway::sites::Kind;
     use reach_state::{native_intent::Admission, StateStore};
+
+    #[test]
+    fn work_tenant_proof_requires_exact_page_roster_and_unverified_authority() {
+        let site = site(
+            "fixture",
+            "https://fixture.invalid",
+            Kind::Dp,
+            Some("fixture"),
+        );
+        let input = json!({"operation":"internal.work.tenant.verify","parameters":{"selected_tenant_id":"tenant-a"}});
+        let body = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","role":"root","source":"native_roster","authorization":"unverified"}});
+        let check = |body: Value, page: &str| {
+            validate_inspection(
+                &site,
+                "page",
+                &input,
+                PageOutcome::Done {
+                    body,
+                    pages: vec![page.into()],
+                },
+            )
+        };
+        assert!(matches!(
+            check(body.clone(), "page"),
+            PageOutcome::Done { .. }
+        ));
+        for (key, value) in [
+            ("selected_tenant_id", json!("tenant-b")),
+            ("source", json!("ui")),
+            ("authorization", json!("granted")),
+            ("role", json!("unknown")),
+        ] {
+            let mut bad = body.clone();
+            bad["data"][key] = value;
+            assert!(matches!(check(bad, "page"), PageOutcome::Bare(_)));
+        }
+        assert!(matches!(check(body, "foreign-page"), PageOutcome::Bare(_)));
+    }
 
     #[test]
     fn selected_lab_flat_conditions_remain_extended_unqualified_evidence() {

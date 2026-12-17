@@ -160,11 +160,14 @@ impl Workers {
         let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
         let check = || {
             if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
                 return Err("DEADLINE_REACHED");
             }
-            if !transport.ready() {
+            if !transport.tenant_current(page, tenant) {
                 return Err("ROUTE_UNAVAILABLE");
             }
             Ok(())
@@ -212,18 +215,15 @@ impl Workers {
         if let Err(code) = check() {
             return crate::tools::status(code);
         }
-        let outcome = Self::call_on_worker(
-            transport.worker.clone(),
-            transport.control.clone(),
-            PageCall {
+        let outcome = transport
+            .call(PageCall {
                 operation: "native_read".into(),
                 page: page.into(),
                 input: input.clone(),
                 deadline_ms: remaining - 1100,
                 cancellation: bounds.cancellation.clone(),
-            },
-        )
-        .await;
+            })
+            .await;
         if let Err(code) = check() {
             return crate::tools::status(code);
         }
@@ -242,7 +242,7 @@ impl Workers {
                         let key = reach_state::native_intent::NativeIntentKey::from_state_key(
                             &self.settings.state_key,
                         );
-                        crate::native::ScheduleExecution {
+                        let answer = crate::native::ScheduleExecution {
                             store: &self.settings.store,
                             ledger: transport.ledger(),
                             key: &key,
@@ -254,7 +254,8 @@ impl Workers {
                             bounds,
                         }
                         .run_case_comment(&transport)
-                        .await
+                        .await;
+                        self.finish_native_scope(scope, answer)
                     }
                     Ok(data) if worker_plan => {
                         let request = json!({"operation":"internal.soc.case_comment.plan","parameters":{
@@ -268,18 +269,15 @@ impl Workers {
                         if remaining <= 1100 {
                             return crate::tools::status("DEADLINE_REACHED");
                         }
-                        let outcome = Self::call_on_worker(
-                            transport.worker.clone(),
-                            transport.control.clone(),
-                            PageCall {
+                        let outcome = transport
+                            .call(PageCall {
                                 operation: "native_read".into(),
                                 page: page.into(),
                                 input: request.clone(),
                                 deadline_ms: remaining - 1100,
                                 cancellation: bounds.cancellation.clone(),
-                            },
-                        )
-                        .await;
+                            })
+                            .await;
                         if let Err(code) = check() {
                             return crate::tools::status(code);
                         }
@@ -340,6 +338,9 @@ impl Workers {
         let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
         let Some(artifacts) = transport.artifacts().await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
@@ -347,7 +348,7 @@ impl Workers {
             if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
                 return Err("DEADLINE_REACHED");
             }
-            if !transport.ready() {
+            if !transport.tenant_current(page, tenant) {
                 return Err("ROUTE_UNAVAILABLE");
             }
             Ok(())
@@ -460,6 +461,9 @@ impl Workers {
         let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
         let Some(artifacts) = transport.artifacts().await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
@@ -467,7 +471,7 @@ impl Workers {
             if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
                 return Err("DEADLINE_REACHED");
             }
-            if !transport.ready() {
+            if !transport.tenant_current(page, tenant) {
                 return Err("ROUTE_UNAVAILABLE");
             }
             Ok(())

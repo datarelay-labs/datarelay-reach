@@ -36,7 +36,7 @@ use std::{
     fs, io,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -424,6 +424,9 @@ struct Control {
     saving: AtomicBool,
     /// Page operations running in the browser now. A browser with one is never closed to make room for another.
     running: AtomicUsize,
+    native_tenant: Mutex<Option<native_worker::NativeTenantBinding>>,
+    native_scope_gate: tokio::sync::Mutex<()>,
+    native_epoch: AtomicU64,
 }
 
 impl Control {
@@ -444,6 +447,9 @@ impl Control {
             last_save: Mutex::new(Instant::now()),
             saving: AtomicBool::new(false),
             running: AtomicUsize::new(0),
+            native_tenant: Mutex::new(None),
+            native_scope_gate: tokio::sync::Mutex::new(()),
+            native_epoch: AtomicU64::new(0),
         }
     }
 
@@ -495,6 +501,7 @@ impl Control {
             .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
             .is_ok();
         if claimed {
+            self.native_epoch.fetch_add(1, Ordering::AcqRel);
             self.handoff.store(true, Ordering::Release);
             self.engaged.store(true, Ordering::Release);
             self.touch();

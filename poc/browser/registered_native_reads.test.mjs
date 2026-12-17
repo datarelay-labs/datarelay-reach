@@ -619,3 +619,19 @@ test("case source page requires pinned relationship and exact nested source per 
  mode="extra";assert.notEqual((await run()).status,"OK");
  assert.equal((await run({expected_revision:"invalid"})).status,"INVALID_INPUT");
 });
+
+test("private work tenant proof uses explicit roster only and rejects invalid selectors",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",calls=[];
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({inspectTenantCandidate:async(p)=>{calls.push(p);return {status:"OK",data:{selected_tenant_id:p.selected_tenant_id,role:"root",source:"native_roster",authorization:"unverified"}}}})
+ });
+ const run=parameters=>carrier.execute(page,{operation:"internal.work.tenant.verify",parameters});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ for(const parameters of [{},{selected_tenant_id:"root"},{selected_tenant_id:"all-tenants"},{selected_tenant_id:"tenant-a",extra:true}])
+   assert.equal((await run(parameters)).status,"INVALID_INPUT");
+ assert.equal(calls.length,0);
+ assert.deepEqual((await run({selected_tenant_id:"tenant-a"})).data,{selected_tenant_id:"tenant-a",role:"root",source:"native_roster",authorization:"unverified"});
+ phase="HUMAN";assert.equal((await run({selected_tenant_id:"tenant-a"})).status,"AUTH_REQUIRED");
+ assert.equal(calls.length,1);
+});

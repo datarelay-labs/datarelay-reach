@@ -120,6 +120,10 @@ fn stamp_body(body: &mut Value, work: &str) {
 
 /// Labels a tool's answer with its work session, in whichever form the answer has: a status body, or content whose
 /// text is a status body and whose resources are artifacts.
+pub(crate) fn ended(work: &str) -> Value {
+    json!({"status":"OUTCOME_UNKNOWN","data":{"effect":"unknown","reason":"work_session_ended","work_session":work}})
+}
+
 pub(crate) fn stamp(reply: BindingReply, work: &str) -> BindingReply {
     match reply {
         BindingReply::Status(mut body) => {

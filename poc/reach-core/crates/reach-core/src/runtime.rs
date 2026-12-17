@@ -477,10 +477,7 @@ impl CoreRuntime {
             // The work session may have been closed, expired or renewed while the call ran: what it answers is then
             // about browsers that are gone, and a caller that acted on it would act on nothing.
             if !works.is_current(&record.id, record.generation) {
-                return BindingReply::Status(json!({
-                    "status": "OUTCOME_UNKNOWN",
-                    "data": {"effect": "unknown", "reason": "work_session_ended", "work_session": record.id},
-                }));
+                return BindingReply::Status(work::ended(&record.id));
             }
             work::stamp(reply, &record.id)
         })

@@ -550,6 +550,28 @@ scenarios:
       - "Private query dependency analysis classifies known references, other observed references and unresolved definitions; original query and watcher revisions rechecked; no completeness assertion or effect"
     release_gate: false
 
+  - id: POC-NATIVE-WORK-TENANT-001
+    cost: medium
+    estimated_seconds: 60
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Native Work Session explicit tenant verification and browser replacement
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_work_tenant_binding -- --ignored --test-threads=1"
+    invariants:
+      - "Two restored browsers visibly inherit tenant-a UI storage, neither may execute a selected request until its own exact roster proof"
+      - "Independent concurrent A/B native reads, no implicit-account fallback inside bound allocation, wrong tenant and rebind refused, no upstream effect"
+      - "Closing and reopening the browser requires fresh proof, closed work refuses, the other work remains independently usable"
+    release_gate: false
+
   - id: POC-NATIVE-SELECTED-QUERY-001
     cost: medium
     estimated_seconds: 40
@@ -567,7 +589,7 @@ scenarios:
       - linux
     command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_selected_query_inventory -- --ignored --test-threads=1"
     invariants:
-      - "Root same-login registered Core/Worker with exact per-call selected roster ID; two tenants sequentially, no global tenant switch"
+      - "Root same-login registered Core/Worker with distinct Work allocations and prior explicit roster proof; two tenants, no global tenant switch"
       - "Selected and same-organization shared definitions classified separately; foreign rows, absent/sentinel selection refused; exact request sequence and zero native effects"
       - "Independent Core validates returned selection and unique row identities, completeness and execution_authority remain unverified; no new public operation"
       - "Exact selected query detail requires a witnessed matching scoped inventory row; case list projects selected cust_id from the root-wide first page without global total, case detail refuses other tenant; absent org_id explicitly marked not_returned, mismatching org_id refused"

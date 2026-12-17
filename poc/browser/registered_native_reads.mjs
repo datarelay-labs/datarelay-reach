@@ -957,6 +957,9 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
      ![wp.desired_revision,wp.identity_binding,wp.registry_revision].every(hex)||!nativeScope(wp)))return fail("INVALID_INPUT");
   }
   const internal=input.operation===planOperation||input.operation===recoveryOperation;
+  const workTenant=input.operation==="internal.work.tenant.verify";
+  if(workTenant&&(!plain(input.parameters)||Reflect.ownKeys(input.parameters).length!==1||
+    !identifier(input.parameters.selected_tenant_id)||["all","all-tenants","all_tenants","root"].includes(input.parameters.selected_tenant_id.toLowerCase())))return fail("INVALID_INPUT");
   const athRead=athReadRegistry.operation(input.operation,athReadRegistry.revision)!==undefined;
   const socRead=socReadRegistry.operation(input.operation,socReadRegistry.revision)!==undefined;
   const rename=input.operation===renamePlan||input.operation===renameReconcile;
@@ -986,7 +989,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const manual=input.operation===manualPlanOperation;
   const m=input.parameters;
   if(manual&&!manualInput(m))return fail("INVALID_INPUT");
-  if(!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!sensor&&!logSource&&!profile&&!connector&&!receiver&&!detection&&!enrichment&&!traffic&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  if(!workTenant&&!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!sensor&&!logSource&&!profile&&!connector&&!receiver&&!detection&&!enrichment&&!traffic&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
@@ -996,7 +999,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan||input.operation===logSourcePlan||input.operation===profilePlan||input.operation===connectorPlan||input.operation===receiverPlan||input.operation===detectionPlan||input.operation===enrichmentPlan||input.operation===trafficPlan)active.plan=null;
   try{
    let result;
-   if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
+   if(workTenant)result=await active.bound.inspectTenantCandidate(input.parameters);
+   else if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
    else if(socRead)result=await active.socReads.execute(input.operation,input.parameters,socReadRegistry.revision);
    else if(sensor){
     if(sensorRecovery&&(ss.identity_binding!==active.pin||ss.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");

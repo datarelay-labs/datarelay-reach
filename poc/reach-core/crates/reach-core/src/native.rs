@@ -41,7 +41,7 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn valid_selected_tenant(id: &str) -> bool {
+pub(super) fn valid_selected_tenant(id: &str) -> bool {
     valid_id(id)
         && !["all", "all-tenants", "all_tenants", "root"]
             .contains(&id.to_ascii_lowercase().as_str())

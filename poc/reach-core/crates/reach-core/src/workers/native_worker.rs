@@ -1,6 +1,45 @@
 //! Native plugin transport adapter. One registered allocation per operation.
 //! The shared WorkRegistry supplies the admitted scope.
 use super::*;
+use crate::native::NativeScheduleTransport;
+
+/// Ephemeral proof from an explicit roster read in this exact work allocation.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct NativeTenantBinding {
+    work_generation: u64,
+    worker_generation: u64,
+    control_epoch: u64,
+    verified: bool,
+    page: String,
+    tenant: String,
+}
+impl NativeTenantBinding {
+    fn same_target(
+        &self,
+        work_generation: u64,
+        worker_generation: u64,
+        page: &str,
+        tenant: &str,
+    ) -> bool {
+        self.work_generation == work_generation
+            && self.worker_generation == worker_generation
+            && self.page == page
+            && self.tenant == tenant
+    }
+    fn matches(
+        &self,
+        work_generation: u64,
+        worker_generation: u64,
+        epoch: u64,
+        page: &str,
+        tenant: &str,
+    ) -> bool {
+        self.verified
+            && self.control_epoch == epoch
+            && self.same_target(work_generation, worker_generation, page, tenant)
+    }
+}
+const TENANT_VERIFY: &str = "internal.work.tenant.verify";
 
 /// An internal native effect transport never re-routes to a new browser.
 pub(super) struct PinnedNative<'a> {
@@ -33,15 +72,103 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
 
     fn call(&self, call: PageCall) -> BoxFuture<'_, PageOutcome> {
         Box::pin(async move {
+            let Ok(_gate) = self.control.native_scope_gate.try_lock() else {
+                return PageOutcome::Busy;
+            };
             if !self.ready() {
                 return PageOutcome::Gone;
             }
-            Workers::call_on_worker(self.worker.clone(), self.control.clone(), call).await
+            let verify =
+                call.operation == "native_read" && call.input["operation"] == TENANT_VERIFY;
+            let selected = call.input["parameters"]["selected_tenant_id"].as_str();
+            if call.input["parameters"].get("selected_tenant_id").is_some() && selected.is_none() {
+                return PageOutcome::Bare(crate::tools::status("INVALID_INPUT"));
+            }
+            let epoch = self.control.native_epoch.load(Ordering::Acquire);
+            // Explicit verification is the only way to initialize this binding.
+            // Bound work cannot invoke implicit-account operations that do not
+            // identify a tenant. Existing unbound fixed-account paths remain
+            // separate and are not claimed as selected-tenant support.
+            let permitted = {
+                let state = self.control.native_tenant.lock().unwrap();
+                match (state.as_ref(), selected, verify) {
+                    (None, Some(t), true) => crate::native::valid_selected_tenant(t),
+                    (None, None, false) => true,
+                    (Some(b), Some(t), true) => {
+                        b.same_target(self.scope.generation, self.generation, &call.page, t)
+                    }
+                    (Some(b), Some(t), false) => {
+                        b.matches(self.scope.generation, self.generation, epoch, &call.page, t)
+                    }
+                    _ => false,
+                }
+            };
+            if !permitted {
+                return PageOutcome::Bare(crate::tools::status("FORBIDDEN"));
+            }
+            if verify {
+                if let Some(b) = self.control.native_tenant.lock().unwrap().as_mut() {
+                    b.verified = false;
+                }
+            }
+            let input = call.input.clone();
+            let page = call.page.clone();
+            let cancellation = call.cancellation.clone();
+            let outcome =
+                Workers::call_on_worker(self.worker.clone(), self.control.clone(), call).await;
+            if self.control.native_epoch.load(Ordering::Acquire) != epoch || !self.ready() {
+                return PageOutcome::Gone;
+            }
+            if !verify {
+                return outcome;
+            }
+            if cancellation.is_cancelled() || !self.current().await {
+                return PageOutcome::Gone;
+            }
+            let outcome = crate::native::validate_inspection(&self.record, &page, &input, outcome);
+            if matches!(&outcome,PageOutcome::Done{body,..} if body["status"]=="OK") {
+                let t = input["parameters"]["selected_tenant_id"]
+                    .as_str()
+                    .expect("validated selected tenant");
+                let mut state = self.control.native_tenant.lock().unwrap();
+                if state.as_ref().is_some_and(|b| {
+                    !b.same_target(self.scope.generation, self.generation, &page, t)
+                }) {
+                    return PageOutcome::Bare(crate::tools::status("FORBIDDEN"));
+                }
+                *state = Some(NativeTenantBinding {
+                    work_generation: self.scope.generation,
+                    worker_generation: self.generation,
+                    control_epoch: epoch,
+                    verified: true,
+                    page,
+                    tenant: t.to_owned(),
+                });
+            }
+            outcome
         })
     }
 }
 
 impl PinnedNative<'_> {
+    pub(super) fn tenant_current(&self, page: &str, tenant: &str) -> bool {
+        self.ready()
+            && self
+                .control
+                .native_tenant
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|b| {
+                    b.matches(
+                        self.scope.generation,
+                        self.generation,
+                        self.control.native_epoch.load(Ordering::Acquire),
+                        page,
+                        tenant,
+                    )
+                })
+    }
     pub(super) fn ledger(&self) -> reach_lease::NativeLedger<'_> {
         // pin_native validates the authenticated member and work ID before construction.
         self.workers
@@ -99,6 +226,18 @@ impl PinnedNative<'_> {
 }
 
 impl Workers {
+    pub(super) fn finish_native_scope(
+        &self,
+        scope: &reach_lease::work::Scope,
+        value: Value,
+    ) -> Value {
+        if self.settings.works.current(scope) {
+            value
+        } else {
+            crate::work::ended(&scope.work)
+        }
+    }
+
     pub(super) async fn pin_native<'a>(
         &'a self,
         scope: &'a reach_lease::work::Scope,
@@ -126,7 +265,6 @@ impl Workers {
         site: &str,
         call: PageCall,
     ) -> PageOutcome {
-        use crate::native::NativeScheduleTransport;
         if call.operation != "native_read" {
             return PageOutcome::Gone;
         }
@@ -196,6 +334,30 @@ impl Workers {
             return None;
         }
         Some((worker, control, lease, record))
+    }
+
+    /// Private explicit roster verification. Not a public operation, credential
+    /// change, tenant selection UI mutation or additional upstream authority.
+    #[allow(dead_code)]
+    pub(crate) async fn verify_native_tenant(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        if !crate::native::valid_selected_tenant(tenant) {
+            return crate::tools::status("INVALID_INPUT");
+        }
+        self.read_native_candidate(
+            scope,
+            site,
+            page,
+            json!({"operation":TENANT_VERIFY,"parameters":{"selected_tenant_id":tenant}}),
+            bounds,
+        )
+        .await
     }
 
     /// Private typed ATH inventory using the same registered page and
@@ -429,6 +591,9 @@ impl Workers {
         let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
         let generation = transport.generation;
         let allocation =
             soc_analysis::allocation_digest(scope, &transport.lease, &transport.record);
@@ -512,14 +677,17 @@ impl Workers {
         let generation = transport.generation;
         let lease = &transport.lease;
         let record = &transport.record;
-        let worker = &transport.worker;
-        let control = &transport.control;
         if followup.is_some_and(|(_, allocation, g)| {
             g != generation || soc_analysis::allocation_digest(scope, lease, record) != allocation
         }) {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         }
-        let current = || transport.ready();
+        let selected = input["parameters"]["selected_tenant_id"].as_str();
+        let current =
+            || selected.map_or_else(|| transport.ready(), |t| transport.tenant_current(page, t));
+        if selected.is_some() && !current() {
+            return crate::tools::status("FORBIDDEN");
+        }
         let mut next = input.clone();
         let mut pages = Vec::new();
         let mut encoded_bytes = 0usize;
@@ -550,18 +718,15 @@ impl Workers {
                 break;
             }
             let page_started = Instant::now();
-            let outcome = Self::call_on_worker(
-                worker.clone(),
-                control.clone(),
-                PageCall {
+            let outcome = transport
+                .call(PageCall {
                     operation: "native_read".into(),
                     page: page.into(),
                     input: next.clone(),
                     deadline_ms: remaining - 1100,
                     cancellation: bounds.cancellation.clone(),
-                },
-            )
-            .await;
+                })
+                .await;
             if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
                 return crate::tools::status("DEADLINE_REACHED");
             }
@@ -724,6 +889,9 @@ impl Workers {
                 },
             )
             .await;
+        if !self.settings.works.current(scope) {
+            return crate::work::ended(&scope.work);
+        }
         if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
             return crate::tools::status("DEADLINE_REACHED");
         }
@@ -757,7 +925,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        crate::native::ScheduleExecution {
+        let answer = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -769,7 +937,8 @@ impl Workers {
             bounds,
         }
         .run(&transport)
-        .await
+        .await;
+        self.finish_native_scope(scope, answer)
     }
 
     /// Private durable ATH condition workflow.
@@ -788,7 +957,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        crate::native::ScheduleExecution {
+        let answer = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -800,7 +969,8 @@ impl Workers {
             bounds,
         }
         .run_condition_workflow(&transport)
-        .await
+        .await;
+        self.finish_native_scope(scope, answer)
     }
 
     #[allow(dead_code)]
@@ -838,7 +1008,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        crate::native::ScheduleExecution {
+        let answer = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -850,7 +1020,8 @@ impl Workers {
             bounds,
         }
         .run_watchlist(&transport)
-        .await
+        .await;
+        self.finish_native_scope(scope, answer)
     }
 
     #[allow(dead_code)]
@@ -888,7 +1059,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        crate::native::ScheduleExecution {
+        let answer = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -900,7 +1071,8 @@ impl Workers {
             bounds,
         }
         .run_log_source_update(&transport)
-        .await
+        .await;
+        self.finish_native_scope(scope, answer)
     }
 
     /// Private revision-pinned Sensor Profile assignment candidate; no public operation is registered.
@@ -919,7 +1091,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        crate::native::ScheduleExecution {
+        let answer = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -931,7 +1103,8 @@ impl Workers {
             bounds,
         }
         .run_sensor_assignment(&transport)
-        .await
+        .await;
+        self.finish_native_scope(scope, answer)
     }
 
     #[allow(dead_code)]
@@ -969,7 +1142,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        crate::native::ScheduleExecution {
+        let answer = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -981,7 +1154,8 @@ impl Workers {
             bounds,
         }
         .run_sensor_config(&transport)
-        .await
+        .await;
+        self.finish_native_scope(scope, answer)
     }
 
     #[allow(dead_code)]
@@ -1019,7 +1193,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        crate::native::ScheduleExecution {
+        let answer = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -1031,7 +1205,8 @@ impl Workers {
             bounds,
         }
         .run_connector_config(&transport)
-        .await
+        .await;
+        self.finish_native_scope(scope, answer)
     }
 
     #[allow(dead_code)]
@@ -1069,7 +1244,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        crate::native::ScheduleExecution {
+        let answer = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -1081,7 +1256,8 @@ impl Workers {
             bounds,
         }
         .run_detection_config(&transport)
-        .await
+        .await;
+        self.finish_native_scope(scope, answer)
     }
 
     #[allow(dead_code)]
@@ -1119,7 +1295,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        crate::native::ScheduleExecution {
+        let answer = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -1131,7 +1307,8 @@ impl Workers {
             bounds,
         }
         .run_enrichment_config(&transport)
-        .await
+        .await;
+        self.finish_native_scope(scope, answer)
     }
 
     #[allow(dead_code)]
@@ -1168,7 +1345,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        crate::native::ScheduleExecution {
+        let answer = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -1180,7 +1357,8 @@ impl Workers {
             bounds,
         }
         .run_traffic_config(&transport)
-        .await
+        .await;
+        self.finish_native_scope(scope, answer)
     }
 
     #[allow(dead_code)]
@@ -1218,7 +1396,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        crate::native::ScheduleExecution {
+        let answer = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -1230,7 +1408,8 @@ impl Workers {
             bounds,
         }
         .run_receiver_config(&transport)
-        .await
+        .await;
+        self.finish_native_scope(scope, answer)
     }
 
     /// Private revision-pinned saved-query rename candidate; no public operation is registered.
@@ -1249,7 +1428,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        crate::native::ScheduleExecution {
+        let answer = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -1261,7 +1440,8 @@ impl Workers {
             bounds,
         }
         .run_query_rename(&transport)
-        .await
+        .await;
+        self.finish_native_scope(scope, answer)
     }
 
     /// Private manual execution candidate; no public operation is registered.
@@ -1280,7 +1460,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        crate::native::ScheduleExecution {
+        let answer = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -1292,7 +1472,8 @@ impl Workers {
             bounds,
         }
         .run_manual(&transport)
-        .await
+        .await;
+        self.finish_native_scope(scope, answer)
     }
 
     /// Private creation execution, fenced by the same current allocation.
@@ -1312,7 +1493,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        crate::native::ScheduleExecution {
+        let answer = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -1324,7 +1505,8 @@ impl Workers {
             bounds,
         }
         .run_creation(&transport, operation)
-        .await
+        .await;
+        self.finish_native_scope(scope, answer)
     }
 
     /// Private, owner-scoped recovery inventory; never a public MCP tool.
@@ -1334,7 +1516,6 @@ impl Workers {
         scope: &reach_lease::work::Scope,
         site: &str,
     ) -> Option<Vec<reach_state::native_intent::PendingIntent>> {
-        use crate::native::NativeScheduleTransport;
         let transport = self.pin_native(scope, site).await?;
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
@@ -1350,7 +1531,6 @@ impl Workers {
         site: &str,
         request: Uuid,
     ) -> Option<reach_state::native_intent::TerminalReceipt> {
-        use crate::native::NativeScheduleTransport;
         let transport = self.pin_native(scope, site).await?;
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
@@ -1374,7 +1554,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        crate::native::ScheduleExecution {
+        let answer = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -1386,6 +1566,38 @@ impl Workers {
             bounds,
         }
         .recover(&transport)
-        .await
+        .await;
+        self.finish_native_scope(scope, answer)
+    }
+}
+
+#[cfg(test)]
+mod tenant_binding_tests {
+    use super::*;
+    #[test]
+    fn proof_is_bound_to_work_worker_page_tenant_and_control_epoch() {
+        let control = Control::new(true);
+        let proof = NativeTenantBinding {
+            work_generation: 3,
+            worker_generation: 7,
+            control_epoch: 0,
+            verified: true,
+            page: "p".into(),
+            tenant: "tenant-a".into(),
+        };
+        assert!(proof.matches(3, 7, 0, "p", "tenant-a"));
+        assert!(!proof.matches(4, 7, 0, "p", "tenant-a"));
+        assert!(!proof.matches(3, 8, 0, "p", "tenant-a"));
+        assert!(!proof.matches(3, 7, 0, "q", "tenant-a"));
+        assert!(!proof.matches(3, 7, 0, "p", "tenant-b"));
+        assert!(control.claim_for_person());
+        control.returned_to_ai();
+        assert!(!proof.matches(
+            3,
+            7,
+            control.native_epoch.load(Ordering::Acquire),
+            "p",
+            "tenant-a"
+        ));
     }
 }

@@ -199,6 +199,12 @@ async fn private_native_query_replacement() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_work_tenant_binding() {
+    run_fixture(Fault::WorkTenantBinding).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_selected_query_inventory() {
     run_fixture(Fault::SelectedQueries).await;
 }
@@ -423,6 +429,7 @@ enum Fault {
     SocRead,
     AthLifecycle,
     SelectedQueries,
+    WorkTenantBinding,
     SelectedInvestigation,
     SelectedQueryReview,
     ManualDispatch(bool),
@@ -448,7 +455,8 @@ async fn run_fixture(mode: Fault) {
     let lifecycle = mode == Fault::AthLifecycle;
     let investigation = mode == Fault::SelectedInvestigation;
     let review = mode == Fault::SelectedQueryReview;
-    let selected = mode == Fault::SelectedQueries || investigation || review;
+    let work_tenant = mode == Fault::WorkTenantBinding;
+    let selected = mode == Fault::SelectedQueries || investigation || review || work_tenant;
     let fault = mode != Fault::None
         && !soc
         && !lifecycle
@@ -627,7 +635,7 @@ async fn run_fixture(mode: Fault) {
     key.provision_new(&workers.settings.store).unwrap();
     assert!(persist(&workers.settings.store,&workers.settings.state_key,member,&site,json!({
         "state":{"cookies":[{"name":"fixture_session","value":"valid","domain":"127.0.0.1","path":"/",
-            "expires":-1,"httpOnly":true,"secure":true,"sameSite":"Strict"}],"origins":[]},"sessionExpiresAt":null
+            "expires":-1,"httpOnly":true,"secure":true,"sameSite":"Strict"}],"origins":if work_tenant {json!([{"origin":site.origin,"localStorage":[{"name":"selectedTenant","value":"tenant-a"}]}])} else {json!([])}},"sessionExpiresAt":null
     })).unwrap());
     let peer = if competing {
         let peer = Site {
@@ -1009,6 +1017,224 @@ async fn run_fixture(mode: Fault) {
             .await
             .unwrap()
             .remove(0);
+        // Independent explicit native roster proof on two work allocations.
+        // The saved browser sign-in is identical but does not confer proof.
+        let selected_peer = if selected {
+            let peer = reach_lease::work::Scope::from(
+                &workers
+                    .settings
+                    .works
+                    .open(member, "native-fixture-peer", "isolated-native")
+                    .unwrap(),
+            );
+            assert!(matches!(
+                workers.open_for_connection(member, &peer.work, &id).await,
+                SiteActivation::Ready
+            ));
+            let peer_page = workers
+                .pages(member, &peer.work, &id)
+                .await
+                .unwrap()
+                .remove(0);
+            assert_ne!(page, peer_page);
+            use crate::native::AthRead;
+            for (w, p, t) in [
+                (&scope, page.as_str(), "tenant-a"),
+                (&peer, peer_page.as_str(), "tenant-b"),
+            ] {
+                if work_tenant {
+                    let observed = workers
+                        .page_call(
+                            member,
+                            &w.work,
+                            &id,
+                            PageCall {
+                                operation: "observe".into(),
+                                page: p.into(),
+                                input: json!({"view":"overview"}),
+                                deadline_ms: 15_000,
+                                cancellation: tokio_util::sync::CancellationToken::new(),
+                            },
+                        )
+                        .await;
+                    assert!(
+                        matches!(&observed,PageOutcome::Done{body,..} if body["status"]=="OK" && body.to_string().contains("Inherited UI tenant: tenant-a")),
+                        "saved UI selection must be actually restored: {observed:?}"
+                    );
+                }
+                assert_eq!(
+                    workers
+                        .read_native_ath(w, &id, p, AthRead::SelectedQueries(t), bounds())
+                        .await["status"],
+                    "FORBIDDEN"
+                );
+                assert_eq!(
+                    workers
+                        .verify_native_tenant(w, &id, p, "missing", bounds())
+                        .await["status"],
+                    "NOT_OBSERVED"
+                );
+                assert_eq!(
+                    workers.verify_native_tenant(w, &id, p, t, bounds()).await["status"],
+                    "OK"
+                );
+            }
+            assert_eq!(
+                workers
+                    .verify_native_tenant(&scope, &id, &page, "tenant-b", bounds())
+                    .await["status"],
+                "FORBIDDEN"
+            );
+            assert_eq!(
+                workers
+                    .read_native_ath(
+                        &scope,
+                        &id,
+                        &page,
+                        AthRead::SelectedQueries("tenant-b"),
+                        bounds()
+                    )
+                    .await["status"],
+                "FORBIDDEN"
+            );
+            assert_eq!(
+                workers
+                    .read_native_ath(
+                        &peer,
+                        &id,
+                        &peer_page,
+                        AthRead::SelectedQueries("tenant-a"),
+                        bounds()
+                    )
+                    .await["status"],
+                "FORBIDDEN"
+            );
+            assert_eq!(
+                workers
+                    .read_native_ath(&scope, &id, &page, AthRead::SavedQueries, bounds())
+                    .await["status"],
+                "FORBIDDEN"
+            );
+            Some((peer, peer_page))
+        } else {
+            None
+        };
+        let for_tenant = |tenant: &str| {
+            if tenant == "tenant-b" {
+                let (peer, p) = selected_peer.as_ref().expect("selected fixture");
+                (peer, p.as_str())
+            } else {
+                (&scope, page.as_str())
+            }
+        };
+        if work_tenant {
+            use crate::native::AthRead;
+            let (peer, peer_page) = selected_peer.as_ref().unwrap();
+            let (one, two) = tokio::join!(
+                workers.read_native_ath(
+                    &scope,
+                    &id,
+                    &page,
+                    AthRead::SelectedQueries("tenant-a"),
+                    bounds()
+                ),
+                workers.read_native_ath(
+                    peer,
+                    &id,
+                    peer_page,
+                    AthRead::SelectedQueries("tenant-b"),
+                    bounds()
+                )
+            );
+            assert_eq!(one["status"], "OK", "{one}");
+            assert_eq!(two["status"], "OK", "{two}");
+            assert_eq!(one["data"]["selected_tenant_id"], "tenant-a");
+            assert_eq!(two["data"]["selected_tenant_id"], "tenant-b");
+            assert!(workers.close_work_site(member, &peer.work, &id).await);
+            assert!(matches!(
+                workers.open_for_connection(member, &peer.work, &id).await,
+                SiteActivation::Ready
+            ));
+            let replacement = workers
+                .pages(member, &peer.work, &id)
+                .await
+                .unwrap()
+                .remove(0);
+            assert_ne!(replacement, *peer_page);
+            assert_eq!(
+                workers
+                    .read_native_ath(
+                        peer,
+                        &id,
+                        &replacement,
+                        AthRead::SelectedQueries("tenant-b"),
+                        bounds()
+                    )
+                    .await["status"],
+                "FORBIDDEN"
+            );
+            assert_eq!(
+                workers
+                    .verify_native_tenant(peer, &id, &replacement, "tenant-b", bounds())
+                    .await["status"],
+                "OK"
+            );
+            assert_eq!(
+                workers
+                    .read_native_ath(
+                        peer,
+                        &id,
+                        &replacement,
+                        AthRead::SelectedQueries("tenant-b"),
+                        bounds()
+                    )
+                    .await["status"],
+                "OK"
+            );
+            workers
+                .settings
+                .works
+                .close(member, "native-fixture-peer", &peer.work)
+                .unwrap();
+            assert!(workers.close_work(member, &peer.work).await);
+            let ended = workers
+                .read_native_ath(
+                    peer,
+                    &id,
+                    &replacement,
+                    AthRead::SelectedQueries("tenant-b"),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(ended["status"], "OUTCOME_UNKNOWN");
+            assert_eq!(ended["data"]["reason"], "work_session_ended");
+            assert_eq!(
+                workers
+                    .read_native_ath(
+                        &scope,
+                        &id,
+                        &page,
+                        AthRead::SelectedQueries("tenant-a"),
+                        bounds()
+                    )
+                    .await["status"],
+                "OK"
+            );
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"selected-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let counts: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(counts["requests"].as_array().unwrap().len(), 4, "{counts}");
+            assert_eq!(counts["effects"], 0);
+            eprintln!("WORK_TENANT_BINDING inherited UI confirmed; concurrent A/B; 4 authorized reads, 0 effects; replacement proof required; closed work denied");
+            return;
+        }
         if review {
             use crate::native::AthRead;
             let profiles: Value = serde_json::from_str(include_str!(
@@ -1018,9 +1244,9 @@ async fn run_fixture(mode: Fault) {
             let profile = profiles[0]["revision"].as_str().unwrap();
             let run = |tenant, query, pin| {
                 workers.read_native_ath(
-                    &scope,
+                    for_tenant(tenant).0,
                     &id,
-                    &page,
+                    for_tenant(tenant).1,
                     AthRead::SelectedQueryReview {
                         tenant,
                         id: query,
@@ -1127,9 +1353,9 @@ async fn run_fixture(mode: Fault) {
                 "12345678-1234-4123-8123-123456789abb1797468000000-YWVsbGEtc2VyLWZpeHR1cmU=";
             let run = |tenant, case_id, alert_id| {
                 workers.read_native_soc(
-                    &scope,
+                    for_tenant(tenant).0,
                     &id,
-                    &page,
+                    for_tenant(tenant).1,
                     SocRead::SelectedInvestigation {
                         tenant,
                         case_id,
@@ -1189,7 +1415,7 @@ async fn run_fixture(mode: Fault) {
             );
             assert_eq!(
                 run("missing", "case-tenant-a", alert_a).await["status"],
-                "NOT_OBSERVED"
+                "FORBIDDEN"
             );
             let receipt = artifact("tenant-a", "case-tenant-a", alert_a).await;
             assert_eq!(receipt["status"], "OK", "{receipt}");
@@ -1237,29 +1463,12 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(evidence["result"]["data"]["collection"]["collected"], 52);
             assert_eq!(evidence["work_session"], scope.work);
             assert_eq!(evidence["work_generation"], scope.generation);
-            let peer = reach_lease::work::Scope::from(
-                &workers
-                    .settings
-                    .works
-                    .open(member, "native-fixture-peer", "isolated-native")
-                    .unwrap(),
-            );
-            assert_ne!(scope.work, peer.work);
-            assert!(matches!(
-                workers.open_for_connection(member, &peer.work, &id).await,
-                SiteActivation::Ready
-            ));
-            let peer_page = workers
-                .pages(member, &peer.work, &id)
-                .await
-                .unwrap()
-                .remove(0);
-            assert_ne!(page, peer_page);
+            let (peer, peer_page) = selected_peer.as_ref().unwrap();
             let peer_read = workers
                 .read_native_soc(
-                    &peer,
+                    peer,
                     &id,
-                    &peer_page,
+                    peer_page,
                     SocRead::SelectedInvestigation {
                         tenant: "tenant-b",
                         case_id: "case-tenant-b",
@@ -1293,7 +1502,7 @@ async fn run_fixture(mode: Fault) {
             ));
             let wrong_page = workers
                 .read_native_soc(
-                    &peer,
+                    peer,
                     &id,
                     &page,
                     SocRead::SelectedInvestigation {
@@ -1314,7 +1523,7 @@ async fn run_fixture(mode: Fault) {
                 .works
                 .close(member, "native-fixture-peer", &peer.work)
                 .unwrap();
-            assert!(workers.pin_native(&peer, &id).await.is_none());
+            assert!(workers.pin_native(peer, &id).await.is_none());
             assert!(workers.close_work(member, &peer.work).await);
             assert!(workers.pin_native(&scope, &id).await.is_some());
             for (variant, expected, cases, relations, alerts, pages) in [
@@ -1426,7 +1635,7 @@ async fn run_fixture(mode: Fault) {
             };
             for (tenant, receipt, selection, expected) in [
                 ("tenant-a", &wrong, &refs[..], "ARTIFACT_UNAVAILABLE"),
-                ("tenant-b", &extra, &refs[..], "INVALID_INPUT"),
+                ("tenant-b", &extra, &refs[..], "FORBIDDEN"),
                 (
                     "tenant-a",
                     &extra,
@@ -1554,7 +1763,7 @@ async fn run_fixture(mode: Fault) {
                     bounds(),
                 )
                 .await;
-            assert_eq!(denied["status"], "INVALID_INPUT", "{denied}");
+            assert_eq!(denied["status"], "FORBIDDEN", "{denied}");
             let denied = workers
                 .native_soc_analysis_artifact(
                     &scope,
@@ -1782,7 +1991,7 @@ async fn run_fixture(mode: Fault) {
                     bounds(),
                 )
                 .await;
-            assert_eq!(rejected["status"], "INVALID_INPUT", "{rejected}");
+            assert_eq!(rejected["status"], "FORBIDDEN", "{rejected}");
             let wrong_hash = crate::native::AnalysisSource {
                 id: alert_receipt.id,
                 sha256: &"0".repeat(64),
@@ -2096,7 +2305,7 @@ async fn run_fixture(mode: Fault) {
                     bounds(),
                 )
                 .await;
-            assert_eq!(wrong["status"], "INVALID_INPUT", "{wrong}");
+            assert_eq!(wrong["status"], "FORBIDDEN", "{wrong}");
             fixture
                 .0
                 .stdin
@@ -2214,9 +2423,9 @@ async fn run_fixture(mode: Fault) {
             use crate::native::AthRead;
             let run = |tenant| {
                 workers.read_native_ath(
-                    &scope,
+                    for_tenant(tenant).0,
                     &id,
-                    &page,
+                    for_tenant(tenant).1,
                     AthRead::SelectedQueries(tenant),
                     bounds(),
                 )
@@ -2232,13 +2441,13 @@ async fn run_fixture(mode: Fault) {
                 assert_eq!(result["data"]["execution_authority"], "unverified");
             }
             assert_eq!(run("all-tenants").await["status"], "INVALID_INPUT");
-            assert_eq!(run("missing").await["status"], "NOT_OBSERVED");
+            assert_eq!(run("missing").await["status"], "FORBIDDEN");
             use crate::native::SocRead;
             let query = |tenant, q| {
                 workers.read_native_ath(
-                    &scope,
+                    for_tenant(tenant).0,
                     &id,
-                    &page,
+                    for_tenant(tenant).1,
                     AthRead::SelectedQuery { tenant, id: q },
                     bounds(),
                 )
@@ -2255,18 +2464,18 @@ async fn run_fixture(mode: Fault) {
             );
             let watchers = |tenant| {
                 workers.read_native_ath(
-                    &scope,
+                    for_tenant(tenant).0,
                     &id,
-                    &page,
+                    for_tenant(tenant).1,
                     AthRead::SelectedWatchers(tenant),
                     bounds(),
                 )
             };
             let watcher = |tenant, w| {
                 workers.read_native_ath(
-                    &scope,
+                    for_tenant(tenant).0,
                     &id,
-                    &page,
+                    for_tenant(tenant).1,
                     AthRead::SelectedWatcher { tenant, id: w },
                     bounds(),
                 )
@@ -2306,9 +2515,9 @@ async fn run_fixture(mode: Fault) {
             );
             let lifecycle = |tenant, w, desired_active, expected_revision| {
                 workers.read_native_ath(
-                    &scope,
+                    for_tenant(tenant).0,
                     &id,
-                    &page,
+                    for_tenant(tenant).1,
                     AthRead::SelectedLifecycle {
                         tenant,
                         id: w,
@@ -2434,18 +2643,18 @@ async fn run_fixture(mode: Fault) {
             );
             let cases = |tenant| {
                 workers.read_native_soc(
-                    &scope,
+                    for_tenant(tenant).0,
                     &id,
-                    &page,
+                    for_tenant(tenant).1,
                     SocRead::SelectedCases(tenant),
                     bounds(),
                 )
             };
             let case = |tenant, c| {
                 workers.read_native_soc(
-                    &scope,
+                    for_tenant(tenant).0,
                     &id,
-                    &page,
+                    for_tenant(tenant).1,
                     SocRead::SelectedCase { tenant, id: c },
                     bounds(),
                 )
@@ -2467,12 +2676,12 @@ async fn run_fixture(mode: Fault) {
                 "FORBIDDEN"
             );
             assert_eq!(cases("all-tenants").await["status"], "INVALID_INPUT");
-            assert_eq!(cases("missing").await["status"], "NOT_OBSERVED");
+            assert_eq!(cases("missing").await["status"], "FORBIDDEN");
             let events = |tenant| {
                 workers.read_native_soc(
-                    &scope,
+                    for_tenant(tenant).0,
                     &id,
-                    &page,
+                    for_tenant(tenant).1,
                     SocRead::SelectedEvents {
                         tenant,
                         start: 1000,
@@ -2486,9 +2695,9 @@ async fn run_fixture(mode: Fault) {
             };
             let alert = |tenant, reference| {
                 workers.read_native_soc(
-                    &scope,
+                    for_tenant(tenant).0,
                     &id,
-                    &page,
+                    for_tenant(tenant).1,
                     SocRead::SelectedAlert {
                         tenant,
                         id: reference,
@@ -2510,12 +2719,12 @@ async fn run_fixture(mode: Fault) {
                 assert_eq!(a["data"]["tenantid"], tenant);
             }
             assert_eq!(events("all-tenants").await["status"], "INVALID_INPUT");
-            assert_eq!(events("missing").await["status"], "NOT_OBSERVED");
+            assert_eq!(events("missing").await["status"], "FORBIDDEN");
             let collection = workers
                 .read_native_soc(
-                    &scope,
+                    for_tenant("tenant-b").0,
                     &id,
-                    &page,
+                    for_tenant("tenant-b").1,
                     SocRead::SelectedCollection {
                         tenant: "tenant-b",
                         start: 0,
