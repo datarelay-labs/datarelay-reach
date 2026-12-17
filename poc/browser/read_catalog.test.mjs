@@ -3858,8 +3858,8 @@ test("ATH run history projects only scoped native manual or scheduled stage resu
  const origin="https://fixture.invalid",id="watcher-1",name="Lab watcher";
  const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
  const watcher={id,name,cust_id:"tenant-a",org_id:"org-a",tenants:["tenant-a"],tenant_grps:[]};
- const row={track_rule_id:id,track_rule_name:name,org_id:"org-a"};
- const run={...row,start_ts:1740000000000,end_ts:1740000001250,stages:{
+ const row={track_rule_id:id,track_rule_name:name,org_id:"org-a",cust_id:"tenant-a"};
+ const run={track_rule_id:id,track_rule_name:name,org_id:"org-a",run_type:"manual",start_ts:1740000000000,end_ts:1740000001250,stages:{
    input:{summary:{status:"success",message:"private input",total_hits:9}},
    condition:{summary:{status:"skipped",errors:"private diagnostics"}},
    action:{summary:{status:"skipped",message:"private address"}}
@@ -3880,7 +3880,10 @@ test("ATH run history projects only scoped native manual or scheduled stage resu
    if(mode==="denied")return response({},403);
    const manual=mode==="foreign-run"?{...run,org_id:"org-b"}:mode==="missing-manual"?undefined:
      mode==="broken-run"?{...run,end_ts:run.start_ts-1}:run;
-   const record={...row,history:[{...run,start_ts:run.start_ts-10}],last_manual:manual};
+   const record={...row,cust_id:mode==="foreign-row"?"tenant-b":row.cust_id,
+     history:[{...run,run_type:"scheduled",start_ts:run.start_ts-10}],
+     last_manual:mode==="wrong-kind"?{...run,run_type:"scheduled"}:
+       mode==="foreign-run-tenant"?{...run,cust_id:"tenant-b"}:manual};
    const run_history=mode==="no-history"?[]:mode==="wrong-id"?[{...record,track_rule_id:"other"}]:
      mode==="ambiguous"?[record,record]:[record];
    return response({data:{run_history,watch_status:[{private:"discard"}]}});
@@ -3891,7 +3894,7 @@ test("ATH run history projects only scoped native manual or scheduled stage resu
    const proof=createReadProof(page,origin);
    const invoke=kind=>bindNativeIdentity(proof,identity.name).inspectInventoryCandidate("ath.run.history",{id,kind});
    for(const [scenario,status] of [
-     ["ok","OK"],["foreign-watcher","FORBIDDEN"],["foreign-run","FORBIDDEN"],["denied","FORBIDDEN"],
+     ["ok","OK"],["foreign-watcher","FORBIDDEN"],["foreign-run","FORBIDDEN"],["foreign-row","FORBIDDEN"],["foreign-run-tenant","FORBIDDEN"],["wrong-kind","UPSTREAM_ERROR"],["denied","FORBIDDEN"],
      ["no-history","NOT_OBSERVED"],["wrong-id","NOT_OBSERVED"],["missing-manual","NOT_OBSERVED"],
      ["ambiguous","UPSTREAM_ERROR"],["broken-run","UPSTREAM_ERROR"]
    ]){
@@ -5142,8 +5145,8 @@ test("ATH manual run sends only a scoped actionless definition and checks manual
  const watcher={_id:"native-1",id,name,active:false,default:false,cust_id:"tenant-a",org_id:"org-a",tenants:["tenant-a"],
    tenant_grps:[],query_ids:[queryId],per_tenant:false,created_user:"fixture",created_timestamp:1,last_modified_timestamp:2,
    conf:JSON.stringify(definition)};
- const track={track_rule_id:id,track_rule_name:name,org_id:"org-a"};
- const run={...track,start_ts:1740000000000,end_ts:1740000001250,stages:{
+ const track={track_rule_id:id,track_rule_name:name,org_id:"org-a",cust_id:"tenant-a"};
+ const run={...track,run_type:"manual",start_ts:1740000000000,end_ts:1740000001250,stages:{
    input:{summary:{status:"success",message:"private input"}},
    action:{summary:{status:"skipped",errors:"private diagnostics"}}}};
  const data={id,kind:"manual",start_ts:run.start_ts,end_ts:run.end_ts,stages:{input:"success",action:"skipped"},history:"ADVANCED"};
@@ -7407,7 +7410,7 @@ test("selected lifecycle compares embedded saved-query condition trees without g
  const tree={modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_name",type:"string",op:"==",value:["fixture"],caseSensitive:false}]}]};
  const conf={input:{search:{reference:qid,query_builder:{conditions:tree}}},condition:{always:{}},actions:{},metadata:{}};
  const row={_id:id,id:logical,name:logical,cust_id:"all-tenants",default:true,active:false,tenants:["all-tenants"],tenant_grps:[],per_tenant:false,query_ids:[qid],conf:JSON.stringify(conf)};
- let query={id:qid,name:"Shared Query",cust_id:"all-tenants",org_id:"org-a",type:"query",conditions:structuredClone(tree)},reads=0,drift=false;
+ let query={id:qid,name:"Shared Query",cust_id:"all-tenants",org_id:"org-a",type:"query",conditions:structuredClone(tree)},reads=0,drift=false,initializedOnly=false;
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
@@ -7420,7 +7423,7 @@ test("selected lifecycle compares embedded saved-query condition trees without g
   if(url==="/api/alert_watchers")return reply({data:[row]});
   if(url==="/api/alert_watchers/"+encodeURIComponent(logical))return reply({data:row});
   if(url==="/api/queries?cust_id=tenant-a")return reply({data:[query]});
-  if(url==="/api/watch_status?cust_id=tenant-a")return reply({data:{run_history:[]}});
+  if(url==="/api/watch_status?cust_id=tenant-a")return reply({data:{run_history:initializedOnly?[{track_rule_id:logical,track_rule_name:logical,cust_id:"all-tenants",org_id:"org-a",last_init:{successful:true}}]:[]}});
   assert.equal(url,"/api/queries/"+qid);reads++;
   if(drift&&reads===2){const changed=structuredClone(query);changed.conditions.conditions[0].conditions[0].caseSensitive=true;return reply({data:changed});}
   return reply({data:query});
@@ -7432,6 +7435,9 @@ test("selected lifecycle compares embedded saved-query condition trees without g
   const good=await run();assert.equal(good.status,"OK",JSON.stringify(good));
   const e=good.data.queries[0].embedded_conditions;assert.equal(e.comparison,"exact_match");assert.equal(e.embedded_sha256,e.saved_sha256);
   assert.equal(good.data.wire_contract,"unverified");
+  initializedOnly=true;
+  const init=await run();assert.equal(init.status,"OK");assert.deepEqual(init.data.history.runs,[]);
+  assert.equal(init.data.history.completeness,"unverified");initializedOnly=false;
   query.conditions.conditions[0].conditions[0].caseSensitive=true;
   const different=await run();assert.equal(different.status,"OK");assert.equal(different.data.queries[0].embedded_conditions.comparison,"different");
   assert.notEqual(different.data.queries[0].embedded_conditions.embedded_sha256,different.data.queries[0].embedded_conditions.saved_sha256);

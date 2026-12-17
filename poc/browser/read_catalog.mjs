@@ -2269,9 +2269,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                 const h=matches[0];
                 if(h.cust_id!==row.cust_id||h.org_id!==scopedOrganization||h.track_rule_name!==row.name)
                   return {status:"FORBIDDEN"};
-                if(!Array.isArray(h.history))return {status:"UPSTREAM_ERROR"};
-                if(h.history.length>32)return {status:"LIMIT_EXCEEDED"};
-                const runs=[...h.history.map(run=>({run,kind:"scheduled"})),...(h.last_manual==null?[]:[{run:h.last_manual,kind:"manual"}])];
+                // A newly initialized native watcher may omit the scheduled history array.
+                // That is not a run receipt and never establishes completeness.
+                const scheduled=h.history===undefined&&h.last_init?.successful===true?[]:h.history;
+                if(!Array.isArray(scheduled))return {status:"UPSTREAM_ERROR"};
+                if(scheduled.length>32)return {status:"LIMIT_EXCEEDED"};
+                const runs=[...scheduled.map(run=>({run,kind:"scheduled"})),...(h.last_manual==null?[]:[{run:h.last_manual,kind:"manual"}])];
                 const seen=new Set();
                 const token=v=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
                 for(const {run,kind} of runs){
@@ -5920,11 +5923,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(!matches.length)return {status:"NOT_OBSERVED"};
           if(matches.length!==1)return {status:"UPSTREAM_ERROR"};
           const [row]=matches;
-          if(row.org_id!==scopedOrganization||row.track_rule_name!==name)return {status:"FORBIDDEN"};
+          if(row.org_id!==scopedOrganization||row.track_rule_name!==name||row.cust_id!==scopedTenant)
+            return {status:"FORBIDDEN"};
           const run=kind==="manual"?row.last_manual:row.history?.[0];
           if(!run)return {status:"NOT_OBSERVED"};
-          if(run.track_rule_id!==id||run.org_id!==scopedOrganization||run.track_rule_name!==name)
+          if(run.track_rule_id!==id||run.org_id!==scopedOrganization||run.track_rule_name!==name||
+             (run.cust_id!==undefined&&run.cust_id!==scopedTenant))
             return {status:"FORBIDDEN"};
+          if(run.run_type!==kind)return {status:"UPSTREAM_ERROR"};
           const {start_ts,end_ts}=run;
           if(!Number.isSafeInteger(start_ts)||start_ts<1||!Number.isSafeInteger(end_ts)||end_ts<start_ts)
             return {status:"UPSTREAM_ERROR"};

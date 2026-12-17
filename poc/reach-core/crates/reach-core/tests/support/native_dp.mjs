@@ -302,8 +302,8 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/api/watch_status?cust_id="+identity.cust_id&&req.method==="GET"){
    if(lifecycleDenied)return json({},403);
    const run={track_rule_id:watcher.id,track_rule_name:watcher.name,org_id:identity.org_id,
-     start_ts:validManualWrites?3000:1000,end_ts:validManualWrites?4000:2000,stages:{input:{summary:{status:"success"}},action:{summary:{status:"skipped"}}}};
-   return json({data:{run_history:[{...run,...(lifecycleMissing?{}:{last_manual:run}),history:[{...run,start_ts:900}]}]}});
+     run_type:"manual",start_ts:validManualWrites?3000:1000,end_ts:validManualWrites?4000:2000,stages:{input:{summary:{status:"success"}},action:{summary:{status:"skipped"}}}};
+   return json({data:{run_history:[{...run,cust_id:identity.cust_id,...(lifecycleMissing?{}:{last_manual:run}),history:[{...run,run_type:"scheduled",start_ts:900}]}]}});
  }
  if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="GET"){
    if(fault&&validWrites>0)return json({},503);
