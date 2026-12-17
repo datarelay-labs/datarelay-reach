@@ -774,6 +774,227 @@ fn receipt_value(
     valid.then_some(v)
 }
 
+/// Derive a follow-up from a Core-generated receipt, not a client-supplied
+/// revision or an arbitrary document reference. Raw sources remain in the
+/// existing bounded Artifact Engine, not a new collection store.
+pub(crate) struct SourceFollowup {
+    pub(crate) inputs: Vec<Value>,
+    case: Option<Value>,
+    rows: Vec<Value>,
+}
+impl SourceFollowup {
+    pub(crate) fn matches(&self, p: &Value, result: &Value) -> bool {
+        let d = &result["data"];
+        if let Some(first) = &self.case {
+            if [
+                "id",
+                "cust_id",
+                "status",
+                "severity",
+                "organization_evidence",
+                "alert_count",
+                "observed_association_count",
+                "relation_revision",
+            ]
+            .iter()
+            .any(|k| d[*k] != first[*k])
+            {
+                return false;
+            }
+            let Some(offset) = p["offset"].as_u64().and_then(|n| usize::try_from(n).ok()) else {
+                return false;
+            };
+            let Some(rows) = d["associated_alerts"].as_array() else {
+                return false;
+            };
+            let Some(expected) = offset
+                .checked_add(rows.len())
+                .and_then(|end| self.rows.get(offset..end))
+            else {
+                return false;
+            };
+            if rows.is_empty()
+                || rows.iter().zip(expected).any(|(a, b)| {
+                    [
+                        "id",
+                        "index",
+                        "timestamp",
+                        "tenantid",
+                        "selected_tenant_id",
+                        "score",
+                        "severity",
+                    ]
+                    .iter()
+                    .any(|k| a.get(*k) != b.get(*k))
+                })
+            {
+                return false;
+            }
+            // A truncated inventory cannot authorize a source page outside
+            // its observed rows or claim that there are no more rows.
+            return match d["next_offset"].as_u64() {
+                Some(n) => n == (offset + rows.len()) as u64 && n <= self.rows.len() as u64,
+                None => offset + rows.len() == self.rows.len(),
+            };
+        }
+        let Some(reference) = evidence_ref(d) else {
+            return false;
+        };
+        let Some(prior) = self
+            .rows
+            .iter()
+            .find(|r| evidence_ref(&r["alert"]).as_ref() == Some(&reference))
+        else {
+            return false;
+        };
+        d["timestamp"] == prior["timestamp"]
+            && ["score", "severity"]
+                .iter()
+                .all(|k| prior.get(*k).is_none_or(|v| d.get(*k) == Some(v)))
+            && ["event_name", "event_type"]
+                .iter()
+                .all(|k| prior.get(*k).is_none_or(|v| d["source"].get(*k) == Some(v)))
+    }
+    pub(crate) fn is_case(&self) -> bool {
+        self.case.is_some()
+    }
+    pub(crate) fn has_offset(&self, offset: u64) -> bool {
+        offset < self.rows.len() as u64
+    }
+}
+fn derive_source_followup(
+    tenant: &str,
+    origin: &Value,
+    previous: Option<&Value>,
+    refs: &[(&str, &str)],
+) -> Result<SourceFollowup, &'static str> {
+    if origin["format"] != "reach-native-soc-report-v1"
+        || origin["parameters"]["selected_tenant_id"] != tenant
+    {
+        return Err("INVALID_INPUT");
+    }
+    let d = &origin["result"]["data"];
+    if origin["operation"] == "internal.soc.selected_case_inventory" {
+        if !refs.is_empty() {
+            return Err("INVALID_INPUT");
+        }
+        let pages = d["pages"].as_array().ok_or("INVALID_INPUT")?;
+        let first = pages.first().ok_or("INVALID_INPUT")?;
+        let rows = pages
+            .iter()
+            .flat_map(|p| p["associated_alerts"].as_array().into_iter().flatten())
+            .cloned()
+            .collect::<Vec<_>>();
+        if rows.is_empty() {
+            return Err("NOT_OBSERVED");
+        }
+        let mut plan = SourceFollowup {
+            inputs: Vec::new(),
+            case: Some(first.clone()),
+            rows,
+        };
+        let offset = if let Some(v) = previous {
+            if v["format"] != "reach-native-soc-source-bundle-v1"
+                || v["parameters"]["selected_tenant_id"] != tenant
+                || v["parameters"]["id"] != d["id"]
+                || v["parameters"]["expected_revision"] != d["relation_revision"]
+                || !valid_source_bundle(v)
+                || !v["pages"]
+                    .as_array()
+                    .ok_or("INVALID_INPUT")?
+                    .iter()
+                    .all(|p| plan.matches(&p["parameters"], &p["result"]))
+            {
+                return Err("REVISION_CHANGED");
+            }
+            v["next_offset"].as_u64().ok_or("NOT_OBSERVED")?
+        } else {
+            0
+        };
+        if offset >= plan.rows.len() as u64 {
+            return Err("NOT_OBSERVED");
+        }
+        plan.inputs.push(json!({"operation":"internal.soc.selected_case_alerts","parameters":{
+            "selected_tenant_id":tenant,"id":d["id"],"offset":offset,"expected_revision":d["relation_revision"],"include_source":true}}));
+        return Ok(plan);
+    }
+    if previous.is_some() || refs.is_empty() || refs.len() > MAX_SER_SOURCE_BATCH {
+        return Err("INVALID_INPUT");
+    }
+    let windows = match origin["operation"].as_str() {
+        Some("internal.soc.selected_collection") => vec![d],
+        Some("internal.soc.selected_report") => d["windows"]
+            .as_array()
+            .ok_or("INVALID_INPUT")?
+            .iter()
+            .collect(),
+        Some("internal.soc.selected_investigation") => vec![&d["collection"]],
+        _ => return Err("INVALID_INPUT"),
+    };
+    let mut seen = BTreeSet::new();
+    let mut plan = SourceFollowup {
+        inputs: Vec::new(),
+        case: None,
+        rows: Vec::new(),
+    };
+    for &(id, index) in refs {
+        let reference = json!({"id":id,"index":index});
+        if !super::reference(&reference) || !seen.insert((id, index)) {
+            return Err("INVALID_INPUT");
+        }
+        let mut matches = windows
+            .iter()
+            .flat_map(|w| w["items"].as_array().into_iter().flatten())
+            .filter(|r| r["alert"] == reference);
+        let row = matches.next().ok_or("NOT_OBSERVED")?;
+        if matches.any(|r| r != row) {
+            return Err("REVISION_CHANGED");
+        }
+        plan.rows.push(row.clone());
+        plan.inputs.push(
+            json!({"operation":"internal.soc.selected_alert","parameters":{
+            "selected_tenant_id":tenant,"id":id,"index":index,"include_source":true}}),
+        );
+    }
+    Ok(plan)
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_source_followup<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    origin: &AnalysisSource<'_>,
+    previous: Option<&AnalysisSource<'_>>,
+    tenant: &str,
+    refs: &[(&str, &str)],
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now_ms: u64,
+) -> Result<SourceFollowup, &'static str> {
+    let mut load = |source: &AnalysisSource<'_>| {
+        let reach_artifact::ReadOutcome::Data {
+            metadata,
+            bytes,
+            range_start: Some(0),
+            ..
+        } = store.read(
+            source.id,
+            &reach_artifact::ReadOptions {
+                offset: Some(0),
+                limit: Some(4 * 1024 * 1024),
+                defer_delivery: true,
+            },
+        )
+        else {
+            return Err("ARTIFACT_UNAVAILABLE");
+        };
+        receipt_value(source, &metadata, &bytes, site, page, allocation, now_ms)
+            .ok_or("ARTIFACT_UNAVAILABLE")
+    };
+    let v = load(origin)?;
+    let prior = previous.map(&mut load).transpose()?;
+    derive_source_followup(tenant, &v, prior.as_ref(), refs)
+}
+
 /// Read only within the caller's pinned member/site artifact store.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn package_from_receipts<E: reach_artifact::Env>(
@@ -1466,6 +1687,158 @@ mod tests {
             "analysis_timestamp_ms":2000,"model":"local","model_version":"v1","assessment":assessment("a"),
             "alerts":[{"alert":reference("a"),"assessment":assessment("a")},{"alert":reference("b"),"assessment":assessment("b")}]});
         (p, result, analysis)
+    }
+    #[test]
+    fn receipt_followup_derives_case_and_search_inputs_and_refuses_changed_rows() {
+        let (p, r, _) = fixture();
+        let origin = json!({"format":"reach-native-soc-report-v1","operation":"internal.soc.selected_case_inventory",
+            "parameters":p,"result":r});
+        let case = derive_source_followup("tenant-a", &origin, None, &[]).unwrap();
+        assert!(case.is_case());
+        assert_eq!(case.inputs[0]["parameters"]["offset"], 0);
+        let mut page = r["data"]["pages"][0].clone();
+        for row in page["associated_alerts"].as_array_mut().unwrap() {
+            row["source_fidelity"] = json!("native_json");
+            row["source"] = json!({"tenantid":"tenant-a","timestamp":1000});
+        }
+        let page_result = json!({"status":"OK","data":page});
+        assert!(case.matches(&case.inputs[0]["parameters"], &page_result));
+        let mut bad = page_result.clone();
+        bad["data"]["associated_alerts"][0]["timestamp"] = json!(1001);
+        assert!(!case.matches(&case.inputs[0]["parameters"], &bad));
+        let mut bad = page_result.clone();
+        bad["data"]["organization_evidence"] = json!("not_returned");
+        assert!(!case.matches(&case.inputs[0]["parameters"], &bad));
+        let mut bad = page_result.clone();
+        bad["data"]["associated_alerts"][0]["id"] = json!("not-associated");
+        assert!(!case.matches(&case.inputs[0]["parameters"], &bad));
+        let prior = json!({"format":"reach-native-soc-source-bundle-v1","operation":"internal.soc.selected_case_alerts",
+            "site_id":"site","page_id":"page","allocation_sha256":"allocation","observed_at_ms":1500,
+            "parameters":case.inputs[0]["parameters"],"pages":[{"parameters":case.inputs[0]["parameters"],"result":page_result,"observed_at_ms":1500}],"next_offset":null});
+        assert!(valid_source_bundle(&prior));
+        assert_eq!(
+            derive_source_followup("tenant-a", &origin, Some(&prior), &[]).err(),
+            Some("NOT_OBSERVED")
+        );
+        let mut bad = prior.clone();
+        bad["parameters"]["expected_revision"] = json!("b".repeat(64));
+        assert_eq!(
+            derive_source_followup("tenant-a", &origin, Some(&bad), &[]).err(),
+            Some("REVISION_CHANGED")
+        );
+        let search = json!({"format":"reach-native-soc-report-v1","operation":"internal.soc.selected_collection",
+            "parameters":{"selected_tenant_id":"tenant-a"},"result":{"data":{"items":[
+                {"alert":reference("a"),"timestamp":1000,"tenantid":"tenant-a","event_type":"fixture"},
+                {"alert":{"id":"a","index":"aella-ser-other"},"timestamp":1001,"tenantid":"tenant-a"},
+                {"timestamp":1002,"tenantid":"tenant-a"}]}}});
+        let batch = derive_source_followup(
+            "tenant-a",
+            &search,
+            None,
+            &[("a", "aella-ser-fixture"), ("a", "aella-ser-other")],
+        )
+        .unwrap();
+        assert!(!batch.is_case());
+        assert_eq!(batch.inputs.len(), 2);
+        let row = json!({"status":"OK","data":{"id":"a","index":"aella-ser-fixture","timestamp":1000,"source":{"event_type":"fixture"}}});
+        assert!(batch.matches(&batch.inputs[0]["parameters"], &row));
+        let mut drift = row.clone();
+        drift["data"]["source"]["event_type"] = json!("other");
+        assert!(!batch.matches(&batch.inputs[0]["parameters"], &drift));
+        assert_eq!(
+            derive_source_followup("tenant-b", &search, None, &[("a", "aella-ser-fixture")]).err(),
+            Some("INVALID_INPUT")
+        );
+        assert_eq!(
+            derive_source_followup(
+                "tenant-a",
+                &search,
+                None,
+                &[("missing", "aella-ser-fixture")]
+            )
+            .err(),
+            Some("NOT_OBSERVED")
+        );
+        assert_eq!(
+            derive_source_followup(
+                "tenant-a",
+                &search,
+                None,
+                &[("a", "aella-ser-fixture"), ("a", "aella-ser-fixture")]
+            )
+            .err(),
+            Some("INVALID_INPUT")
+        );
+    }
+    #[test]
+    fn receipt_followup_continues_exact_case_source_offset_across_different_page_sizes() {
+        let (p, mut r, _) = fixture();
+        let prototype = r["data"]["pages"][0]["associated_alerts"][0].clone();
+        let rows = (0..5)
+            .map(|i| {
+                let mut row = prototype.clone();
+                row["id"] = json!(format!("doc-{i}"));
+                row
+            })
+            .collect::<Vec<_>>();
+        let first = &mut r["data"]["pages"][0];
+        first["associated_alerts"] = json!(rows);
+        first["alert_count"] = json!(5);
+        first["observed_association_count"] = json!(5);
+        for field in [
+            "verified_alert_count",
+            "reported_alert_count",
+            "observed_association_count",
+        ] {
+            r["data"][field] = json!(5);
+        }
+        assert!(valid_result("internal.soc.selected_case_inventory", &p, &r));
+        let origin = json!({"format":"reach-native-soc-report-v1","operation":"internal.soc.selected_case_inventory","parameters":p,"result":r});
+        let plan = derive_source_followup("tenant-a", &origin, None, &[]).unwrap();
+        let mut page = r["data"]["pages"][0].clone();
+        let raw_rows = rows
+            .iter()
+            .map(|row| {
+                let mut row = row.clone();
+                row["source_fidelity"] = json!("native_json");
+                row["source"] = json!({"tenantid":"tenant-a","timestamp":1000});
+                row
+            })
+            .collect::<Vec<_>>();
+        page["associated_alerts"] = json!(raw_rows[..4]);
+        page["association_coverage"] = json!("partial");
+        page["next_offset"] = json!(4);
+        let result = json!({"status":"OK","data":page});
+        assert!(valid_result(
+            "internal.soc.selected_case_alerts",
+            &plan.inputs[0]["parameters"],
+            &result
+        ));
+        assert!(plan.matches(&plan.inputs[0]["parameters"], &result));
+        let bundle = json!({"format":"reach-native-soc-source-bundle-v1","operation":"internal.soc.selected_case_alerts",
+            "site_id":"site","page_id":"page","allocation_sha256":"allocation","observed_at_ms":1500,
+            "parameters":plan.inputs[0]["parameters"],"pages":[{"parameters":plan.inputs[0]["parameters"],"result":result,"observed_at_ms":1500}],"next_offset":4});
+        assert!(valid_source_bundle(&bundle));
+        let next = derive_source_followup("tenant-a", &origin, Some(&bundle), &[]).unwrap();
+        assert_eq!(next.inputs[0]["parameters"]["offset"], 4);
+        page["associated_alerts"] = json!(raw_rows[4..]);
+        page["offset"] = json!(4);
+        page["next_offset"] = Value::Null;
+        let result = json!({"status":"OK","data":page});
+        assert!(valid_result(
+            "internal.soc.selected_case_alerts",
+            &next.inputs[0]["parameters"],
+            &result
+        ));
+        assert!(next.matches(&next.inputs[0]["parameters"], &result));
+        let mut stale = bundle.clone();
+        stale["pages"][0]["result"]["data"]["associated_alerts"][1]["timestamp"] = json!(1001);
+        stale["pages"][0]["result"]["data"]["associated_alerts"][1]["source"]["timestamp"] =
+            json!(1001);
+        assert_eq!(
+            derive_source_followup("tenant-a", &origin, Some(&stale), &[]).err(),
+            Some("REVISION_CHANGED")
+        );
     }
     #[test]
     fn alert_comment_plans_bind_exact_case_inventory_and_keep_per_alert_outcomes() {

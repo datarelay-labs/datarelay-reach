@@ -1302,12 +1302,42 @@ async fn run_fixture(mode: Fault) {
                 ("report-tenant-a-0-0", "aella-ser-fixture"),
                 ("report-tenant-a-0-1", "aella-ser-fixture-other"),
             ];
+            let wrong = crate::native::AnalysisSource {
+                id: extra.id,
+                sha256: &"0".repeat(64),
+            };
+            for (tenant, receipt, selection, expected) in [
+                ("tenant-a", &wrong, &refs[..], "ARTIFACT_UNAVAILABLE"),
+                ("tenant-b", &extra, &refs[..], "INVALID_INPUT"),
+                (
+                    "tenant-a",
+                    &extra,
+                    &[("unobserved", "aella-ser-fixture")][..],
+                    "NOT_OBSERVED",
+                ),
+            ] {
+                let denied = workers
+                    .native_soc_receipt_followup(
+                        member,
+                        &id,
+                        &page,
+                        tenant,
+                        receipt,
+                        None,
+                        selection,
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(denied["status"], expected, "{denied}");
+            }
             let batch = workers
-                .native_soc_ser_source_batch_artifact(
+                .native_soc_receipt_followup(
                     member,
                     &id,
                     &page,
                     "tenant-a",
+                    &extra,
+                    None,
                     &refs,
                     bounds(),
                 )
@@ -1332,11 +1362,13 @@ async fn run_fixture(mode: Fault) {
                 json!({"mode":"batch-foreign"})
             );
             let rejected = workers
-                .native_soc_ser_source_batch_artifact(
+                .native_soc_receipt_followup(
                     member,
                     &id,
                     &page,
                     "tenant-a",
+                    &extra,
+                    None,
                     &refs,
                     bounds(),
                 )
@@ -1344,11 +1376,13 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(rejected["status"], "FORBIDDEN", "{rejected}");
             assert!(rejected.get("data").is_none());
             let invalid = workers
-                .native_soc_ser_source_batch_artifact(
+                .native_soc_receipt_followup(
                     member,
                     &id,
                     &page,
                     "tenant-a",
+                    &extra,
+                    None,
                     &[refs[0], refs[0]],
                     bounds(),
                 )
@@ -1686,6 +1720,51 @@ async fn run_fixture(mode: Fault) {
                 id: inventory["data"]["id"].as_str().unwrap(),
                 sha256: inventory["data"]["sha256"].as_str().unwrap(),
             };
+            let bundle = workers
+                .native_soc_receipt_followup(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &case_source,
+                    None,
+                    &[],
+                    bounds(),
+                )
+                .await;
+            assert_eq!(bundle["status"], "OK", "{bundle}");
+            assert_eq!(bundle["data"]["source_page_count"], 1);
+            assert!(bundle["data"]["next_offset"].is_null());
+            let bundle_receipt = crate::native::AnalysisSource {
+                id: bundle["data"]["id"].as_str().unwrap(),
+                sha256: bundle["data"]["sha256"].as_str().unwrap(),
+            };
+            let denied = workers
+                .native_soc_receipt_followup(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &case_source,
+                    Some(&bundle_receipt),
+                    &[],
+                    bounds(),
+                )
+                .await;
+            assert_eq!(denied["status"], "NOT_OBSERVED", "{denied}");
+            let denied = workers
+                .native_soc_receipt_followup(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &case_source,
+                    Some(&supporting),
+                    &[],
+                    bounds(),
+                )
+                .await;
+            assert_eq!(denied["status"], "REVISION_CHANGED", "{denied}");
             let mut case_analysis = analysis.clone();
             case_analysis["target"] = json!({"kind":"case","id":"case-tenant-a"});
             case_analysis["assessment"]["supporting_evidence"] = json!([reference]);
@@ -1699,7 +1778,7 @@ async fn run_fixture(mode: Fault) {
                     &page,
                     "tenant-a",
                     &case_source,
-                    std::slice::from_ref(&source),
+                    std::slice::from_ref(&bundle_receipt),
                     &serde_json::to_vec(&case_analysis).unwrap(),
                     bounds(),
                 )
@@ -1761,7 +1840,7 @@ async fn run_fixture(mode: Fault) {
             else {
                 panic!("missing case source-drift list");
             };
-            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 8);
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 9);
             writeln!(fixture.0.stdin.as_mut().unwrap(), "investigation-count").unwrap();
             line.clear();
             output.read_line(&mut line).unwrap();
@@ -1843,7 +1922,10 @@ async fn run_fixture(mode: Fault) {
             else {
                 panic!("missing post-rejection list");
             };
-            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 9);
+            assert_eq!(
+                list.data.unwrap()["artifacts"].as_array().unwrap().len(),
+                10
+            );
             fixture
                 .0
                 .stdin

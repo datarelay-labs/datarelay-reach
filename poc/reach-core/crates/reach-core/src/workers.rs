@@ -1308,7 +1308,7 @@ impl Workers {
         read: crate::native::SocRead<'_>,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        self.native_soc_artifact_inner(member, site, page, read, bounds, 1, None)
+        self.native_soc_artifact_inner(member, site, page, read, bounds, 1, None, None)
             .await
     }
 
@@ -1326,7 +1326,7 @@ impl Workers {
         if !matches!(read, crate::native::SocRead::SelectedCaseSourcePage { .. }) {
             return crate::tools::status("INVALID_INPUT");
         }
-        self.native_soc_artifact_inner(member, site, page, read, bounds, 32, None)
+        self.native_soc_artifact_inner(member, site, page, read, bounds, 32, None, None)
             .await
     }
 
@@ -1368,6 +1368,96 @@ impl Workers {
             bounds,
             inputs.len(),
             Some(inputs),
+            None,
+        )
+        .await
+    }
+
+    /// Continue Case source pagination or resolve exact search rows from
+    /// immutable Core receipts. Caller never constructs a continuation token.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_receipt_followup(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        origin: &crate::native::AnalysisSource<'_>,
+        previous: Option<&crate::native::AnalysisSource<'_>>,
+        refs: &[(&str, &str)],
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let generation = worker.generation();
+        let allocation = soc_analysis::allocation_digest(&lease, &record);
+        let artifacts = {
+            let live = self.live.lock().await;
+            live.get(&(member.to_owned(), site.to_owned()))
+                .filter(|e| {
+                    Arc::ptr_eq(&e.worker, &worker)
+                        && Arc::ptr_eq(&e.control, &control)
+                        && e.lease == lease
+                        && e.site == record
+                })
+                .map(|e| e.artifacts.clone())
+        };
+        let Some(artifacts) = artifacts else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+            return crate::tools::status("DEADLINE_REACHED");
+        }
+        let plan = tokio::task::block_in_place(|| {
+            crate::native::load_source_followup(
+                &mut artifacts.lock().unwrap(),
+                origin,
+                previous,
+                tenant,
+                refs,
+                site,
+                page,
+                &allocation,
+                now(),
+            )
+        });
+        let plan = match plan {
+            Ok(v) => v,
+            Err(code) => return crate::tools::status(code),
+        };
+        let p = &plan.inputs[0]["parameters"];
+        let (read, max_pages, ser_batch) = if plan.is_case() {
+            (
+                crate::native::SocRead::SelectedCaseSourcePage {
+                    tenant,
+                    id: p["id"].as_str().unwrap(),
+                    offset: p["offset"].as_u64().unwrap(),
+                    revision: p["expected_revision"].as_str().unwrap(),
+                },
+                32,
+                None,
+            )
+        } else {
+            (
+                crate::native::SocRead::SelectedAlertSource {
+                    tenant,
+                    id: p["id"].as_str().unwrap(),
+                    index: p["index"].as_str().unwrap(),
+                },
+                plan.inputs.len(),
+                Some(plan.inputs.clone()),
+            )
+        };
+        self.native_soc_artifact_inner(
+            member,
+            site,
+            page,
+            read,
+            bounds,
+            max_pages,
+            ser_batch,
+            Some((&plan, &allocation, generation)),
         )
         .await
     }
@@ -1382,6 +1472,7 @@ impl Workers {
         bounds: crate::pages::Bounds,
         max_pages: usize,
         ser_batch: Option<Vec<Value>>,
+        followup: Option<(&crate::native::SourceFollowup, &str, u64)>,
     ) -> Value {
         let Some(input) = read.input() else {
             return crate::tools::status("INVALID_INPUT");
@@ -1390,6 +1481,11 @@ impl Workers {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let generation = worker.generation();
+        if followup.is_some_and(|(_, allocation, g)| {
+            g != generation || soc_analysis::allocation_digest(&lease, &record) != allocation
+        }) {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        }
         let current = || {
             self.connection_current(member)
                 && worker.generation() == generation
@@ -1467,6 +1563,9 @@ impl Workers {
             if body["status"] != "OK" {
                 return crate::tools::status(body["status"].as_str().unwrap_or("UPSTREAM_ERROR"));
             }
+            if followup.is_some_and(|(plan, _, _)| !plan.matches(&next["parameters"], &body)) {
+                return crate::tools::status("REVISION_CHANGED");
+            }
             last_page_ms = page_started.elapsed().as_millis() as u64;
             let entry =
                 json!({"parameters":next["parameters"],"result":body,"observed_at_ms":now()});
@@ -1494,6 +1593,9 @@ impl Workers {
             let Some(offset) = continuation.as_u64() else {
                 return crate::tools::status("UPSTREAM_ERROR");
             };
+            if followup.is_some_and(|(plan, _, _)| plan.is_case() && !plan.has_offset(offset)) {
+                break;
+            }
             next["parameters"]["offset"] = json!(offset);
         }
         if pages.is_empty() {
