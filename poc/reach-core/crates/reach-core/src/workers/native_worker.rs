@@ -755,41 +755,79 @@ impl Workers {
             id: receipt_id,
             sha256,
         };
-        let mut sources = Vec::new();
-        let (source_count, next_offset) = if observed == 0 {
-            (0, Value::Null)
-        } else {
+        // A Case may exceed one file even though every individual source
+        // fits. Chain existing SHA-bound receipts without changing the
+        // allocation, byte ceiling, or any upstream request contract.
+        const MAX_CASE_BUNDLES_PER_CALL: usize = 4;
+        let mut sources: Vec<Value> = Vec::new();
+        let mut source_count = 0u64;
+        let mut next_offset = Value::Null;
+        let mut last_bundle_ms = 0u64;
+        while source_count < observed && sources.len() < MAX_CASE_BUNDLES_PER_CALL {
+            let remaining = bounds
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis() as u64;
+            // Leave room for the existing final fence. A completed prefix
+            // is explicitly resumable, not a successful complete snapshot.
+            if !sources.is_empty()
+                && remaining <= last_bundle_ms.saturating_mul(2).saturating_add(2500)
+            {
+                break;
+            }
+            if bounds.cancellation.is_cancelled() || remaining <= 1100 {
+                return self.finish_native_scope(scope, crate::tools::status("DEADLINE_REACHED"));
+            }
+            let previous = match sources.last() {
+                Some(last) => {
+                    let (Some(id), Some(sha256)) = (last["id"].as_str(), last["sha256"].as_str())
+                    else {
+                        return crate::tools::status("UPSTREAM_ERROR");
+                    };
+                    Some(crate::native::AnalysisSource { id, sha256 })
+                }
+                None => None,
+            };
+            let started = Instant::now();
             let source = self
                 .native_soc_receipt_followup_pinned(
                     &transport,
                     page,
                     tenant,
                     &origin,
-                    None,
+                    previous.as_ref(),
                     &[],
                     bounds.clone(),
                 )
                 .await;
             if source["status"] != "OK" {
-                // The verified inventory can remain in the existing store,
-                // but a failed collection never returns a successful package.
+                // Never publish a successful package on an upstream error.
+                // Existing individually verified files retain normal lifetime.
                 return self.finish_native_scope(scope, source);
             }
+            last_bundle_ms = started.elapsed().as_millis() as u64;
             let data = &source["data"];
             let Some(count) = data["source_document_count"].as_u64() else {
                 return crate::tools::status("UPSTREAM_ERROR");
             };
+            let Some(total) = source_count.checked_add(count) else {
+                return crate::tools::status("UPSTREAM_ERROR");
+            };
             let next = data["next_offset"].clone();
             if count == 0
-                || count > observed
-                || (next.is_null() && count != observed)
-                || (!next.is_null() && (next.as_u64() != Some(count) || count >= observed))
+                || total > observed
+                || (next.is_null() && total != observed)
+                || (!next.is_null() && (next.as_u64() != Some(total) || total >= observed))
             {
                 return crate::tools::status("REVISION_CHANGED");
             }
+            source_count = total;
+            next_offset = next;
             sources.push(data.clone());
-            (count, next)
-        };
+            if next_offset.is_null() {
+                break;
+            }
+        }
         if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
             return self.finish_native_scope(scope, crate::tools::status("DEADLINE_REACHED"));
         }

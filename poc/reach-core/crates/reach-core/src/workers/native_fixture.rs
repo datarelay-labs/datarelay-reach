@@ -1632,6 +1632,86 @@ async fn run_fixture(mode: Fault) {
                 assert_eq!(counts["effects"], 0);
                 eprintln!("CASE_EVIDENCE {variant}: {expected}, {counts}");
             }
+            // Force the real 4 MiB file cap with 36 individually valid
+            // native source records. Existing receipt continuation must
+            // chain all records in one bounded call, not restart at zero.
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "case-evidence-mode large-bundle"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"mode":"large-bundle"})
+            );
+            let result = workers
+                .native_soc_case_evidence(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    "case-tenant-a",
+                    crate::pages::Bounds {
+                        deadline: Instant::now() + Duration::from_secs(120),
+                        cancellation: tokio_util::sync::CancellationToken::new(),
+                    },
+                )
+                .await;
+            assert_eq!(result["status"], "OK", "{result}");
+            let d = &result["data"];
+            assert_eq!(d["reported_alert_count"], 36);
+            assert_eq!(d["observed_alert_count"], 36);
+            assert_eq!(d["source_document_count"], 36);
+            assert_eq!(d["collection_state"], "observed_set_collected");
+            assert!(d["next_offset"].is_null());
+            let bundles = d["source_receipts"].as_array().unwrap();
+            assert_eq!(bundles.len(), 2, "{bundles:?}");
+            assert_eq!(bundles[0]["source_document_count"], 32);
+            assert_eq!(bundles[0]["next_offset"], 32);
+            assert_eq!(bundles[1]["source_document_count"], 4);
+            assert!(bundles[1]["next_offset"].is_null());
+            let transport = workers.pin_native(&scope, &id).await.unwrap();
+            let store = transport.artifacts().await.unwrap();
+            let mut seen = std::collections::BTreeSet::new();
+            let mut offset = 0u64;
+            for bundle in bundles {
+                let reach_artifact::ReadOutcome::Data { bytes, .. } = store.lock().unwrap().read(
+                    bundle["id"].as_str().unwrap(),
+                    &reach_artifact::ReadOptions {
+                        offset: Some(0),
+                        limit: Some(4 * 1024 * 1024),
+                        defer_delivery: true,
+                    },
+                ) else {
+                    panic!("missing persisted bundle")
+                };
+                assert!(bytes.len() <= 4 * 1024 * 1024);
+                use sha2::{Digest, Sha256};
+                assert_eq!(bundle["sha256"], format!("{:x}", Sha256::digest(&bytes)));
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                assert!(crate::native::valid_source_bundle(&body));
+                assert_eq!(body["parameters"]["offset"], offset);
+                for p in body["pages"].as_array().unwrap() {
+                    for r in p["result"]["data"]["associated_alerts"].as_array().unwrap() {
+                        assert!(seen.insert(format!("{}/{}", r["index"], r["id"])));
+                        assert_eq!(
+                            r["source"]["fixture_padding"].as_str().unwrap().len(),
+                            120000
+                        );
+                        offset += 1;
+                    }
+                }
+            }
+            assert_eq!(seen.len(), 36);
+            assert_eq!(offset, 36);
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "case-evidence-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let counts: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(counts["effects"], 0);
+            eprintln!("CASE_EVIDENCE_MULTI_BUNDLE 36 unique raw records, two SHA-verified files, actual 4 MiB cap; {counts}");
             return;
         }
         if receipt_epoch {

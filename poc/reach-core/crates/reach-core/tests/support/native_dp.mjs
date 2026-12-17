@@ -22,7 +22,7 @@ const sharedConditions={modifier:"or",conditions:[{modifier:"and",conditions:[
 let investigationMode="normal",investigationCaseReads=0,investigationRelationReads=0,investigationAlertReads=0;
 const caseEvidenceMode=process.argv.includes("--case-evidence");
 let caseEvidenceFault="normal",caseEvidenceReads=0,caseEvidenceRelations=0;
-const evidenceRefs=tenant=>Array.from({length:caseEvidenceFault==="empty"||caseEvidenceFault==="missing"?0:caseEvidenceFault==="ten-alerts"?10:5},(_,i)=>
+const evidenceRefs=tenant=>Array.from({length:caseEvidenceFault==="empty"||caseEvidenceFault==="missing"?0:caseEvidenceFault==="ten-alerts"?10:caseEvidenceFault==="large-bundle"?36:5},(_,i)=>
   ({_id:"case-evidence-"+tenant+"-"+i,_index:i===4?"aella-ser-fixture-other":"aella-ser-fixture"}));
 // Only the explicitly enabled loopback test has a writable Case and an
 // explicit tenant-detail organization witness. All other selected fixtures remain read-only.
@@ -105,7 +105,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
        // Composite references are ordered by index/id; the other index sorts first.
        const foreign=caseEvidenceFault==="late-foreign"&&caseEvidenceReads>5&&ref._id.endsWith("-3");
        return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[{...ref,_source:{
-         tenantid:foreign?"foreign":tenant,timestamp:1500,score:80,event_type:"fixture-event",fixture_original:"source-"+ref._id}}]}}});
+         tenantid:foreign?"foreign":tenant,timestamp:1500,score:80,event_type:"fixture-event",fixture_original:"source-"+ref._id,...(caseEvidenceFault==="large-bundle"?{fixture_padding:"x".repeat(120000)}:{})}}]}}});
      }
      const ref=selectedRef(tenant);
      const isAlert=q.size===1&&isDeepStrictEqual(must,[
@@ -487,7 +487,7 @@ commands.on("line",line=>{
  if(line==="case-comment-count")process.stdout.write(JSON.stringify({writes:commentWrites,effects:selectedEffects,comments:fixtureComments})+"\n");
  if(line.startsWith("case-evidence-mode ")){
    const mode=line.slice("case-evidence-mode ".length);
-   if(["normal","partial","empty","missing","late-foreign","relation-drift","ten-alerts"].includes(mode)){
+   if(["normal","partial","empty","missing","late-foreign","relation-drift","ten-alerts","large-bundle"].includes(mode)){
      caseEvidenceFault=mode;caseEvidenceReads=0;caseEvidenceRelations=0;
      process.stdout.write(JSON.stringify({mode})+"\n");
    }
