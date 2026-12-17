@@ -66,6 +66,28 @@ Clients are told in the MCP `instructions`: call `work_open` once when a job sta
 
 What this contract does not claim: whether a site keeps tenant selection or tokens on the server for the whole account. A copied sign-in can share the site's server session. That is established per site by read-only evidence (TEST_PLAN O-22), and where the site cannot be isolated the answer is a documented limit and a supported alternative, never a bypass of its policy.
 
+## 4b. Authority is not isolation
+
+Two different things hold a work session apart, and only one of them is a guarantee against a wrong id:
+
+- **Authority**: who may *name* a work session. It is the pair (member, connection): the connection that opened a work
+  session may use it, close it and list it; another connection of the same member, and every other member, is refused
+  (`work_session_forbidden`). The id is a capability held by the connection, not a secret between the AI and the user.
+- **Isolation**: what a work session *contains* once named: its browsers, cookies, storage, pages, references, artifacts,
+  viewer and lease, none of which another work session can reach by any id of its own.
+
+The consequence is stated plainly. Within one connection the platform cannot tell which job a call was meant for: if one
+chat passes the id of another work session *of the same connection*, the call is valid and acts in that other work
+session's browser. Independent contexts protect two work sessions from each other's *state*; they do not protect a job from
+a client that names the wrong id. Two chats that share one OAuth connection (a client may serve every chat of an account
+through one connector connection) are in this position, which is why `work_binding: "required"` exists: it removes the
+shared default, so that each chat must open its own work session and cannot be silently attached to another's.
+
+What the platform can offer against a wrong id is evidence, not prevention: the reply of every work-scoped call is stamped
+with the work session that served it, and `work_audit: "calls"` writes the same fact to the journal per call
+(`WORK_BINDING_ROLLOUT.md`, section 2b). Whether a client keeps its ids straight is verified per client with a real chat,
+never assumed from the instructions it was given. The only way to make a wrong id unusable is a connection per job.
+
 ## 5. What a native operation (PR #98) must do under this contract
 
 The Universal Browser stays product-neutral: it knows work sessions, not tenants, cases or alerts. Everything product-specific belongs to the Stellar Cyber Native API plugin, which uses the platform interface below.

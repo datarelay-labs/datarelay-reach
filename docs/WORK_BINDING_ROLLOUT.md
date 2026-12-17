@@ -8,8 +8,13 @@ show from the server's side whether real clients (ChatGPT, Claude) use it. It do
 `/etc/reach-core/core.json` gains one top-level key:
 
 ```json
-{ "work_binding": "required" }
+{ "work_binding": "required", "work_audit": "calls", "max_grants": 20 }
 ```
+
+`work_binding` is the rule. `work_audit: "calls"` is for the verification run only (section 2b); remove it afterwards, as it
+writes a journal line for every work-scoped call. `max_grants` is the service-wide ceiling on OAuth grants (AI client
+connections) and is unrelated to work sessions: with the default of 4 a Core cannot enroll the fifth connection. Set it
+before a verification with more than four connections; see `REACH_OPERATIONS.md`, section 5.
 
 `"default"` (the value when the key is absent) serves a call that names no work session from the connection's own default
 work session, which two chats of one client then share. `"required"` refuses such a call before anything is touched:
@@ -39,10 +44,33 @@ records, without any token, member name or full identifier (a connection is name
 | `work_binding connection=<c8> how=refused` | the same, and `required` refused it |
 | `work_binding connection=<c8> how=refused_<reason>` | a named work session was refused (`work_session_unknown`, `_closed`, `_forbidden`, `_limit`, `_malformed`) |
 | `work_opened connection=<c8> work=<w8>` / `work_closed connection=<c8> work=<w8>` | a work session was opened or closed by the connection |
+| `work_call connection=<c8> work=<w8\|none> tool=<name> how=<named\|default\|refused\|refused_<reason>>` | **every** work-scoped call, only with `work_audit: "calls"` (section 2b); `work=none` where no work session took the call |
 
 `work_list` (called through the client) shows the connection's work sessions, their state and the sites each holds. Read the
 journal with `journalctl -u reach-core-dev.service --since "<time>" | grep -E "work_(binding|opened|closed)"` and keep only
 these lines as evidence.
+
+### 2b. What the once-per-connection lines do not show
+
+The `work_binding` lines are written once per connection and way. `how=named` says that the connection made *at least one*
+call that named a work session. It does not say that its later calls did, that they named the right one, or that two chats
+of one client did not share a connection. A passing V-step is therefore never concluded from them.
+
+Request-level evidence is the pair (client record, server `work_call` lines) compared call by call:
+
+1. Start the Core with `work_audit: "calls"`. The journal then holds one line per work-scoped call (and per refused one)
+   with the connection (8 characters), the work session (8 characters of its identifier, `none` when refused), the tool and
+   the way it was bound.
+2. The client side keeps its own record of each request: the tool, the `work_session` argument it sent, and the
+   `work_session` the reply carries (every work-scoped reply is stamped with the work session that served it).
+3. For each work session of the run the two must agree exactly: the number of calls per tool per `<w8>`; every reply stamp
+   equals the argument sent; no `how=default` (a call that named nothing), no `work=none`/`refused*` except where the step
+   caused it on purpose (V5, V8); and no `<w8>` of one chat appearing among another chat's calls.
+4. A server line with no client record, or the reverse, is a finding (a client that retried, or a call the harness did not
+   see), not a pass.
+
+The L2 test `work_binding_required_refuses_a_call_that_names_no_work_session` in
+`crates/reach-core/tests/work_sessions.rs` asserts the line formats; it is not evidence for a real client.
 
 ## 3. Client verification (real ChatGPT and real Claude)
 
@@ -52,8 +80,8 @@ operator records the answers and the journal lines; nothing here is judged from 
 
 | # | What the person does | Server evidence that passes it |
 |---|---|---|
-| V1 | Start chat 1 and ask for a read-only task that opens the site. Start chat 2 and ask for another. | Two `work_opened` lines with different `<w8>` for the same `<c8>` (or two connections), and `how=named` for the connection. No `how=default`. |
-| V2 | In each chat, ask the AI to list the tools it used and the `work_session` it passed. | Every work-scoped call in the chat appears with a `work_session`; the journal shows no `how=refused` after the first `work_opened` of that chat. A `refused` is a client that skipped `work_open`: record it, it is a finding, not a failure of the Core. |
+| V1 | Start chat 1 and ask for a read-only task that opens the site. Start chat 2 and ask for another. | Two `work_opened` lines with different `<w8>` (same `<c8>` or two connections; which one it is, is itself the finding for that client) and `work_call … how=named` for every call. No `how=default`. |
+| V2 | In each chat, ask the AI to list the tools it used and the `work_session` it passed. | Section 2b: the chat's own record equals the server's `work_call` lines call for call; no `how=default`, and no `how=refused*` after the first `work_opened` of that chat. A `refused` is a client that skipped `work_open`: record it, it is a finding, not a failure of the Core. |
 | V3 | Disconnect and reconnect the MCP connector in chat 1 (or let the client reconnect), then continue the task. | `work_list` after the reconnect lists the same `<w8>` as open, and the task continues on its own page. No new `work_opened` for that chat unless the client opened one on purpose. |
 | V4 | Let the access token expire (or wait for the client's refresh) and continue. | Same as V3. The Core logs a refresh as the same grant; no `how=refused_work_session_forbidden`. |
 | V5 | In chat 2 ask the AI to use chat 1's page id, reference or artifact URI (the operator copies one from chat 1). | The call is refused with `work_session_forbidden` or an unknown page/reference; no effect on chat 1's page (read it afterwards from chat 1). |

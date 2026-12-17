@@ -62,3 +62,19 @@ All of these on the exact PR #98 candidate that adopts the interface, not on thi
 5. Real E2E, read-only, on approved PoC-APAC tenants: two work sessions (a Reach chat and an AI-SOC Analyst chat) read different tenants concurrently with 0 mixing, and a native call whose tenant differs from the work session's verified tenant is blocked.
 
 Until then the state is "interface and contract ready; integration not done".
+
+## 6. Lane status (2026-12-17)
+
+State: **interface and contract ready; integration not done.** PR #98 (`chatgpt/stellar-native-api`) was read only and not changed from here. At the last read it was a draft, with `mergeable_state` dirty, head 33b77ea, updated 2026-12-17 09:22 UTC.
+
+What the lane still has to do, in this order, so that nothing is built twice:
+
+1. Take `reach_lease::work::Scope` and `WorkRegistry::{scope, current}` as they are (section 3, point 1 of section 5). Do not copy either.
+2. Add the optional `work_session` argument to each native tool's input schema in the native catalog snapshot that PR #98 owns.
+3. Put the native tool names into `reach_gateway::catalog::work_scoped`. The native tool `execute_operation` is deliberately outside it today, and the existing catalog test asserts that (`!work_scoped("execute_operation")`). That assertion is the line the lane flips when it adopts. Until then `work_binding: "required"` does not cover native calls, and the deployment must not say it does.
+4. Carry N1 to N8 as fixture tests, and run the lane with `work_binding: "required"`.
+5. For the real PoC-APAC check, run with `work_audit: "calls"` and reconcile call by call (`WORK_BINDING_ROLLOUT.md`, section 2b). The once-per-connection `work_binding` line is not evidence that each call was bound.
+
+Authority and isolation are different things here (`WORK_SESSION_CONTRACT.md`, section 4b). A chat on one connection may name any work session that connection opened. Only a connection per independent job keeps a wrong id from acting in the other job's context.
+
+Until all five are done on the exact PR #98 candidate, WS4 stays open.
