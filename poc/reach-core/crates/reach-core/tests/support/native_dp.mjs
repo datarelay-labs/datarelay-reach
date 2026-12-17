@@ -49,6 +49,7 @@ let lifecycleActive=false,lifecycleMissing=false,lifecycleDrift=false,lifecycleR
 let socMode="normal",socOffsets=[];
 let renameWrites=0,validRenames=0,queryName="Fixture query",renameFault=process.argv.includes("--rename-lost"),renameDrift=process.argv.includes("--rename-drift");
 let manualWrites=0,validManualWrites=0,previewRequests=0,validPreviews=0,previewDrift=false,queryDrift=false,previewWrongHit=false;
+let fixedPreviewFault="normal";
 let watcherName="Fixture ATH",minimumHits=2,watcherQuery="query-1";
 let recoveryWitness="exact",recoveryWitnessReads=0;
 const created=new Map();
@@ -75,7 +76,8 @@ const server=https.createServer({key,cert},async(req,res)=>{
  const json=(data,status=200)=>res.writeHead(status,{"content-type":"application/json"}).end(JSON.stringify(data));
  const peer=competing&&/(?:^|;\s*)fixture_session=valid-peer(?:;|$)/u.test(req.headers.cookie??"");
  const authenticated=peer||/(?:^|;\s*)fixture_session=valid(?:;|$)/u.test(req.headers.cookie??"");
- const identity=peer?{...primaryIdentity,name:"fixture-peer",user_id:"fixture-peer-user"}:primaryIdentity;
+ const identity=peer?{...primaryIdentity,name:"fixture-peer",user_id:"fixture-peer-user"}:
+   fixedPreviewFault==="identity-drift"?{...primaryIdentity,cust_id:"tenant-foreign"}:primaryIdentity;
  if(req.url==="/"&&req.method==="GET")
    return res.writeHead(200,{"content-type":"text/html"}).end("<main>Registered synthetic DP fixture</main>"+(selectedMode?
      '<h1 id="selected"></h1><script>document.getElementById("selected").textContent="Inherited UI tenant: "+(localStorage.getItem("selectedTenant")||"none")</script>':""));
@@ -303,7 +305,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/api/queries?cust_id="+identity.cust_id&&req.method==="GET")return json({data:await raceInventory("/api/queries",identity,[query,...[...created.values()].filter(x=>x.type==="query")])});
  if(req.url==="/api/queries/query-1"&&req.method==="GET"){
    if(renameFault&&validRenames)return json({},503);
-   return json({data:query});
+   return json({data:fixedPreviewFault==="foreign-query"?{...query,cust_id:"tenant-foreign"}:query});
  }
  const compoundConditions={modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]},{field:"score",type:"number",op:">=",value:[70]}]},
    {modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["http"]},{field:"score",type:"number",op:">=",value:[80]}]}]};
@@ -364,7 +366,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
    validPreviews++;
    if(previewDrift)queryDrift=true;
    const sample=(compound||workflowCompound)?{event_type:"http",score:previewWrongHit?79:80}:{event_type:workflowQuery?"dns":"fixture-event"};
-   return json({data:{total:3,results:[{_source:{tenantid:identity.cust_id,...sample,timestamp:1500}}]}});
+   return json({data:{total:3,results:[{_source:{tenantid:fixedPreviewFault==="foreign-result"?"tenant-foreign":identity.cust_id,...sample,timestamp:1500}}]}});
  }
  // Explicitly test only the two known fixture create bodies, not arbitrary writes.
  if(req.method==="GET"&&req.url.startsWith("/api/")){
@@ -472,6 +474,12 @@ commands.on("line",line=>{
  if(line==="dependencies-off"){dependencyMode=false;dependencyDrift=false;process.stdout.write(JSON.stringify({enabled:false})+"\n");}
  if(line==="rename-count")process.stdout.write(JSON.stringify({renameWrites,validRenames,writes,creationWrites,manualWrites})+"\n");
  if(line==="rename-healthy"){renameFault=false;process.stdout.write(JSON.stringify({healthy:true})+"\n");}
+ if(line.startsWith("fixed-preview-fault ")){
+   const next=line.slice("fixed-preview-fault ".length);
+   if(["normal","foreign-query","foreign-result","identity-drift"].includes(next)){
+     fixedPreviewFault=next;process.stdout.write(JSON.stringify({fault:next})+"\n");
+   }
+ }
  if(line==="preview-count")process.stdout.write(JSON.stringify({previewRequests,validPreviews,manualWrites,writes,creationWrites})+"\n");
  if(line==="preview-wrong-hit"){previewWrongHit=true;process.stdout.write(JSON.stringify({wrongHit:true})+"\n");}
  if(line==="preview-drift"){previewDrift=true;process.stdout.write(JSON.stringify({drift:true})+"\n");}

@@ -6188,6 +6188,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(data.results.length){
             const sample=data.results[0]?._source;
             const matches=nativeHistoricalQuery===null?sample?.event_type===eventType:conditions.conditions.some(b=>b.conditions.every(l=>l.field==="event_type"?sample?.event_type===l.value[0]:Number.isFinite(sample?.score)&&sample.score>=l.value[0]));
+            if(typeof sample?.tenantid==="string"&&sample.tenantid!==tenant)return {status:"FORBIDDEN"};
             if(sample?.tenantid!==tenant||!matches||!Number.isSafeInteger(sample.timestamp)||
                sample.timestamp<start||sample.timestamp>end)return {status:"UPSTREAM_ERROR"};
           }

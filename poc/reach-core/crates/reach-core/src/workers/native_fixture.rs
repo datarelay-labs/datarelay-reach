@@ -223,6 +223,12 @@ async fn private_native_selected_investigation_artifact() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_receipt_epoch_continuity() {
+    run_fixture(Fault::ReceiptEpoch).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_selected_query_review() {
     run_fixture(Fault::SelectedQueryReview).await;
 }
@@ -438,6 +444,7 @@ enum Fault {
     SelectedQueries,
     WorkTenantBinding,
     SelectedInvestigation,
+    ReceiptEpoch,
     SelectedQueryReview,
     ManualDispatch(bool),
     QueryRename(u8),
@@ -460,7 +467,8 @@ async fn run_fixture(mode: Fault) {
     let manual = mode == Fault::ManualPlan || manual_dispatch;
     let soc = mode == Fault::SocRead;
     let lifecycle = mode == Fault::AthLifecycle;
-    let investigation = mode == Fault::SelectedInvestigation;
+    let receipt_epoch = mode == Fault::ReceiptEpoch;
+    let investigation = mode == Fault::SelectedInvestigation || receipt_epoch;
     let review = mode == Fault::SelectedQueryReview;
     let work_tenant = mode == Fault::WorkTenantBinding;
     let selected = mode == Fault::SelectedQueries || investigation || review || work_tenant;
@@ -1360,6 +1368,131 @@ async fn run_fixture(mode: Fault) {
                 assert_eq!(counts["effects"], 0);
                 eprintln!("SELECTED_QUERY_REVIEW {variant}: {expected} {counts}");
             }
+            return;
+        }
+        if receipt_epoch {
+            use crate::native::{AnalysisSource, NativeScheduleTransport, SocRead};
+            let receipt = workers
+                .native_soc_artifact(
+                    &scope,
+                    &id,
+                    &page,
+                    SocRead::SelectedCollection {
+                        tenant: "tenant-a",
+                        start: 0,
+                        end: 3599999,
+                        min_score: Some(70.0),
+                    },
+                    bounds(),
+                )
+                .await;
+            assert_eq!(receipt["status"], "OK", "{receipt}");
+            assert_eq!(receipt["work_session"], scope.work);
+            let artifact_id = receipt["data"]["id"].as_str().unwrap();
+            assert_eq!(
+                receipt["data"]["uri"],
+                format!("isoc-artifact://download/{}/{id}/{artifact_id}", scope.work)
+            );
+            let source = AnalysisSource {
+                id: artifact_id,
+                sha256: receipt["data"]["sha256"].as_str().unwrap(),
+            };
+            let refs = [
+                ("report-tenant-a-0-0", "aella-ser-fixture"),
+                ("report-tenant-a-0-1", "aella-ser-fixture-other"),
+            ];
+            let old = workers.pin_native(&scope, &id).await.unwrap();
+            let store = old.artifacts().await.unwrap();
+            let allocation = soc_analysis::allocation_digest(&scope, &old.lease, &old.record);
+            let plan = tokio::task::block_in_place(|| {
+                crate::native::load_source_followup(
+                    &mut store.lock().unwrap(),
+                    &source,
+                    None,
+                    "tenant-a",
+                    &refs,
+                    &id,
+                    &page,
+                    &allocation,
+                    now(),
+                )
+            })
+            .unwrap();
+            assert!(old.tenant_current(&page, "tenant-a"));
+            assert!(old.control.claim_for_person());
+            old.control.returned_to_ai();
+            assert_eq!(
+                workers
+                    .verify_native_tenant(&scope, &id, &page, "tenant-a", bounds())
+                    .await["status"],
+                "OK"
+            );
+            assert!(!old.current().await);
+            let denied = workers
+                .native_soc_artifact_pinned(
+                    &old,
+                    &page,
+                    plan.inputs[0].clone(),
+                    bounds(),
+                    plan.inputs.len(),
+                    Some(plan.inputs.clone()),
+                    Some(&plan),
+                )
+                .await;
+            assert_eq!(denied["status"], "ROUTE_UNAVAILABLE", "{denied}");
+            let Some(ArtifactAnswer::Reply(list)) = workers
+                .artifact(member, &scope.work, &id, ArtifactOp::List)
+                .await
+            else {
+                panic!("missing scoped artifact list");
+            };
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 1);
+            drop(old);
+            let fresh = workers
+                .native_soc_receipt_followup(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &source,
+                    None,
+                    &refs,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(fresh["status"], "OK", "{fresh}");
+            assert_eq!(fresh["data"]["source_document_count"], 2);
+            assert_eq!(fresh["work_session"], scope.work);
+            let batch_id = fresh["data"]["id"].as_str().unwrap();
+            assert_eq!(
+                fresh["data"]["uri"],
+                format!("isoc-artifact://download/{}/{id}/{batch_id}", scope.work)
+            );
+            let (peer, peer_page) = selected_peer.as_ref().unwrap();
+            let foreign = workers
+                .native_soc_receipt_followup(
+                    peer,
+                    &id,
+                    peer_page,
+                    "tenant-b",
+                    &source,
+                    None,
+                    &refs,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(foreign["status"], "ARTIFACT_UNAVAILABLE", "{foreign}");
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"investigation-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["effects"], 0);
+            eprintln!("RECEIPT_EPOCH_WITNESS prior pin refused after same-tenant reproof; fresh two-index receipt followup passed; foreign Work denied; no effect");
             return;
         }
         if investigation {
@@ -3217,7 +3350,7 @@ async fn run_fixture(mode: Fault) {
             let artifact_id = metadata["id"].as_str().unwrap().to_owned();
             assert_eq!(
                 metadata["uri"],
-                format!("isoc-artifact://download/{id}/{artifact_id}")
+                format!("isoc-artifact://download/{}/{id}/{artifact_id}", scope.work)
             );
             let total = metadata["bytes"].as_u64().unwrap() as usize;
             let mut bytes = Vec::new();
@@ -5026,7 +5159,7 @@ async fn run_fixture(mode: Fault) {
                 panic!("expected status")
             };
             assert_eq!(refused["status"], "ROUTE_UNAVAILABLE", "{refused}");
-            let BindingReply::Status(allowed) = preview(own).await else {
+            let BindingReply::Status(allowed) = preview(own.clone()).await else {
                 panic!("expected status")
             };
             assert_eq!(allowed["status"], "OK", "{allowed}");
@@ -5066,6 +5199,44 @@ async fn run_fixture(mode: Fault) {
                 serde_json::from_str::<Value>(&line).unwrap(),
                 json!({"writes":1,"validWrites":1,"minutes":8})
             );
+            // A same-account identity proof is scoped to the actual tenant
+            // returned by DP, not to the visible account name or page.
+            for (fault, expected) in [
+                ("foreign-query", "FORBIDDEN"),
+                ("foreign-result", "FORBIDDEN"),
+                ("identity-drift", "AUTH_REQUIRED"),
+            ] {
+                writeln!(
+                    fixture.0.stdin.as_mut().unwrap(),
+                    "fixed-preview-fault {fault}"
+                )
+                .unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"fault":fault})
+                );
+                let BindingReply::Status(denied) = preview(own.clone()).await else {
+                    panic!("expected status")
+                };
+                assert_eq!(denied["status"], expected, "{fault}: {denied}");
+                assert!(denied.get("data").is_none(), "{denied}");
+            }
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"preview-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let count: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(count["previewRequests"], 2, "{count}");
+            assert_eq!(count["validPreviews"], 2, "{count}");
+            assert_eq!(count["writes"], 1, "{count}");
+            eprintln!("FIXED_ACCOUNT_TENANT_WITNESS foreign saved-query blocked before preview, foreign result refused, same-name changed tenant refused before preview; one normal and one rejected result request, no additional effect");
             eprintln!("WORK_CLOSE_WITNESS named Work ended after committed PUT; peer read survives; no foreign recovery or duplicate PUT");
             return;
         }

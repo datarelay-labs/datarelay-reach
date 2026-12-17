@@ -296,6 +296,26 @@ impl AthRead<'_> {
     }
 }
 
+/// Independent Core validation of the public fixed-account preview projection.
+fn public_preview_result(body: &Value, ath: bool, id: &str, start: u64, end: u64) -> bool {
+    let d = &body["data"];
+    body.as_object().is_some_and(|o| o.len() == 2)
+        && d.as_object()
+            .is_some_and(|o| o.len() == if ath { 8 } else { 6 })
+        && d["id"] == id
+        && d["window_start"] == start
+        && d["window_end"] == end
+        && d["completeness"] == "unverified"
+        && d["reported_total"].as_u64().is_some_and(|n| {
+            n <= 9_007_199_254_740_991
+                && d["match_observed"] == json!(n > 0)
+                && (!ath
+                    || d["minimum_hits"].as_u64().is_some_and(|h| {
+                        h > 0 && h <= 9_007_199_254_740_991 && d["threshold_met"] == json!(n >= h)
+                    }))
+        })
+}
+
 pub(crate) async fn preview(
     plane: &dyn Plane,
     scope: &reach_lease::work::Scope,
@@ -391,8 +411,31 @@ pub(crate) async fn preview(
     }
     match outcome {
         PageOutcome::Done { body, pages } if pages.contains(&page) => {
-            // Worker validates the native schema and semantic result before
-            // returning it; scope is attached by Core, not trusted from input.
+            if body["status"] == "OK" {
+                if !public_preview_result(&body, operation == "ath.query.preview", id, start, end) {
+                    return status("UPSTREAM_ERROR");
+                }
+            } else if !matches!(
+                body["status"].as_str(),
+                Some(
+                    "AUTH_REQUIRED"
+                        | "FORBIDDEN"
+                        | "CONFLICT"
+                        | "NOT_OBSERVED"
+                        | "REVISION_CHANGED"
+                        | "INVALID_INPUT"
+                        | "UPSTREAM_ERROR"
+                        | "BROWSER_BUSY"
+                        | "DEADLINE_REACHED"
+                        | "UNVERIFIED_OPERATION"
+                        | "LIMIT_EXCEEDED"
+                )
+            ) {
+                return status("UPSTREAM_ERROR");
+            } else {
+                // No unverified data may accompany a failed projection.
+                return status(body["status"].as_str().unwrap());
+            }
             BindingReply::Status(pages::annotate(body, site_id, Some(&page)))
         }
         PageOutcome::Bare(body) if body["status"] != "OK" => {
@@ -449,7 +492,7 @@ mod tests {
             .with_pages(&["p1"])
             .then(PageOutcome::Done {
                 pages: vec!["p1".into()],
-                body: json!({"status":"OK","data":{"id":"watcher"}}),
+                body: json!({"status":"OK","data":{"id":"watcher","window_start":1000,"window_end":2000,"reported_total":3,"match_observed":true,"completeness":"unverified","minimum_hits":2,"threshold_met":true}}),
             });
         let answer = result(
             preview(
@@ -471,6 +514,43 @@ mod tests {
             world.page_calls[0].2,
             json!({"operation":"ath.query.preview","parameters":{"id":"watcher","start":1000,"end":2000}})
         );
+    }
+
+    #[tokio::test]
+    async fn public_preview_rejects_substituted_projection_and_strips_failed_data() {
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let args =
+            json!({"site_id":dp.site_id,"kind":"ath","id":"watcher","start":1000,"end":2000});
+        let valid = json!({"status":"OK","data":{"id":"watcher","window_start":1000,"window_end":2000,"reported_total":3,"match_observed":true,"completeness":"unverified","minimum_hits":2,"threshold_met":true}});
+        let mut variants = Vec::new();
+        for (key, value) in [
+            ("id", json!("other")),
+            ("window_end", json!(2001)),
+            ("match_observed", json!(false)),
+            ("threshold_met", json!(false)),
+            ("minimum_hits", json!(0)),
+            ("reported_total", json!(9007199254740992u64)),
+            ("tenant_id", json!("foreign")),
+        ] {
+            let mut invalid = valid.clone();
+            invalid["data"][key] = value;
+            variants.push((invalid, "UPSTREAM_ERROR"));
+        }
+        variants.push((
+            json!({"status":"FORBIDDEN","data":{"tenant_id":"foreign"}}),
+            "FORBIDDEN",
+        ));
+        for (body, expected) in variants {
+            let fake = Fake::new(vec![dp.clone()])
+                .with_live(true, false, &dp)
+                .with_pages(&["p1"])
+                .then(PageOutcome::Done {
+                    pages: vec!["p1".into()],
+                    body,
+                });
+            let result = result(preview(&fake, &test_scope(), args.clone(), bounds()).await);
+            assert_eq!(result, json!({"status":expected}));
+        }
     }
 
     #[tokio::test]

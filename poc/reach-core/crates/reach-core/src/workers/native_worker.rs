@@ -238,6 +238,21 @@ impl PinnedNative<'_> {
 }
 
 impl Workers {
+    pub(super) fn finish_native_artifact(
+        &self,
+        scope: &reach_lease::work::Scope,
+        value: Value,
+    ) -> Value {
+        let value = self.finish_native_scope(scope, value);
+        if value["status"] != "OK" {
+            return value;
+        }
+        match crate::work::stamp(reach_gateway::mcp::BindingReply::Status(value), &scope.work) {
+            reach_gateway::mcp::BindingReply::Status(body) => body,
+            reach_gateway::mcp::BindingReply::Result(_) => unreachable!("status in, status out"),
+        }
+    }
+
     pub(super) fn finish_native_scope(
         &self,
         scope: &reach_lease::work::Scope,
@@ -523,7 +538,7 @@ impl Workers {
         read: crate::native::SocRead<'_>,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        self.native_soc_artifact_inner(scope, site, page, read, bounds, 1, None, None)
+        self.native_soc_artifact_inner(scope, site, page, read, bounds, 1, None)
             .await
     }
 
@@ -541,7 +556,7 @@ impl Workers {
         if !matches!(read, crate::native::SocRead::SelectedCaseSourcePage { .. }) {
             return crate::tools::status("INVALID_INPUT");
         }
-        self.native_soc_artifact_inner(scope, site, page, read, bounds, 32, None, None)
+        self.native_soc_artifact_inner(scope, site, page, read, bounds, 32, None)
             .await
     }
 
@@ -583,7 +598,6 @@ impl Workers {
             bounds,
             inputs.len(),
             Some(inputs),
-            None,
         )
         .await
     }
@@ -608,7 +622,6 @@ impl Workers {
         if !transport.tenant_current(page, tenant) {
             return crate::tools::status("FORBIDDEN");
         }
-        let generation = transport.generation;
         let allocation =
             soc_analysis::allocation_digest(scope, &transport.lease, &transport.record);
         let Some(artifacts) = transport.artifacts().await else {
@@ -618,8 +631,12 @@ impl Workers {
             return crate::tools::status("DEADLINE_REACHED");
         }
         let plan = tokio::task::block_in_place(|| {
+            let mut store = artifacts.lock().unwrap();
+            if !transport.tenant_current(page, tenant) {
+                return Err("ROUTE_UNAVAILABLE");
+            }
             crate::native::load_source_followup(
-                &mut artifacts.lock().unwrap(),
+                &mut store,
                 origin,
                 previous,
                 tenant,
@@ -632,7 +649,7 @@ impl Workers {
         });
         let plan = match plan {
             Ok(v) => v,
-            Err(code) => return crate::tools::status(code),
+            Err(code) => return self.finish_native_scope(scope, crate::tools::status(code)),
         };
         let p = &plan.inputs[0]["parameters"];
         let (read, max_pages, ser_batch) = if plan.is_case() {
@@ -657,17 +674,21 @@ impl Workers {
                 Some(plan.inputs.clone()),
             )
         };
-        self.native_soc_artifact_inner(
-            scope,
-            site,
-            page,
-            read,
-            bounds,
-            max_pages,
-            ser_batch,
-            Some((&plan, &allocation, generation)),
-        )
-        .await
+        let Some(input) = read.input() else {
+            return crate::tools::status("INVALID_INPUT");
+        };
+        let answer = self
+            .native_soc_artifact_pinned(
+                &transport,
+                page,
+                input,
+                bounds,
+                max_pages,
+                ser_batch,
+                Some(&plan),
+            )
+            .await;
+        self.finish_native_artifact(scope, answer)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -680,7 +701,6 @@ impl Workers {
         bounds: crate::pages::Bounds,
         max_pages: usize,
         ser_batch: Option<Vec<Value>>,
-        followup: Option<(&crate::native::SourceFollowup, &str, u64)>,
     ) -> Value {
         let Some(input) = read.input() else {
             return crate::tools::status("INVALID_INPUT");
@@ -688,12 +708,30 @@ impl Workers {
         let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
-        let generation = transport.generation;
+        let answer = self
+            .native_soc_artifact_pinned(&transport, page, input, bounds, max_pages, ser_batch, None)
+            .await;
+        self.finish_native_artifact(scope, answer)
+    }
+
+    /// Collect on the exact pin used to admit the operation. In particular a
+    /// receipt-derived continuation must not re-pin after reading its source.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn native_soc_artifact_pinned(
+        &self,
+        transport: &PinnedNative<'_>,
+        page: &str,
+        input: Value,
+        bounds: crate::pages::Bounds,
+        max_pages: usize,
+        ser_batch: Option<Vec<Value>>,
+        followup: Option<&crate::native::SourceFollowup>,
+    ) -> Value {
+        let scope = transport.scope;
+        let site = transport.site;
         let lease = &transport.lease;
         let record = &transport.record;
-        if followup.is_some_and(|(_, allocation, g)| {
-            g != generation || soc_analysis::allocation_digest(scope, lease, record) != allocation
-        }) {
+        if !transport.ready() {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         }
         let selected = input["parameters"]["selected_tenant_id"].as_str();
@@ -763,7 +801,7 @@ impl Workers {
             if body["status"] != "OK" {
                 return crate::tools::status(body["status"].as_str().unwrap_or("UPSTREAM_ERROR"));
             }
-            if followup.is_some_and(|(plan, _, _)| !plan.matches(&next["parameters"], &body)) {
+            if followup.is_some_and(|plan| !plan.matches(&next["parameters"], &body)) {
                 return crate::tools::status("REVISION_CHANGED");
             }
             last_page_ms = page_started.elapsed().as_millis() as u64;
@@ -793,7 +831,7 @@ impl Workers {
             let Some(offset) = continuation.as_u64() else {
                 return crate::tools::status("UPSTREAM_ERROR");
             };
-            if followup.is_some_and(|(plan, _, _)| plan.is_case() && !plan.has_offset(offset)) {
+            if followup.is_some_and(|plan| plan.is_case() && !plan.has_offset(offset)) {
                 break;
             }
             next["parameters"]["offset"] = json!(offset);

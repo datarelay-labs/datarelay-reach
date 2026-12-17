@@ -438,12 +438,13 @@ impl Workers {
             let mut store = artifacts.lock().unwrap();
             store.store_generated_json(&manifest, check)
         });
-        match reply.data {
+        let answer = match reply.data {
             Some(data) if reply.status == "OK" => {
                 crate::pages::annotate(json!({"status":"OK","data":data}), site, Some(page))
             }
             _ => crate::tools::status(reply.status),
-        }
+        };
+        self.finish_native_artifact(scope, answer)
     }
 
     #[allow(dead_code, clippy::too_many_arguments)]
@@ -497,11 +498,12 @@ impl Workers {
             package["work_generation"] = json!(scope.generation);
             store.store_generated_json(&package, check)
         });
-        match reply.data {
+        let answer = match reply.data {
             Some(data) if reply.status == "OK" => {
                 crate::pages::annotate(json!({"status":"OK","data":data}), site, Some(page))
             }
             _ => crate::tools::status(reply.status),
-        }
+        };
+        self.finish_native_artifact(scope, answer)
     }
 }

@@ -2537,7 +2537,7 @@ test("saved query test uses native execution and returns scoped match evidence o
    const candidate=()=>bindNativeIdentity(createReadProof(page,origin),identity.name);
    assert.throws(()=>operation("query.saved.test"));
    for(const [scenario,status,count] of [["ok","OK",1],["zero","OK",1],["denied","FORBIDDEN",1],["lost","AUTH_REQUIRED",1],
-     ["partial","UPSTREAM_ERROR",1],["wrong-row","UPSTREAM_ERROR",1],["outside-window","UPSTREAM_ERROR",1],
+     ["partial","UPSTREAM_ERROR",1],["wrong-row","FORBIDDEN",1],["outside-window","UPSTREAM_ERROR",1],
      ["missing","NOT_OBSERVED",0],["unsupported","NOT_OBSERVED",0],["cross-tenant","FORBIDDEN",0],
      ["extra-group","NOT_OBSERVED",0],["extra-branch","NOT_OBSERVED",0],["extra-leaf","NOT_OBSERVED",0],
      ["changed-condition","NOT_OBSERVED",1],["changed-source","NOT_OBSERVED",1],["post-denied","FORBIDDEN",1],
@@ -3839,7 +3839,7 @@ test("ATH preview evaluates only the saved query and hit threshold through the n
      ["ok","OK",1,3],["below","OK",1,1],["none","OK",1,0],["foreign","FORBIDDEN",0],["group","FORBIDDEN",0],
      ["missing","NOT_OBSERVED",0],["unsupported","NOT_OBSERVED",0],["foreign-query","FORBIDDEN",0],
      ["changed","NOT_OBSERVED",1],["query-changed","NOT_OBSERVED",1],["query-extra","NOT_OBSERVED",0],
-     ["denied","FORBIDDEN",1],["wrong-hit","UPSTREAM_ERROR",1]
+     ["denied","FORBIDDEN",1],["wrong-hit","FORBIDDEN",1]
    ]){
      mode=scenario;
      tests=0;
