@@ -6602,11 +6602,11 @@ for(const role of ["tenant","root"])test("private SOC comment plan validates sco
    return response({data:{cust_id:"tenant-a",org_id:mode==="owner-foreign"||mode==="owner-drift"&&ownerReads>1?"org-b":"org-a"}});
   }
   if(url===detail){caseReads++;return response({data:mode==="foreign"?{...row,cust_id:"tenant-b"}:
-    mode==="foreign-org"?{...row,org_id:"org-b"}:(mode==="no-org"||mode.startsWith("owner-")||role==="root"&&["effect","effect-relation-late","analyst-changed","wrong-author","roster-drift","roster-missing"].includes(mode))?{_id:row._id,cust_id:row.cust_id,status:row.status,severity:row.severity,size:row.size}:
+    mode==="foreign-org"?{...row,org_id:"org-b"}:(mode==="no-org"||mode.startsWith("owner-")||role==="root"&&["effect","effect-relation-late","analyst-changed","wrong-author","roster-drift","roster-missing","reconcile-relation-drift","reconcile-relation-late"].includes(mode))?{_id:row._id,cust_id:row.cust_id,status:row.status,severity:row.severity,size:row.size}:
     mode==="case-drift"&&caseReads>1?{...row,status:"Resolved"}:row});}
   if(url===detail+"/alerts"){
    relationReads++;
-   return response({data:[{_id:mode==="relation-changed"||["relation-late","effect-relation-late"].includes(mode)&&relationReads>1?"alert-b":"alert-a",_index:"aella-ser-fixture"}]});
+   return response({data:[{_id:["relation-changed","reconcile-relation-drift"].includes(mode)||["relation-late","effect-relation-late","reconcile-relation-late"].includes(mode)&&relationReads>1?"alert-b":"alert-a",_index:"aella-ser-fixture"}]});
   }
   assert.equal(url,target);commentReads++;
   if(mode==="hidden")return response({},403);
@@ -6658,6 +6658,11 @@ for(const role of ["tenant","root"])test("private SOC comment plan validates sco
   const reconcile={...request,nativeCaseCommentPlan:{...scope,mode:"reconcile",assigned_id:"assigned-comment"}};
   const witness=await browserRead(reconcile);
   assert.equal(witness.status,"OK");assert.equal(witness.data.assigned_id,"assigned-comment");
+  for(const scenario of ["reconcile-relation-drift","reconcile-relation-late"]){
+    mode=scenario;relationReads=0;
+    assert.equal((await browserRead(reconcile)).status,"REVISION_CHANGED",scenario);
+    assert.equal(writes,1,"reconcile must not dispatch another write");
+  }
   mode="analyst-changed";assert.equal((await browserRead(reconcile)).status,"REVISION_CHANGED");
   mode="wrong-author";assert.notEqual((await browserRead(reconcile)).status,"OK");
   if(role==="root"){

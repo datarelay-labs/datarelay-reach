@@ -496,6 +496,7 @@ async fn run_fixture(mode: Fault) {
         Command::new("node")
             .arg(project.join("tests/support/native_dp.mjs"))
             .args(review.then_some("--selected-query-review"))
+            .args(investigation.then_some("--selected-soc-composite"))
             .args(workflow_loss.map(|stage| match stage {
                 0 => "--workflow-hold-create",
                 1 => "--workflow-hold-preview",
@@ -1084,6 +1085,12 @@ async fn run_fixture(mode: Fault) {
         }
         if investigation {
             use crate::native::SocRead;
+            // Padded SER identities witnessed on POC APAC, using synthetic
+            // UUIDs/index. Keep other fixtures on the legacy simple shape.
+            let alert_a =
+                "12345678-1234-4123-8123-123456789aba1797468000000-YWVsbGEtc2VyLWZpeHR1cmU=";
+            let alert_b =
+                "12345678-1234-4123-8123-123456789abb1797468000000-YWVsbGEtc2VyLWZpeHR1cmU=";
             let run = |tenant, case_id, alert_id| {
                 workers.read_native_soc(
                     member,
@@ -1115,8 +1122,8 @@ async fn run_fixture(mode: Fault) {
                 )
             };
             for (tenant, c, a) in [
-                ("tenant-a", "case-tenant-a", "event-tenant-a"),
-                ("tenant-b", "case-tenant-b", "event-tenant-b"),
+                ("tenant-a", "case-tenant-a", alert_a),
+                ("tenant-b", "case-tenant-b", alert_b),
             ] {
                 let r = run(tenant, c, a).await;
                 assert_eq!(r["status"], "OK", "{r}");
@@ -1137,18 +1144,18 @@ async fn run_fixture(mode: Fault) {
                     .all(|r| r["tenantid"] == tenant));
             }
             assert_eq!(
-                run("tenant-b", "case-tenant-a", "event-tenant-a").await["status"],
+                run("tenant-b", "case-tenant-a", alert_a).await["status"],
                 "FORBIDDEN"
             );
             assert_eq!(
-                run("all-tenants", "case-tenant-a", "event-tenant-a").await["status"],
+                run("all-tenants", "case-tenant-a", alert_a).await["status"],
                 "INVALID_INPUT"
             );
             assert_eq!(
-                run("missing", "case-tenant-a", "event-tenant-a").await["status"],
+                run("missing", "case-tenant-a", alert_a).await["status"],
                 "NOT_OBSERVED"
             );
-            let receipt = artifact("tenant-a", "case-tenant-a", "event-tenant-a").await;
+            let receipt = artifact("tenant-a", "case-tenant-a", alert_a).await;
             assert_eq!(receipt["status"], "OK", "{receipt}");
             let metadata = &receipt["data"];
             let artifact_id = metadata["id"].as_str().unwrap().to_owned();
@@ -1188,7 +1195,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(evidence["operation"], "internal.soc.selected_investigation");
             assert_eq!(
                 evidence["result"]["data"]["case"]["related_alert"]["id"],
-                "event-tenant-a"
+                alert_a
             );
             assert_eq!(evidence["result"]["data"]["collection"]["collected"], 52);
             for (variant, expected, cases, relations, alerts, pages) in [
@@ -1211,7 +1218,7 @@ async fn run_fixture(mode: Fault) {
                     serde_json::from_str::<Value>(&line).unwrap(),
                     json!({"mode":variant})
                 );
-                let denied = artifact("tenant-a", "case-tenant-a", "event-tenant-a").await;
+                let denied = artifact("tenant-a", "case-tenant-a", alert_a).await;
                 assert_eq!(denied["status"], expected, "{variant}: {denied}");
                 assert!(denied.get("data").is_none());
                 fixture
@@ -1257,9 +1264,9 @@ async fn run_fixture(mode: Fault) {
                     member,
                     &id,
                     &page,
-                    SocRead::SelectedAlert {
+                    SocRead::SelectedAlertSource {
                         tenant: "tenant-a",
-                        id: "event-tenant-a",
+                        id: alert_a,
                         index: "aella-ser-fixture",
                     },
                     bounds(),
@@ -1289,7 +1296,7 @@ async fn run_fixture(mode: Fault) {
                 id: collection["data"]["id"].as_str().unwrap(),
                 sha256: collection["data"]["sha256"].as_str().unwrap(),
             };
-            let reference = json!({"id":"event-tenant-a","index":"aella-ser-fixture"});
+            let reference = json!({"id":alert_a,"index":"aella-ser-fixture"});
             let analysis = json!({"tenant_id":"tenant-a","target":{"kind":"alert","alert":reference},
                 "analysis_timestamp_ms":crate::now(),"model":"fixture","model_version":"1",
                 "assessment":{"summary":"Observed alert","verdict":"unknown_inconclusive","confidence":40,
@@ -1452,7 +1459,7 @@ async fn run_fixture(mode: Fault) {
                     &page,
                     "tenant-a",
                     &case_source,
-                    &[],
+                    std::slice::from_ref(&source),
                     &serde_json::to_vec(&case_analysis).unwrap(),
                     bounds(),
                 )
@@ -1476,6 +1483,10 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(preview["data"]["effect"], "none");
             assert_eq!(preview["data"]["parameters"]["id"], "case-tenant-a");
             assert_eq!(preview["data"]["native_ai_field"], false);
+            assert!(preview["data"]["parameters"]["comment"]
+                .as_str()
+                .unwrap()
+                .contains("Native JSON source coverage: 1 of 1 reported; count_matched"));
             assert_eq!(
                 preview["data"]["analysis_artifact"]["sha256"],
                 case_receipt.sha256

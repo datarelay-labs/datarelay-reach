@@ -7,6 +7,10 @@ const {key,cert,pin}=await createRelayCertificate();
 const build="reach-private-native-process-fixture-v1";
 const selectedMode=process.argv.includes("--selected-query-read");
 const reviewMode=process.argv.includes("--selected-query-review");
+const compositeMode=process.argv.includes("--selected-soc-composite");
+const selectedRef=tenant=>({_id:compositeMode?
+  "12345678-1234-4123-8123-123456789ab"+(tenant==="tenant-a"?"a":"b")+"1797468000000-"+Buffer.from("aella-ser-fixture").toString("base64"):
+  "event-"+tenant,_index:"aella-ser-fixture"});
 let reviewFault="normal",reviewQueryReads=0,reviewWatcherReads=0,reviewInventoryReads=0,reviewPosts=0;
 const reviewConditions={modifier:"or",conditions:[
  {modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]},{field:"score",type:"number",op:">=",value:[70]}]},
@@ -86,7 +90,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
      const must=q?.query?.constant_score?.filter?.bool?.must;
      const tenant=must?.find(r=>Object.hasOwn(r.term??{},"tenantid.keyword"))?.term["tenantid.keyword"];
      if(!["tenant-a","tenant-b"].includes(tenant)||q.timeout!=="2s"||q.track_total_hits!==false)return json({},400);
-     const ref={_id:"event-"+tenant,_index:"aella-ser-fixture"};
+     const ref=selectedRef(tenant);
      const isAlert=q.size===1&&isDeepStrictEqual(must,[
        {term:{"tenantid.keyword":tenant}},{term:{_index:ref._index}},{ids:{values:[ref._id]}}]);
      const isPage=q.size===5&&q.from===0&&isDeepStrictEqual(q.sort,[{timestamp:{order:"desc"}}])&&
@@ -220,7 +224,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
    if(/^\/api\/cases\/case-tenant-[ab]\/alerts$/.test(req.url)){
      investigationRelationReads++;
      const tenant=req.url.slice("/api/cases/case-".length,-"/alerts".length);
-     const ref={_id:"event-"+tenant,_index:"aella-ser-fixture"};
+     const ref=selectedRef(tenant);
      if(investigationMode==="missing-relation"||investigationMode==="relation-drift"&&investigationRelationReads>1)return json({data:[]});
      if(investigationMode==="duplicate-relation")return json({data:[ref,ref]});
      return json({data:[ref]});

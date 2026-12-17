@@ -4044,6 +4044,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               if((row.comment.split("\n")[1]===marker||row.comment===comment)&&
                  !(mode==="reconcile"&&row._id===m.assigned_id&&sameComment(row)))return {status:"CONFLICT"};
             }
+            const checkRelations=async row=>{
+              if(!Number.isSafeInteger(row.size)||row.size<0)return {status:"UPSTREAM_ERROR"};
+              const relation=await readCaseRelations(detail,row,tenant);
+              if(relation.status!=="OK")return relation;
+              return {status:await caseRelationRevision(row,tenant,relation.refs)===m.relation_revision?"OK":"REVISION_CHANGED"};
+            };
             if(mode==="reconcile"){
               const found=rows.filter(row=>row._id===m.assigned_id&&sameComment(row));
               if(found.length!==1)return {status:"NOT_OBSERVED"};
@@ -4051,6 +4057,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               // change means the original effect cannot be positively settled.
               if(await digest(order(rows.filter(row=>row._id!==m.assigned_id)))!==m.comments_revision)
                 return {status:"REVISION_CHANGED"};
+              // An assigned comment ID proves a possible effect, not that the
+              // analysis still describes this Case. Verify the original
+              // relation before and after the independent readback.
+              const initialRelation=await checkRelations(before.body.data);
+              if(initialRelation.status!=="OK")return initialRelation;
               const last=await read(detail,262144),lastComments=await read(target,262144);
               if(!await sameIdentity()||last.status===401||lastComments.status===401)return {status:"AUTH_REQUIRED"};
               if(last.status===403||lastComments.status===403)return {status:"FORBIDDEN"};
@@ -4062,15 +4073,11 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               if(finalOwner.status!=="OK")return finalOwner;
               const finalMembership=await membership();
               if(finalMembership.status!=="OK")return finalMembership;
+              const finalRelation=await checkRelations(last.body.data);
+              if(finalRelation.status!=="OK")return finalRelation;
               return {status:"OK",data:{id,assigned_id:m.assigned_id,tenant_id:tenant,organization_id:scopedOrganization,
                 build_revision:hash,analysis_sha256:m.analysis_sha256,comments_revision:m.comments_revision}};
             }
-            const checkRelations=async row=>{
-              if(!Number.isSafeInteger(row.size)||row.size<0)return {status:"UPSTREAM_ERROR"};
-              const relation=await readCaseRelations(detail,row,tenant);
-              if(relation.status!=="OK")return relation;
-              return {status:await caseRelationRevision(row,tenant,relation.refs)===m.relation_revision?"OK":"REVISION_CHANGED"};
-            };
             const initialRelation=await checkRelations(before.body.data);
             if(initialRelation.status!=="OK")return initialRelation;
             const case_revision=await caseDigest(before.body.data),comments_revision=await digest(order(rows));
