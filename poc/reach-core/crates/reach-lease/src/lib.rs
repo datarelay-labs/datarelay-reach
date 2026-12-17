@@ -804,17 +804,17 @@ mod native_intent_tests {
             }
         };
         assert!(manager
-            .work_native_ledger(&la, "other", wa, &generation_one)
+            .work_native_ledger(&la, "other", wa, generation_one)
             .is_err());
         let wrong = manager
-            .work_native_ledger(&la, "member", wb, &generation_one)
+            .work_native_ledger(&la, "member", wb, generation_one)
             .unwrap();
         assert!(wrong.native_lease_current().is_err());
         let a = manager
-            .work_native_ledger(&la, "member", wa, &generation_one)
+            .work_native_ledger(&la, "member", wa, generation_one)
             .unwrap();
         let b = manager
-            .work_native_ledger(&lb, "member", wb, &generation_one)
+            .work_native_ledger(&lb, "member", wb, generation_one)
             .unwrap();
         let key = key();
         let first = intent(&manager);
@@ -851,7 +851,7 @@ mod native_intent_tests {
             .evidence_digest(&key, &second, &serde_json::json!({}))
             .is_err());
         let renewed = manager
-            .work_native_ledger(&la, "member", wa, &generation_two)
+            .work_native_ledger(&la, "member", wa, generation_two)
             .unwrap();
         assert!(
             !renewed
