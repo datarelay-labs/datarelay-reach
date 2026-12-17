@@ -811,6 +811,7 @@ impl Workers {
                 "observed_alert_count":observed,"source_document_count":source_count,
                 "association_coverage":receipt["association_coverage"],
                 "native_source_coverage":if source_count == 0 {"not_observed"} else if source_count == reported {"count_matched"} else {"partial"},
+                "native_source_record_family":"ser","original_event_coverage":"unverified",
                 "collection_state":collection_state,"next_offset":next_offset,
                 "completeness":"unverified","snapshot":"non_atomic","execution_authority":"unverified","effect":"none"
             }}),

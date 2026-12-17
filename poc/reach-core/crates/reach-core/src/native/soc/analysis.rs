@@ -568,12 +568,14 @@ fn package_iter(
     // is an explicit verdict. No collection or count can certify exhaustive
     // DP coverage or confer a write permit.
     Some(
-        json!({"format":"reach-native-soc-analysis-v1","writeback_projection":"evidence_summary_v3","analysis":analysis,
+        json!({"format":"reach-native-soc-analysis-v1","writeback_projection":"evidence_summary_v4","analysis":analysis,
         "coverage":{"reported_alert_count":reported_count,"observed_alert_count":observed_count,
             "classified_alert_count":classified_count,"association_coverage":association_coverage,
             "assessment_coverage":if classified_count as u64==reported_count{"count_matched"}else{"partial"},
             "native_source_alert_count":source_alert_count,
             "native_source_coverage":if source_alert_count==0{"not_observed"}else if source_alert_count as u64==reported_count{"count_matched"}else{"partial"},
+            "native_source_record_family":"ser",
+            "original_event_coverage":"unverified",
             "completeness":"unverified"},
         "provenance":sources,"evidence_inventory":{"indexes":indexes,"unique_document_count":available.len(),
             "index_family":"aella-ser","completeness":"unverified",
@@ -1178,9 +1180,13 @@ fn source_witnesses(
     v: &Value,
     selected: &BTreeSet<EvidenceRef>,
 ) -> Result<Vec<NativeSourceWitness>, &'static str> {
-    // Historical projections stay readable; only v3 promises exact original
-    // source digests. A historical v2 receipt never claims a fresh source check.
-    if v["writeback_projection"] != "evidence_summary_v3" {
+    // V3 and V4 promise exact SER source digests. Historical V2 never
+    // claims a fresh source check. V4 explicitly distinguishes the
+    // detection record from the originating event.
+    if !matches!(
+        v["writeback_projection"].as_str(),
+        Some("evidence_summary_v3" | "evidence_summary_v4")
+    ) {
         return Ok(Vec::new());
     }
     let mut seen = BTreeSet::new();
@@ -1308,7 +1314,7 @@ fn native_source_refs(v: &Value) -> Result<BTreeSet<EvidenceRef>, &'static str> 
     }
     if !matches!(
         v["writeback_projection"].as_str(),
-        Some("evidence_summary_v2" | "evidence_summary_v3")
+        Some("evidence_summary_v2" | "evidence_summary_v3" | "evidence_summary_v4")
     ) {
         return Err("INVALID_INPUT");
     }
@@ -1323,6 +1329,12 @@ fn native_source_refs(v: &Value) -> Result<BTreeSet<EvidenceRef>, &'static str> 
         }
     }
     let c = &v["coverage"];
+    if v["writeback_projection"] == "evidence_summary_v4"
+        && (c["native_source_record_family"] != "ser"
+            || c["original_event_coverage"] != "unverified")
+    {
+        return Err("INVALID_INPUT");
+    }
     let observed = c["observed_alert_count"].as_u64().ok_or("INVALID_INPUT")?;
     let reported = c["reported_alert_count"].as_u64().ok_or("INVALID_INPUT")?;
     if refs.len() as u64 > observed
@@ -1413,6 +1425,9 @@ fn case_comment_projection(
             source_refs.len(),reported,coverage["native_source_coverage"].as_str().ok_or("INVALID_INPUT")?,
             assessment.model,assessment.model_version,assessment.analysis_timestamp_ms));
     }
+    if v["writeback_projection"] == "evidence_summary_v4" {
+        comment.push_str("\nNative JSON source is SER; originating event coverage unverified.");
+    }
     comment.push_str(&format!("\nSummary:\n{}", summary));
     if v.get("writeback_projection").is_some() {
         comment = append_findings(comment, &assessment.assessment)?;
@@ -1444,6 +1459,7 @@ pub(crate) struct AlertCommentPlans {
     source_sha256: String,
     analysis: AgentAnalysis,
     evidence_projection: bool,
+    distinguish_original_events: bool,
     native_sources: BTreeSet<EvidenceRef>,
     pub(crate) source_witnesses: Vec<NativeSourceWitness>,
 }
@@ -1519,6 +1535,11 @@ impl AlertCommentPlans {
                     self.analysis.analysis_timestamp_ms
                 ));
             }
+            if self.distinguish_original_events {
+                comment.push_str(
+                    "\nNative JSON source is SER; originating event coverage unverified.",
+                );
+            }
             comment.push_str(&format!("\nSummary:\n{}", a.summary));
             let projected = if self.evidence_projection {
                 append_findings(comment, &a)
@@ -1537,6 +1558,10 @@ impl AlertCommentPlans {
                 "verdict":verdict,"confidence":a.confidence,"effect":"none"});
             if self.evidence_projection {
                 item["native_source_observed"] = json!(source_observed);
+            }
+            if self.distinguish_original_events {
+                item["native_source_record_family"] = json!("ser");
+                item["original_event_coverage"] = json!("unverified");
             }
             items.push(item);
         }
@@ -1632,6 +1657,7 @@ fn alert_comment_projection(
         source_sha256: source.sha256.to_owned(),
         analysis,
         evidence_projection: v.get("writeback_projection").is_some(),
+        distinguish_original_events: v["writeback_projection"] == "evidence_summary_v4",
         native_sources: native_source_refs(v)?,
         source_witnesses,
     })
@@ -2031,7 +2057,28 @@ mod tests {
         let alert = |v: &Value| {
             alert_comment_projection(v, &source, "tenant-a", "site", "page", "allocation", 3000)
         };
-        assert_eq!(v["writeback_projection"], "evidence_summary_v3");
+        assert_eq!(v["writeback_projection"], "evidence_summary_v4");
+        assert_eq!(v["coverage"]["native_source_record_family"], "ser");
+        assert_eq!(v["coverage"]["original_event_coverage"], "unverified");
+        let mut falsely_complete = v.clone();
+        falsely_complete["coverage"]["original_event_coverage"] = json!("count_matched");
+        assert!(case(&falsely_complete).is_err());
+        assert!(alert(&falsely_complete).is_err());
+        // An already admitted V3 receipt keeps its exact comment projection
+        // and original digest checks; a new V4 artifact has a new hash.
+        let mut v3 = v.clone();
+        v3["writeback_projection"] = json!("evidence_summary_v3");
+        for key in ["native_source_record_family", "original_event_coverage"] {
+            v3["coverage"].as_object_mut().unwrap().remove(key);
+        }
+        assert!(!case(&v3).unwrap().source_witnesses.is_empty());
+        let prior = case(&v3).unwrap().verify_current(&r).unwrap();
+        assert!(!prior["parameters"]["comment"]
+            .as_str()
+            .unwrap()
+            .contains("originating event coverage"));
+        let prior = alert(&v3).unwrap().verify_current(&r).unwrap();
+        assert!(prior["items"][0].get("original_event_coverage").is_none());
         let witnesses = case(&v).unwrap().source_witnesses;
         assert!(!witnesses.is_empty());
         for witness in &witnesses {
@@ -2066,10 +2113,18 @@ mod tests {
             .unwrap()
             .to_owned();
         assert!(comment.contains("Native JSON source coverage: 2 of 2 reported; count_matched"));
+        assert!(
+            comment.contains("Native JSON source is SER; originating event coverage unverified.")
+        );
         assert!(comment.contains("Model: local (v1)"));
         assert!(comment.contains("Observed event [Evidence: aella-ser-fixture/a]"));
         let manifest = alert(&v).unwrap().verify_current(&r).unwrap();
         assert_eq!(manifest["items"][0]["native_source_observed"], true);
+        assert_eq!(manifest["items"][0]["native_source_record_family"], "ser");
+        assert_eq!(
+            manifest["items"][0]["original_event_coverage"],
+            "unverified"
+        );
         assert!(manifest["items"][0]["comment"]
             .as_str()
             .unwrap()

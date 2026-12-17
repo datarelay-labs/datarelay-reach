@@ -1512,7 +1512,8 @@ async fn run_fixture(mode: Fault) {
                 .await;
             assert_eq!(refused, json!({"status":"FORBIDDEN"}));
             for (variant, expected, reported, observed, sources, reads) in [
-                ("normal", "OK", 5, 5, 5, 10),
+                ("normal", "OK", 5, 5, 5u64, 10),
+                ("ten-alerts", "OK", 10, 10, 10, 20),
                 ("partial", "OK", 7, 5, 5, 10),
                 ("empty", "OK", 0, 0, 0, 0),
                 ("missing", "OK", 2, 0, 0, 0),
@@ -1568,6 +1569,8 @@ async fn run_fixture(mode: Fault) {
                     );
                     assert!(d["next_offset"].is_null());
                     assert_eq!(d["completeness"], "unverified");
+                    assert_eq!(d["native_source_record_family"], "ser");
+                    assert_eq!(d["original_event_coverage"], "unverified");
                     assert_eq!(d["effect"], "none");
                     assert_eq!(
                         d["source_receipts"].as_array().unwrap().len(),
@@ -1584,8 +1587,8 @@ async fn run_fixture(mode: Fault) {
                     );
                     if sources > 0 {
                         let bundle = &d["source_receipts"][0];
-                        assert_eq!(bundle["source_page_count"], 2);
-                        assert_eq!(bundle["source_document_count"], 5);
+                        assert_eq!(bundle["source_page_count"], sources.div_ceil(4));
+                        assert_eq!(bundle["source_document_count"], sources);
                         assert_eq!(
                             bundle["uri"],
                             format!(
