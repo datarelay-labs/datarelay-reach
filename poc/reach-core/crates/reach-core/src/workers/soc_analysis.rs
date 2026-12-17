@@ -150,42 +150,19 @@ impl Workers {
         worker_plan: bool,
         execute: Option<Uuid>,
     ) -> Value {
-        let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
+        let Some(transport) = self.pin_native(member, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
-        let generation = worker.generation();
         let check = || {
             if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
                 return Err("DEADLINE_REACHED");
             }
-            if !self.connection_current(member)
-                || worker.generation() != generation
-                || !control.ready.load(Ordering::Acquire)
-                || control.closed.load(Ordering::Acquire)
-                || worker.ended().is_some()
-                || self.settings.leases.native_lease_current(&lease).is_err()
-                || !self
-                    .settings
-                    .registry
-                    .list(member)
-                    .is_ok_and(|sites| sites.contains(&record))
-            {
+            if !transport.ready() {
                 return Err("ROUTE_UNAVAILABLE");
             }
             Ok(())
         };
-        let artifacts = {
-            let live = self.live.lock().await;
-            live.get(&(member.to_owned(), site.to_owned()))
-                .filter(|entry| {
-                    Arc::ptr_eq(&entry.worker, &worker)
-                        && Arc::ptr_eq(&entry.control, &control)
-                        && entry.lease == lease
-                        && entry.site == record
-                })
-                .map(|entry| entry.artifacts.clone())
-        };
-        let Some(artifacts) = artifacts else {
+        let Some(artifacts) = transport.artifacts().await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let plan = tokio::task::block_in_place(|| {
@@ -197,7 +174,7 @@ impl Workers {
                 tenant,
                 site,
                 page,
-                &allocation_digest(&lease, &record),
+                &allocation_digest(&transport.lease, &transport.record),
                 now(),
             )
         });
@@ -205,24 +182,9 @@ impl Workers {
             Ok(v) => v,
             Err(code) => return crate::tools::status(code),
         };
-        let source_transport = PinnedNative {
-            workers: self,
-            member,
-            site,
-            worker: worker.clone(),
-            control: control.clone(),
-            lease: lease.clone(),
-            record: record.clone(),
-            generation,
-        };
-        if let Err(code) = Self::recheck_soc_sources(
-            &source_transport,
-            tenant,
-            page,
-            &plan.source_witnesses,
-            &bounds,
-        )
-        .await
+        if let Err(code) =
+            Self::recheck_soc_sources(&transport, tenant, page, &plan.source_witnesses, &bounds)
+                .await
         {
             return crate::tools::status(code);
         }
@@ -244,8 +206,8 @@ impl Workers {
             return crate::tools::status(code);
         }
         let outcome = Self::call_on_worker(
-            worker.clone(),
-            control.clone(),
+            transport.worker.clone(),
+            transport.control.clone(),
             PageCall {
                 operation: "native_read".into(),
                 page: page.into(),
@@ -258,7 +220,7 @@ impl Workers {
         if let Err(code) = check() {
             return crate::tools::status(code);
         }
-        match crate::native::validate_inspection(&record, page, &input, outcome) {
+        match crate::native::validate_inspection(&transport.record, page, &input, outcome) {
             PageOutcome::Done { body, pages }
                 if pages.iter().any(|p| p == page) && body["status"] == "OK" =>
             {
@@ -270,16 +232,6 @@ impl Workers {
                         if let Err(code) = check() {
                             return crate::tools::status(code);
                         }
-                        let transport = PinnedNative {
-                            workers: self,
-                            member,
-                            site,
-                            worker,
-                            control,
-                            lease,
-                            record,
-                            generation,
-                        };
                         let key = reach_state::native_intent::NativeIntentKey::from_state_key(
                             &self.settings.state_key,
                         );
@@ -310,8 +262,8 @@ impl Workers {
                             return crate::tools::status("DEADLINE_REACHED");
                         }
                         let outcome = Self::call_on_worker(
-                            worker.clone(),
-                            control.clone(),
+                            transport.worker.clone(),
+                            transport.control.clone(),
                             PageCall {
                                 operation: "native_read".into(),
                                 page: page.into(),
@@ -324,7 +276,12 @@ impl Workers {
                         if let Err(code) = check() {
                             return crate::tools::status(code);
                         }
-                        match crate::native::validate_inspection(&record, page, &request, outcome) {
+                        match crate::native::validate_inspection(
+                            &transport.record,
+                            page,
+                            &request,
+                            outcome,
+                        ) {
                             PageOutcome::Done { body, pages }
                                 if pages.iter().any(|p| p == page)
                                     && body["status"] == "NATIVE_PLAN" =>
@@ -373,54 +330,17 @@ impl Workers {
         source: &AnalysisSource<'_>,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
+        let Some(transport) = self.pin_native(member, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
-        let artifacts = {
-            let live = self.live.lock().await;
-            live.get(&(member.to_owned(), site.to_owned()))
-                .filter(|entry| {
-                    Arc::ptr_eq(&entry.worker, &worker)
-                        && Arc::ptr_eq(&entry.control, &control)
-                        && entry.lease == lease
-                        && entry.site == record
-                })
-                .map(|e| e.artifacts.clone())
-        };
-        let Some(artifacts) = artifacts else {
+        let Some(artifacts) = transport.artifacts().await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
-        };
-        let generation = worker.generation();
-        let transport = PinnedNative {
-            workers: self,
-            member,
-            site,
-            worker,
-            control,
-            lease,
-            record,
-            generation,
         };
         let check = || {
             if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
                 return Err("DEADLINE_REACHED");
             }
-            if !self.connection_current(member)
-                || transport.worker.generation() != transport.generation
-                || transport.worker.ended().is_some()
-                || !transport.control.ready.load(Ordering::Acquire)
-                || transport.control.closed.load(Ordering::Acquire)
-                || self
-                    .settings
-                    .leases
-                    .native_lease_current(&transport.lease)
-                    .is_err()
-                || !self
-                    .settings
-                    .registry
-                    .list(member)
-                    .is_ok_and(|sites| sites.contains(&transport.record))
-            {
+            if !transport.ready() {
                 return Err("ROUTE_UNAVAILABLE");
             }
             Ok(())
@@ -525,40 +445,17 @@ impl Workers {
         analysis: &[u8],
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
+        let Some(transport) = self.pin_native(member, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
-        let artifacts = {
-            let live = self.live.lock().await;
-            live.get(&(member.to_owned(), site.to_owned()))
-                .filter(|entry| {
-                    Arc::ptr_eq(&entry.worker, &worker)
-                        && Arc::ptr_eq(&entry.control, &control)
-                        && entry.lease == lease
-                        && entry.site == record
-                })
-                .map(|entry| entry.artifacts.clone())
-        };
-        let Some(artifacts) = artifacts else {
+        let Some(artifacts) = transport.artifacts().await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
-        let generation = worker.generation();
         let check = || {
             if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
                 return Err("DEADLINE_REACHED");
             }
-            if !self.connection_current(member)
-                || worker.generation() != generation
-                || !control.ready.load(Ordering::Acquire)
-                || control.closed.load(Ordering::Acquire)
-                || worker.ended().is_some()
-                || self.settings.leases.native_lease_current(&lease).is_err()
-                || !self
-                    .settings
-                    .registry
-                    .list(member)
-                    .is_ok_and(|sites| sites.contains(&record))
-            {
+            if !transport.ready() {
                 return Err("ROUTE_UNAVAILABLE");
             }
             Ok(())
@@ -573,7 +470,7 @@ impl Workers {
                 analysis,
                 site,
                 page,
-                &allocation_digest(&lease, &record),
+                &allocation_digest(&transport.lease, &transport.record),
                 now(),
                 check,
             ) {
