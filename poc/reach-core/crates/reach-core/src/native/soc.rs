@@ -146,8 +146,28 @@ fn asset_id(v: &Value) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'))
     })
 }
+fn ser_reference(id_value: &Value, index_value: &Value) -> bool {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    if !index(index_value) {
+        return false;
+    }
+    let (Some(id_value), Some(index_value)) = (id_value.as_str(), index_value.as_str()) else {
+        return false;
+    };
+    if let (Some(uuid), Some(ts), Some(suffix)) =
+        (id_value.get(..36), id_value.get(36..49), id_value.get(49..))
+    {
+        if uuid::Uuid::parse_str(uuid).is_ok()
+            && ts.bytes().all(|b| b.is_ascii_digit())
+            && suffix.starts_with('-')
+        {
+            return suffix[1..] == STANDARD.encode(index_value);
+        }
+    }
+    valid_id(id_value)
+}
 fn reference(v: &Value) -> bool {
-    fields(v, &["id", "index"], &[]) && id(&v["id"]) && index(&v["index"])
+    fields(v, &["id", "index"], &[]) && ser_reference(&v["id"], &v["index"])
 }
 fn time(v: &Value) -> bool {
     v.as_u64().is_some_and(|n| n <= MAX_SAFE)
@@ -286,8 +306,7 @@ fn input_ok(op: &str, p: &Value) -> bool {
                 && p["selected_tenant_id"]
                     .as_str()
                     .is_some_and(valid_selected_tenant)
-                && id(&p["id"])
-                && index(&p["index"])
+                && ser_reference(&p["id"], &p["index"])
         }
         "case.list" => fields(p, &[], &[]),
         "case.detail" => {
@@ -547,6 +566,7 @@ fn alert(p: &Value, d: &Value) -> bool {
     fields(d, &["id", "index", "timestamp"], &["score", "severity"])
         && d["id"] == p["id"]
         && d["index"] == p["index"]
+        && ser_reference(&d["id"], &d["index"])
         && time(&d["timestamp"])
         && ["score", "severity"]
             .iter()
@@ -1296,6 +1316,30 @@ mod tests {
         body["data"]["summary"]["observed_histogram_sum"] = json!("1");
         body["data"]["windows"][0]["selected_tenant_id"] = json!("tenant-b");
         assert!(!valid_result("internal.soc.selected_report", p, &body));
+    }
+
+    #[test]
+    fn observed_ser_composite_is_bound_to_exact_index() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let index = "aella-ser-fixture";
+        let id = format!(
+            "12345678-1234-4123-8123-123456789abc1797468000000-{}",
+            STANDARD.encode(index)
+        );
+        let p = json!({"selected_tenant_id":"tenant-a","id":id,"index":index});
+        let good = json!({"status":"OK","data":{"id":id,"index":index,"timestamp":1000,
+            "selected_tenant_id":"tenant-a","tenantid":"tenant-a","execution_authority":"unverified"}});
+        assert!(valid_result("internal.soc.selected_alert", &p, &good));
+        let mut bad = p.clone();
+        bad["index"] = json!("aella-ser-other");
+        assert!(!input_ok("internal.soc.selected_alert", &bad));
+        bad = p.clone();
+        bad["id"] = json!("a=b");
+        assert!(!input_ok("internal.soc.selected_alert", &bad));
+        assert!(!input_ok(
+            "internal.soc.selected_case",
+            &json!({"selected_tenant_id":"tenant-a","id":id})
+        ));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import {isDeepStrictEqual} from "node:util";
+import {validSerReference} from "./soc_reads.mjs";
 // Bounded read collection over a trusted, already-authorized page adapter.
 // A terminal page is not a completeness witness without a stable snapshot.
 const plain=v=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype;
@@ -72,7 +73,7 @@ export async function collectNativeEvents(input,invoke,{signal,now=Date.now(),se
   integer(row.timestamp,start,end)&&(!Object.hasOwn(filter,'min_score')||Number.isFinite(row.score)&&row.score>=filter.min_score)&&
   ['event_name','event_type'].every(k=>!Object.hasOwn(row,k)||typeof row[k]==='string'&&row[k].length>0&&Buffer.byteLength(row[k])<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(row[k]))&&
   ['score','severity'].every(k=>!Object.hasOwn(row,k)||Number.isFinite(row[k])&&Math.abs(row[k])<=Number.MAX_SAFE_INTEGER)&&
-  (!Object.hasOwn(row,'alert')||plain(row.alert)&&Object.keys(row.alert).length===2&&typeof row.alert.id==='string'&&/^[A-Za-z0-9_-]{1,128}$/u.test(row.alert.id)&&typeof row.alert.index==='string'&&/^aella-ser-[a-z0-9_.-]{1,123}$/u.test(row.alert.index));
+  (!Object.hasOwn(row,'alert')||plain(row.alert)&&Object.keys(row.alert).length===2&&validSerReference(row.alert.id,row.alert.index));
  return collectPages({initial:0,limit:50,maxPages:10,maxItems:500,key,signal,fetchPage:async(offset,limit)=>{
   if(!integer(offset,0,499)||offset+limit>500)return fixed('LIMIT_EXCEEDED');
   const response=await invoke('native_search_events',{...filter,offset,limit});

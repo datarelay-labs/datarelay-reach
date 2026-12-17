@@ -6476,7 +6476,8 @@ test("selected case alert inventory verifies every retained SER and stable case 
  let tenant="tenant-a",mode="normal",relations=0,details=0,lookups=0,mutations=0;
  const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;globalThis.location={origin};
- const refs=()=>Array.from({length:mode==="cap"?21:mode==="empty"?0:2},(_,i)=>({_id:"alert-"+String(i).padStart(2,"0"),_index:"aella-ser-fixture"})).reverse();
+ const composite=i=>"12345678-1234-4123-8123-123456789abc"+String(1797468000000+i)+"-"+btoa("aella-ser-fixture");
+ const refs=()=>Array.from({length:mode==="cap"?21:mode==="empty"?0:2},(_,i)=>({_id:mode.startsWith("composite")?composite(i):"alert-"+String(i).padStart(2,"0"),_index:mode==="composite-mismatch"?"aella-ser-other":"aella-ser-fixture"})).reverse();
  globalThis.fetch=async(url,opts)=>{
   if(url==="/auth/build_hash")return response({data:"fixture-build"});
   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
@@ -6523,6 +6524,10 @@ test("selected case alert inventory verifies every retained SER and stable case 
    assert.equal(good.data.association_coverage,"count_matched");assert.equal(good.data.completeness,"unverified");
    assert.deepEqual([details,relations,lookups],[2,2,2]);
   }
+  const compositePage=await run("composite");assert.equal(compositePage.status,"OK",JSON.stringify(compositePage));
+  assert.deepEqual(compositePage.data.associated_alerts.map(r=>r.id),[composite(0),composite(1)]);
+  assert.equal(compositePage.data.association_coverage,"count_matched");
+  assert.deepEqual(await run("composite-mismatch"),{status:"UPSTREAM_ERROR"});assert.equal(lookups,0);
   const partial=await run("cap");assert.equal(partial.status,"OK",JSON.stringify(partial));
   assert.equal(partial.data.associated_alerts.length,20);assert.equal(partial.data.observed_association_count,21);
   assert.equal(partial.data.association_coverage,"partial");assert.equal(lookups,20);

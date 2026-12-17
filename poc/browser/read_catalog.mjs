@@ -577,6 +577,13 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
 export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null,nativeDetectionCreate=null,nativeTrafficConfig=null}) {
+      // Exact observed UUID + timestamp + base64(index) SER identity. No generic ID relaxation.
+      const validSerReference=(id,index)=>{
+        if(typeof id!=="string"||typeof index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(index))return false;
+        const prefix=/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}[0-9]{13}-/.exec(id);
+        if(prefix)return id===prefix[0]+btoa(index);
+        return /^[A-Za-z0-9_-]{1,128}$/.test(id);
+      };
       const validPrivateIpCidr=value=>{
         if(typeof value!=="string"||!/^\d{1,3}(?:\.\d{1,3}){3}\/(?:[0-9]|[12][0-9]|3[0-2])$/u.test(value))return false;
         return value.split("/")[0].split(".").every(octet=>String(Number(octet))===octet&&Number(octet)<=255);
@@ -888,9 +895,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(hasAlert){
           const alert=parameters.alert;
           if(!alert||Object.getPrototypeOf(alert)!==Object.prototype||Reflect.ownKeys(alert).length!==2||
-             !Object.hasOwn(alert,"id")||!Object.hasOwn(alert,"index")||typeof alert.id!=="string"||
-             !/^[A-Za-z0-9_-]{1,128}$/u.test(alert.id)||typeof alert.index!=="string"||
-             !/^aella-ser-[a-z0-9_.-]{1,123}$/u.test(alert.index))return {status:"INVALID_INPUT"};
+             !Object.hasOwn(alert,"id")||!Object.hasOwn(alert,"index")||!validSerReference(alert.id,alert.index))return {status:"INVALID_INPUT"};
           alertRef={id:alert.id,index:alert.index};
         }
       }else if(op.id==="enrichment.custom_geo.create"&&nativeEnrichmentConfig?.mode==="inspect"){
@@ -1441,8 +1446,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            (includeSource&&p.include_source!==true)||
            (selectedAlert&&(typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
              ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())))||
-           !Object.hasOwn(p,"id")||!Object.hasOwn(p,"index")||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
-           typeof p.index!=="string"||!/^aella-ser-[a-z0-9_.-]+$/u.test(p.index))return {status:"INVALID_INPUT"};
+           !Object.hasOwn(p,"id")||!Object.hasOwn(p,"index")||!validSerReference(p.id,p.index))return {status:"INVALID_INPUT"};
         alertRef={id:p.id,index:p.index,...(includeSource?{include_source:true}:{})};
       }else if(op.id==="case.create"){
         const p=parameters;
@@ -3761,8 +3765,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           if(rows.length>row.size)return {status:"REVISION_CHANGED"};
           const refs=[],seen=new Set();
           for(const r of rows){
-            if(typeof r?._id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(r._id)||
-               typeof r._index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(r._index))return {status:"UPSTREAM_ERROR"};
+            if(!validSerReference(r?._id,r?._index))return {status:"UPSTREAM_ERROR"};
             if((r.tenantid!==undefined&&r.tenantid!==tenant)||(r.cust_id!==undefined&&r.cust_id!==tenant)||
                (r.org_id!==undefined&&r.org_id!==scopedOrganization))return {status:"FORBIDDEN"};
             const key=r._index+"/"+r._id;
@@ -6572,8 +6575,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(eventSearch&&row.tenantid!==(selectedEvent?selected:scopedTenant))return {status:"FORBIDDEN"};
             if(search&&Object.hasOwn(search,"min_score")&&(!Number.isFinite(row.score)||row.score<search.min_score))return {status:"UPSTREAM_ERROR"};
             const out={timestamp:row.timestamp,...(selectedEvent?{tenantid:row.tenantid}:{})};
-            if(eventSearch&&typeof hit._id==="string"&&/^[A-Za-z0-9_-]{1,128}$/u.test(hit._id)&&
-               typeof hit._index==="string"&&/^aella-ser-[a-z0-9_.-]{1,123}$/u.test(hit._index))
+            if(eventSearch&&validSerReference(hit._id,hit._index))
               out.alert={id:hit._id,index:hit._index};
             for(const key of ["event_name","event_type","score","severity"]){
               if(!Object.hasOwn(row,key))continue;

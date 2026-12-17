@@ -68,3 +68,12 @@ test('selected collector retains explicit row scope, rejects a foreign later pag
  assert.deepEqual(await run('foreign'),{status:'FORBIDDEN'});
  assert.deepEqual(await collectNativeEvents({start:1000,end:2000},()=>assert.fail('unexpected request'),{selectedTenant:'all-tenants'}),{status:'INVALID_INPUT'});
 });
+
+test("native collector preserves padded SER references, rejects mismatched embedded index",async()=>{
+ const id="12345678-1234-4123-8123-123456789abc1797468000000-"+btoa("aella-ser-fixture");
+ const run=index=>collectNativeEvents({start:1000,end:2000},async(_,a)=>({status:"OK",data:{
+   items:[{alert:{id,index},timestamp:1500}],window_start:1000,window_end:2000,offset:a.offset,limit:a.limit,pagination:"unstable_snapshot",completeness:"unverified"}}));
+ const good=await run("aella-ser-fixture");
+ assert.equal(good.status,"OK");assert.equal(good.items[0].alert.id,id);
+ assert.equal((await run("aella-ser-other")).status,"UPSTREAM_ERROR");
+});

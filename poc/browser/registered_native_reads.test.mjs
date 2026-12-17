@@ -537,8 +537,12 @@ test("selected alert source admission requires exact optional scope and fidelity
    return {status:"OK",data};
   }})});
  assert.equal(await carrier.attach(page),true);phase="AI";
- const run=(full=true)=>carrier.execute(page,{operation:"internal.soc.selected_alert",parameters:{selected_tenant_id:"tenant-a",id:"a",index:"aella-ser-fixture",...(full?{include_source:true}:{})}});
+ const run=(full=true,id="a",index="aella-ser-fixture")=>carrier.execute(page,{operation:"internal.soc.selected_alert",parameters:{selected_tenant_id:"tenant-a",id,index,...(full?{include_source:true}:{})}});
  assert.equal((await run()).status,"OK");
+ const composite="12345678-1234-4123-8123-123456789abc1797468000000-"+btoa("aella-ser-fixture");
+ assert.equal((await run(true,composite)).status,"OK");
+ assert.equal((await run(true,composite,"aella-ser-other")).status,"INVALID_INPUT");
+ assert.equal((await run(true,"a=b")).status,"INVALID_INPUT");
  mode="foreign";assert.equal((await run()).status,"NOT_OBSERVED");
  mode="missing";assert.equal((await run()).status,"NOT_OBSERVED");
  mode="unexpected";assert.equal((await run(false)).status,"NOT_OBSERVED");
