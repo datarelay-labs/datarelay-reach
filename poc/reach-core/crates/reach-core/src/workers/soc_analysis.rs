@@ -3,7 +3,7 @@
 use super::*;
 use crate::native::{
     load_alert_comment_plans, load_case_comment_plan, package_from_receipts, AnalysisSource,
-    NativeScheduleTransport, SocRead,
+    NativeScheduleTransport, NativeSourceWitness, SocRead,
 };
 use sha2::{Digest, Sha256};
 
@@ -16,6 +16,68 @@ pub(super) fn allocation_digest(lease: &Lease, site: &Site) -> String {
 }
 
 impl Workers {
+    // Reuse the same pinned read transport, deadline and independent Core
+    // validator. A source mismatch is not authority to replace the evidence.
+    async fn recheck_soc_sources(
+        transport: &PinnedNative<'_>,
+        tenant: &str,
+        page: &str,
+        witnesses: &[NativeSourceWitness],
+        bounds: &crate::pages::Bounds,
+    ) -> Result<(), &'static str> {
+        for witness in witnesses {
+            let remaining = bounds
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis() as u64;
+            if remaining <= 1100 || bounds.cancellation.is_cancelled() {
+                return Err("DEADLINE_REACHED");
+            }
+            if !transport.current().await {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            let input = witness.input(tenant);
+            let outcome = transport
+                .call(PageCall {
+                    operation: "native_read".into(),
+                    page: page.into(),
+                    input: input.clone(),
+                    deadline_ms: remaining - 1100,
+                    cancellation: bounds.cancellation.clone(),
+                })
+                .await;
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                return Err("DEADLINE_REACHED");
+            }
+            if !transport.current().await {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            match crate::native::validate_inspection(&transport.record, page, &input, outcome) {
+                PageOutcome::Done { body, pages }
+                    if pages.iter().any(|p| p == page) && body["status"] == "OK" =>
+                {
+                    if !witness.matches(tenant, &body) {
+                        return Err("REVISION_CHANGED");
+                    }
+                }
+                PageOutcome::Done { body, .. } | PageOutcome::Bare(body)
+                    if body["status"] != "OK" =>
+                {
+                    return Err(match body["status"].as_str() {
+                        Some("AUTH_REQUIRED") => "AUTH_REQUIRED",
+                        Some("FORBIDDEN") => "FORBIDDEN",
+                        Some("NOT_OBSERVED") => "REVISION_CHANGED",
+                        Some("LIMIT_EXCEEDED") => "LIMIT_EXCEEDED",
+                        _ => "UPSTREAM_ERROR",
+                    });
+                }
+                PageOutcome::Timeout | PageOutcome::Cancelled => return Err("DEADLINE_REACHED"),
+                PageOutcome::Busy => return Err("BROWSER_BUSY"),
+                _ => return Err("ROUTE_UNAVAILABLE"),
+            }
+        }
+        Ok(())
+    }
     /// A private read-only preflight for the existing Case comment operation.
     /// The actual Worker effect plan, actor binding and ledger are separate.
     #[allow(dead_code, clippy::too_many_arguments)]
@@ -91,11 +153,13 @@ impl Workers {
         let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
+        let generation = worker.generation();
         let check = || {
             if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
                 return Err("DEADLINE_REACHED");
             }
             if !self.connection_current(member)
+                || worker.generation() != generation
                 || !control.ready.load(Ordering::Acquire)
                 || control.closed.load(Ordering::Acquire)
                 || worker.ended().is_some()
@@ -141,6 +205,27 @@ impl Workers {
             Ok(v) => v,
             Err(code) => return crate::tools::status(code),
         };
+        let source_transport = PinnedNative {
+            workers: self,
+            member,
+            site,
+            worker: worker.clone(),
+            control: control.clone(),
+            lease: lease.clone(),
+            record: record.clone(),
+            generation,
+        };
+        if let Err(code) = Self::recheck_soc_sources(
+            &source_transport,
+            tenant,
+            page,
+            &plan.source_witnesses,
+            &bounds,
+        )
+        .await
+        {
+            return crate::tools::status(code);
+        }
         let Some(input) = (SocRead::SelectedCaseInventory {
             tenant: &plan.tenant,
             id: &plan.case_id,
@@ -185,7 +270,6 @@ impl Workers {
                         if let Err(code) = check() {
                             return crate::tools::status(code);
                         }
-                        let generation = worker.generation();
                         let transport = PinnedNative {
                             workers: self,
                             member,
@@ -322,6 +406,7 @@ impl Workers {
                 return Err("DEADLINE_REACHED");
             }
             if !self.connection_current(member)
+                || transport.worker.generation() != transport.generation
                 || transport.worker.ended().is_some()
                 || !transport.control.ready.load(Ordering::Acquire)
                 || transport.control.closed.load(Ordering::Acquire)
@@ -358,6 +443,12 @@ impl Workers {
         };
         if !transport.current().await {
             return crate::tools::status("ROUTE_UNAVAILABLE");
+        }
+        if let Err(code) =
+            Self::recheck_soc_sources(&transport, tenant, page, &plan.source_witnesses, &bounds)
+                .await
+        {
+            return crate::tools::status(code);
         }
         let input = plan.input();
         let remaining = bounds
@@ -451,11 +542,13 @@ impl Workers {
         let Some(artifacts) = artifacts else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
+        let generation = worker.generation();
         let check = || {
             if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
                 return Err("DEADLINE_REACHED");
             }
             if !self.connection_current(member)
+                || worker.generation() != generation
                 || !control.ready.load(Ordering::Acquire)
                 || control.closed.load(Ordering::Acquire)
                 || worker.ended().is_some()

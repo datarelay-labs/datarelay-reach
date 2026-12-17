@@ -287,7 +287,7 @@ fn package_iter(
     if target_operation == "internal.soc.selected_alert" && target_input["include_source"] == true {
         alert_observations.push(json!({"alert":evidence_ref(data)?,"timestamp":data["timestamp"],
             "operation":target_operation,"source_result_sha256":digest(target_result)?,
-            "source_fidelity":"native_json","relationship":"standalone","completeness":"unverified"}));
+            "source_fidelity":"native_json","native_source_sha256":digest(&data["source"])?,"relationship":"standalone","completeness":"unverified"}));
     }
     let mut alert_sources = HashSet::new();
     let mut full_alert_sources = BTreeSet::new();
@@ -392,7 +392,7 @@ fn package_iter(
                     return None;
                 }
                 alert_observations.push(json!({"alert":reference,"timestamp":timestamp,
-                    "operation":op,"source_result_sha256":hash,"relationship":"observed","source_fidelity":"native_json","completeness":"unverified"}));
+                    "operation":op,"source_result_sha256":hash,"relationship":"observed","source_fidelity":"native_json","native_source_sha256":digest(&row["source"])?,"completeness":"unverified"}));
             }
             sources.push(json!({"operation":op,"parameters":input,"result_sha256":hash,"relationship":"observed","completeness":"unverified"}));
             continue;
@@ -426,7 +426,7 @@ fn package_iter(
                 }
                 context_observations.push(json!({"document":reference,"timestamp":alert["timestamp"],
                     "source_result_sha256":hash,"search_result_sha256":search_hash,
-                    "source_fidelity":"native_json","relationship":"supporting_search_row","completeness":"unverified"}));
+                    "source_fidelity":"native_json","native_source_sha256":digest(&alert["source"])?,"relationship":"supporting_search_row","completeness":"unverified"}));
                 sources.push(json!({"operation":op,"parameters":input,"result_sha256":hash,
                     "search_result_sha256":search_hash,"relationship":"supporting_search_row","completeness":"unverified"}));
                 continue;
@@ -467,6 +467,7 @@ fn package_iter(
                 "completeness":"unverified"});
             if input["include_source"] == true {
                 observation["source_fidelity"] = json!("native_json");
+                observation["native_source_sha256"] = json!(digest(&alert["source"])?);
             }
             alert_observations.push(observation);
             if !investigation {
@@ -567,7 +568,7 @@ fn package_iter(
     // is an explicit verdict. No collection or count can certify exhaustive
     // DP coverage or confer a write permit.
     Some(
-        json!({"format":"reach-native-soc-analysis-v1","writeback_projection":"evidence_summary_v2","analysis":analysis,
+        json!({"format":"reach-native-soc-analysis-v1","writeback_projection":"evidence_summary_v3","analysis":analysis,
         "coverage":{"reported_alert_count":reported_count,"observed_alert_count":observed_count,
             "classified_alert_count":classified_count,"association_coverage":association_coverage,
             "assessment_coverage":if classified_count as u64==reported_count{"count_matched"}else{"partial"},
@@ -898,6 +899,73 @@ pub(crate) fn package_from_receipts<E: reach_artifact::Env>(
     Ok(output)
 }
 
+/// Exact native JSON witness derived from the already admitted artifact.
+#[derive(Debug)]
+pub(crate) struct NativeSourceWitness {
+    reference: EvidenceRef,
+    sha256: String,
+}
+impl NativeSourceWitness {
+    pub(crate) fn input(&self, tenant: &str) -> Value {
+        json!({"operation":"internal.soc.selected_alert","parameters":{
+            "selected_tenant_id":tenant,"id":self.reference.id,"index":self.reference.index,"include_source":true}})
+    }
+    pub(crate) fn matches(&self, tenant: &str, result: &Value) -> bool {
+        let input = self.input(tenant);
+        valid_result("internal.soc.selected_alert", &input["parameters"], result)
+            && digest(&result["data"]["source"]).as_deref() == Some(self.sha256.as_str())
+    }
+}
+fn cited_refs(a: &Assessment, refs: &mut BTreeSet<EvidenceRef>) {
+    refs.extend(a.supporting_evidence.iter().cloned());
+    refs.extend(
+        a.key_findings
+            .iter()
+            .flat_map(|f| f.evidence.iter().cloned()),
+    );
+    refs.extend(a.timeline.iter().flat_map(|t| t.evidence.iter().cloned()));
+}
+fn source_witnesses(
+    v: &Value,
+    selected: &BTreeSet<EvidenceRef>,
+) -> Result<Vec<NativeSourceWitness>, &'static str> {
+    // Historical projections stay readable; only v3 promises exact original
+    // source digests. A historical v2 receipt never claims a fresh source check.
+    if v["writeback_projection"] != "evidence_summary_v3" {
+        return Ok(Vec::new());
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for (kind, field) in [
+        ("associated_alert_observations", "alert"),
+        ("supporting_source_observations", "document"),
+    ] {
+        let rows = v["evidence_inventory"][kind]
+            .as_array()
+            .ok_or("INVALID_INPUT")?;
+        for row in rows {
+            if row["source_fidelity"] != "native_json" {
+                continue;
+            }
+            let reference = evidence_ref(&row[field]).ok_or("INVALID_INPUT")?;
+            let sha256 = row["native_source_sha256"]
+                .as_str()
+                .filter(|s| super::super::valid_revision(s))
+                .ok_or("INVALID_INPUT")?;
+            if !seen.insert(reference.clone()) {
+                return Err("INVALID_INPUT");
+            }
+            if selected.contains(&reference) {
+                out.push(NativeSourceWitness {
+                    reference,
+                    sha256: sha256.to_owned(),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// A read-only, deterministic comment projection. This is NOT a dispatch
 /// permit. The actual signed-in actor, comment ownership and current native
 /// write revision must be established by the Worker before ledger admission.
@@ -910,6 +978,7 @@ pub(crate) struct CaseCommentPlan {
     source_sha256: String,
     comment: String,
     native_sources: BTreeSet<EvidenceRef>,
+    pub(crate) source_witnesses: Vec<NativeSourceWitness>,
 }
 impl CaseCommentPlan {
     pub(crate) fn verify_current(self, result: &Value) -> Result<Value, &'static str> {
@@ -988,7 +1057,10 @@ fn native_source_refs(v: &Value) -> Result<BTreeSet<EvidenceRef>, &'static str> 
     if v.get("writeback_projection").is_none() {
         return Ok(refs);
     }
-    if v["writeback_projection"] != "evidence_summary_v2" {
+    if !matches!(
+        v["writeback_projection"].as_str(),
+        Some("evidence_summary_v2" | "evidence_summary_v3")
+    ) {
         return Err("INVALID_INPUT");
     }
     for row in v["evidence_inventory"]["associated_alert_observations"]
@@ -1084,6 +1156,9 @@ fn case_comment_projection(
         source.sha256, verdict.as_str().ok_or("INVALID_INPUT")?, assessment.assessment.confidence,
         classified, observed, reported);
     let source_refs = native_source_refs(v)?;
+    let mut cited = BTreeSet::new();
+    cited_refs(&assessment.assessment, &mut cited);
+    let source_witnesses = source_witnesses(v, &cited)?;
     if v.get("writeback_projection").is_some() {
         comment.push_str(&format!("\nNative JSON source coverage: {} of {} reported; {}\nModel: {} ({}) | Analysis timestamp (ms): {}",
             source_refs.len(),reported,coverage["native_source_coverage"].as_str().ok_or("INVALID_INPUT")?,
@@ -1104,6 +1179,7 @@ fn case_comment_projection(
         source_sha256: source.sha256.to_owned(),
         comment,
         native_sources: source_refs,
+        source_witnesses,
     })
 }
 
@@ -1120,6 +1196,7 @@ pub(crate) struct AlertCommentPlans {
     analysis: AgentAnalysis,
     evidence_projection: bool,
     native_sources: BTreeSet<EvidenceRef>,
+    pub(crate) source_witnesses: Vec<NativeSourceWitness>,
 }
 impl AlertCommentPlans {
     pub(crate) fn input(&self) -> Value {
@@ -1281,6 +1358,22 @@ fn alert_comment_projection(
         .filter(|v| super::super::valid_revision(v))
         .ok_or("INVALID_INPUT")?
         .to_owned();
+    let mut cited = BTreeSet::new();
+    match &analysis.target {
+        Target::Alert { alert } => {
+            // The standalone target read already checks the entire original
+            // result. Other cited exact sources still require rechecking.
+            cited_refs(&analysis.assessment, &mut cited);
+            cited.remove(alert);
+        }
+        Target::Case { .. } => {
+            for item in &analysis.alerts {
+                cited.insert(item.alert.clone());
+                cited_refs(&item.assessment, &mut cited);
+            }
+        }
+    }
+    let source_witnesses = source_witnesses(v, &cited)?;
     Ok(AlertCommentPlans {
         tenant: tenant.to_owned(),
         operation,
@@ -1291,6 +1384,7 @@ fn alert_comment_projection(
         analysis,
         evidence_projection: v.get("writeback_projection").is_some(),
         native_sources: native_source_refs(v)?,
+        source_witnesses,
     })
 }
 fn read_admitted_analysis<E: reach_artifact::Env>(
@@ -1536,6 +1630,36 @@ mod tests {
         let alert = |v: &Value| {
             alert_comment_projection(v, &source, "tenant-a", "site", "page", "allocation", 3000)
         };
+        assert_eq!(v["writeback_projection"], "evidence_summary_v3");
+        let witnesses = case(&v).unwrap().source_witnesses;
+        assert!(!witnesses.is_empty());
+        for witness in &witnesses {
+            let input = witness.input("tenant-a");
+            let row = receipt["data"]["associated_alerts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| {
+                    row["id"] == input["parameters"]["id"]
+                        && row["index"] == input["parameters"]["index"]
+                })
+                .unwrap();
+            let result = json!({"status":"OK","data":row});
+            assert!(witness.matches("tenant-a", &result));
+            let mut changed = result.clone();
+            changed["data"]["source"]["other_field"] = json!("changed");
+            assert!(!witness.matches("tenant-a", &changed));
+            assert!(!witness.matches("tenant-b", &result));
+        }
+        let mut malformed = v.clone();
+        malformed["evidence_inventory"]["associated_alert_observations"][0]
+            ["native_source_sha256"] = json!("invalid");
+        assert!(case(&malformed).is_err());
+        assert!(alert(&malformed).is_err());
+        let mut v2 = v.clone();
+        v2["writeback_projection"] = json!("evidence_summary_v2");
+        assert!(case(&v2).unwrap().source_witnesses.is_empty());
+        assert!(alert(&v2).unwrap().source_witnesses.is_empty());
         let comment = case(&v).unwrap().verify_current(&r).unwrap()["parameters"]["comment"]
             .as_str()
             .unwrap()

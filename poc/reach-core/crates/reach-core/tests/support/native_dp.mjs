@@ -104,7 +104,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
      }):undefined;
      if(batchId!==undefined){
        const row={...batchRef(batchId),_source:{tenantid:investigationMode==="batch-foreign"&&batchId===1?"foreign":tenant,
-         timestamp:120000,score:80,event_type:"fixture-event",fixture_source:true}};
+         timestamp:120000,score:80,event_type:"fixture-event",fixture_source:investigationMode!=="batch-source-drift"}};
        return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[row]}}});
      }
      const isPage=q.size===5&&q.from===0&&isDeepStrictEqual(q.sort,[{timestamp:{order:"desc"}}])&&
@@ -125,7 +125,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
      selectedEventRequests.push([tenant,isAlert?"alert":"events"]);
      if(isAlert)investigationAlertReads++;
      const row={...ref,_source:{tenantid:selectedForeign||investigationMode==="foreign-alert"?"foreign":tenant,timestamp:1500,
-       score:investigationMode==="alert-drift"&&investigationAlertReads>=4?81:80}};
+       score:investigationMode==="alert-drift"&&investigationAlertReads>=4?81:80,...(investigationMode==="source-drift"?{source_only_change:true}:{})}};
      return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[row]}}});
    }
    if(commentFixture&&req.url==="/api/cases/case-tenant-a/comments"){
@@ -435,7 +435,7 @@ commands.on("line",line=>{
  if(line==="selected-foreign"){selectedForeign=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line.startsWith("investigation-mode ")){
    const mode=line.slice("investigation-mode ".length);
-   if(["normal","missing-relation","duplicate-relation","foreign-alert","late-foreign","case-drift","relation-drift","alert-drift","batch-foreign"].includes(mode)){
+   if(["normal","missing-relation","duplicate-relation","foreign-alert","late-foreign","case-drift","relation-drift","alert-drift","batch-foreign","source-drift","batch-source-drift"].includes(mode)){
      investigationMode=mode;investigationCaseReads=0;investigationRelationReads=0;investigationAlertReads=0;
      selectedReportRequests=[];
      process.stdout.write(JSON.stringify({mode})+"\n");

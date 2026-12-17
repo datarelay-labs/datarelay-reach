@@ -1369,7 +1369,7 @@ async fn run_fixture(mode: Fault) {
             let analysis = json!({"tenant_id":"tenant-a","target":{"kind":"alert","alert":reference},
                 "analysis_timestamp_ms":crate::now(),"model":"fixture","model_version":"1",
                 "assessment":{"summary":"Observed alert","verdict":"unknown_inconclusive","confidence":40,
-                "key_findings":[],"supporting_evidence":[reference],"mitre_attack":[],
+                "key_findings":[],"supporting_evidence":[reference,{"id":refs[1].0,"index":refs[1].1}],"mitre_attack":[],
                 "investigation_reasoning":"Fixture only","impact_assessment":"Unknown",
                 "timeline":[],"related_entities":[],"recommended_actions":[]},"alerts":[]});
             let raw = serde_json::to_vec(&analysis).unwrap();
@@ -1524,6 +1524,45 @@ async fn run_fixture(mode: Fault) {
                 id: result["data"]["id"].as_str().unwrap(),
                 sha256: result["data"]["sha256"].as_str().unwrap(),
             };
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "investigation-mode batch-source-drift"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"mode":"batch-source-drift"})
+            );
+            let denied = workers
+                .native_soc_alert_comment_plans(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &alert_receipt,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(denied["status"], "REVISION_CHANGED", "{denied}");
+            let Some(ArtifactAnswer::Reply(list)) =
+                workers.artifact(member, &id, ArtifactOp::List).await
+            else {
+                panic!("missing source-drift list");
+            };
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 5);
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "investigation-mode normal"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"mode":"normal"})
+            );
             let alert_manifest = workers
                 .native_soc_alert_comment_plans(
                     member,
@@ -1649,8 +1688,9 @@ async fn run_fixture(mode: Fault) {
             };
             let mut case_analysis = analysis.clone();
             case_analysis["target"] = json!({"kind":"case","id":"case-tenant-a"});
+            case_analysis["assessment"]["supporting_evidence"] = json!([reference]);
             case_analysis["alerts"] =
-                json!([{"alert":reference,"assessment":analysis["assessment"]}]);
+                json!([{"alert":reference,"assessment":case_analysis["assessment"]}]);
             case_analysis["analysis_timestamp_ms"] = json!(crate::now());
             let case_result = workers
                 .native_soc_analysis_artifact(
@@ -1669,6 +1709,74 @@ async fn run_fixture(mode: Fault) {
                 id: case_result["data"]["id"].as_str().unwrap(),
                 sha256: case_result["data"]["sha256"].as_str().unwrap(),
             };
+            // A source-only change is invisible to the minimal Case
+            // inventory; reject both the Case effect and Alert preparation.
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "investigation-mode source-drift"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"mode":"source-drift"})
+            );
+            let denied = workers
+                .native_soc_case_comment_preview(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &case_receipt,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(denied["status"], "REVISION_CHANGED", "{denied}");
+            let denied = workers
+                .execute_native_soc_case_comment(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &case_receipt,
+                    Uuid::new_v4(),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(denied["status"], "REVISION_CHANGED", "{denied}");
+            let denied = workers
+                .native_soc_alert_comment_plans(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &case_receipt,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(denied["status"], "REVISION_CHANGED", "{denied}");
+            let Some(ArtifactAnswer::Reply(list)) =
+                workers.artifact(member, &id, ArtifactOp::List).await
+            else {
+                panic!("missing case source-drift list");
+            };
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 8);
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "investigation-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["effects"], 0);
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "investigation-mode normal"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"mode":"normal"})
+            );
             // A Case assessment projects each observed Alert independently
             // without converting the external classification into a DP field.
             let case_manifest = workers
