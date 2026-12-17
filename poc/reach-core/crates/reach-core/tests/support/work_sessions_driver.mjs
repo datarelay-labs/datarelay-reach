@@ -100,6 +100,11 @@ async function rpc(connection, method, params, notification = false) {
 }
 
 /** A tool call: the answer's JSON (from its text or its structured content) and whether it was an error. */
+const WORK_SCOPED = new Set(["file_put", "authenticate", "auth_status", "site_list", "site_login", "site_close", "site_request_control"]);
+const workScoped = name => name.startsWith("browser_") || name.startsWith("artifact_") || WORK_SCOPED.has(name);
+/** The client's own record of its work-scoped calls: what it sent, and what the answer says (REACH_CALL_RECORD). */
+const calls = [];
+
 async function tool(connection, name, args = {}) {
   const started = Date.now();
   const answer = await rpc(connection, "tools/call", { name, arguments: args });
@@ -111,6 +116,13 @@ async function tool(connection, name, args = {}) {
   }
   if (!data && answer.payload?.error) data = { rpc_error: answer.payload.error };
   dump(`${name} ${JSON.stringify(args).slice(0, 120)}`, data);
+  if (workScoped(name)) {
+    const short = id => (typeof id === "string" && /^ws_[0-9a-f]{32}$/u.test(id) ? id.slice(3, 11) : null);
+    const reason = data?.data?.reason ?? data?.reason ?? "";
+    // A reply that is bound to a work session carries that work session's identifier; where it does, it is the one sent.
+    const stamp = short(data?.data?.work_session ?? data?.work_session);
+    calls.push({ tool: name, work: short(args.work_session), refused: /^work_session_/u.test(reason), stamp });
+  }
   return { data: data ?? {}, error: Boolean(result?.isError || answer.payload?.error), ms: Date.now() - started, http: answer.status };
 }
 
@@ -223,6 +235,22 @@ function pssKb(pids) {
   }
   return total;
 }
+
+/** What the Core process holds, by kind (smaps_rollup, status, fd): the part of its memory that is the binary's pages, the
+ *  part that is heap and stacks, its threads and descriptors. */
+function coreFacts() {
+  const out = {};
+  try {
+    const rollup = fs.readFileSync(`/proc/${CORE}/smaps_rollup`, "utf8");
+    for (const [key, name] of [["Pss", "pss"], ["Pss_Anon", "anon"], ["Pss_File", "file"], ["Pss_Shmem", "shmem"]]) {
+      out[name] = Number(new RegExp(`^${key}:\\s+(\\d+) kB`, "mu").exec(rollup)?.[1] ?? 0) / 1024;
+    }
+    out.threads = Number(/Threads:\s+(\d+)/u.exec(fs.readFileSync(`/proc/${CORE}/status`, "utf8"))?.[1] ?? 0);
+    out.fds = fs.readdirSync(`/proc/${CORE}/fd`).length;
+  } catch { /* ended */ }
+  return out;
+}
+const reportCore = label => { for (const [name, value] of Object.entries(coreFacts())) metric(`core_${name}_${label}`, value); };
 
 const percentile = (values, share) => { const sorted = [...values].sort((x, y) => x - y); return sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(share * sorted.length) - 1)] : 0; };
 const metric = (name, value) => log(`METRIC ${name} ${typeof value === "number" ? Math.round(value * 10) / 10 : value}`);
@@ -426,6 +454,7 @@ async function concurrency() {
   metric(`browsers_${count}`, live.length);
   metric(`pss_mb_${count}`, pssKb(live.flatMap(entry => entry.tree)) / 1024);
   metric(`core_pss_mb_${count}`, pssKb([CORE]) / 1024);
+  reportCore(`working_${count}`);
   metric(`cpu_seconds_${count}`, live.reduce((sum, entry) => sum + entry.ticks, 0) / 100);
   // Closing every one gives every browser back.
   for (const work of works) await tool(chat, "work_close", { work_session: work });
@@ -492,7 +521,9 @@ async function required() {
 async function members() {
   const roster = JSON.parse(env.REACH_MEMBERS);
   const count = roster.length;
+  reportCore("idle");
   const chats = await Promise.all(roster.map((member, index) => connect(`member-${index}`, member)));
+  reportCore("connected");
   // Each member signs in once to their own site, at once: every browser is started cold by its member's sign-in, which is
   // the member's open (a member has no saved sign-in to restore from, so this is the cost of a browser coming up).
   const started = Date.now();
@@ -633,6 +664,12 @@ try {
   await scenario();
 } catch (error) {
   check(`scenario ${env.REACH_SCENARIO} ran to its end`, false, error?.stack ?? error);
+}
+if (env.REACH_CALL_RECORD) {
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(env.REACH_CALL_RECORD, JSON.stringify(calls));
+  const crossed = calls.filter(call => !call.refused && call.work && call.stamp && call.stamp !== call.work);
+  check("no reply is stamped with a work session other than the one the call named", crossed.length === 0, words(crossed.slice(0, 3)));
 }
 const failed = results.filter(entry => !entry.ok);
 log(`${results.length - failed.length}/${results.length} checks passed`);

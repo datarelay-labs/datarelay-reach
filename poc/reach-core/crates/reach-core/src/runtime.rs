@@ -43,6 +43,8 @@ pub(crate) struct CoreRuntime {
     works: Option<Arc<WorkRegistry>>,
     /// What a call that names no work session gets.
     binding: crate::config::WorkBinding,
+    /// Whether every work-scoped call is written to the journal with the work session it was bound to.
+    audit: crate::config::WorkAudit,
     /// The ways each connection has bound its calls so far (`connection:how`), so that the journal says once how a client
     /// uses work sessions: it names them, leaves them out and is served by the default one, or is refused.
     noted: Mutex<HashSet<String>>,
@@ -74,8 +76,37 @@ impl CoreRuntime {
             whole_reads: artifacts::WholeReads::default(),
             works: None,
             binding: crate::config::WorkBinding::Default,
+            audit: crate::config::WorkAudit::Off,
             noted: Mutex::new(HashSet::new()),
         }
+    }
+
+    /// Whether the journal gets a line for every work-scoped call.
+    pub(crate) fn with_audit(mut self, audit: crate::config::WorkAudit) -> Self {
+        self.audit = audit;
+        self
+    }
+
+    /// One line for one call, when the deployment asks for it: the connection and the work session by the start of their
+    /// identifiers (never a whole one), the tool, and what happened to the call's binding (`named`, `default`,
+    /// `refused` or `refused_<reason>`; `work` is `none` where no work session took the call).
+    fn note_call(&self, connection: &str, work: Option<&str>, tool: &str, how: &str) {
+        if self.audit != crate::config::WorkAudit::Calls {
+            return;
+        }
+        let short: String = connection.chars().take(8).collect();
+        let work: String = work
+            .map(|id| id.trim_start_matches("ws_").chars().take(8).collect())
+            .unwrap_or_else(|| "none".to_owned());
+        crate::observe::event(
+            "work_call",
+            &[
+                ("connection", &short),
+                ("work", &work),
+                ("tool", &tool),
+                ("how", &how),
+            ],
+        );
     }
 
     /// Whether a call that names no work session is served by the connection's default one or refused.
@@ -305,7 +336,13 @@ impl CoreRuntime {
             let named = if self.works.is_some() && catalog::work_scoped(call.name) {
                 match work::take_argument(&mut call.arguments) {
                     Ok(named) => named,
-                    Err(refused) => return BindingReply::Status(refused),
+                    Err(refused) => {
+                        if let Some(reason) = refused["data"]["reason"].as_str() {
+                            let how = format!("refused_{reason}");
+                            self.note_call(&call.identity.connection, None, call.name, &how);
+                        }
+                        return BindingReply::Status(refused);
+                    }
                 }
             } else {
                 None
@@ -352,6 +389,7 @@ impl CoreRuntime {
                     };
                     self.note_binding(&call.identity.connection, how);
                     if named.is_none() && required {
+                        self.note_call(&call.identity.connection, None, call.name, how);
                         return BindingReply::Status(work::required());
                     }
                     match work::resolve(
@@ -361,15 +399,20 @@ impl CoreRuntime {
                         named.as_deref(),
                     ) {
                         Ok(record) => {
+                            self.note_call(
+                                &call.identity.connection,
+                                Some(&record.id),
+                                call.name,
+                                how,
+                            );
                             scoped = base.scoped(&record.id);
                             bound = Some(record);
                         }
                         Err(refused) => {
                             if let Some(reason) = refused["data"]["reason"].as_str() {
-                                self.note_binding(
-                                    &call.identity.connection,
-                                    &format!("refused_{reason}"),
-                                );
+                                let how = format!("refused_{reason}");
+                                self.note_binding(&call.identity.connection, &how);
+                                self.note_call(&call.identity.connection, None, call.name, &how);
                             }
                             return BindingReply::Status(refused);
                         }

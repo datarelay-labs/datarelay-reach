@@ -8,9 +8,33 @@
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::LazyLock};
 
-static FIXTURE: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../contract/gateway_catalog.json"))
-        .expect("generated gateway catalog")
+/// The frozen contract, parsed once. The profiles are *moved* into their served form (the frozen tool definitions with
+/// the work session extension) and are not kept besides it: a parsed profile list is several megabytes of `Value`, so a
+/// copy kept next to its extended clone would double what the Core holds for the catalog (measured: 8 MB of heap more
+/// than before the extension, all of it at the first tools/list).
+struct Catalog {
+    /// Everything of the contract but the profiles (handshakes, the native catalog, statuses, special cases).
+    rest: Value,
+    profiles: BTreeMap<String, Vec<Value>>,
+}
+
+static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
+    let mut rest: Value =
+        serde_json::from_str(include_str!("../../../contract/gateway_catalog.json"))
+            .expect("generated gateway catalog");
+    let Value::Object(listed) = rest["profiles"].take() else {
+        panic!("catalog profiles");
+    };
+    let profiles = listed
+        .into_iter()
+        .map(|(name, tools)| {
+            let Value::Array(tools) = tools else {
+                panic!("profile tools");
+            };
+            (name, extended(tools))
+        })
+        .collect();
+    Catalog { rest, profiles }
 });
 
 /// The argument that names the work session a call belongs to.
@@ -84,49 +108,31 @@ fn add_argument(schema: &mut Value) {
     }
 }
 
-/// The profile's tools with the work session extension.
-fn extended(listed: &[Value]) -> Vec<Value> {
-    let scoped = |tool: &Value| tool["name"].as_str().is_some_and(work_scoped);
-    if !listed.iter().any(scoped) {
-        return listed.to_vec();
+/// The profile's tools with the work session extension, in place: a tool that takes the argument gains it, and a profile
+/// that has any such tool also serves the work session tools.
+fn extended(mut tools: Vec<Value>) -> Vec<Value> {
+    let mut any = false;
+    for tool in &mut tools {
+        if tool["name"].as_str().is_some_and(work_scoped) {
+            add_argument(&mut tool["inputSchema"]);
+            any = true;
+        }
     }
-    let mut tools: Vec<Value> = listed
-        .iter()
-        .map(|tool| {
-            let mut tool = tool.clone();
-            if scoped(&tool) {
-                add_argument(&mut tool["inputSchema"]);
-            }
-            tool
-        })
-        .collect();
-    tools.extend(work_tools());
+    if any {
+        tools.extend(work_tools());
+    }
     tools
 }
 
-static PROFILES: LazyLock<BTreeMap<String, Vec<Value>>> = LazyLock::new(|| {
-    FIXTURE["profiles"]
-        .as_object()
-        .expect("catalog profiles")
-        .iter()
-        .map(|(name, listed)| {
-            (
-                name.clone(),
-                extended(listed.as_array().expect("profile tools")),
-            )
-        })
-        .collect()
-});
-
 pub fn tools(profile: &str) -> Option<&'static [Value]> {
-    PROFILES.get(profile).map(Vec::as_slice)
+    CATALOG.profiles.get(profile).map(Vec::as_slice)
 }
 
 /// What the AI is told once, when the connection starts, about work sessions.
 const WORK_INSTRUCTIONS: &str = " Each job you run in the browser is a work session: call work_open once when the job starts, pass the returned work_session on every browser, page, artifact and site call of that job, and call work_close when it is done. Other jobs of the same person, in this chat or another, have work sessions of their own, so what they open, search or select never changes yours, and a page, reference or artifact belongs to the work session that returned it. A call without work_session is either refused (work_session_required: nothing was done, call work_open and pass its work_session) or served by this connection's default work session, which every such call on the connection shares: never rely on it for a job that runs beside another.";
 
 pub fn initialize(profile: Option<&str>, protocol_version: &str) -> Value {
-    let handshake = profile.and_then(|profile| FIXTURE["handshakes"].get(profile));
+    let handshake = profile.and_then(|profile| CATALOG.rest["handshakes"].get(profile));
     let mut result = json!({
         "protocolVersion": protocol_version,
         "serverInfo": {"name": "isoc-private-http-poc", "version": handshake.and_then(|h| h["server"]["version"].as_str()).unwrap_or("0.0.1")},
@@ -144,18 +150,20 @@ pub fn initialize(profile: Option<&str>, protocol_version: &str) -> Value {
 }
 
 pub fn native_catalog_json() -> &'static str {
-    FIXTURE["nativeCatalog"].as_str().expect("native catalog")
+    CATALOG.rest["nativeCatalog"]
+        .as_str()
+        .expect("native catalog")
 }
 
 pub fn error_contract(status: &str, data: &Value) -> Option<&'static Value> {
-    if FIXTURE["okLike"]
+    if CATALOG.rest["okLike"]
         .as_array()?
         .iter()
         .any(|value| value == status)
     {
         return None;
     }
-    let special = &FIXTURE["special"];
+    let special = &CATALOG.rest["special"];
     Some(match status {
         "AUTH_REQUIRED" if data["reason"] == "site_registration_required" => &special["register"],
         "FORBIDDEN"
@@ -169,7 +177,7 @@ pub fn error_contract(status: &str, data: &Value) -> Option<&'static Value> {
         {
             &special["dispatchedDeadline"]
         }
-        status => FIXTURE["statuses"].get(status).unwrap_or_else(|| {
+        status => CATALOG.rest["statuses"].get(status).unwrap_or_else(|| {
             if status.starts_with("INVALID_") {
                 &special["invalid"]
             } else {
@@ -200,6 +208,13 @@ mod tests {
         format!("{:x}", Sha256::digest(bytes))
     }
 
+    /// The contract as frozen, parsed afresh: the served catalog keeps no copy of the frozen profiles.
+    fn frozen_profiles() -> Value {
+        let mut all: Value =
+            serde_json::from_str(include_str!("../../../contract/gateway_catalog.json")).unwrap();
+        all["profiles"].take()
+    }
+
     #[test]
     fn catalog_and_error_hashes_match_frozen_contract() {
         let frozen: Value = serde_json::from_str(include_str!(
@@ -208,11 +223,11 @@ mod tests {
         .unwrap();
         assert_eq!(hash(native_catalog_json()), frozen["native_catalog_sha256"]);
         assert_eq!(
-            hash(FIXTURE["statuses"].to_string()),
+            hash(CATALOG.rest["statuses"].to_string()),
             frozen["status"]["contracts_sha256"]
         );
         let mut remaining = frozen["tools"].clone();
-        for (profile, listed) in FIXTURE["profiles"].as_object().unwrap() {
+        for (profile, listed) in frozen_profiles().as_object().unwrap() {
             for tool in listed.as_array().unwrap() {
                 let name = tool["name"].as_str().unwrap();
                 let frozen_tool = remaining[name]
@@ -264,7 +279,7 @@ mod tests {
 
     #[test]
     fn the_work_session_extension_only_adds() {
-        for (profile, frozen) in FIXTURE["profiles"].as_object().unwrap() {
+        for (profile, frozen) in frozen_profiles().as_object().unwrap() {
             let frozen = frozen.as_array().unwrap();
             let served = tools(profile).unwrap();
             let has_scoped = frozen

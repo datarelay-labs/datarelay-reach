@@ -392,6 +392,7 @@ fn assemble_with(
     let mut core_runtime = runtime::CoreRuntime::new(auth.clone())
         .with_works(works.clone())
         .with_binding(config.work_binding)
+        .with_audit(config.work_audit)
         .with_plane(Arc::new(tools::CorePlane {
             registry: registry.clone(),
             workers: workers.clone(),
@@ -439,17 +440,17 @@ fn assemble_with(
     // consent page of the member's console first.
     let grants = GrantStore::new(store.clone(), "oauth".to_owned());
     grants.ensure_key()?;
-    let mut enrollment = Enrollment::new(
-        EnrollmentConfig::new(
-            Discovery::new(&format!("{}/mcp", config.origin), metadata.is_some())
-                .map_err(invalid)?,
-            CallbackPolicy::new(&config.redirects).map_err(invalid)?,
-        ),
-        runtime.clone(),
-        Some(grants),
-    )?
-    .with_browser_consent(console.clone())
-    .map_err(invalid)?;
+    let mut enrollment_config = EnrollmentConfig::new(
+        Discovery::new(&format!("{}/mcp", config.origin), metadata.is_some()).map_err(invalid)?,
+        CallbackPolicy::new(&config.redirects).map_err(invalid)?,
+    );
+    // The service-wide ceiling on enrollment capacity; unset keeps the Gateway's default.
+    if let Some(limit) = config.max_grants {
+        enrollment_config.max_grants = limit;
+    }
+    let mut enrollment = Enrollment::new(enrollment_config, runtime.clone(), Some(grants))?
+        .with_browser_consent(console.clone())
+        .map_err(invalid)?;
     if let Some(resolver) = metadata {
         enrollment = enrollment.with_client_metadata(resolver);
     }

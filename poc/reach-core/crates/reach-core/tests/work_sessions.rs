@@ -362,8 +362,12 @@ fn a_full_member_refuses_a_new_browser_and_closes_none_of_its_open_ones() {
 #[test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
 fn where_a_work_session_is_required_a_call_without_one_is_refused_and_a_named_one_works() {
-    let world = boot(json!({"work_binding": "required"}));
-    let status = world.driver("required", &[]);
+    let world = boot(json!({"work_binding": "required", "work_audit": "calls"}));
+    let record = world._dir.path().join("client-calls.json");
+    let status = world.driver(
+        "required",
+        &[("REACH_CALL_RECORD", record.to_string_lossy().into_owned())],
+    );
     if !status.success() {
         journal(&world);
     }
@@ -397,6 +401,52 @@ fn where_a_work_session_is_required_a_call_without_one_is_refused_and_a_named_on
         "a journal line names a whole work session:\n{}",
         lines.join("\n")
     );
+    // Request-level evidence: the client's own record of every work-scoped call and the server's `work_call` lines agree
+    // call by call (the method a real client run uses, docs/WORK_BINDING_ROLLOUT.md section 2b).
+    let reconcile =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/reconcile_work_calls.mjs");
+    let output = Command::new("node")
+        .arg(reconcile)
+        .arg(&record)
+        .arg(world.log.as_ref().unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("RECONCILE PASS"));
+    // The reconciliation is not vacuous: the record has calls, and the journal lines name the tool and the way.
+    let calls: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("work_call "))
+        .collect();
+    assert!(
+        calls.len() >= 8,
+        "too few work_call lines:\n{}",
+        calls.join("\n")
+    );
+    for needle in [
+        "tool=browser_navigate",
+        "how=named",
+        "how=refused_work_session_forbidden",
+    ] {
+        assert!(
+            calls.iter().any(|line| line.contains(needle)),
+            "no work_call line has `{needle}`:\n{}",
+            calls.join("\n")
+        );
+    }
+    // A call that named no work session (the first of the scenario is `site_list`) is refused and no work session took it.
+    assert!(
+        calls
+            .iter()
+            .any(|line| line.contains("work=none") && line.contains("tool=site_list")),
+        "no refused call is recorded without a work session:\n{}",
+        calls.join("\n")
+    );
 }
 
 #[test]
@@ -412,7 +462,14 @@ fn work_sessions_of_one_person_keep_their_own_public_browsers_and_pages() {
 }
 
 fn members(count: usize) {
-    let world = boot_members(json!({}), count);
+    // The Core serves four OAuth grants unless `max_grants` says more, so five or ten members, each with a connection,
+    // need it; below that nothing is set and the same test can drive an older Core build for a comparison.
+    let extra = if count > 4 {
+        json!({"max_grants": 20, "max_workers": 40})
+    } else {
+        json!({})
+    };
+    let world = boot_members(extra, count);
     let status = world.driver("members", &[]);
     if !status.success() {
         journal(&world);
@@ -426,12 +483,25 @@ fn two_members_open_and_work_at_once() {
     members(2);
 }
 
-// A Core serves at most four OAuth grants at once (`EnrollmentConfig::max_grants`), so four members is the most that can
-// each hold a browser of their own, as the baseline does; more browsers than that is what work sessions are for.
+// Four members is what the default Core serves (`max_grants` 4); a baseline Core of that build can be driven with it.
 #[test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
 fn four_members_open_and_work_at_once() {
     members(4);
+}
+
+// Five and ten independent members are separate from five and ten work sessions of one member: each member has its own
+// invitation, OAuth connection, saved sign-in and browsers. They need `max_grants` raised, which `members` does.
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn five_members_open_and_work_at_once() {
+    members(5);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn ten_members_open_and_work_at_once() {
+    members(10);
 }
 
 fn concurrent(count: usize) {
