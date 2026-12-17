@@ -11,6 +11,17 @@ paths:
     domains:
       - "core"
 
+  "poc/reach-core/**":
+    domains: [native-integration]
+  "poc/browser/**":
+    domains: [native-integration]
+  "poc/mcp/**":
+    domains: [native-integration]
+  "poc/worker-host/**":
+    domains: [native-integration]
+  ".engineering/tests.yaml":
+    domains: [native-integration]
+
 scenarios:
   - id: ADOPTED-STATIC-001
     cost: cheap
@@ -878,4 +889,47 @@ scenarios:
       - "A resize dispatch during a capture preserves the old snapshot; the next capture has the new dimensions and revision"
       - "Unchanged capture has no spool; a damage crop retains true desktop and PNG dimensions"
       - "Normal exit, crash, SIGKILL and startup recovery reclaim abandoned spools; ten reservations remain isolated"
+    release_gate: false
+
+  - id: POC-NATIVE-INTEGRATED-AFFECTED-001
+    cost: medium
+    estimated_seconds: 600
+    timeout_seconds: 1200
+    agent_default: false
+    scope: integration
+    name: Native API integrated synthetic DP qualification on the existing CI runner
+    level: integration
+    domains: [native-integration]
+    triggers: [affected]
+    platforms: [linux]
+    command: |
+      set -euo pipefail
+      cd poc/mcp
+      npm ci --ignore-scripts --no-audit --no-fund
+      cd ../browser
+      npm ci --ignore-scripts --no-audit --no-fund
+      npx --no-install playwright install chromium
+      command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools
+      cd ../reach-core
+      tests=$(cargo test --locked -p reach-core --lib -- --ignored --list)
+      for entry in \
+        private_native_schedule_runs_through_real_worker_and_durable_ledger:10 \
+        private_native_work_tenant_binding:1 \
+        private_native_selected_ath_leaves:1 \
+        private_native_selected_investigation_artifact:1 \
+        private_native_case_evidence_workflow:1 \
+        private_native_receipt_epoch_continuity:1 \
+        private_native_ingestion_configuration_review:2
+      do
+        filter=${entry%:*}
+        minimum=${entry##*:}
+        count=$(grep -c "::$filter.*: test$" <<< "$tests" || true)
+        test "$count" -ge "$minimum"
+        cargo test --locked -p reach-core --lib "$filter" -- --ignored --test-threads=1
+      done
+    invariants:
+      - "Reuse existing loopback-only DP fixtures and the native GitHub-hosted runner; no live credentials, shared development host, container, deployment or new permission"
+      - "Work/tenant isolation, ATH structural evidence and ledger fault recovery, exact one-shot effect and independent readback, scoped SOC evidence and Artifact provenance, control epoch and ingestion review"
+      - "All seven existing test filters must match at least their registered test counts; no zero-test success, no ignored-test omission; stop on first failure"
+      - "Affected integration evidence only; does not replace real DP, full user E2E, operational soak or exact-candidate acceptance"
     release_gate: false

@@ -17,6 +17,7 @@ project:
 
 domains:
   - "core"
+  - "native-integration"
 
 platforms:
   - "linux"
