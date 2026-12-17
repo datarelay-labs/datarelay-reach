@@ -622,8 +622,31 @@ impl Workers {
         if !transport.tenant_current(page, tenant) {
             return crate::tools::status("FORBIDDEN");
         }
+        let answer = self
+            .native_soc_receipt_followup_pinned(
+                &transport, page, tenant, origin, previous, refs, bounds,
+            )
+            .await;
+        self.finish_native_artifact(scope, answer)
+    }
+
+    /// Same admitted allocation for the entire receipt-driven workflow.
+    #[allow(clippy::too_many_arguments)]
+    async fn native_soc_receipt_followup_pinned(
+        &self,
+        transport: &PinnedNative<'_>,
+        page: &str,
+        tenant: &str,
+        origin: &crate::native::AnalysisSource<'_>,
+        previous: Option<&crate::native::AnalysisSource<'_>>,
+        refs: &[(&str, &str)],
+        bounds: crate::pages::Bounds,
+    ) -> Value {
         let allocation =
-            soc_analysis::allocation_digest(scope, &transport.lease, &transport.record);
+            soc_analysis::allocation_digest(transport.scope, &transport.lease, &transport.record);
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
         let Some(artifacts) = transport.artifacts().await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
@@ -641,7 +664,7 @@ impl Workers {
                 previous,
                 tenant,
                 refs,
-                site,
+                transport.site,
                 page,
                 &allocation,
                 now(),
@@ -649,7 +672,7 @@ impl Workers {
         });
         let plan = match plan {
             Ok(v) => v,
-            Err(code) => return self.finish_native_scope(scope, crate::tools::status(code)),
+            Err(code) => return crate::tools::status(code),
         };
         let p = &plan.inputs[0]["parameters"];
         let (read, max_pages, ser_batch) = if plan.is_case() {
@@ -677,17 +700,123 @@ impl Workers {
         let Some(input) = read.input() else {
             return crate::tools::status("INVALID_INPUT");
         };
-        let answer = self
-            .native_soc_artifact_pinned(
-                &transport,
-                page,
-                input,
-                bounds,
-                max_pages,
-                ser_batch,
-                Some(&plan),
-            )
+        self.native_soc_artifact_pinned(
+            transport,
+            page,
+            input,
+            bounds,
+            max_pages,
+            ser_batch,
+            Some(&plan),
+        )
+        .await
+    }
+
+    /// Collect the exact Case association inventory and its bounded native
+    /// Alert sources in one read-only workflow. Receipts remain compatible
+    /// with external analysis admission and existing receipt continuation.
+    /// No caller-supplied revision, offset or arbitrary source references.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_case_evidence(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        id: &str,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(input) = (crate::native::SocRead::SelectedCaseInventory { tenant, id }).input()
+        else {
+            return crate::tools::status("INVALID_INPUT");
+        };
+        let Some(transport) = self.pin_native(scope, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
+        let inventory = self
+            .native_soc_artifact_pinned(&transport, page, input, bounds.clone(), 1, None, None)
             .await;
+        if inventory["status"] != "OK" {
+            return self.finish_native_scope(scope, inventory);
+        }
+        let receipt = &inventory["data"];
+        let (Some(receipt_id), Some(sha256), Some(reported), Some(observed)) = (
+            receipt["id"].as_str(),
+            receipt["sha256"].as_str(),
+            receipt["reported_alert_count"].as_u64(),
+            receipt["observed_alert_count"].as_u64(),
+        ) else {
+            return crate::tools::status("UPSTREAM_ERROR");
+        };
+        let origin = crate::native::AnalysisSource {
+            id: receipt_id,
+            sha256,
+        };
+        let mut sources = Vec::new();
+        let (source_count, next_offset) = if observed == 0 {
+            (0, Value::Null)
+        } else {
+            let source = self
+                .native_soc_receipt_followup_pinned(
+                    &transport,
+                    page,
+                    tenant,
+                    &origin,
+                    None,
+                    &[],
+                    bounds.clone(),
+                )
+                .await;
+            if source["status"] != "OK" {
+                // The verified inventory can remain in the existing store,
+                // but a failed collection never returns a successful package.
+                return self.finish_native_scope(scope, source);
+            }
+            let data = &source["data"];
+            let Some(count) = data["source_document_count"].as_u64() else {
+                return crate::tools::status("UPSTREAM_ERROR");
+            };
+            let next = data["next_offset"].clone();
+            if count == 0
+                || count > observed
+                || (next.is_null() && count != observed)
+                || (!next.is_null() && (next.as_u64() != Some(count) || count >= observed))
+            {
+                return crate::tools::status("REVISION_CHANGED");
+            }
+            sources.push(data.clone());
+            (count, next)
+        };
+        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+            return self.finish_native_scope(scope, crate::tools::status("DEADLINE_REACHED"));
+        }
+        if !transport.tenant_current(page, tenant) || !transport.current().await {
+            return self.finish_native_scope(scope, crate::tools::status("ROUTE_UNAVAILABLE"));
+        }
+        // Counts describe the observed set, never authoritative completeness.
+        let collection_state = if observed == 0 {
+            "no_observed_associations"
+        } else if next_offset.is_null() {
+            "observed_set_collected"
+        } else {
+            "continuation_required"
+        };
+        let answer = crate::pages::annotate(
+            json!({"status":"OK","data":{
+                "case_id":id,"selected_tenant_id":tenant,"target_receipt":receipt,
+                "source_receipts":sources,"reported_alert_count":reported,
+                "observed_alert_count":observed,"source_document_count":source_count,
+                "association_coverage":receipt["association_coverage"],
+                "native_source_coverage":if source_count == 0 {"not_observed"} else if source_count == reported {"count_matched"} else {"partial"},
+                "collection_state":collection_state,"next_offset":next_offset,
+                "completeness":"unverified","snapshot":"non_atomic","execution_authority":"unverified","effect":"none"
+            }}),
+            site,
+            Some(page),
+        );
         self.finish_native_artifact(scope, answer)
     }
 
@@ -906,6 +1035,19 @@ impl Workers {
                     data["next_offset"] = continuation;
                     data["source_page_count"] =
                         json!(evidence["pages"].as_array().map_or(0, Vec::len));
+                    data["source_document_count"] = json!(evidence["pages"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|p| p["result"]["data"]["associated_alerts"]
+                            .as_array()
+                            .map_or(0, Vec::len))
+                        .sum::<usize>());
+                } else if evidence["operation"] == "internal.soc.selected_case_inventory" {
+                    let inventory = &evidence["result"]["data"];
+                    data["reported_alert_count"] = inventory["reported_alert_count"].clone();
+                    data["observed_alert_count"] = inventory["verified_alert_count"].clone();
+                    data["association_coverage"] = inventory["association_coverage"].clone();
                 }
                 crate::pages::annotate(json!({"status":"OK","data":data}), site, Some(page))
             }

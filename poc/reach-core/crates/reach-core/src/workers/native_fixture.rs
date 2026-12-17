@@ -223,6 +223,12 @@ async fn private_native_selected_investigation_artifact() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_case_evidence_workflow() {
+    run_fixture(Fault::CaseEvidence).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_receipt_epoch_continuity() {
     run_fixture(Fault::ReceiptEpoch).await;
 }
@@ -450,6 +456,7 @@ enum Fault {
     SelectedQueries,
     WorkTenantBinding,
     SelectedInvestigation,
+    CaseEvidence,
     ReceiptEpoch,
     SelectedQueryReview,
     SelectedAthLeaves,
@@ -475,11 +482,13 @@ async fn run_fixture(mode: Fault) {
     let soc = mode == Fault::SocRead;
     let lifecycle = mode == Fault::AthLifecycle;
     let receipt_epoch = mode == Fault::ReceiptEpoch;
+    let case_evidence = mode == Fault::CaseEvidence;
     let investigation = mode == Fault::SelectedInvestigation || receipt_epoch;
     let selected_leaves = mode == Fault::SelectedAthLeaves;
     let review = mode == Fault::SelectedQueryReview || selected_leaves;
     let work_tenant = mode == Fault::WorkTenantBinding;
-    let selected = mode == Fault::SelectedQueries || investigation || review || work_tenant;
+    let selected =
+        mode == Fault::SelectedQueries || investigation || review || work_tenant || case_evidence;
     let fault = mode != Fault::None
         && !soc
         && !lifecycle
@@ -542,6 +551,7 @@ async fn run_fixture(mode: Fault) {
             .arg(project.join("tests/support/native_dp.mjs"))
             .args(review.then_some("--selected-query-review"))
             .args(investigation.then_some("--selected-soc-composite"))
+            .args(case_evidence.then_some("--case-evidence"))
             .args(workflow_loss.map(|stage| match stage {
                 0 => "--workflow-hold-create",
                 1 => "--workflow-hold-preview",
@@ -1471,6 +1481,156 @@ async fn run_fixture(mode: Fault) {
             }
             return;
         }
+        if case_evidence {
+            use crate::native::AnalysisSource;
+            let (peer, peer_page) = selected_peer.as_ref().unwrap();
+            let collect = || {
+                workers.native_soc_case_evidence(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    "case-tenant-a",
+                    bounds(),
+                )
+            };
+            // Foreign work/tenant and exact Case ownership must fail before
+            // the caller can receive any evidence receipt.
+            let refused = workers
+                .native_soc_case_evidence(
+                    peer,
+                    &id,
+                    peer_page,
+                    "tenant-a",
+                    "case-tenant-a",
+                    bounds(),
+                )
+                .await;
+            assert_eq!(refused, json!({"status":"FORBIDDEN"}));
+            let refused = workers
+                .native_soc_case_evidence(&scope, &id, &page, "tenant-a", "case-tenant-b", bounds())
+                .await;
+            assert_eq!(refused, json!({"status":"FORBIDDEN"}));
+            for (variant, expected, reported, observed, sources, reads) in [
+                ("normal", "OK", 5, 5, 5, 10),
+                ("partial", "OK", 7, 5, 5, 10),
+                ("empty", "OK", 0, 0, 0, 0),
+                ("missing", "OK", 2, 0, 0, 0),
+                ("late-foreign", "FORBIDDEN", 0, 0, 0, 10),
+                ("relation-drift", "REVISION_CHANGED", 0, 0, 0, 5),
+            ] {
+                writeln!(
+                    fixture.0.stdin.as_mut().unwrap(),
+                    "case-evidence-mode {variant}"
+                )
+                .unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"mode":variant})
+                );
+                let result = collect().await;
+                assert_eq!(result["status"], expected, "{variant}: {result}");
+                if expected == "OK" {
+                    let d = &result["data"];
+                    assert_eq!(result["work_session"], scope.work);
+                    assert_eq!(d["case_id"], "case-tenant-a");
+                    assert_eq!(d["selected_tenant_id"], "tenant-a");
+                    assert_eq!(d["reported_alert_count"], reported);
+                    assert_eq!(d["observed_alert_count"], observed);
+                    assert_eq!(d["source_document_count"], sources);
+                    assert_eq!(
+                        d["association_coverage"],
+                        if reported == observed {
+                            "count_matched"
+                        } else {
+                            "partial"
+                        }
+                    );
+                    assert_eq!(
+                        d["native_source_coverage"],
+                        if sources == 0 {
+                            "not_observed"
+                        } else if sources == reported {
+                            "count_matched"
+                        } else {
+                            "partial"
+                        }
+                    );
+                    assert_eq!(
+                        d["collection_state"],
+                        if sources == 0 {
+                            "no_observed_associations"
+                        } else {
+                            "observed_set_collected"
+                        }
+                    );
+                    assert!(d["next_offset"].is_null());
+                    assert_eq!(d["completeness"], "unverified");
+                    assert_eq!(d["effect"], "none");
+                    assert_eq!(
+                        d["source_receipts"].as_array().unwrap().len(),
+                        usize::from(sources > 0)
+                    );
+                    let receipt = &d["target_receipt"];
+                    assert_eq!(
+                        receipt["uri"],
+                        format!(
+                            "isoc-artifact://download/{}/{id}/{}",
+                            scope.work,
+                            receipt["id"].as_str().unwrap()
+                        )
+                    );
+                    if sources > 0 {
+                        let bundle = &d["source_receipts"][0];
+                        assert_eq!(bundle["source_page_count"], 2);
+                        assert_eq!(bundle["source_document_count"], 5);
+                        assert_eq!(
+                            bundle["uri"],
+                            format!(
+                                "isoc-artifact://download/{}/{id}/{}",
+                                scope.work,
+                                bundle["id"].as_str().unwrap()
+                            )
+                        );
+                        // Existing receipt-based follow-up recognizes the
+                        // completed collection, not a new arbitrary cursor.
+                        let target = AnalysisSource {
+                            id: receipt["id"].as_str().unwrap(),
+                            sha256: receipt["sha256"].as_str().unwrap(),
+                        };
+                        let prior = AnalysisSource {
+                            id: bundle["id"].as_str().unwrap(),
+                            sha256: bundle["sha256"].as_str().unwrap(),
+                        };
+                        let complete = workers
+                            .native_soc_receipt_followup(
+                                &scope,
+                                &id,
+                                &page,
+                                "tenant-a",
+                                &target,
+                                Some(&prior),
+                                &[],
+                                bounds(),
+                            )
+                            .await;
+                        assert_eq!(complete["status"], "NOT_OBSERVED", "{complete}");
+                    }
+                } else {
+                    assert!(result.get("data").is_none(), "{variant}: {result}");
+                }
+                writeln!(fixture.0.stdin.as_mut().unwrap(), "case-evidence-count").unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                let counts: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(counts["reads"], reads, "{variant}: {counts}");
+                assert_eq!(counts["effects"], 0);
+                eprintln!("CASE_EVIDENCE {variant}: {expected}, {counts}");
+            }
+            return;
+        }
         if receipt_epoch {
             use crate::native::{AnalysisSource, NativeScheduleTransport, SocRead};
             let receipt = workers
@@ -2290,39 +2450,23 @@ async fn run_fixture(mode: Fault) {
                 serde_json::from_str::<Value>(&line).unwrap(),
                 json!({"ready":true})
             );
-            let inventory = workers
-                .native_soc_case_inventory_artifact(
-                    &scope,
-                    &id,
-                    &page,
-                    "tenant-a",
-                    "case-tenant-a",
-                    bounds(),
-                )
+            let evidence = workers
+                .native_soc_case_evidence(&scope, &id, &page, "tenant-a", "case-tenant-a", bounds())
                 .await;
-            assert_eq!(inventory["status"], "OK", "{inventory}");
+            assert_eq!(evidence["status"], "OK", "{evidence}");
+            assert_eq!(evidence["data"]["native_source_coverage"], "count_matched");
+            assert_eq!(evidence["data"]["source_document_count"], 1);
+            let inventory = &evidence["data"]["target_receipt"];
+            let bundle = &evidence["data"]["source_receipts"][0];
+            assert_eq!(bundle["source_page_count"], 1);
+            assert!(bundle["next_offset"].is_null());
             let case_source = crate::native::AnalysisSource {
-                id: inventory["data"]["id"].as_str().unwrap(),
-                sha256: inventory["data"]["sha256"].as_str().unwrap(),
+                id: inventory["id"].as_str().unwrap(),
+                sha256: inventory["sha256"].as_str().unwrap(),
             };
-            let bundle = workers
-                .native_soc_receipt_followup(
-                    &scope,
-                    &id,
-                    &page,
-                    "tenant-a",
-                    &case_source,
-                    None,
-                    &[],
-                    bounds(),
-                )
-                .await;
-            assert_eq!(bundle["status"], "OK", "{bundle}");
-            assert_eq!(bundle["data"]["source_page_count"], 1);
-            assert!(bundle["data"]["next_offset"].is_null());
             let bundle_receipt = crate::native::AnalysisSource {
-                id: bundle["data"]["id"].as_str().unwrap(),
-                sha256: bundle["data"]["sha256"].as_str().unwrap(),
+                id: bundle["id"].as_str().unwrap(),
+                sha256: bundle["sha256"].as_str().unwrap(),
             };
             let denied = workers
                 .native_soc_receipt_followup(

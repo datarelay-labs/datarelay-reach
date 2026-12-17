@@ -20,6 +20,10 @@ const sharedConditions={modifier:"or",conditions:[{modifier:"and",conditions:[
  {field:"mode",type:"string",op:"==",value:["device"],caseSensitive:false}]}]};
 
 let investigationMode="normal",investigationCaseReads=0,investigationRelationReads=0,investigationAlertReads=0;
+const caseEvidenceMode=process.argv.includes("--case-evidence");
+let caseEvidenceFault="normal",caseEvidenceReads=0,caseEvidenceRelations=0;
+const evidenceRefs=tenant=>Array.from({length:caseEvidenceFault==="empty"||caseEvidenceFault==="missing"?0:5},(_,i)=>
+  ({_id:"case-evidence-"+tenant+"-"+i,_index:i===4?"aella-ser-fixture-other":"aella-ser-fixture"}));
 // Only the explicitly enabled loopback test has a writable Case and an
 // explicit tenant-detail organization witness. All other selected fixtures remain read-only.
 let commentFixture=false,commentWrites=0;
@@ -93,6 +97,16 @@ const server=https.createServer({key,cert},async(req,res)=>{
      const must=q?.query?.constant_score?.filter?.bool?.must;
      const tenant=must?.find(r=>Object.hasOwn(r.term??{},"tenantid.keyword"))?.term["tenantid.keyword"];
      if(!["tenant-a","tenant-b"].includes(tenant)||q.timeout!=="2s"||q.track_total_hits!==false)return json({},400);
+     if(caseEvidenceMode&&q.size===1){
+       const ref=evidenceRefs(tenant).find(r=>isDeepStrictEqual(must,[
+         {term:{"tenantid.keyword":tenant}},{term:{_index:r._index}},{ids:{values:[r._id]}}]));
+       if(!ref)return json({},400);
+       caseEvidenceReads++;
+       // Composite references are ordered by index/id; the other index sorts first.
+       const foreign=caseEvidenceFault==="late-foreign"&&caseEvidenceReads>5&&ref._id.endsWith("-3");
+       return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[{...ref,_source:{
+         tenantid:foreign?"foreign":tenant,timestamp:1500,score:80,event_type:"fixture-event",fixture_original:"source-"+ref._id}}]}}});
+     }
      const ref=selectedRef(tenant);
      const isAlert=q.size===1&&isDeepStrictEqual(must,[
        {term:{"tenantid.keyword":tenant}},{term:{_index:ref._index}},{ids:{values:[ref._id]}}]);
@@ -241,7 +255,8 @@ const server=https.createServer({key,cert},async(req,res)=>{
      return json({data:{run_history:[{track_rule_id:shared.id,track_rule_name:shared.name,
        cust_id:selectedHistoryForeign?"tenant-b":"all-tenants",org_id:identity.org_id,history:[run(2),run(1),run(0)]}]}});
    }
-   const caseRow=tenant=>({_id:"case-"+tenant,name:"Fixture case",status:"New",severity:"Low",score:30,created_at:1000,size:1,cust_id:tenant});
+   const caseRow=tenant=>({_id:"case-"+tenant,name:"Fixture case",status:"New",severity:"Low",score:30,created_at:1000,
+     size:caseEvidenceMode?(caseEvidenceFault==="partial"?7:caseEvidenceFault==="missing"?2:evidenceRefs(tenant).length):1,cust_id:tenant});
    if(req.url==="/api/cases?limit=50&include_details=false"){
      selectedCaseReads++;
      return json({data:{cases:[caseRow("tenant-a"),{...caseRow("tenant-b"),org_id:selectedForeign?"foreign-org":identity.org_id}],total:123}});
@@ -257,6 +272,11 @@ const server=https.createServer({key,cert},async(req,res)=>{
    if(/^\/api\/cases\/case-tenant-[ab]\/alerts$/.test(req.url)){
      investigationRelationReads++;
      const tenant=req.url.slice("/api/cases/case-".length,-"/alerts".length);
+     if(caseEvidenceMode){
+       caseEvidenceRelations++;
+       const rows=evidenceRefs(tenant);
+       return json({data:caseEvidenceFault==="relation-drift"&&caseEvidenceRelations>2?rows.slice(0,-1):rows});
+     }
      const ref=selectedRef(tenant);
      if(investigationMode==="missing-relation"||investigationMode==="relation-drift"&&investigationRelationReads>1)return json({data:[]});
      if(investigationMode==="duplicate-relation")return json({data:[ref,ref]});
@@ -465,6 +485,14 @@ commands.on("line",line=>{
  }
  if(line==="case-comment-fixture"){commentFixture=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="case-comment-count")process.stdout.write(JSON.stringify({writes:commentWrites,effects:selectedEffects,comments:fixtureComments})+"\n");
+ if(line.startsWith("case-evidence-mode ")){
+   const mode=line.slice("case-evidence-mode ".length);
+   if(["normal","partial","empty","missing","late-foreign","relation-drift"].includes(mode)){
+     caseEvidenceFault=mode;caseEvidenceReads=0;caseEvidenceRelations=0;
+     process.stdout.write(JSON.stringify({mode})+"\n");
+   }
+ }
+ if(line==="case-evidence-count")process.stdout.write(JSON.stringify({reads:caseEvidenceReads,relations:caseEvidenceRelations,effects:selectedEffects})+"\n");
  if(line==="investigation-count")process.stdout.write(JSON.stringify({cases:investigationCaseReads,relations:investigationRelationReads,
    alerts:investigationAlertReads,pages:selectedReportRequests.length,effects:selectedEffects})+"\n");
  if(line.startsWith("review-mode ")){
