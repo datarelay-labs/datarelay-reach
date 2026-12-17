@@ -7,11 +7,18 @@ use crate::native::{
 };
 use sha2::{Digest, Sha256};
 
-pub(super) fn allocation_digest(lease: &Lease, site: &Site) -> String {
+pub(super) fn allocation_digest(
+    scope: &reach_lease::work::Scope,
+    lease: &Lease,
+    site: &Site,
+) -> String {
     // Do not expose original lease/session identifiers in the artifact.
     format!(
         "{:x}",
-        Sha256::digest(serde_json::to_vec(&(lease, site)).expect("serializable scope"))
+        Sha256::digest(
+            serde_json::to_vec(&(&scope.work, scope.generation, lease, site))
+                .expect("serializable scope")
+        )
     )
 }
 
@@ -83,7 +90,7 @@ impl Workers {
     #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) async fn native_soc_case_comment_preview(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         tenant: &str,
@@ -91,7 +98,7 @@ impl Workers {
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.native_soc_case_comment_preflight(
-            member, site, page, tenant, source, bounds, false, None,
+            scope, site, page, tenant, source, bounds, false, None,
         )
         .await
     }
@@ -100,7 +107,7 @@ impl Workers {
     #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) async fn native_soc_case_comment_write_plan(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         tenant: &str,
@@ -108,7 +115,7 @@ impl Workers {
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.native_soc_case_comment_preflight(
-            member, site, page, tenant, source, bounds, true, None,
+            scope, site, page, tenant, source, bounds, true, None,
         )
         .await
     }
@@ -117,7 +124,7 @@ impl Workers {
     #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) async fn execute_native_soc_case_comment(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         tenant: &str,
@@ -126,7 +133,7 @@ impl Workers {
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.native_soc_case_comment_preflight(
-            member,
+            scope,
             site,
             page,
             tenant,
@@ -141,7 +148,7 @@ impl Workers {
     #[allow(clippy::too_many_arguments)]
     async fn native_soc_case_comment_preflight(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         tenant: &str,
@@ -150,7 +157,7 @@ impl Workers {
         worker_plan: bool,
         execute: Option<Uuid>,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let check = || {
@@ -174,7 +181,7 @@ impl Workers {
                 tenant,
                 site,
                 page,
-                &allocation_digest(&transport.lease, &transport.record),
+                &allocation_digest(scope, &transport.lease, &transport.record),
                 now(),
             )
         });
@@ -237,7 +244,7 @@ impl Workers {
                         );
                         crate::native::ScheduleExecution {
                             store: &self.settings.store,
-                            leases: &self.settings.leases,
+                            ledger: transport.ledger(),
                             key: &key,
                             lease: &transport.lease,
                             site: &transport.record,
@@ -323,14 +330,14 @@ impl Workers {
     #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) async fn native_soc_alert_comment_plans(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         tenant: &str,
         source: &AnalysisSource<'_>,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let Some(artifacts) = transport.artifacts().await else {
@@ -353,7 +360,7 @@ impl Workers {
                 tenant,
                 site,
                 page,
-                &allocation_digest(&transport.lease, &transport.record),
+                &allocation_digest(scope, &transport.lease, &transport.record),
                 now(),
             )
         });
@@ -417,10 +424,15 @@ impl Workers {
             Ok(v) => v,
             Err(code) => return crate::tools::status(code),
         };
+        manifest["work_session"] = json!(scope.work);
+        manifest["work_generation"] = json!(scope.generation);
         manifest["site_id"] = json!(site);
         manifest["page_id"] = json!(page);
-        manifest["allocation_sha256"] =
-            json!(allocation_digest(&transport.lease, &transport.record));
+        manifest["allocation_sha256"] = json!(allocation_digest(
+            scope,
+            &transport.lease,
+            &transport.record
+        ));
         let reply = tokio::task::block_in_place(|| {
             let mut store = artifacts.lock().unwrap();
             store.store_generated_json(&manifest, check)
@@ -436,7 +448,7 @@ impl Workers {
     #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) async fn native_soc_analysis_artifact(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         tenant: &str,
@@ -445,7 +457,7 @@ impl Workers {
         analysis: &[u8],
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let Some(artifacts) = transport.artifacts().await else {
@@ -462,7 +474,7 @@ impl Workers {
         };
         let reply = tokio::task::block_in_place(|| {
             let mut store = artifacts.lock().unwrap();
-            let package = match package_from_receipts(
+            let mut package = match package_from_receipts(
                 &mut store,
                 tenant,
                 target,
@@ -470,13 +482,15 @@ impl Workers {
                 analysis,
                 site,
                 page,
-                &allocation_digest(&transport.lease, &transport.record),
+                &allocation_digest(scope, &transport.lease, &transport.record),
                 now(),
                 check,
             ) {
                 Ok(v) => v,
                 Err(code) => return reach_artifact::Reply::refused(code),
             };
+            package["work_session"] = json!(scope.work);
+            package["work_generation"] = json!(scope.generation);
             store.store_generated_json(&package, check)
         });
         match reply.data {

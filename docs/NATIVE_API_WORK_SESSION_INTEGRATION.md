@@ -1,0 +1,85 @@
+# DataRelay Reach — Native API integration with work sessions (O-22, WS4)
+
+For: the developer of the Native API lane (PR #98, `chatgpt/stellar-native-api`). Authority: `WORK_SESSION_CONTRACT.md` (this file only says how to adopt it). PR #92 does not modify or duplicate PR #98; nothing here is a change request against its uncommitted work. The contract and this interface alone are not the WS4 integration: WS4 is done when a native operation runs under a work session in a real E2E (conditions in section 5), and until then it is not claimed.
+
+## 1. What the platform hands a native operation
+
+A native operation is a tool call at the Gateway boundary like any other. The platform resolves who and which work session once, from the authenticated identity and the optional `work_session` argument, and never from anything else a client sends:
+
+```rust
+use reach_lease::work::{Scope, WorkRegistry};
+
+// Scope { member: String, work: WorkId /* "ws_<32 hex>" */, generation: u64 }
+let scope: Scope = works.scope(&identity.member, &identity.connection, named.as_deref())?;
+// ... dispatch the operation with `scope` ...
+if !works.current(&scope) { /* answer OUTCOME_UNKNOWN, reason work_session_ended */ }
+```
+
+`works.scope` refuses with `Error::Refused(Unknown | Closed | Forbidden | Capacity | InvalidLabel)`; `reach_core::work::refusal(&error)` turns each into the contract's answer, so a native lane does not write its own. `work_session` is taken out of the arguments before the operation sees them (`work::take_argument`).
+
+## 2. What a native operation must do
+
+These are N1–N8 of the contract, stated as checks a reviewer can run on the lane:
+
+| # | Check |
+|---|---|
+| N1 | The operation takes a `Scope` argument end to end. Operation state, caches, cursors and artifacts are keyed by `Scope.work`; nothing is keyed by member alone. |
+| N2 | A tenant (or any object id) is *verified* only when this lane's own read in this work session returned it. The UI's selected tenant is never evidence, and neither is the tenant a new work session inherits: its browser starts from a copy of the member's last saved sign-in, which carries the tenant the last browser had selected (contract rule 8). That initial selection is not a verified tenant, not even for the first call of a work session, and a native call relying on it is refused as an unverified tenant. |
+| N3 | A case or alert named together with a tenant is checked to belong to both before any read that names both and before any write. |
+| N4 | A mutation re-reads its target immediately before dispatch and compares revision and tenant with what the caller verified; any difference refuses with no effect. |
+| N5 | The tenant of a result is compared with the request's; a mismatch is `FORBIDDEN` and is never returned as data. |
+| N6 | An artifact carries provenance (work session, tenant, operation, request hash, content hash) and is served only inside its work session. A resource URI is `isoc-artifact://<kind>/<ws_…>/<site>/<id>`; use `reach_core::work::{stamp, without_work}` rather than building it. |
+| N7 | `works.current(&scope)` is asked after dispatch and before the answer; an ended work session answers `OUTCOME_UNKNOWN` (`effect: "unknown"`). |
+| N8 | An uncertain mutation (deadline, disconnect, restart after dispatch) is never replayed; it answers `OUTCOME_UNKNOWN` and the caller must read afresh. |
+
+The native lane stays product-specific and the Universal Browser stays neutral: the lane owns tenants, cases and alerts; the platform owns work sessions. No Stellar Cyber code belongs in `reach-core`, `reach-lease` or the browser worker.
+
+## 3. Wire and catalog changes the lane adopts
+
+1. Each native tool's input schema gains the optional argument `work_session` (string, `ws_` plus 32 lowercase hex). It is optional so a client that has not adopted work sessions keeps working on its connection's default work session, unless the deployment sets `work_binding: "required"`.
+2. The native tool names are added to the Gateway's work-scoped set (`reach_gateway::catalog::work_scoped`). Until they are, `work_binding: "required"` does not cover them and they are *not* isolated by it. This is the one platform line PR #92 holds for the lane, and it changes only on adoption, because the native catalog snapshot is shared with PR #98 and PR #92 does not edit it.
+3. Refusals reuse the frozen status contract. Do not add statuses. The reasons are `work_session_malformed | unknown | closed | forbidden | limit | required` and `work_session_ended`; every refusal carries `effect: "none"` except `work_session_ended` (`"unknown"`).
+
+## 4. Migration
+
+| Situation | Behaviour |
+|---|---|
+| Lane not adopted | Native tools keep their schemas and run as today; they are outside `work_scoped`, so they are not isolated by work sessions and the deployment must not claim they are. |
+| Adopted, client names no `work_session`, `work_binding: "default"` | The call runs in the connection's default work session (shared by that connection's un-named calls, same as the browser tools). |
+| Adopted, `work_binding: "required"` | The call is refused with `work_session_required` and `effect: "none"` before the lane sees it. This is the setting for a connection that serves independent jobs. |
+| Core restart | Work sessions move to the next generation; a lane must not keep any operation state across it, and a call admitted before the restart answers `work_session_ended`. |
+| New OAuth connection | Cannot use the old connection's work sessions (`work_session_forbidden`); it opens its own. |
+
+## 5. Conditions for calling WS4 done
+
+All of these on the exact PR #98 candidate that adopts the interface, not on this repository alone:
+
+1. The lane compiles against `reach_lease::work::Scope` and `WorkRegistry::{scope, current}` with no copy of either.
+2. A fixture test proves N2–N5 (wrong tenant, wrong case, changed revision, result tenant mismatch) refuse without an effect. It includes a new work session whose browser inherited a tenant selection from a saved sign-in: its first native call naming that tenant is refused until the lane's own read in that work session has returned it.
+   The lane also runs with `work_binding: "required"`: a native call with no `work_session` is refused with `work_session_required` and the lane's code is not reached.
+3. A restart test proves N7/N8: an in-flight call answers `OUTCOME_UNKNOWN` and is not replayed.
+4. The native tool names are in `work_scoped` and `work_binding: "required"` refuses a native call that names no work session.
+5. Real E2E, read-only, on approved PoC-APAC tenants: two work sessions (a Reach chat and an AI-SOC Analyst chat) read different tenants concurrently with 0 mixing, and a native call whose tenant differs from the work session's verified tenant is blocked.
+
+Until then the state is "interface and contract ready; integration not done".
+
+## 6. Lane status (2026-12-17)
+
+State: **interface and contract ready; integration not done.** PR #98 (`chatgpt/stellar-native-api`) was read only and not changed from here. At the last read it was a draft, with `mergeable_state` dirty, head 33b77ea, updated 2026-12-17 09:22 UTC.
+
+What the lane still has to do, in this order, so that nothing is built twice:
+
+1. Take `reach_lease::work::Scope` and `WorkRegistry::{scope, current}` as they are (section 3, point 1 of section 5). Do not copy either.
+2. Add the optional `work_session` argument to each native tool's input schema in the native catalog snapshot that PR #98 owns.
+3. Put the native tool names into `reach_gateway::catalog::work_scoped`. The native tool `execute_operation` is deliberately outside it today, and the existing catalog test asserts that (`!work_scoped("execute_operation")`). That assertion is the line the lane flips when it adopts. Until then `work_binding: "required"` does not cover native calls, and the deployment must not say it does.
+4. Carry N1 to N8 as fixture tests, and run the lane with `work_binding: "required"`.
+5. For the real PoC-APAC check, run with `work_audit: "calls"` and reconcile call by call (`WORK_BINDING_ROLLOUT.md`, section 2b). The once-per-connection `work_binding` line is not evidence that each call was bound.
+
+Authority and isolation are different things here (`WORK_SESSION_CONTRACT.md`, section 4b). A chat on one connection may name any work session that connection opened. Only a connection per independent job keeps a wrong id from acting in the other job's context.
+
+Until all five are done on the exact PR #98 candidate, WS4 stays open.
+
+
+## 7. Native development integration update (2026-12-17)
+
+Owner-approved PR #92 (ace0597) incorporation into PR #98 now connects the shared registry, Native Scope routing, exact work lease/ledger transactions, temporary artifact provenance and the existing opt-in native_preview_query to work_scoped. Private effect methods and the historical execute_operation catalog are not promoted to the public Core tool surface. The required-mode native omission test is included in the runtime suite. No production change. The strict inherited-tenant/verified-tenant binding and real two-work approved DP acceptance remain outstanding. The earlier section records the platform lane's historical pre-integration state. WS4 and WS5 remain open.

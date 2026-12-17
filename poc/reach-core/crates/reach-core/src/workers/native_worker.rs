@@ -1,24 +1,25 @@
 //! Native plugin transport adapter. One registered allocation per operation.
-//! The current branch remains member/site scoped until O-22 platform adoption.
+//! The shared WorkRegistry supplies the admitted scope.
 use super::*;
 
 /// An internal native effect transport never re-routes to a new browser.
 pub(super) struct PinnedNative<'a> {
     pub(super) workers: &'a Workers,
-    pub(super) member: &'a str,
+    pub(super) scope: &'a reach_lease::work::Scope,
     pub(super) site: &'a str,
     pub(super) worker: Arc<WorkerHandle>,
     pub(super) control: Arc<Control>,
     pub(super) lease: Lease,
     pub(super) record: Site,
     pub(super) generation: u64,
+    _operation: Operation,
 }
 
 impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
     fn current(&self) -> BoxFuture<'_, bool> {
         Box::pin(async move {
             self.workers
-                .native_route(self.member, self.site)
+                .native_route(self.scope, self.site)
                 .await
                 .is_some_and(|(worker, control, lease, record)| {
                     Arc::ptr_eq(&worker, &self.worker)
@@ -31,17 +32,27 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
     }
 
     fn call(&self, call: PageCall) -> BoxFuture<'_, PageOutcome> {
-        Box::pin(Workers::call_on_worker(
-            self.worker.clone(),
-            self.control.clone(),
-            call,
-        ))
+        Box::pin(async move {
+            if !self.ready() {
+                return PageOutcome::Gone;
+            }
+            Workers::call_on_worker(self.worker.clone(), self.control.clone(), call).await
+        })
     }
 }
 
 impl PinnedNative<'_> {
+    pub(super) fn ledger(&self) -> reach_lease::NativeLedger<'_> {
+        // pin_native validates the authenticated member and work ID before construction.
+        self.workers
+            .settings
+            .leases
+            .scoped_native_ledger(&self.lease, &self.workers.settings.works, self.scope)
+            .expect("validated native scope")
+    }
     pub(super) fn ready(&self) -> bool {
-        self.workers.connection_current(self.member)
+        self.workers.settings.works.current(self.scope)
+            && self.workers.connection_current(&self.scope.member)
             && self.worker.generation() == self.generation
             && self.control.ready.load(Ordering::Acquire)
             && !self.control.closed.load(Ordering::Acquire)
@@ -50,13 +61,14 @@ impl PinnedNative<'_> {
                 .workers
                 .settings
                 .leases
-                .native_lease_current(&self.lease)
+                .scoped_native_ledger(&self.lease, &self.workers.settings.works, self.scope)
+                .and_then(|l| l.native_lease_current())
                 .is_ok()
             && self
                 .workers
                 .settings
                 .registry
-                .list(self.member)
+                .list(&self.scope.member)
                 .is_ok_and(|sites| sites.contains(&self.record))
     }
     pub(super) async fn artifacts(&self) -> Option<Arc<Mutex<ArtifactStore<ArtifactSession>>>> {
@@ -65,14 +77,18 @@ impl PinnedNative<'_> {
         }
         let artifacts = {
             let live = self.workers.live.lock().await;
-            live.get(&(self.member.to_owned(), self.site.to_owned()))
-                .filter(|e| {
-                    Arc::ptr_eq(&e.worker, &self.worker)
-                        && Arc::ptr_eq(&e.control, &self.control)
-                        && e.lease == self.lease
-                        && e.site == self.record
-                })
-                .map(|e| e.artifacts.clone())
+            live.get(&(
+                self.scope.member.clone(),
+                self.scope.work.clone(),
+                self.site.to_owned(),
+            ))
+            .filter(|e| {
+                Arc::ptr_eq(&e.worker, &self.worker)
+                    && Arc::ptr_eq(&e.control, &self.control)
+                    && e.lease == self.lease
+                    && e.site == self.record
+            })
+            .map(|e| e.artifacts.clone())
         };
         if self.ready() {
             artifacts
@@ -85,14 +101,16 @@ impl PinnedNative<'_> {
 impl Workers {
     pub(super) async fn pin_native<'a>(
         &'a self,
-        member: &'a str,
+        scope: &'a reach_lease::work::Scope,
         site: &'a str,
     ) -> Option<PinnedNative<'a>> {
-        let (worker, control, lease, record) = self.native_route(member, site).await?;
+        let (worker, control, lease, record) = self.native_route(scope, site).await?;
         let generation = worker.generation();
+        let operation = Operation::begin(&control);
         Some(PinnedNative {
+            _operation: operation,
             workers: self,
-            member,
+            scope,
             site,
             worker,
             control,
@@ -102,14 +120,17 @@ impl Workers {
         })
     }
 
-    pub(super) async fn native_page_read(
+    pub(crate) async fn native_page_read(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         call: PageCall,
     ) -> PageOutcome {
         use crate::native::NativeScheduleTransport;
-        let Some(transport) = self.pin_native(member, site).await else {
+        if call.operation != "native_read" {
+            return PageOutcome::Gone;
+        }
+        let Some(transport) = self.pin_native(scope, site).await else {
             return PageOutcome::Gone;
         };
         let cancellation = call.cancellation.clone();
@@ -132,15 +153,18 @@ impl Workers {
     /// registered record, live worker allocation and lease must still agree.
     pub(super) async fn native_route(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
     ) -> Option<(Arc<WorkerHandle>, Arc<Control>, Lease, Site)> {
-        if !self.settings.native_reads || !self.connection_current(member) {
+        if !self.settings.native_reads
+            || !self.connection_current(&scope.member)
+            || !self.settings.works.current(scope)
+        {
             return None;
         }
         let (worker, control, lease, record) = {
             let live = self.live.lock().await;
-            let entry = live.get(&(member.to_owned(), site.to_owned()))?;
+            let entry = live.get(&(scope.member.clone(), scope.work.clone(), site.to_owned()))?;
             if !crate::native::eligible(&entry.site) {
                 return None;
             }
@@ -151,13 +175,23 @@ impl Workers {
                 entry.site.clone(),
             )
         };
-        if lease.member != member
+        if lease.member != scope.member
             || lease.site != site
             || !control.ready.load(Ordering::Acquire)
             || control.closed.load(Ordering::Acquire)
             || worker.ended().is_some()
-            || self.settings.leases.native_lease_current(&lease).is_err()
-            || !self.settings.registry.list(member).ok()?.contains(&record)
+            || self
+                .settings
+                .leases
+                .scoped_native_ledger(&lease, &self.settings.works, scope)
+                .and_then(|l| l.native_lease_current())
+                .is_err()
+            || !self
+                .settings
+                .registry
+                .list(&scope.member)
+                .ok()?
+                .contains(&record)
         {
             return None;
         }
@@ -169,7 +203,7 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn read_native_ath(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         read: crate::native::AthRead<'_>,
@@ -178,14 +212,14 @@ impl Workers {
         let Some(input) = read.input() else {
             return crate::tools::status("INVALID_INPUT");
         };
-        self.read_native_candidate(member, site, page, input, bounds)
+        self.read_native_candidate(scope, site, page, input, bounds)
             .await
     }
 
     #[allow(dead_code)]
     pub(crate) async fn read_native_soc(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         read: crate::native::SocRead<'_>,
@@ -194,7 +228,7 @@ impl Workers {
         let Some(input) = read.input() else {
             return crate::tools::status("INVALID_INPUT");
         };
-        self.read_native_candidate(member, site, page, input, bounds)
+        self.read_native_candidate(scope, site, page, input, bounds)
             .await
     }
 
@@ -203,7 +237,7 @@ impl Workers {
     #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) async fn native_soc_report_artifact(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         start: u64,
@@ -212,7 +246,7 @@ impl Workers {
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.native_soc_artifact(
-            member,
+            scope,
             site,
             page,
             crate::native::SocRead::Report {
@@ -228,7 +262,7 @@ impl Workers {
     #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) async fn native_soc_selected_report_artifact(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         tenant: &str,
@@ -238,7 +272,7 @@ impl Workers {
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.native_soc_artifact(
-            member,
+            scope,
             site,
             page,
             crate::native::SocRead::SelectedReport {
@@ -255,7 +289,7 @@ impl Workers {
     #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) async fn native_soc_selected_investigation_artifact(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         tenant: &str,
@@ -268,7 +302,7 @@ impl Workers {
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.native_soc_artifact(
-            member,
+            scope,
             site,
             page,
             crate::native::SocRead::SelectedInvestigation {
@@ -288,7 +322,7 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn native_soc_case_inventory_artifact(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         tenant: &str,
@@ -296,7 +330,7 @@ impl Workers {
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.native_soc_artifact(
-            member,
+            scope,
             site,
             page,
             crate::native::SocRead::SelectedCaseInventory { tenant, id },
@@ -307,13 +341,13 @@ impl Workers {
 
     pub(crate) async fn native_soc_artifact(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         read: crate::native::SocRead<'_>,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        self.native_soc_artifact_inner(member, site, page, read, bounds, 1, None, None)
+        self.native_soc_artifact_inner(scope, site, page, read, bounds, 1, None, None)
             .await
     }
 
@@ -322,7 +356,7 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn native_soc_case_source_bundle_artifact(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         read: crate::native::SocRead<'_>,
@@ -331,7 +365,7 @@ impl Workers {
         if !matches!(read, crate::native::SocRead::SelectedCaseSourcePage { .. }) {
             return crate::tools::status("INVALID_INPUT");
         }
-        self.native_soc_artifact_inner(member, site, page, read, bounds, 32, None, None)
+        self.native_soc_artifact_inner(scope, site, page, read, bounds, 32, None, None)
             .await
     }
 
@@ -341,7 +375,7 @@ impl Workers {
     #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) async fn native_soc_ser_source_batch_artifact(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         tenant: &str,
@@ -366,7 +400,7 @@ impl Workers {
         }
         let (id, index) = references[0];
         self.native_soc_artifact_inner(
-            member,
+            scope,
             site,
             page,
             crate::native::SocRead::SelectedAlertSource { tenant, id, index },
@@ -383,7 +417,7 @@ impl Workers {
     #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) async fn native_soc_receipt_followup(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         tenant: &str,
@@ -392,11 +426,12 @@ impl Workers {
         refs: &[(&str, &str)],
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let generation = transport.generation;
-        let allocation = soc_analysis::allocation_digest(&transport.lease, &transport.record);
+        let allocation =
+            soc_analysis::allocation_digest(scope, &transport.lease, &transport.record);
         let Some(artifacts) = transport.artifacts().await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
@@ -444,7 +479,7 @@ impl Workers {
             )
         };
         self.native_soc_artifact_inner(
-            member,
+            scope,
             site,
             page,
             read,
@@ -459,7 +494,7 @@ impl Workers {
     #[allow(clippy::too_many_arguments)]
     async fn native_soc_artifact_inner(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         read: crate::native::SocRead<'_>,
@@ -471,7 +506,7 @@ impl Workers {
         let Some(input) = read.input() else {
             return crate::tools::status("INVALID_INPUT");
         };
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let generation = transport.generation;
@@ -480,7 +515,7 @@ impl Workers {
         let worker = &transport.worker;
         let control = &transport.control;
         if followup.is_some_and(|(_, allocation, g)| {
-            g != generation || soc_analysis::allocation_digest(lease, record) != allocation
+            g != generation || soc_analysis::allocation_digest(scope, lease, record) != allocation
         }) {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         }
@@ -590,7 +625,7 @@ impl Workers {
         let Some(artifacts) = transport.artifacts().await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
-        let evidence = if let Some(inputs) = &ser_batch {
+        let mut evidence = if let Some(inputs) = &ser_batch {
             let references = inputs
                 .iter()
                 .map(|p| json!({"id":p["parameters"]["id"],"index":p["parameters"]["index"]}))
@@ -598,17 +633,29 @@ impl Workers {
             json!({"format":"reach-native-soc-ser-source-batch-v1","operation":"internal.soc.selected_alert",
                 "site_id":site,"page_id":page,"observed_at_ms":observed_at,
                 "parameters":{"selected_tenant_id":input["parameters"]["selected_tenant_id"],"references":references},
-                "allocation_sha256":soc_analysis::allocation_digest(lease,record),"pages":pages})
+                "allocation_sha256":soc_analysis::allocation_digest(scope,lease,record),"pages":pages})
         } else if max_pages == 1 {
             let entry = pages.pop().expect("nonempty");
             json!({"format":"reach-native-soc-report-v1","operation":input["operation"],
                 "site_id":site,"page_id":page,"observed_at_ms":observed_at,"parameters":input["parameters"],
-                "allocation_sha256":soc_analysis::allocation_digest(lease,record),"result":entry["result"]})
+                "allocation_sha256":soc_analysis::allocation_digest(scope,lease,record),"result":entry["result"]})
         } else {
             json!({"format":"reach-native-soc-source-bundle-v1","operation":input["operation"],
                 "site_id":site,"page_id":page,"observed_at_ms":observed_at,"parameters":input["parameters"],
-                "allocation_sha256":soc_analysis::allocation_digest(lease,record),"pages":pages,"next_offset":continuation})
+                "allocation_sha256":soc_analysis::allocation_digest(scope,lease,record),"pages":pages,"next_offset":continuation})
         };
+        evidence["work_session"] = json!(scope.work);
+        evidence["work_generation"] = json!(scope.generation);
+        use sha2::{Digest, Sha256};
+        evidence["request_sha256"] = json!(format!(
+            "{:x}",
+            Sha256::digest(
+                serde_json::to_vec(
+                    &json!({"operation":evidence["operation"],"parameters":evidence["parameters"]})
+                )
+                .expect("JSON value")
+            )
+        ));
         // Independently validate the assembled bundle before storing it,
         // including cross-page Case drift and repeated SER references.
         if (ser_batch.is_some() && !crate::native::valid_ser_source_batch(&evidence))
@@ -651,7 +698,7 @@ impl Workers {
 
     async fn read_native_candidate(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         input: Value,
@@ -665,8 +712,8 @@ impl Workers {
             return crate::tools::status("DEADLINE_REACHED");
         }
         let outcome = self
-            .page_call(
-                member,
+            .native_page_read(
+                scope,
                 site,
                 PageCall {
                     operation: "native_read".into(),
@@ -698,21 +745,21 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn execute_native_schedule(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         request: Uuid,
         parameters: Value,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
         crate::native::ScheduleExecution {
             store: &self.settings.store,
-            leases: &self.settings.leases,
+            ledger: transport.ledger(),
             key: &key,
             lease: &transport.lease,
             site: &transport.record,
@@ -729,21 +776,21 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn execute_native_condition_workflow(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         request: Uuid,
         parameters: Value,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
         crate::native::ScheduleExecution {
             store: &self.settings.store,
-            leases: &self.settings.leases,
+            ledger: transport.ledger(),
             key: &key,
             lease: &transport.lease,
             site: &transport.record,
@@ -759,14 +806,14 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn native_watchlist_revision(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         id: &str,
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.read_native_candidate(
-            member,
+            scope,
             site,
             page,
             json!({"operation":"internal.config.watchlist.inspect","parameters":{"id":id}}),
@@ -779,21 +826,21 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn execute_native_watchlist_update(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         request: Uuid,
         parameters: Value,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
         crate::native::ScheduleExecution {
             store: &self.settings.store,
-            leases: &self.settings.leases,
+            ledger: transport.ledger(),
             key: &key,
             lease: &transport.lease,
             site: &transport.record,
@@ -809,14 +856,14 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn native_log_source_revision(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         id: &str,
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.read_native_candidate(
-            member,
+            scope,
             site,
             page,
             json!({"operation":"internal.config.log_source.inspect","parameters":{"id":id}}),
@@ -829,21 +876,21 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn execute_native_log_source_update(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         request: Uuid,
         parameters: Value,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
         crate::native::ScheduleExecution {
             store: &self.settings.store,
-            leases: &self.settings.leases,
+            ledger: transport.ledger(),
             key: &key,
             lease: &transport.lease,
             site: &transport.record,
@@ -860,21 +907,21 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn execute_native_sensor_assignment(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         request: Uuid,
         parameters: Value,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
         crate::native::ScheduleExecution {
             store: &self.settings.store,
-            leases: &self.settings.leases,
+            ledger: transport.ledger(),
             key: &key,
             lease: &transport.lease,
             site: &transport.record,
@@ -890,14 +937,14 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn native_sensor_config_revision(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         id: &str,
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.read_native_candidate(
-            member,
+            scope,
             site,
             page,
             json!({"operation":"internal.config.sensor_profile.inspect","parameters":{"id":id}}),
@@ -910,21 +957,21 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn execute_native_sensor_config(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         request: Uuid,
         parameters: Value,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
         crate::native::ScheduleExecution {
             store: &self.settings.store,
-            leases: &self.settings.leases,
+            ledger: transport.ledger(),
             key: &key,
             lease: &transport.lease,
             site: &transport.record,
@@ -940,14 +987,14 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn native_connector_config_revision(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         id: &str,
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.read_native_candidate(
-            member,
+            scope,
             site,
             page,
             json!({"operation":"internal.config.connector.inspect","parameters":{"id":id}}),
@@ -960,21 +1007,21 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn execute_native_connector_config(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         request: Uuid,
         parameters: Value,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
         crate::native::ScheduleExecution {
             store: &self.settings.store,
-            leases: &self.settings.leases,
+            ledger: transport.ledger(),
             key: &key,
             lease: &transport.lease,
             site: &transport.record,
@@ -990,14 +1037,14 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn native_detection_config_revision(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         id: &str,
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.read_native_candidate(
-            member,
+            scope,
             site,
             page,
             json!({"operation":"internal.config.detection.inspect","parameters":{"id":id}}),
@@ -1010,21 +1057,21 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn execute_native_detection_config(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         request: Uuid,
         parameters: Value,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
         crate::native::ScheduleExecution {
             store: &self.settings.store,
-            leases: &self.settings.leases,
+            ledger: transport.ledger(),
             key: &key,
             lease: &transport.lease,
             site: &transport.record,
@@ -1040,14 +1087,14 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn native_enrichment_config_revision(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         id: &str,
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.read_native_candidate(
-            member,
+            scope,
             site,
             page,
             json!({"operation":"internal.config.enrichment.inspect","parameters":{"id":id}}),
@@ -1060,21 +1107,21 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn execute_native_enrichment_config(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         request: Uuid,
         parameters: Value,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
         crate::native::ScheduleExecution {
             store: &self.settings.store,
-            leases: &self.settings.leases,
+            ledger: transport.ledger(),
             key: &key,
             lease: &transport.lease,
             site: &transport.record,
@@ -1090,15 +1137,14 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn native_traffic_config_revision(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         target: crate::native::TrafficConfigTarget<'_>,
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.read_native_candidate(
-            member,
-            site,
+            scope, site,
             page,
             json!({"operation":"internal.config.traffic.inspect","parameters":{"id":target.id,"kind":target.kind,"cust_id":target.cust_id}}),
             bounds,
@@ -1110,21 +1156,21 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn execute_native_traffic_config(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         request: Uuid,
         parameters: Value,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
         crate::native::ScheduleExecution {
             store: &self.settings.store,
-            leases: &self.settings.leases,
+            ledger: transport.ledger(),
             key: &key,
             lease: &transport.lease,
             site: &transport.record,
@@ -1140,7 +1186,7 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn native_receiver_config_revision(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         id: &str,
@@ -1148,8 +1194,7 @@ impl Workers {
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.read_native_candidate(
-            member,
-            site,
+            scope, site,
             page,
             json!({"operation":"internal.config.receiver.inspect","parameters":{"id":id,"selected_tenant_id":selected_tenant_id}}),
             bounds,
@@ -1161,21 +1206,21 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn execute_native_receiver_config(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         request: Uuid,
         parameters: Value,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
         crate::native::ScheduleExecution {
             store: &self.settings.store,
-            leases: &self.settings.leases,
+            ledger: transport.ledger(),
             key: &key,
             lease: &transport.lease,
             site: &transport.record,
@@ -1192,21 +1237,21 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn execute_native_query_rename(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         request: Uuid,
         parameters: Value,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
         crate::native::ScheduleExecution {
             store: &self.settings.store,
-            leases: &self.settings.leases,
+            ledger: transport.ledger(),
             key: &key,
             lease: &transport.lease,
             site: &transport.record,
@@ -1223,21 +1268,21 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn execute_native_manual(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         request: Uuid,
         parameters: Value,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
         crate::native::ScheduleExecution {
             store: &self.settings.store,
-            leases: &self.settings.leases,
+            ledger: transport.ledger(),
             key: &key,
             lease: &transport.lease,
             site: &transport.record,
@@ -1254,7 +1299,7 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn execute_native_creation(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         request: Uuid,
@@ -1262,14 +1307,14 @@ impl Workers {
         bounds: crate::pages::Bounds,
     ) -> Value {
         let (operation, parameters) = creation;
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
         crate::native::ScheduleExecution {
             store: &self.settings.store,
-            leases: &self.settings.leases,
+            ledger: transport.ledger(),
             key: &key,
             lease: &transport.lease,
             site: &transport.record,
@@ -1286,18 +1331,14 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn discover_native_pending(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
     ) -> Option<Vec<reach_state::native_intent::PendingIntent>> {
         use crate::native::NativeScheduleTransport;
-        let transport = self.pin_native(member, site).await?;
+        let transport = self.pin_native(scope, site).await?;
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        let pending = self
-            .settings
-            .leases
-            .discover_native(&key, &transport.lease)
-            .ok()?;
+        let pending = transport.ledger().discover_native(&key).ok()?;
         transport.current().await.then_some(pending)
     }
 
@@ -1305,19 +1346,15 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn native_schedule_receipt(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         request: Uuid,
     ) -> Option<reach_state::native_intent::TerminalReceipt> {
         use crate::native::NativeScheduleTransport;
-        let transport = self.pin_native(member, site).await?;
+        let transport = self.pin_native(scope, site).await?;
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        let receipt = self
-            .settings
-            .leases
-            .native_receipt(&key, &transport.lease, request)
-            .ok()??;
+        let receipt = transport.ledger().native_receipt(&key, request).ok()??;
         transport.current().await.then_some(receipt)
     }
 
@@ -1326,20 +1363,20 @@ impl Workers {
     #[allow(dead_code)]
     pub(crate) async fn reconcile_native_schedule(
         &self,
-        member: &str,
+        scope: &reach_lease::work::Scope,
         site: &str,
         page: &str,
         request: Uuid,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(member, site).await else {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
         crate::native::ScheduleExecution {
             store: &self.settings.store,
-            leases: &self.settings.leases,
+            ledger: transport.ledger(),
             key: &key,
             lease: &transport.lease,
             site: &transport.record,

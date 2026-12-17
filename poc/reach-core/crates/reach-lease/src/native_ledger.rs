@@ -3,11 +3,12 @@
 use super::*;
 use reach_state::native_intent::NativeLedgerOwner;
 
-type ScopeCheck<'a> = &'a (dyn Fn(&Txn) -> io::Result<()> + Send + Sync);
+type ScopeCheck<'a> = std::sync::Arc<dyn Fn(&Txn) -> io::Result<()> + Send + Sync + 'a>;
 
 /// Trusted internal adapter, never a wire credential or dispatch permit.
 /// Scoped calls require an external current-generation check on the SAME
 /// transaction; no nested StateStore locks or member-only fallback.
+#[derive(Clone)]
 pub struct NativeLedger<'a> {
     manager: &'a LeaseManager,
     lease: &'a Lease,
@@ -31,7 +32,7 @@ impl LeaseManager {
         lease: &'a Lease,
         member: &str,
         work: &'a str,
-        check: ScopeCheck<'a>,
+        check: impl Fn(&Txn) -> io::Result<()> + Send + Sync + 'a,
     ) -> Result<NativeLedger<'a>, Error> {
         if member != lease.member {
             return Err(Error::IllegalTransition("native work member mismatch"));
@@ -41,20 +42,52 @@ impl LeaseManager {
             manager: self,
             lease,
             owner,
-            work: Some((work, check)),
+            work: Some((work, std::sync::Arc::new(check))),
         })
+    }
+}
+impl LeaseManager {
+    pub fn scoped_native_ledger<'a>(
+        &'a self,
+        lease: &'a Lease,
+        works: &'a work::WorkRegistry,
+        scope: &'a work::Scope,
+    ) -> Result<NativeLedger<'a>, Error> {
+        self.work_native_ledger(lease, &scope.member, &scope.work, move |txn| {
+            works.check_current_in(txn, scope)
+        })
+    }
+    /// Caller has proved original allocation process and proxy closure.
+    /// Scoped records never use the member/site fallback.
+    pub fn retire_work_native_allocation(
+        &self,
+        key: &NativeIntentKey,
+        lease: &Lease,
+        work: &str,
+    ) -> Result<usize, Error> {
+        let owner = NativeLedgerOwner::work(&lease.member, &lease.site, work)?;
+        Ok(key.retire_allocation(&self.store, owner, &lease.id, |txn| {
+            let state = LeaseManager::decode(txn.get(NAMESPACE, KEY)?).map_err(io::Error::other)?;
+            if state.leases.contains_key(&lease.id) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "native allocation lease still present",
+                ));
+            }
+            Ok(())
+        })?)
     }
 }
 impl NativeLedger<'_> {
     fn check(&self, txn: &Txn) -> io::Result<()> {
         self.manager.check_native_lease(txn, self.lease)?;
-        if let Some((work, check)) = self.work {
+        if let Some((work, check)) = &self.work {
             let state = LeaseManager::decode(txn.get(NAMESPACE, KEY)?).map_err(io::Error::other)?;
             if !state
                 .sessions
                 .get(&self.lease.session)
-                .is_some_and(|s| s.connection == work)
-                || state.connections.get(work) != Some(&self.lease.member)
+                .is_some_and(|s| s.connection == *work)
+                || state.connections.get(*work) != Some(&self.lease.member)
             {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,

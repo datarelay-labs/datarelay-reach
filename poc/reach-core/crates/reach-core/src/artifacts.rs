@@ -351,10 +351,13 @@ fn delivery(id: &str, read: &Read, limit: u64) -> Value {
 const WHOLE_LIMIT: u64 = 8 * 1024 * 1024;
 const RESOURCE_KINDS: [&str; 3] = ["capture", "download", "upload"];
 
-/// What an `isoc-artifact://` URI names: `kind/id` (the member's open browser) or `kind/site/id`, and for a file a byte
+/// What an `isoc-artifact://` URI names: `kind/id` (the member's open browser) or `kind/site/id`, in the work session
+/// the URI leads with (`kind/ws_…/site/id`; without one, the connection's default work session), and for a file a byte
 /// offset (`?offset=N`) to read one chunk of it.
 pub(crate) struct ResourceUri {
     kind: &'static str,
+    /// The work session the artifact belongs to, when the URI names one.
+    pub(crate) work: Option<String>,
     pub(crate) site: Option<String>,
     id: String,
     offset: Option<u64>,
@@ -381,7 +384,15 @@ pub(crate) fn parse_resource(uri: &str) -> Option<ResourceUri> {
         }
         Some(_) => return None,
     };
-    let mut parts = path.split('/');
+    let mut parts = path.split('/').peekable();
+    let work = match parts.peek() {
+        Some(first) if first.starts_with("ws_") => {
+            let work = parts.next()?;
+            reach_lease::work::valid_id(work).then_some(work)?;
+            Some(work)
+        }
+        _ => None,
+    };
     let (site, id) = match (parts.next(), parts.next(), parts.next()) {
         (Some(id), None, _) => (None, id),
         (Some(site), Some(id), None) => (Some(site), id),
@@ -397,6 +408,7 @@ pub(crate) fn parse_resource(uri: &str) -> Option<ResourceUri> {
     }
     Some(ResourceUri {
         kind,
+        work: work.map(str::to_owned),
         site: site.map(str::to_owned),
         id: id.to_owned(),
         offset,
@@ -595,8 +607,11 @@ fn result_links(name: &str, body: &Value) -> Vec<Value> {
             // The result names the artifact inside its site; the store knows it by its own URI.
             let mut plain = item.clone();
             let given = item["uri"].as_str()?;
+            // The store knows the artifact by its own URI: neither the work session nor the site is part of it.
+            let own = crate::work::without_work(given);
+            plain["uri"] = json!(own);
             if let Some(site) = item["site_id"].as_str() {
-                plain["uri"] = json!(given.replacen(&format!("/{site}/"), "/", 1));
+                plain["uri"] = json!(own.replacen(&format!("/{site}/"), "/", 1));
             }
             let descriptor = describe(&plain)?;
             (plain["uri"] == descriptor.uri).then(|| {
@@ -1339,6 +1354,8 @@ mod tests {
             format!("isoc-artifact://capture/{desktop}/{id}"),
             format!("isoc-artifact://upload/{id}?offset=0"),
             format!("isoc-artifact://download/{id}?offset=4096"),
+            format!("isoc-artifact://capture/ws_0123456789abcdef0123456789abcdef/{site}/{id}"),
+            format!("isoc-artifact://download/ws_0123456789abcdef0123456789abcdef/{id}?offset=0"),
             format!("isoc-artifact://download/{site}/{id}?offset=9999999999999999"),
         ] {
             assert!(parse_resource(&uri).is_some(), "{uri}");
@@ -1356,6 +1373,9 @@ mod tests {
             format!("isoc-artifact://download/{id}?offset=10000000000000000"),
             format!("isoc-artifact://download/{id}/"),
             format!("isoc-artifact://download/a/b/{id}"),
+            format!("isoc-artifact://capture/ws_short/{site}/{id}"),
+            format!("isoc-artifact://capture/ws_0123456789abcdef0123456789abcdef/{site}/{id}/x"),
+            format!("isoc-artifact://capture/ws_0123456789abcdef0123456789abcdef/ws_0123456789abcdef0123456789abcdef/{id}"),
             format!("isoc-artifact://download//{id}"),
             format!("isoc-artifact://download/{}/{id}", "a".repeat(65)),
             format!("isoc-artifact://download/si%2Fte/{id}"),

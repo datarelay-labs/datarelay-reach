@@ -688,8 +688,22 @@ impl WritePlan {
     }
     fn reserve(&self, e: &ScheduleExecution<'_>) -> io::Result<(KeyedNativeIntent, Admission)> {
         match self {
-            Self::Schedule(p) => p.reserve(e.store, e.leases, e.lease, e.key, e.request),
-            Self::Creation(p) => p.reserve(e.store, e.leases, e.lease, e.key, e.request),
+            Self::Schedule(p) => {
+                let intent = p.with_material(|m| e.key.derive_from_store(e.store, e.request, m))?;
+                let admission = e
+                    .ledger
+                    .reserve_native(e.key, &intent)
+                    .map_err(io::Error::other)?;
+                Ok((intent, admission))
+            }
+            Self::Creation(p) => {
+                let intent = p.with_material(|m| e.key.derive_from_store(e.store, e.request, m))?;
+                let admission = e
+                    .ledger
+                    .reserve_native(e.key, &intent)
+                    .map_err(io::Error::other)?;
+                Ok((intent, admission))
+            }
             Self::Manual(p)
             | Self::QueryRename(p)
             | Self::CaseComment(p)
@@ -728,8 +742,8 @@ impl WritePlan {
             _ => return Err(denied()),
         };
         let admission = e
-            .leases
-            .reserve_native_workflow_child(e.key, e.lease, &intent, parent)
+            .ledger
+            .reserve_native_workflow_child(e.key, &intent, parent)
             .map_err(io::Error::other)?;
         Ok((intent, admission))
     }
@@ -970,7 +984,7 @@ pub(crate) trait NativeScheduleTransport {
 /// A transport failure after the durable boundary must leave the intent pending.
 pub(crate) struct ScheduleExecution<'a> {
     pub store: &'a StateStore,
-    pub leases: &'a LeaseManager,
+    pub ledger: reach_lease::NativeLedger<'a>,
     pub key: &'a NativeIntentKey,
     pub lease: &'a Lease,
     pub site: &'a Site,
@@ -1141,7 +1155,7 @@ impl ScheduleExecution<'_> {
     fn child(&self, request: Uuid, parameters: Value) -> ScheduleExecution<'_> {
         ScheduleExecution {
             store: self.store,
-            leases: self.leases,
+            ledger: self.ledger.clone(),
             key: self.key,
             lease: self.lease,
             site: self.site,
@@ -1231,7 +1245,7 @@ impl ScheduleExecution<'_> {
         scope: &Value,
     ) -> Value {
         let status = tools::status;
-        match self.leases.native_receipt(self.key, self.lease, request) {
+        match self.ledger.native_receipt(self.key, request) {
             Ok(Some(TerminalReceipt::Verified)) => return status("VERIFIED"),
             Ok(Some(TerminalReceipt::Cancelled)) => return status("CANCELLED"),
             Err(_) => return status("OUTCOME_UNKNOWN"),
@@ -1243,7 +1257,7 @@ impl ScheduleExecution<'_> {
             .await;
         if answer["status"] == "PENDING" {
             // A matching plan is necessary even when PENDING came from admission.
-            let Ok(Some(r)) = self.leases.recover_native(self.key, self.lease, request) else {
+            let Ok(Some(r)) = self.ledger.recover_native(self.key, request) else {
                 return answer;
             };
             let Ok(plan) = WritePlan::restore(self.site, self.lease, &r) else {
@@ -1284,10 +1298,7 @@ impl ScheduleExecution<'_> {
         if !self.current(transport).await {
             return status("ROUTE_UNAVAILABLE");
         }
-        let previous = match self
-            .leases
-            .recover_native_workflow(self.key, self.lease, self.request)
-        {
+        let previous = match self.ledger.recover_native_workflow(self.key, self.request) {
             Ok(v) => v,
             Err(_) => return status("OUTCOME_UNKNOWN"),
         };
@@ -1320,8 +1331,8 @@ impl ScheduleExecution<'_> {
             };
             let input = json!({"parameters":params,"scope":scope,"origin":origin,"account":self.site.account});
             match self
-                .leases
-                .bind_native_workflow(self.key, self.lease, self.request, &input)
+                .ledger
+                .bind_native_workflow(self.key, self.request, &input)
             {
                 Ok(c) => c,
                 Err(reach_lease::Error::State(e)) if e.kind() == io::ErrorKind::StorageFull => {
@@ -1334,16 +1345,11 @@ impl ScheduleExecution<'_> {
         let Some(conditions) = p.conditions(&scope) else {
             return status("INVALID_INPUT");
         };
-        let creation_receipt = self
-            .leases
-            .native_receipt(self.key, self.lease, checkpoint.create);
+        let creation_receipt = self.ledger.native_receipt(self.key, checkpoint.create);
         if matches!(creation_receipt, Ok(None)) {
             // Only a not-yet-admitted effect needs the original baseline;
             // pending child recovery must not be mistaken for another create.
-            match self
-                .leases
-                .recover_native(self.key, self.lease, checkpoint.create)
-            {
+            match self.ledger.recover_native(self.key, checkpoint.create) {
                 Ok(None) => match self.workflow_baseline(transport, &p).await {
                     Ok(v) if v == scope => {}
                     Ok(_) => return status("CONFLICT"),
@@ -1366,8 +1372,8 @@ impl ScheduleExecution<'_> {
             return created;
         }
         let id = match self
-            .leases
-            .native_creation_receipt(self.key, self.lease, checkpoint.create)
+            .ledger
+            .native_creation_receipt(self.key, checkpoint.create)
         {
             Ok(Some(id)) if valid_id(&id) && id != p.query_id => id,
             _ => return status("PENDING"),
@@ -1413,9 +1419,8 @@ impl ScheduleExecution<'_> {
             if !self.current(transport).await {
                 return status("PENDING");
             }
-            checkpoint = match self.leases.checkpoint_native_workflow_preview(
+            checkpoint = match self.ledger.checkpoint_native_workflow_preview(
                 self.key,
-                self.lease,
                 self.request,
                 &checkpoint,
                 &preview["data"],
@@ -1435,14 +1440,10 @@ impl ScheduleExecution<'_> {
         }
         let replacement = p.replacement(&id, rev);
         if matches!(
-            self.leases
-                .native_receipt(self.key, self.lease, checkpoint.replace),
+            self.ledger.native_receipt(self.key, checkpoint.replace),
             Ok(None)
         ) {
-            match self
-                .leases
-                .recover_native(self.key, self.lease, checkpoint.replace)
-            {
+            match self.ledger.recover_native(self.key, checkpoint.replace) {
                 Ok(None) => match self.workflow_baseline(transport, &p).await {
                     Ok(v) if v == scope => {}
                     Ok(_) => return status("CONFLICT"),
@@ -1589,20 +1590,14 @@ impl ScheduleExecution<'_> {
         // Terminal IDs are consumed permanently, regardless of new input.
         // Historical results are queried separately and never represented as
         // success of a new execution or a fresh upstream observation.
-        match self
-            .leases
-            .native_receipt(self.key, self.lease, self.request)
-        {
+        match self.ledger.native_receipt(self.key, self.request) {
             Ok(Some(_)) => return status("REQUEST_ID_IN_USE"),
             Ok(None) => {}
             Err(_) => return status("OUTCOME_UNKNOWN"),
         }
         // A pending intent is never replayed. Recover its original plan before
         // consulting current upstream state, which may already have changed.
-        match self
-            .leases
-            .recover_native(self.key, self.lease, self.request)
-        {
+        match self.ledger.recover_native(self.key, self.request) {
             Ok(Some(recovered)) => {
                 return match WritePlan::restore(self.site, self.lease, &recovered) {
                     Ok(plan)
@@ -1671,10 +1666,7 @@ impl ScheduleExecution<'_> {
         if !self.current(transport).await {
             // We still own the unused permit and have not attempted the
             // durable dispatch transition. No other path can consume it.
-            return match self
-                .leases
-                .cancel_native_before_dispatch(self.key, self.lease, &intent)
-            {
+            return match self.ledger.cancel_native_before_dispatch(self.key, &intent) {
                 Ok(Cancellation::Cancelled | Cancellation::AlreadyCancelled) => status("CANCELLED"),
                 _ => status("PENDING"),
             };
@@ -1682,8 +1674,7 @@ impl ScheduleExecution<'_> {
         // The committed marker is the sole permission to invoke the private
         // effect transport. Even a failed/ambiguous marker is never retried.
         if !matches!(
-            self.leases
-                .begin_native_dispatch(self.key, self.lease, permit),
+            self.ledger.begin_native_dispatch(self.key, permit),
             Ok(true)
         ) {
             return status("OUTCOME_UNKNOWN");
@@ -1712,8 +1703,7 @@ impl ScheduleExecution<'_> {
                 if let Some(code) = code {
                     if self.current(transport).await
                         && matches!(
-                            self.leases
-                                .mark_native_manual_ack(self.key, self.lease, &intent, code),
+                            self.ledger.mark_native_manual_ack(self.key, &intent, code),
                             Ok(true)
                         )
                     {
@@ -1772,11 +1762,9 @@ impl ScheduleExecution<'_> {
         }
         let marked = match assigned_id {
             Some(id) => self
-                .leases
-                .mark_native_creation_receipt(self.key, self.lease, &intent, id),
-            None => self
-                .leases
-                .mark_native_quiesced(self.key, self.lease, &intent),
+                .ledger
+                .mark_native_creation_receipt(self.key, &intent, id),
+            None => self.ledger.mark_native_quiesced(self.key, &intent),
         };
         if !matches!(marked, Ok(true)) {
             return status("PENDING");
@@ -1798,10 +1786,7 @@ impl ScheduleExecution<'_> {
         if !self.current(transport).await {
             return status("ROUTE_UNAVAILABLE");
         }
-        let recovered = match self
-            .leases
-            .recover_native(self.key, self.lease, self.request)
-        {
+        let recovered = match self.ledger.recover_native(self.key, self.request) {
             Ok(Some(recovered)) => recovered,
             Ok(None) => return status("NOT_OBSERVED"),
             Err(_) => return status("OUTCOME_UNKNOWN"),
@@ -1814,11 +1799,10 @@ impl ScheduleExecution<'_> {
             {
                 return status("PENDING");
             }
-            return match self.leases.cancel_abandoned_native(
-                self.key,
-                self.lease,
-                &recovered.intent,
-            ) {
+            return match self
+                .ledger
+                .cancel_abandoned_native(self.key, &recovered.intent)
+            {
                 Ok(Cancellation::Cancelled | Cancellation::AlreadyCancelled) => status("CANCELLED"),
                 _ => status("PENDING"),
             };
@@ -1861,20 +1845,13 @@ impl ScheduleExecution<'_> {
         let Ok(witness) = plan.witness(&witness, assigned_id) else {
             return status("PENDING");
         };
-        let Ok(digest) = self
-            .leases
-            .native_ledger(self.lease)
-            .evidence_digest(self.key, intent, &witness)
-        else {
+        let Ok(digest) = self.ledger.evidence_digest(self.key, intent, &witness) else {
             return status("PENDING");
         };
         if !self.current(transport).await {
             return status("PENDING");
         }
-        match self
-            .leases
-            .confirm_native(self.key, self.lease, intent, &digest)
-        {
+        match self.ledger.confirm_native(self.key, intent, &digest) {
             Ok(Settlement::Verified | Settlement::AlreadyVerified) => match assigned_id {
                 Some(id) => json!({"status":"VERIFIED","data":{"id":id}}),
                 None => status("VERIFIED"),
@@ -2293,6 +2270,7 @@ impl CreationPlan {
         })
     }
 
+    #[allow(dead_code)]
     fn reserve(
         &self,
         store: &StateStore,
@@ -2606,8 +2584,8 @@ impl PinnedDefinitionPlan {
         }
         let intent = self.with_material(|m| e.key.derive_from_store(e.store, e.request, m))?;
         let admission = e
-            .leases
-            .reserve_native(e.key, e.lease, &intent)
+            .ledger
+            .reserve_native(e.key, &intent)
             .map_err(io::Error::other)?;
         Ok((intent, admission))
     }
@@ -5610,7 +5588,7 @@ mod tests {
                 };
                 let execute = || ScheduleExecution {
                     store: &store,
-                    leases: &manager,
+                    ledger: manager.native_ledger(&lease),
                     key: &key,
                     lease: &lease,
                     site: &dp,
@@ -5747,7 +5725,7 @@ mod tests {
             };
             let execution = |parameters: Value| ScheduleExecution {
                 store: &store,
-                leases: &manager,
+                ledger: manager.native_ledger(&lease),
                 key: &key,
                 lease: &lease,
                 site: &dp,
@@ -5916,7 +5894,7 @@ mod tests {
             let right = transport(second);
             let execution = |request| ScheduleExecution {
                 store: &store,
-                leases: &manager,
+                ledger: manager.native_ledger(&lease),
                 key: &key,
                 lease: &lease,
                 site: &dp,
@@ -5980,7 +5958,7 @@ mod tests {
             .unwrap();
         let execution = |l, request, parameters| ScheduleExecution {
             store: &store,
-            leases: &manager,
+            ledger: manager.native_ledger(l),
             key: &key,
             lease: l,
             site: &dp,
@@ -6094,7 +6072,7 @@ mod tests {
         };
         let execution = || ScheduleExecution {
             store: &store,
-            leases: &manager,
+            ledger: manager.native_ledger(&replacement),
             key: &key,
             lease: &replacement,
             site: &dp,
@@ -6175,7 +6153,7 @@ mod tests {
             };
             let execution = || ScheduleExecution {
                 store: &store,
-                leases: &manager,
+                ledger: manager.native_ledger(&lease),
                 key: &key,
                 lease: &lease,
                 site: &dp,

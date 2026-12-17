@@ -1624,7 +1624,7 @@ test("UB01 A01–A05 action outcomes distinguish routes, documents, no-ops and s
    assert.equal(noop.status,"OK");
    assert.equal(noop.data.outcome,"DISPATCHED");
    for(const key of ["document_changed","route_changed","dom_changed","loading"])
-    assert.equal(noop.data.outcome_facts[key],false,key);
+    assert.equal(noop.data.outcome_facts[key],false,key+" "+JSON.stringify(noop.data));
    const option=await act(ui,"combobox","Reverting option","choose",{text:"Second"});
    assert.equal(option.status,"OUTCOME_UNVERIFIED");
    assert.equal(option.data.outcome_facts.selected_confirmed,false);

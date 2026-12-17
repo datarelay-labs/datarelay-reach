@@ -32,11 +32,11 @@ impl PublicLive {
 }
 
 impl Workers {
-    /// The identifier of the member's public context while its browser is open.
-    pub(crate) async fn public_context(&self, member: &str) -> Option<String> {
+    /// The identifier of the work session's public context while its browser is open.
+    pub(crate) async fn public_context(&self, member: &str, work: &str) -> Option<String> {
         let public = self.public.lock().await;
         public
-            .get(member)
+            .get(&(member.to_owned(), work.to_owned()))
             .filter(|entry| entry.open())
             .map(|entry| entry.context.clone())
     }
@@ -44,7 +44,11 @@ impl Workers {
     /// Opens the member's public context if it is not open; its identifier. The answers are the Node workspace's:
     /// `AUTH_REQUIRED` for a connection that no longer has a member, `LIMIT_EXCEEDED` at the admission limit,
     /// `BROWSER_UNAVAILABLE` when the browser would not start and `OUTCOME_UNKNOWN` when it may be half open.
-    pub(crate) async fn open_public(&self, member: &str) -> Result<String, &'static str> {
+    pub(crate) async fn open_public(
+        &self,
+        member: &str,
+        work: &str,
+    ) -> Result<String, &'static str> {
         if !self.connection_current(member) {
             return Err("AUTH_REQUIRED");
         }
@@ -52,18 +56,19 @@ impl Workers {
         if !self.connection_current(member) {
             return Err("AUTH_REQUIRED");
         }
-        if let Some(entry) = public.get(member) {
+        let key = (member.to_owned(), work.to_owned());
+        if let Some(entry) = public.get(&key) {
             if entry.open() {
                 entry.control.touch();
                 return Ok(entry.context.clone());
             }
-            let ended = public.remove(member).unwrap();
+            let ended = public.remove(&key).unwrap();
             if !self.close_public_entry(ended).await {
                 return Err("OUTCOME_UNKNOWN");
             }
         }
         let leases = &self.settings.leases;
-        let Ok(session) = leases.open_session(member, &Uuid::new_v4().to_string()) else {
+        let Ok(session) = leases.open_session(member, work) else {
             return Err("LIMIT_EXCEEDED");
         };
         match self.launch_public(member, session.clone()).await {
@@ -73,7 +78,7 @@ impl Workers {
                     return Err("AUTH_REQUIRED");
                 }
                 let context = entry.context.clone();
-                public.insert(member.to_owned(), entry);
+                public.insert(key, entry);
                 Ok(context)
             }
             Err(code) => {
@@ -174,13 +179,30 @@ impl Workers {
         })
     }
 
-    /// Ends the member's public context. `true` when nothing of it remains.
-    pub(crate) async fn close_public(&self, member: &str) -> bool {
+    /// Ends the work session's public context. `true` when nothing of it remains.
+    pub(crate) async fn close_public(&self, member: &str, work: &str) -> bool {
         let mut public = self.public.lock().await;
-        match public.remove(member) {
+        match public.remove(&(member.to_owned(), work.to_owned())) {
             Some(entry) => self.close_public_entry(entry).await,
             None => true,
         }
+    }
+
+    /// Ends every public context of the member, whichever work session had it.
+    pub(crate) async fn close_public_of(&self, member: &str) -> bool {
+        let mut public = self.public.lock().await;
+        let keys: Vec<_> = public
+            .keys()
+            .filter(|(owner, _)| owner == member)
+            .cloned()
+            .collect();
+        let mut clean = true;
+        for key in keys {
+            if let Some(entry) = public.remove(&key) {
+                clean = self.close_public_entry(entry).await && clean;
+            }
+        }
+        clean
     }
 
     async fn close_public_entry(&self, entry: PublicLive) -> bool {
@@ -208,10 +230,10 @@ impl Workers {
         let expired: Vec<_> = public
             .iter()
             .filter(|(_, entry)| entry.idle(self.settings.idle))
-            .map(|(member, _)| member.clone())
+            .map(|(key, _)| key.clone())
             .collect();
-        for member in expired {
-            if let Some(entry) = public.remove(&member) {
+        for key in expired {
+            if let Some(entry) = public.remove(&key) {
                 let _ = self.close_public_entry(entry).await;
             }
         }
@@ -229,9 +251,12 @@ impl Workers {
     pub(super) async fn route_public(
         &self,
         member: &str,
+        work: &str,
         context: &str,
     ) -> Option<(Arc<WorkerHandle>, Arc<Control>)> {
         let public = self.public.lock().await;
-        public.get(member)?.route(context)
+        public
+            .get(&(member.to_owned(), work.to_owned()))?
+            .route(context)
     }
 }

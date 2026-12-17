@@ -12,6 +12,30 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+/// How a call that names no work session is treated.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum WorkBinding {
+    /// It belongs to the connection's default work session.
+    #[default]
+    Default,
+    /// It is refused: every job names its work session.
+    Required,
+}
+
+/// Whether the journal says, for every work-scoped call, which work session it was bound to.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum WorkAudit {
+    /// Once per connection and way (`work_binding`), which is what a normal deployment needs.
+    #[default]
+    Off,
+    /// One `work_call` line per call: connection, work session and tool, each named by the start of its identifier or
+    /// its name only. For a verification run, where a client's own record of each request is compared with the
+    /// server's; it is not for everyday use, as it writes a line for every tool call.
+    Calls,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -47,6 +71,28 @@ pub struct Config {
     /// How many registered sites one member may have open at once. 3 by default, the Node gateway's capacity; opening
     /// one more closes the least recently used with its sign-in saved.
     pub(crate) member_sites: Option<usize>,
+    /// How many work sessions (independent AI jobs, each with browsers of its own) one member may hold open at once.
+    /// 12 by default.
+    pub(crate) work_sessions: Option<usize>,
+    /// How many registered-site browsers one member may have open at once across all of its work sessions. 16 by
+    /// default; opening one more closes the member's least recently used idle one with its sign-in saved.
+    pub(crate) member_contexts: Option<usize>,
+    /// How many OAuth grants (AI client connections: one per ChatGPT, Claude or other connector a member approved) the
+    /// whole Core serves at once, 1 to 20. 4 by default, which is the Gateway's own default and serves four connections
+    /// in all: a deployment for five or ten members, each with a connector or two, sets it (see REACH_OPERATIONS). It is
+    /// a service-wide ceiling on enrollment capacity only; it grants nothing, and what a grant may do is unchanged.
+    pub(crate) max_grants: Option<usize>,
+    /// What a browser, page, artifact or site call that names no work session gets. `default` (unset) serves it from the
+    /// connection's own default work session, which every such call of the connection shares; `required` refuses it with
+    /// `work_session_required` (nothing done) so that independent jobs cannot end up sharing one by leaving it out.
+    #[serde(default)]
+    pub(crate) work_binding: WorkBinding,
+    /// `calls` writes one journal line for every work-scoped call (a verification run); `off` (unset) does not.
+    #[serde(default)]
+    pub(crate) work_audit: WorkAudit,
+    /// How long a work session nobody uses stays open, in milliseconds. A day by default.
+    #[serde(default = "work_idle_ms")]
+    pub(crate) work_idle_ms: u64,
     #[serde(default)]
     pub(crate) headed: bool,
     /// The RDP worker runtime. Required when the roster defines desktop targets.
@@ -180,6 +226,10 @@ fn idle_ms() -> u64 {
     900_000
 }
 
+fn work_idle_ms() -> u64 {
+    86_400_000
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Owner {
@@ -301,6 +351,7 @@ impl Config {
                 .map_err(|_| invalid("invalid environment configuration"))?;
             let value = match key {
                 "NETWORK" | "OWNER" | "MAX_WORKERS" | "MEMBER_WORKERS" | "MEMBER_SITES"
+                | "WORK_SESSIONS" | "MEMBER_CONTEXTS" | "WORK_IDLE_MS" | "MAX_GRANTS"
                 | "IDLE_MS" | "HEADED" | "RDP" | "REDIRECTS" | "SESSION_STATE"
                 | "CLIENT_METADATA" | "NATIVE_READS" => serde_json::from_str(&value)
                     .map_err(|_| invalid("invalid environment configuration"))?,
@@ -325,6 +376,16 @@ impl Config {
             || self
                 .member_sites
                 .is_some_and(|limit| !(1..=4).contains(&limit))
+            || self
+                .work_sessions
+                .is_some_and(|limit| !(1..=64).contains(&limit))
+            || self
+                .member_contexts
+                .is_some_and(|limit| !(1..=64).contains(&limit))
+            || self
+                .max_grants
+                .is_some_and(|limit| !(1..=20).contains(&limit))
+            || !(60_000..=2_147_483_647).contains(&self.work_idle_ms)
             || ![
                 &self.state_dir,
                 &self.state_key_file,
@@ -645,6 +706,97 @@ mod tests {
                 .member_sites,
             None,
             "unset means the default of three"
+        );
+    }
+
+    #[test]
+    fn a_call_without_a_work_session_is_served_unless_the_deployment_requires_one() {
+        let load = |value: Option<serde_json::Value>| {
+            let mut config = base();
+            if let Some(value) = value {
+                config["work_binding"] = value;
+            }
+            serde_json::from_value::<Config>(config).map(|config| config.work_binding)
+        };
+        assert_eq!(load(None).unwrap(), WorkBinding::Default);
+        assert_eq!(load(Some(json!("default"))).unwrap(), WorkBinding::Default);
+        assert_eq!(
+            load(Some(json!("required"))).unwrap(),
+            WorkBinding::Required
+        );
+        assert!(load(Some(json!("sometimes"))).is_err());
+        assert!(load(Some(json!(true))).is_err());
+    }
+
+    #[test]
+    fn work_audit_is_off_unless_it_says_calls() {
+        let load = |value: Option<serde_json::Value>| {
+            let mut config = base();
+            if let Some(value) = value {
+                config["work_audit"] = value;
+            }
+            serde_json::from_value::<Config>(config).map(|config| config.work_audit)
+        };
+        assert_eq!(load(None).unwrap(), WorkAudit::Off);
+        assert_eq!(load(Some(json!("off"))).unwrap(), WorkAudit::Off);
+        assert_eq!(load(Some(json!("calls"))).unwrap(), WorkAudit::Calls);
+        assert!(load(Some(json!("all"))).is_err());
+        assert!(load(Some(json!(true))).is_err());
+    }
+
+    #[test]
+    fn work_session_limits_have_defaults_and_bounds() {
+        let load = |key: &str, value: serde_json::Value| {
+            let mut config = base();
+            config[key] = value;
+            serde_json::from_value::<Config>(config).map(|config| config.validate())
+        };
+        let unset = serde_json::from_value::<Config>(base()).unwrap();
+        assert_eq!(
+            (
+                unset.work_sessions,
+                unset.member_contexts,
+                unset.work_idle_ms
+            ),
+            (None, None, 86_400_000),
+            "unset means twelve work sessions, sixteen browsers and a day, set where they are used"
+        );
+        for key in ["work_sessions", "member_contexts"] {
+            for accepted in [1, 12, 64] {
+                assert!(
+                    load(key, json!(accepted)).unwrap().is_ok(),
+                    "{key} {accepted}"
+                );
+            }
+            for refused in [0, 65] {
+                assert!(
+                    load(key, json!(refused)).unwrap().is_err(),
+                    "{key} {refused}"
+                );
+            }
+            assert!(load(key, json!(-1)).is_err());
+        }
+        assert!(load("work_idle_ms", json!(60_000)).unwrap().is_ok());
+        assert!(load("work_idle_ms", json!(59_999)).unwrap().is_err());
+    }
+
+    #[test]
+    fn the_oauth_grant_ceiling_is_one_to_twenty_and_unset_means_the_gateway_default() {
+        let load = |limit: serde_json::Value| {
+            let mut config = base();
+            config["max_grants"] = limit;
+            serde_json::from_value::<Config>(config).map(|config| config.validate())
+        };
+        for accepted in [1, 4, 10, 20] {
+            assert!(load(json!(accepted)).unwrap().is_ok(), "{accepted}");
+        }
+        for refused in [0, 21, 64] {
+            assert!(load(json!(refused)).unwrap().is_err(), "{refused}");
+        }
+        assert!(load(json!(-1)).is_err());
+        assert_eq!(
+            serde_json::from_value::<Config>(base()).unwrap().max_grants,
+            None
         );
     }
 

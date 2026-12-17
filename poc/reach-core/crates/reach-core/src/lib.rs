@@ -11,6 +11,7 @@ mod pages;
 mod publicweb;
 mod runtime;
 mod tools;
+mod work;
 mod workers;
 
 use axum::{
@@ -50,7 +51,7 @@ use reach_gateway::{
     viewer::{AuthorizeOwner, Viewer},
     Gateway, GatewayConfig,
 };
-use reach_lease::LeaseManager;
+use reach_lease::{work::WorkRegistry, LeaseManager};
 use reach_scheduler::{BackendConfig, Limits, LinuxUsageReader, Scheduler, StressLimits};
 use reach_state::StateStore;
 use reach_supervisor::{process_environment, Launch, Supervisor, SupervisorConfig};
@@ -220,7 +221,16 @@ fn assemble_with(
     // browser workers and the desktop workers draw on this one budget.
     let scheduler = Arc::new(
         Scheduler::new(scheduler_limits(config.max_workers)?, LinuxUsageReader)?
-            .with_member_workers(config.member_workers.unwrap_or(4))
+            // A member's browsers are counted across all of its work sessions: a registered-site browser each and a
+            // public one per work session; the work session's own limit is the lease manager's per-connection one.
+            .with_member_workers(config.member_workers.map_or_else(
+                || config.member_contexts.unwrap_or(16) + config.work_sessions.unwrap_or(12),
+                |limit| {
+                    limit.max(
+                        config.member_contexts.unwrap_or(16) + config.work_sessions.unwrap_or(12),
+                    )
+                },
+            ))
             .with_memory_stress(StressLimits::default()),
     );
     let owner = config
@@ -313,11 +323,32 @@ fn assemble_with(
         (None, None) => None,
         _ => return Err(invalid("desktop targets and the rdp runtime go together")),
     };
+    // The work session is the lease connection of its browsers: next to the twenty connections of connectors, the service
+    // holds as many as its members may hold work sessions, and a connection (one work session) at most four leases:
+    // three sites and a public context.
     let leases = Arc::new(
-        LeaseManager::new(store.clone(), 20, 4, None)
-            .map_err(|_| invalid("lease state unavailable"))?,
+        LeaseManager::new(
+            store.clone(),
+            (20 + roster.members.len() * config.work_sessions.unwrap_or(12)).min(512),
+            4,
+            None,
+        )
+        .map_err(|_| invalid("lease state unavailable"))?,
     );
     end_leases(&leases)?;
+    let works = Arc::new(
+        WorkRegistry::new(
+            store.clone(),
+            config.work_sessions.unwrap_or(12),
+            Some(config.work_idle_ms),
+        )
+        .map_err(|_| invalid("work session state unavailable"))?,
+    );
+    // Nothing a previous run's Core held (browsers, pages, references) exists any more: the work sessions keep their
+    // identity and binding and move to a new generation.
+    works
+        .renew_all()
+        .map_err(|_| invalid("work session state unavailable"))?;
     let registry = Registry::new(
         store.clone(),
         Arc::new(build_policy()?),
@@ -367,6 +398,7 @@ fn assemble_with(
             probe: prober,
             supervisor: Arc::new(supervisor),
             leases: leases.clone(),
+            works: works.clone(),
             registry: registry.clone(),
             auth: auth.clone(),
             viewer: viewer.clone(),
@@ -380,18 +412,20 @@ fn assemble_with(
             session_max_age_ms: config.session_state.max_age_ms,
             session_periodic_ms: config.session_state.periodic_ms,
             // A site needs a browser of its own, so no more sites than the member may hold browsers.
-            site_capacity: config
-                .member_sites
-                .unwrap_or(3)
-                .min(config.member_workers.unwrap_or(4)),
+            site_capacity: config.member_sites.unwrap_or(3).min(4),
+            member_contexts: config.member_contexts.unwrap_or(16),
         },
         stopping.clone(),
     );
 
     let mut core_runtime = runtime::CoreRuntime::new(auth.clone())
+        .with_works(works.clone())
+        .with_binding(config.work_binding)
+        .with_audit(config.work_audit)
         .with_plane(Arc::new(tools::CorePlane {
             registry: registry.clone(),
             workers: workers.clone(),
+            work: String::new(),
         }))
         .with_native_reads(config.native_reads);
     if let Some(service) = &desktop_service {
@@ -436,17 +470,17 @@ fn assemble_with(
     // consent page of the member's console first.
     let grants = GrantStore::new(store.clone(), "oauth".to_owned());
     grants.ensure_key()?;
-    let mut enrollment = Enrollment::new(
-        EnrollmentConfig::new(
-            Discovery::new(&format!("{}/mcp", config.origin), metadata.is_some())
-                .map_err(invalid)?,
-            CallbackPolicy::new(&config.redirects).map_err(invalid)?,
-        ),
-        runtime.clone(),
-        Some(grants),
-    )?
-    .with_browser_consent(console.clone())
-    .map_err(invalid)?;
+    let mut enrollment_config = EnrollmentConfig::new(
+        Discovery::new(&format!("{}/mcp", config.origin), metadata.is_some()).map_err(invalid)?,
+        CallbackPolicy::new(&config.redirects).map_err(invalid)?,
+    );
+    // The service-wide ceiling on enrollment capacity; unset keeps the Gateway's default.
+    if let Some(limit) = config.max_grants {
+        enrollment_config.max_grants = limit;
+    }
+    let mut enrollment = Enrollment::new(enrollment_config, runtime.clone(), Some(grants))?
+        .with_browser_consent(console.clone())
+        .map_err(invalid)?;
     if let Some(resolver) = metadata {
         enrollment = enrollment.with_client_metadata(resolver);
     }

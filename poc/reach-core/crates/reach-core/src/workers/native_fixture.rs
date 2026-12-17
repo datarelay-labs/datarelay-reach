@@ -9,6 +9,13 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+fn fixture_scope(workers: &Workers, member: &str) -> reach_lease::work::Scope {
+    workers
+        .settings
+        .works
+        .scope(member, "native-fixture", None)
+        .unwrap()
+}
 struct Fixture(Child);
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -271,13 +278,18 @@ async fn native_core_loss_child() {
     )
     .unwrap();
     let workers = &app.workers;
+    let scope = fixture_scope(workers, "fixture-member");
     let member = "fixture-member";
     assert!(matches!(
-        workers.open_for_connection(member, &id).await,
+        workers.open_for_connection(member, &scope.work, &id).await,
         SiteActivation::Ready
     ));
-    let page = workers.pages(member, &id).await.unwrap().remove(0);
-    let (worker, _, _, _) = workers.native_route(member, &id).await.unwrap();
+    let page = workers
+        .pages(member, &scope.work, &id)
+        .await
+        .unwrap()
+        .remove(0);
+    let (worker, _, _, _) = workers.native_route(&scope, &id).await.unwrap();
     let pid = worker.process_id().unwrap();
     let start = reach_supervisor::process_start(pid).unwrap();
     let profile = worker.verified_profile().unwrap();
@@ -296,7 +308,7 @@ async fn native_core_loss_child() {
             );
             workers
                 .execute_native_creation(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     request,
@@ -308,7 +320,7 @@ async fn native_core_loss_child() {
         Ok("workflow") => {
             let q = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     crate::native::AthRead::SavedDefinition("query-1"),
@@ -317,7 +329,7 @@ async fn native_core_loss_child() {
                 .await;
             let w = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     crate::native::AthRead::WatcherDefinition("watcher-1"),
@@ -332,7 +344,7 @@ async fn native_core_loss_child() {
                 "start":1000,"end":2000});
             workers
                 .execute_native_condition_workflow(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     request,
@@ -344,7 +356,7 @@ async fn native_core_loss_child() {
         Ok("schedule") => {
             workers
                 .execute_native_schedule(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     request,
@@ -593,6 +605,7 @@ async fn run_fixture(mode: Fault) {
     )
     .unwrap();
     let workers = &app.workers;
+    let scope = fixture_scope(workers, "fixture-member");
     let site = Site {
         site_id: Uuid::new_v4(),
         alias: "Synthetic DP".into(),
@@ -757,22 +770,33 @@ async fn run_fixture(mode: Fault) {
         )
         .unwrap();
         let workers = &app.workers;
+        let scope = fixture_scope(workers, "fixture-member");
         let result = async {
             assert!(matches!(
-                workers.open_for_connection(member, &id).await,
+                workers.open_for_connection(member, &scope.work, &id).await,
                 SiteActivation::Ready
             ));
-            let page = workers.pages(member, &id).await.unwrap().remove(0);
+            let page = workers
+                .pages(member, &scope.work, &id)
+                .await
+                .unwrap()
+                .remove(0);
             if let Some(stage) = workflow_loss {
-                let (_, _, lease, _) = workers.native_route(member, &id).await.unwrap();
+                let (_, _, lease, _) = workers.native_route(&scope, &id).await.unwrap();
                 let checkpoint = workers
                     .settings
                     .leases
-                    .recover_native_workflow(&key, &lease, request)
+                    .scoped_native_ledger(
+                        &lease,
+                        &workers.settings.works,
+                        &fixture_scope(workers, &lease.member),
+                    )
+                    .unwrap()
+                    .recover_native_workflow(&key, request)
                     .unwrap()
                     .unwrap();
                 assert_eq!(checkpoint.sequence, if stage == 2 { 1 } else { 0 });
-                let pending = workers.discover_native_pending(member, &id).await.unwrap();
+                let pending = workers.discover_native_pending(&scope, &id).await.unwrap();
                 if stage == 1 {
                     assert!(pending.is_empty());
                 } else {
@@ -789,7 +813,7 @@ async fn run_fixture(mode: Fault) {
                 }
                 let result = workers
                     .execute_native_condition_workflow(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         request,
@@ -804,7 +828,7 @@ async fn run_fixture(mode: Fault) {
                 );
                 let replay = workers
                     .execute_native_condition_workflow(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         request,
@@ -835,30 +859,36 @@ async fn run_fixture(mode: Fault) {
                 );
                 return;
             }
-            let pending = workers.discover_native_pending(member, &id).await.unwrap();
+            let pending = workers.discover_native_pending(&scope, &id).await.unwrap();
             assert_eq!(pending.len(), 1);
             assert_eq!(pending[0].request, request);
             assert!(pending[0].dispatched && !pending[0].quiesced);
             if let Some(ath) = creation {
                 let (operation, parameters, _) = fixture_creation(ath);
-                let (_, _, lease, _) = workers.native_route(member, &id).await.unwrap();
+                let (_, _, lease, _) = workers.native_route(&scope, &id).await.unwrap();
                 let recovered = workers
                     .settings
                     .leases
-                    .recover_native(&key, &lease, request)
+                    .scoped_native_ledger(
+                        &lease,
+                        &workers.settings.works,
+                        &fixture_scope(workers, &lease.member),
+                    )
+                    .unwrap()
+                    .recover_native(&key, request)
                     .unwrap()
                     .unwrap();
                 assert!(recovered.assigned_id.is_none());
                 assert_eq!(
                     workers
-                        .reconcile_native_schedule(member, &id, &page, request, bounds())
+                        .reconcile_native_schedule(&scope, &id, &page, request, bounds())
                         .await["status"],
                     "PENDING"
                 );
                 assert_eq!(
                     workers
                         .execute_native_creation(
-                            member,
+                            &scope,
                             &id,
                             &page,
                             request,
@@ -870,7 +900,7 @@ async fn run_fixture(mode: Fault) {
                 );
                 let other = workers
                     .execute_native_creation(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         Uuid::new_v4(),
@@ -883,7 +913,7 @@ async fn run_fixture(mode: Fault) {
                     "{other}"
                 );
                 assert!(workers
-                    .native_schedule_receipt(member, &id, request)
+                    .native_schedule_receipt(&scope, &id, request)
                     .await
                     .is_none());
                 fixture
@@ -903,14 +933,14 @@ async fn run_fixture(mode: Fault) {
             }
             assert_eq!(
                 workers
-                    .reconcile_native_schedule(member, &id, &page, request, bounds())
+                    .reconcile_native_schedule(&scope, &id, &page, request, bounds())
                     .await["status"],
                 "PENDING"
             );
             assert_eq!(
                 workers
                     .execute_native_schedule(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         request,
@@ -925,12 +955,12 @@ async fn run_fixture(mode: Fault) {
             next["interval_minutes"] = json!(10);
             assert_eq!(
                 workers
-                    .execute_native_schedule(member, &id, &page, Uuid::new_v4(), next, bounds())
+                    .execute_native_schedule(&scope, &id, &page, Uuid::new_v4(), next, bounds())
                     .await["status"],
                 "TARGET_BUSY"
             );
             assert!(workers
-                .native_schedule_receipt(member, &id, request)
+                .native_schedule_receipt(&scope, &id, request)
                 .await
                 .is_none());
             fixture
@@ -965,7 +995,7 @@ async fn run_fixture(mode: Fault) {
                 .is_ok(),
             "fixture TLS target must validate"
         );
-        match workers.open_for_connection(member, &id).await {
+        match workers.open_for_connection(member, &scope.work, &id).await {
             SiteActivation::Ready => {}
             SiteActivation::Login(_) => panic!("fixture login was not restored"),
             SiteActivation::SiteUnavailable => panic!("fixture worker site unavailable"),
@@ -974,7 +1004,11 @@ async fn run_fixture(mode: Fault) {
             SiteActivation::LimitExceeded => panic!("fixture worker limit exceeded"),
             _ => panic!("fixture worker activation refused"),
         }
-        let page = workers.pages(member, &id).await.unwrap().remove(0);
+        let page = workers
+            .pages(member, &scope.work, &id)
+            .await
+            .unwrap()
+            .remove(0);
         if review {
             use crate::native::AthRead;
             let profiles: Value = serde_json::from_str(include_str!(
@@ -984,7 +1018,7 @@ async fn run_fixture(mode: Fault) {
             let profile = profiles[0]["revision"].as_str().unwrap();
             let run = |tenant, query, pin| {
                 workers.read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::SelectedQueryReview {
@@ -1093,7 +1127,7 @@ async fn run_fixture(mode: Fault) {
                 "12345678-1234-4123-8123-123456789abb1797468000000-YWVsbGEtc2VyLWZpeHR1cmU=";
             let run = |tenant, case_id, alert_id| {
                 workers.read_native_soc(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     SocRead::SelectedInvestigation {
@@ -1110,7 +1144,7 @@ async fn run_fixture(mode: Fault) {
             };
             let artifact = |tenant, case_id, alert_id| {
                 workers.native_soc_selected_investigation_artifact(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     tenant,
@@ -1171,6 +1205,7 @@ async fn run_fixture(mode: Fault) {
                 })) = workers
                     .artifact(
                         member,
+                        &scope.work,
                         &id,
                         ArtifactOp::Read {
                             id: artifact_id.clone(),
@@ -1200,6 +1235,88 @@ async fn run_fixture(mode: Fault) {
                 alert_a
             );
             assert_eq!(evidence["result"]["data"]["collection"]["collected"], 52);
+            assert_eq!(evidence["work_session"], scope.work);
+            assert_eq!(evidence["work_generation"], scope.generation);
+            let peer = reach_lease::work::Scope::from(
+                &workers
+                    .settings
+                    .works
+                    .open(member, "native-fixture-peer", "isolated-native")
+                    .unwrap(),
+            );
+            assert_ne!(scope.work, peer.work);
+            assert!(matches!(
+                workers.open_for_connection(member, &peer.work, &id).await,
+                SiteActivation::Ready
+            ));
+            let peer_page = workers
+                .pages(member, &peer.work, &id)
+                .await
+                .unwrap()
+                .remove(0);
+            assert_ne!(page, peer_page);
+            let peer_read = workers
+                .read_native_soc(
+                    &peer,
+                    &id,
+                    &peer_page,
+                    SocRead::SelectedInvestigation {
+                        tenant: "tenant-b",
+                        case_id: "case-tenant-b",
+                        alert: (alert_b, "aella-ser-fixture"),
+                        start: 0,
+                        end: 3599999,
+                        min_score: Some(70.0),
+                        include_source: false,
+                    },
+                    bounds(),
+                )
+                .await;
+            assert_eq!(peer_read["status"], "OK", "{peer_read}");
+            assert_eq!(peer_read["data"]["case"]["cust_id"], "tenant-b");
+            let foreign = workers
+                .artifact(
+                    member,
+                    &peer.work,
+                    &id,
+                    ArtifactOp::Read {
+                        id: artifact_id.clone(),
+                        options: Default::default(),
+                    },
+                )
+                .await;
+            assert!(!matches!(
+                foreign,
+                Some(ArtifactAnswer::Read(
+                    reach_artifact::ReadOutcome::Data { .. }
+                ))
+            ));
+            let wrong_page = workers
+                .read_native_soc(
+                    &peer,
+                    &id,
+                    &page,
+                    SocRead::SelectedInvestigation {
+                        tenant: "tenant-a",
+                        case_id: "case-tenant-a",
+                        alert: (alert_a, "aella-ser-fixture"),
+                        start: 0,
+                        end: 3599999,
+                        min_score: Some(70.0),
+                        include_source: false,
+                    },
+                    bounds(),
+                )
+                .await;
+            assert_ne!(wrong_page["status"], "OK", "{wrong_page}");
+            workers
+                .settings
+                .works
+                .close(member, "native-fixture-peer", &peer.work)
+                .unwrap();
+            assert!(workers.pin_native(&peer, &id).await.is_none());
+            assert!(workers.close_work(member, &peer.work).await);
+            assert!(workers.pin_native(&scope, &id).await.is_some());
             for (variant, expected, cases, relations, alerts, pages) in [
                 ("missing-relation", "NOT_OBSERVED", 1, 1, 0, 0),
                 ("duplicate-relation", "UPSTREAM_ERROR", 1, 1, 0, 0),
@@ -1238,8 +1355,9 @@ async fn run_fixture(mode: Fault) {
                     "cases":cases,"relations":relations,"alerts":alerts,"pages":pages,"effects":0}),
                     "{variant}"
                 );
-                let Some(ArtifactAnswer::Reply(list)) =
-                    workers.artifact(member, &id, ArtifactOp::List).await
+                let Some(ArtifactAnswer::Reply(list)) = workers
+                    .artifact(member, &scope.work, &id, ArtifactOp::List)
+                    .await
                 else {
                     panic!("missing list");
                 };
@@ -1263,7 +1381,7 @@ async fn run_fixture(mode: Fault) {
             );
             let target = workers
                 .native_soc_artifact(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     SocRead::SelectedAlertSource {
@@ -1277,7 +1395,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(target["status"], "OK", "{target}");
             let collection = workers
                 .native_soc_artifact(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     SocRead::SelectedCollection {
@@ -1318,7 +1436,7 @@ async fn run_fixture(mode: Fault) {
             ] {
                 let denied = workers
                     .native_soc_receipt_followup(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         tenant,
@@ -1332,7 +1450,7 @@ async fn run_fixture(mode: Fault) {
             }
             let batch = workers
                 .native_soc_receipt_followup(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1363,7 +1481,7 @@ async fn run_fixture(mode: Fault) {
             );
             let rejected = workers
                 .native_soc_receipt_followup(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1377,7 +1495,7 @@ async fn run_fixture(mode: Fault) {
             assert!(rejected.get("data").is_none());
             let invalid = workers
                 .native_soc_receipt_followup(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1413,7 +1531,7 @@ async fn run_fixture(mode: Fault) {
             };
             let denied = workers
                 .native_soc_analysis_artifact(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1426,7 +1544,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(denied["status"], "ARTIFACT_UNAVAILABLE", "{denied}");
             let denied = workers
                 .native_soc_analysis_artifact(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-b",
@@ -1439,7 +1557,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(denied["status"], "INVALID_INPUT", "{denied}");
             let denied = workers
                 .native_soc_analysis_artifact(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1452,7 +1570,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(denied["status"], "INVALID_INPUT", "{denied}");
             let denied = workers
                 .native_soc_analysis_artifact(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1468,7 +1586,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(denied["status"], "DEADLINE_REACHED", "{denied}");
             let result = workers
                 .native_soc_analysis_artifact(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1483,6 +1601,7 @@ async fn run_fixture(mode: Fault) {
                 workers
                     .artifact(
                         member,
+                        &scope.work,
                         &id,
                         ArtifactOp::Read {
                             id: result["data"]["id"].as_str().unwrap().to_owned(),
@@ -1522,7 +1641,7 @@ async fn run_fixture(mode: Fault) {
             );
             let denied = workers
                 .native_soc_analysis_artifact(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1535,8 +1654,9 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(denied["status"], "INVALID_INPUT", "{denied}");
             assert_eq!(admitted["execution_authority"], "unverified");
             assert_eq!(admitted["coverage"]["completeness"], "unverified");
-            let Some(ArtifactAnswer::Reply(list)) =
-                workers.artifact(member, &id, ArtifactOp::List).await
+            let Some(ArtifactAnswer::Reply(list)) = workers
+                .artifact(member, &scope.work, &id, ArtifactOp::List)
+                .await
             else {
                 panic!("missing analysis list");
             };
@@ -1571,7 +1691,7 @@ async fn run_fixture(mode: Fault) {
             );
             let denied = workers
                 .native_soc_alert_comment_plans(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1580,8 +1700,9 @@ async fn run_fixture(mode: Fault) {
                 )
                 .await;
             assert_eq!(denied["status"], "REVISION_CHANGED", "{denied}");
-            let Some(ArtifactAnswer::Reply(list)) =
-                workers.artifact(member, &id, ArtifactOp::List).await
+            let Some(ArtifactAnswer::Reply(list)) = workers
+                .artifact(member, &scope.work, &id, ArtifactOp::List)
+                .await
             else {
                 panic!("missing source-drift list");
             };
@@ -1599,7 +1720,7 @@ async fn run_fixture(mode: Fault) {
             );
             let alert_manifest = workers
                 .native_soc_alert_comment_plans(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1611,6 +1732,7 @@ async fn run_fixture(mode: Fault) {
             let read_manifest = |artifact_id: String| {
                 workers.artifact(
                     member,
+                    &scope.work,
                     &id,
                     ArtifactOp::Read {
                         id: artifact_id,
@@ -1652,7 +1774,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(manifest["native_ai_field"], false);
             let rejected = workers
                 .native_soc_alert_comment_plans(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-b",
@@ -1667,7 +1789,7 @@ async fn run_fixture(mode: Fault) {
             };
             let rejected = workers
                 .native_soc_alert_comment_plans(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1676,8 +1798,9 @@ async fn run_fixture(mode: Fault) {
                 )
                 .await;
             assert_eq!(rejected["status"], "ARTIFACT_UNAVAILABLE", "{rejected}");
-            let Some(ArtifactAnswer::Reply(list)) =
-                workers.artifact(member, &id, ArtifactOp::List).await
+            let Some(ArtifactAnswer::Reply(list)) = workers
+                .artifact(member, &scope.work, &id, ArtifactOp::List)
+                .await
             else {
                 panic!("missing manifest list");
             };
@@ -1707,7 +1830,7 @@ async fn run_fixture(mode: Fault) {
             );
             let inventory = workers
                 .native_soc_case_inventory_artifact(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1722,7 +1845,7 @@ async fn run_fixture(mode: Fault) {
             };
             let bundle = workers
                 .native_soc_receipt_followup(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1741,7 +1864,7 @@ async fn run_fixture(mode: Fault) {
             };
             let denied = workers
                 .native_soc_receipt_followup(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1754,7 +1877,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(denied["status"], "NOT_OBSERVED", "{denied}");
             let denied = workers
                 .native_soc_receipt_followup(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1773,7 +1896,7 @@ async fn run_fixture(mode: Fault) {
             case_analysis["analysis_timestamp_ms"] = json!(crate::now());
             let case_result = workers
                 .native_soc_analysis_artifact(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1803,7 +1926,7 @@ async fn run_fixture(mode: Fault) {
             );
             let denied = workers
                 .native_soc_case_comment_preview(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1814,7 +1937,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(denied["status"], "REVISION_CHANGED", "{denied}");
             let denied = workers
                 .execute_native_soc_case_comment(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1826,7 +1949,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(denied["status"], "REVISION_CHANGED", "{denied}");
             let denied = workers
                 .native_soc_alert_comment_plans(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1835,8 +1958,9 @@ async fn run_fixture(mode: Fault) {
                 )
                 .await;
             assert_eq!(denied["status"], "REVISION_CHANGED", "{denied}");
-            let Some(ArtifactAnswer::Reply(list)) =
-                workers.artifact(member, &id, ArtifactOp::List).await
+            let Some(ArtifactAnswer::Reply(list)) = workers
+                .artifact(member, &scope.work, &id, ArtifactOp::List)
+                .await
             else {
                 panic!("missing case source-drift list");
             };
@@ -1860,7 +1984,7 @@ async fn run_fixture(mode: Fault) {
             // without converting the external classification into a DP field.
             let case_manifest = workers
                 .native_soc_alert_comment_plans(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1908,7 +2032,7 @@ async fn run_fixture(mode: Fault) {
             );
             let denied = workers
                 .native_soc_alert_comment_plans(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1917,8 +2041,9 @@ async fn run_fixture(mode: Fault) {
                 )
                 .await;
             assert_eq!(denied["status"], "REVISION_CHANGED", "{denied}");
-            let Some(ArtifactAnswer::Reply(list)) =
-                workers.artifact(member, &id, ArtifactOp::List).await
+            let Some(ArtifactAnswer::Reply(list)) = workers
+                .artifact(member, &scope.work, &id, ArtifactOp::List)
+                .await
             else {
                 panic!("missing post-rejection list");
             };
@@ -1941,7 +2066,7 @@ async fn run_fixture(mode: Fault) {
             );
             let preview = workers
                 .native_soc_case_comment_preview(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -1963,7 +2088,7 @@ async fn run_fixture(mode: Fault) {
             );
             let wrong = workers
                 .native_soc_case_comment_preview(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-b",
@@ -1986,7 +2111,7 @@ async fn run_fixture(mode: Fault) {
             // HTTPS fixture, not an actual DP. The prior preview is inert.
             let plan = workers
                 .native_soc_case_comment_write_plan(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -2016,7 +2141,7 @@ async fn run_fixture(mode: Fault) {
             let comment_request = Uuid::new_v4();
             let answer = workers
                 .execute_native_soc_case_comment(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -2030,12 +2155,12 @@ async fn run_fixture(mode: Fault) {
                 json!({"status":"VERIFIED","data":{"id":"fixture-ai-comment"}})
             );
             assert!(workers
-                .native_schedule_receipt(member, &id, comment_request)
+                .native_schedule_receipt(&scope, &id, comment_request)
                 .await
                 .is_some());
             let replay = workers
                 .execute_native_soc_case_comment(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -2053,7 +2178,7 @@ async fn run_fixture(mode: Fault) {
             );
             let fresh = workers
                 .execute_native_soc_case_comment(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -2089,7 +2214,7 @@ async fn run_fixture(mode: Fault) {
             use crate::native::AthRead;
             let run = |tenant| {
                 workers.read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::SelectedQueries(tenant),
@@ -2111,7 +2236,7 @@ async fn run_fixture(mode: Fault) {
             use crate::native::SocRead;
             let query = |tenant, q| {
                 workers.read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::SelectedQuery { tenant, id: q },
@@ -2130,7 +2255,7 @@ async fn run_fixture(mode: Fault) {
             );
             let watchers = |tenant| {
                 workers.read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::SelectedWatchers(tenant),
@@ -2139,7 +2264,7 @@ async fn run_fixture(mode: Fault) {
             };
             let watcher = |tenant, w| {
                 workers.read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::SelectedWatcher { tenant, id: w },
@@ -2181,7 +2306,7 @@ async fn run_fixture(mode: Fault) {
             );
             let lifecycle = |tenant, w, desired_active, expected_revision| {
                 workers.read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::SelectedLifecycle {
@@ -2309,7 +2434,7 @@ async fn run_fixture(mode: Fault) {
             );
             let cases = |tenant| {
                 workers.read_native_soc(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     SocRead::SelectedCases(tenant),
@@ -2318,7 +2443,7 @@ async fn run_fixture(mode: Fault) {
             };
             let case = |tenant, c| {
                 workers.read_native_soc(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     SocRead::SelectedCase { tenant, id: c },
@@ -2345,7 +2470,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(cases("missing").await["status"], "NOT_OBSERVED");
             let events = |tenant| {
                 workers.read_native_soc(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     SocRead::SelectedEvents {
@@ -2361,7 +2486,7 @@ async fn run_fixture(mode: Fault) {
             };
             let alert = |tenant, reference| {
                 workers.read_native_soc(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     SocRead::SelectedAlert {
@@ -2388,7 +2513,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(events("missing").await["status"], "NOT_OBSERVED");
             let collection = workers
                 .read_native_soc(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     SocRead::SelectedCollection {
@@ -2412,7 +2537,7 @@ async fn run_fixture(mode: Fault) {
             );
             let receipt = workers
                 .native_soc_selected_report_artifact(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -2435,6 +2560,7 @@ async fn run_fixture(mode: Fault) {
                 })) = workers
                     .artifact(
                         member,
+                        &scope.work,
                         &id,
                         ArtifactOp::Read {
                             id: artifact_id.clone(),
@@ -2496,7 +2622,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(events("tenant-a").await["status"], "FORBIDDEN");
             let refused = workers
                 .native_soc_selected_report_artifact(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     "tenant-a",
@@ -2508,8 +2634,9 @@ async fn run_fixture(mode: Fault) {
                 .await;
             assert_eq!(refused["status"], "FORBIDDEN", "{refused}");
             assert!(refused.get("data").is_none());
-            let Some(ArtifactAnswer::Reply(list)) =
-                workers.artifact(member, &id, ArtifactOp::List).await
+            let Some(ArtifactAnswer::Reply(list)) = workers
+                .artifact(member, &scope.work, &id, ArtifactOp::List)
+                .await
             else {
                 panic!("selected artifact list missing");
             };
@@ -2599,7 +2726,7 @@ async fn run_fixture(mode: Fault) {
             use crate::native::AthRead;
             let initial = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::WatcherDefinition("watcher-1"),
@@ -2608,7 +2735,7 @@ async fn run_fixture(mode: Fault) {
                 .await;
             let query = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::SavedDefinition("query-1"),
@@ -2621,7 +2748,7 @@ async fn run_fixture(mode: Fault) {
             let qr = query["data"]["definition_revision"].as_str().unwrap();
             let run = |rev, active| {
                 workers.read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::Lifecycle {
@@ -2650,7 +2777,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(run(old, false).await["status"], "REVISION_CHANGED");
             let active = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::WatcherDefinition("watcher-1"),
@@ -2686,14 +2813,14 @@ async fn run_fixture(mode: Fault) {
         if soc {
             use crate::native::SocRead;
             let list = workers
-                .read_native_soc(member, &id, &page, SocRead::Cases, bounds())
+                .read_native_soc(&scope, &id, &page, SocRead::Cases, bounds())
                 .await;
             assert_eq!(list["status"], "OK", "{list}");
             assert_eq!(list["data"]["observed_count"], 1);
             assert!(list["data"].get("reported_total").is_none());
             let analysis = workers
                 .read_native_soc(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     SocRead::Investigation {
@@ -2717,7 +2844,7 @@ async fn run_fixture(mode: Fault) {
             );
             let collection = workers
                 .read_native_soc(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     SocRead::Collection {
@@ -2748,7 +2875,7 @@ async fn run_fixture(mode: Fault) {
             let began = Instant::now();
             let full = workers
                 .read_native_soc(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     SocRead::Collection {
@@ -2797,7 +2924,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
             let foreign = workers
                 .read_native_soc(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     SocRead::Collection {
@@ -2824,7 +2951,7 @@ async fn run_fixture(mode: Fault) {
             // page operation. Verify the same caller deadline guard first.
             let short = workers
                 .native_soc_report_artifact(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     0,
@@ -2841,7 +2968,7 @@ async fn run_fixture(mode: Fault) {
             let began = Instant::now();
             let receipt = workers
                 .native_soc_report_artifact(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     0,
@@ -2870,6 +2997,7 @@ async fn run_fixture(mode: Fault) {
                 let result = workers
                     .artifact(
                         member,
+                        &scope.work,
                         &id,
                         ArtifactOp::Read {
                             id: artifact_id.clone(),
@@ -2944,12 +3072,13 @@ async fn run_fixture(mode: Fault) {
             output.read_line(&mut line).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ready"], true);
             let foreign_report = workers
-                .native_soc_report_artifact(member, &id, &page, 0, 7200000, Some(70.0), bounds())
+                .native_soc_report_artifact(&scope, &id, &page, 0, 7200000, Some(70.0), bounds())
                 .await;
             assert_eq!(foreign_report["status"], "FORBIDDEN");
             assert!(foreign_report.get("data").is_none());
-            let Some(ArtifactAnswer::Reply(list)) =
-                workers.artifact(member, &id, ArtifactOp::List).await
+            let Some(ArtifactAnswer::Reply(list)) = workers
+                .artifact(member, &scope.work, &id, ArtifactOp::List)
+                .await
             else {
                 panic!("artifact list missing");
             };
@@ -2957,6 +3086,7 @@ async fn run_fixture(mode: Fault) {
             assert!(workers
                 .artifact(
                     "fixture-unrelated-member",
+                    &fixture_scope(workers, "fixture-unrelated-member").work,
                     &id,
                     ArtifactOp::Read {
                         id: artifact_id.clone(),
@@ -2968,7 +3098,7 @@ async fn run_fixture(mode: Fault) {
 
             let wrong = workers
                 .read_native_soc(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     SocRead::Case {
@@ -2992,10 +3122,11 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(counts["writes"], 0);
             assert_eq!(counts["creationWrites"], 0);
             assert_eq!(counts["manualWrites"], 0);
-            assert!(workers.close_site(member, &id).await);
+            assert!(workers.close_work_site(member, &scope.work, &id).await);
             assert!(workers
                 .artifact(
                     member,
+                    &scope.work,
                     &id,
                     ArtifactOp::Read {
                         id: artifact_id,
@@ -3011,7 +3142,7 @@ async fn run_fixture(mode: Fault) {
             use crate::native::AthRead;
             let before = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::SavedDefinition("query-1"),
@@ -3020,7 +3151,7 @@ async fn run_fixture(mode: Fault) {
                 .await;
             let watcher = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::WatcherDefinition("watcher-1"),
@@ -3036,7 +3167,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(
                 workers
                     .execute_native_query_rename(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         Uuid::new_v4(),
@@ -3047,7 +3178,7 @@ async fn run_fixture(mode: Fault) {
                 "REVISION_CHANGED"
             );
             let result = workers
-                .execute_native_query_rename(member, &id, &page, request, params.clone(), bounds())
+                .execute_native_query_rename(&scope, &id, &page, request, params.clone(), bounds())
                 .await;
             assert_eq!(
                 result["status"],
@@ -3059,7 +3190,7 @@ async fn run_fixture(mode: Fault) {
                 "{result}"
             );
             let repeat = workers
-                .execute_native_query_rename(member, &id, &page, request, params.clone(), bounds())
+                .execute_native_query_rename(&scope, &id, &page, request, params.clone(), bounds())
                 .await;
             assert_eq!(
                 repeat["status"],
@@ -3081,25 +3212,25 @@ async fn run_fixture(mode: Fault) {
                 line.clear();
                 output.read_line(&mut line).unwrap();
                 let recovered = workers
-                    .reconcile_native_schedule(member, &id, &page, request, bounds())
+                    .reconcile_native_schedule(&scope, &id, &page, request, bounds())
                     .await;
                 assert_eq!(recovered["status"], "VERIFIED", "{recovered}");
             }
             if mode == Fault::QueryRename(2) {
                 assert_eq!(
                     workers
-                        .reconcile_native_schedule(member, &id, &page, request, bounds())
+                        .reconcile_native_schedule(&scope, &id, &page, request, bounds())
                         .await["status"],
                     "PENDING"
                 );
                 assert_eq!(
-                    workers.native_schedule_receipt(member, &id, request).await,
+                    workers.native_schedule_receipt(&scope, &id, request).await,
                     None
                 );
             } else {
                 let after = workers
                     .read_native_ath(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         AthRead::SavedDefinition("query-1"),
@@ -3113,14 +3244,14 @@ async fn run_fixture(mode: Fault) {
                     after["data"]["definition_revision"]
                 );
                 assert_eq!(
-                    workers.native_schedule_receipt(member, &id, request).await,
+                    workers.native_schedule_receipt(&scope, &id, request).await,
                     Some(reach_state::native_intent::TerminalReceipt::Verified)
                 );
             }
             assert_eq!(
                 workers
                     .read_native_ath(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         AthRead::WatcherDefinition("watcher-1"),
@@ -3148,7 +3279,7 @@ async fn run_fixture(mode: Fault) {
             use crate::native::AthRead;
             let before = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::WatcherDefinition("watcher-1"),
@@ -3159,7 +3290,7 @@ async fn run_fixture(mode: Fault) {
             let rev = before["data"]["definition_revision"].as_str().unwrap();
             let bad = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::PlanManualRun {
@@ -3173,7 +3304,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(bad["status"], "REVISION_CHANGED", "{bad}");
             let plan = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::PlanManualRun {
@@ -3214,12 +3345,12 @@ async fn run_fixture(mode: Fault) {
                     json!({"status":"ACKNOWLEDGED_UNVERIFIED","data":{"response_code":200}})
                 };
                 let result = workers
-                    .execute_native_manual(member, &id, &page, request, params.clone(), bounds())
+                    .execute_native_manual(&scope, &id, &page, request, params.clone(), bounds())
                     .await;
                 assert_eq!(result, expected, "{result}");
                 let history = workers
                     .read_native_ath(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         AthRead::RunHistory {
@@ -3234,7 +3365,7 @@ async fn run_fixture(mode: Fault) {
                 assert_eq!(
                     workers
                         .execute_native_manual(
-                            member,
+                            &scope,
                             &id,
                             &page,
                             request,
@@ -3246,18 +3377,18 @@ async fn run_fixture(mode: Fault) {
                 );
                 assert_eq!(
                     workers
-                        .execute_native_manual(member, &id, &page, Uuid::new_v4(), params, bounds())
+                        .execute_native_manual(&scope, &id, &page, Uuid::new_v4(), params, bounds())
                         .await["status"],
                     "TARGET_BUSY"
                 );
                 assert_eq!(
                     workers
-                        .reconcile_native_schedule(member, &id, &page, request, bounds())
+                        .reconcile_native_schedule(&scope, &id, &page, request, bounds())
                         .await,
                     expected
                 );
                 assert_eq!(
-                    workers.native_schedule_receipt(member, &id, request).await,
+                    workers.native_schedule_receipt(&scope, &id, request).await,
                     None
                 );
                 fixture
@@ -3280,7 +3411,7 @@ async fn run_fixture(mode: Fault) {
             use crate::native::AthRead;
             let q = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::SavedDefinition("query-1"),
@@ -3289,7 +3420,7 @@ async fn run_fixture(mode: Fault) {
                 .await;
             let w = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     AthRead::WatcherDefinition("watcher-1"),
@@ -3311,7 +3442,7 @@ async fn run_fixture(mode: Fault) {
             }
             let first = workers
                 .execute_native_condition_workflow(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     request,
@@ -3348,7 +3479,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(
                 workers
                     .execute_native_condition_workflow(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         request,
@@ -3362,13 +3493,17 @@ async fn run_fixture(mode: Fault) {
             // invocation on the original Worker. The checkpoint must survive.
             assert!(workers.close_all().await);
             assert!(matches!(
-                workers.open_for_connection(member, &id).await,
+                workers.open_for_connection(member, &scope.work, &id).await,
                 SiteActivation::Ready
             ));
-            let page = workers.pages(member, &id).await.unwrap().remove(0);
+            let page = workers
+                .pages(member, &scope.work, &id)
+                .await
+                .unwrap()
+                .remove(0);
             let resumed = workers
                 .execute_native_condition_workflow(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     request,
@@ -3382,7 +3517,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(
                 workers
                     .execute_native_condition_workflow(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         request,
@@ -3395,7 +3530,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(
                 workers
                     .read_native_ath(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         AthRead::SavedDefinition("query-1"),
@@ -3422,7 +3557,7 @@ async fn run_fixture(mode: Fault) {
         if edit {
             let before = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     crate::native::AthRead::WatcherDefinition("watcher-1"),
@@ -3442,7 +3577,7 @@ async fn run_fixture(mode: Fault) {
                 parameters["expected_definition"]["query_id"] = before["data"]["query_id"].clone();
                 let destination = workers
                     .read_native_ath(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         crate::native::AthRead::SavedDefinition("query-compound"),
@@ -3458,7 +3593,7 @@ async fn run_fixture(mode: Fault) {
                 assert_eq!(
                     workers
                         .execute_native_schedule(
-                            member,
+                            &scope,
                             &id,
                             &page,
                             Uuid::new_v4(),
@@ -3473,7 +3608,7 @@ async fn run_fixture(mode: Fault) {
                 assert_eq!(
                     workers
                         .execute_native_schedule(
-                            member,
+                            &scope,
                             &id,
                             &page,
                             Uuid::new_v4(),
@@ -3488,17 +3623,17 @@ async fn run_fixture(mode: Fault) {
             stale["expected_definition"]["revision"] = json!("0".repeat(64));
             assert_eq!(
                 workers
-                    .execute_native_schedule(member, &id, &page, Uuid::new_v4(), stale, bounds())
+                    .execute_native_schedule(&scope, &id, &page, Uuid::new_v4(), stale, bounds())
                     .await["status"],
                 "REVISION_CHANGED"
             );
             let answer = workers
-                .execute_native_schedule(member, &id, &page, request, parameters.clone(), bounds())
+                .execute_native_schedule(&scope, &id, &page, request, parameters.clone(), bounds())
                 .await;
             assert_eq!(answer["status"], "VERIFIED", "{answer}");
             let after = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     crate::native::AthRead::WatcherDefinition("watcher-1"),
@@ -3518,7 +3653,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(
                 workers
                     .execute_native_schedule(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         request,
@@ -3531,7 +3666,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(
                 workers
                     .execute_native_schedule(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         Uuid::new_v4(),
@@ -3559,7 +3694,7 @@ async fn run_fixture(mode: Fault) {
         if clone {
             let before = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     crate::native::AthRead::WatcherDefinition("watcher-1"),
@@ -3576,7 +3711,7 @@ async fn run_fixture(mode: Fault) {
             for (bad, expected) in [(stale, "REVISION_CHANGED"), (changed, "CONFLICT")] {
                 let answer = workers
                     .execute_native_creation(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         Uuid::new_v4(),
@@ -3588,7 +3723,7 @@ async fn run_fixture(mode: Fault) {
             }
             let answer = workers
                 .execute_native_creation(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     request,
@@ -3602,7 +3737,7 @@ async fn run_fixture(mode: Fault) {
             );
             let source = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     crate::native::AthRead::WatcherDefinition("watcher-1"),
@@ -3612,7 +3747,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(source, before);
             let target = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     crate::native::AthRead::WatcherDefinition("watcher-created"),
@@ -3628,7 +3763,7 @@ async fn run_fixture(mode: Fault) {
             {
                 let answer = workers
                     .execute_native_creation(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         retry,
@@ -3673,7 +3808,7 @@ async fn run_fixture(mode: Fault) {
             ))
             .unwrap();
             use crate::native::AthRead;
-            let read = |op| workers.read_native_ath(member, &id, &page, op, bounds());
+            let read = |op| workers.read_native_ath(&scope, &id, &page, op, bounds());
             let q = read(AthRead::SavedDefinition("query-compound")).await;
             let w = read(AthRead::WatcherDefinition("watcher-compound")).await;
             assert_eq!(q["status"], "OK", "{q}");
@@ -3742,7 +3877,7 @@ async fn run_fixture(mode: Fault) {
                 assert_eq!(
                     workers
                         .execute_native_creation(
-                            member,
+                            &scope,
                             &id,
                             &page,
                             Uuid::new_v4(),
@@ -3755,7 +3890,7 @@ async fn run_fixture(mode: Fault) {
             }
             let answer = workers
                 .execute_native_creation(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     request,
@@ -3770,7 +3905,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(
                 workers
                     .execute_native_creation(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         request,
@@ -3781,7 +3916,7 @@ async fn run_fixture(mode: Fault) {
                 "REQUEST_ID_IN_USE"
             );
             assert_eq!(
-                workers.native_schedule_receipt(member, &id, request).await,
+                workers.native_schedule_receipt(&scope, &id, request).await,
                 Some(reach_state::native_intent::TerminalReceipt::Verified)
             );
             fixture
@@ -3803,19 +3938,22 @@ async fn run_fixture(mode: Fault) {
             let ath = creation.expect("race requires create");
             let (operation, parameters, _) = fixture_creation(ath);
             let other_member = "fixture-peer-member";
+            let other_scope = fixture_scope(workers, other_member);
             let other_site = peer.site_id.to_string();
             assert!(matches!(
-                workers.open_for_connection(other_member, &other_site).await,
+                workers
+                    .open_for_connection(other_member, &other_scope.work, &other_site)
+                    .await,
                 SiteActivation::Ready
             ));
             let other_page = workers
-                .pages(other_member, &other_site)
+                .pages(other_member, &other_scope.work, &other_site)
                 .await
                 .unwrap()
                 .remove(0);
-            let (_, _, lease_a, _) = workers.native_route(member, &id).await.unwrap();
+            let (_, _, lease_a, _) = workers.native_route(&scope, &id).await.unwrap();
             let (_, _, lease_b, _) = workers
-                .native_route(other_member, &other_site)
+                .native_route(&other_scope, &other_site)
                 .await
                 .unwrap();
             assert_ne!(lease_a.member, lease_b.member);
@@ -3840,7 +3978,7 @@ async fn run_fixture(mode: Fault) {
             let other_request = Uuid::new_v4();
             let (a, b) = tokio::join!(
                 workers.execute_native_creation(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     request,
@@ -3848,7 +3986,7 @@ async fn run_fixture(mode: Fault) {
                     bounds()
                 ),
                 workers.execute_native_creation(
-                    other_member,
+                    &other_scope,
                     &other_site,
                     &other_page,
                     other_request,
@@ -3889,41 +4027,53 @@ async fn run_fixture(mode: Fault) {
                 _ => panic!("expected one durable admission: {a}, {b}"),
             };
             let pending = workers
-                .discover_native_pending(winner_member, winner_site)
+                .discover_native_pending(&fixture_scope(workers, winner_member), winner_site)
                 .await
                 .unwrap();
             assert_eq!(pending.len(), 1);
             assert_eq!(pending[0].request, winner_request);
             assert!(pending[0].dispatched && !pending[0].quiesced);
             assert!(workers
-                .discover_native_pending(loser_member, loser_site)
+                .discover_native_pending(&fixture_scope(workers, loser_member), loser_site)
                 .await
                 .unwrap()
                 .is_empty());
             let (_, _, winner_lease, _) = workers
-                .native_route(winner_member, winner_site)
+                .native_route(&fixture_scope(workers, winner_member), winner_site)
                 .await
                 .unwrap();
             let (_, _, loser_lease, _) = workers
-                .native_route(loser_member, loser_site)
+                .native_route(&fixture_scope(workers, loser_member), loser_site)
                 .await
                 .unwrap();
             let recovered = workers
                 .settings
                 .leases
-                .recover_native(&key, &winner_lease, winner_request)
+                .scoped_native_ledger(
+                    &winner_lease,
+                    &workers.settings.works,
+                    &fixture_scope(workers, &winner_lease.member),
+                )
+                .unwrap()
+                .recover_native(&key, winner_request)
                 .unwrap()
                 .unwrap();
             assert!(recovered.assigned_id.is_none());
             assert!(workers
                 .settings
                 .leases
-                .recover_native(&key, &loser_lease, winner_request)
+                .scoped_native_ledger(
+                    &loser_lease,
+                    &workers.settings.works,
+                    &fixture_scope(workers, &loser_lease.member)
+                )
+                .unwrap()
+                .recover_native(&key, winner_request)
                 .is_err());
             assert_eq!(
                 workers
                     .reconcile_native_schedule(
-                        loser_member,
+                        &fixture_scope(workers, loser_member),
                         loser_site,
                         loser_page,
                         winner_request,
@@ -3935,7 +4085,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(
                 workers
                     .execute_native_creation(
-                        winner_member,
+                        &fixture_scope(workers, winner_member),
                         winner_site,
                         winner_page,
                         winner_request,
@@ -3948,7 +4098,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(
                 workers
                     .execute_native_creation(
-                        loser_member,
+                        &fixture_scope(workers, loser_member),
                         loser_site,
                         loser_page,
                         loser_request,
@@ -3977,7 +4127,7 @@ async fn run_fixture(mode: Fault) {
             let (operation, parameters, _) = fixture_creation(ath);
             let answer = workers
                 .execute_native_creation(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     request,
@@ -3986,7 +4136,7 @@ async fn run_fixture(mode: Fault) {
                 )
                 .await;
             assert_eq!(answer["status"], "PENDING", "{answer}");
-            let pending = workers.discover_native_pending(member, &id).await.unwrap();
+            let pending = workers.discover_native_pending(&scope, &id).await.unwrap();
             assert_eq!(pending.len(), 1);
             assert_eq!(pending[0].request, request);
             assert!(pending[0].dispatched);
@@ -3994,7 +4144,7 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(
                 workers
                     .execute_native_creation(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         request,
@@ -4005,7 +4155,7 @@ async fn run_fixture(mode: Fault) {
                 "PENDING"
             );
             assert!(workers
-                .native_schedule_receipt(member, &id, request)
+                .native_schedule_receipt(&scope, &id, request)
                 .await
                 .is_none());
             fixture
@@ -4056,11 +4206,11 @@ async fn run_fixture(mode: Fault) {
                 ),
             ] {
                 let actual = workers
-                    .read_native_ath(member, &id, &page, read, bounds())
+                    .read_native_ath(&scope, &id, &page, read, bounds())
                     .await;
                 assert_eq!(actual, json!({"status":"OK","data":expected}));
             }
-            let read = |op| workers.read_native_ath(member, &id, &page, op, bounds());
+            let read = |op| workers.read_native_ath(&scope, &id, &page, op, bounds());
             let q = read(AthRead::SavedDefinition("query-1")).await;
             assert_eq!(q["status"], "OK", "{q}");
             let rev = q["data"]["definition_revision"].as_str().unwrap();
@@ -4286,7 +4436,7 @@ async fn run_fixture(mode: Fault) {
             );
             assert_eq!(
                 workers
-                    .read_native_ath(member, &id, &page, AthRead::Watcher("../bad"), bounds())
+                    .read_native_ath(&scope, &id, &page, AthRead::Watcher("../bad"), bounds())
                     .await["status"],
                 "INVALID_INPUT"
             );
@@ -4333,7 +4483,7 @@ async fn run_fixture(mode: Fault) {
                 let creation_request = Uuid::new_v4();
                 let actual = workers
                     .execute_native_creation(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         creation_request,
@@ -4349,7 +4499,7 @@ async fn run_fixture(mode: Fault) {
                 assert_eq!(
                     workers
                         .execute_native_creation(
-                            member,
+                            &scope,
                             &id,
                             &page,
                             creation_request,
@@ -4361,7 +4511,7 @@ async fn run_fixture(mode: Fault) {
                 );
                 assert_eq!(
                     workers
-                        .native_schedule_receipt(member, &id, creation_request)
+                        .native_schedule_receipt(&scope, &id, creation_request)
                         .await,
                     Some(reach_state::native_intent::TerminalReceipt::Verified)
                 );
@@ -4381,7 +4531,7 @@ async fn run_fixture(mode: Fault) {
             );
         }
         let (original_worker, _, original_lease, _) =
-            workers.native_route(member, &id).await.unwrap();
+            workers.native_route(&scope, &id).await.unwrap();
         let answer = if held {
             // Poll the independent synthetic server, never an inferred timing.
             // Kill only this test's own Worker after the server has committed,
@@ -4399,7 +4549,7 @@ async fn run_fixture(mode: Fault) {
                     let (operation, parameters, _) = fixture_creation(ath);
                     workers
                         .execute_native_creation(
-                            member,
+                            &scope,
                             &id,
                             &page,
                             request,
@@ -4410,7 +4560,7 @@ async fn run_fixture(mode: Fault) {
                 } else {
                     workers
                         .execute_native_schedule(
-                            member,
+                            &scope,
                             &id,
                             &page,
                             request,
@@ -4441,7 +4591,13 @@ async fn run_fixture(mode: Fault) {
                 let pending = workers
                     .settings
                     .leases
-                    .discover_native(&key, &original_lease)
+                    .scoped_native_ledger(
+                        &original_lease,
+                        &workers.settings.works,
+                        &fixture_scope(workers, &original_lease.member),
+                    )
+                    .unwrap()
+                    .discover_native(&key)
                     .unwrap();
                 assert_eq!(pending.len(), 1);
                 assert!(pending[0].dispatched && !pending[0].quiesced);
@@ -4449,7 +4605,13 @@ async fn run_fixture(mode: Fault) {
                     let recovered = workers
                         .settings
                         .leases
-                        .recover_native(&key, &original_lease, request)
+                        .scoped_native_ledger(
+                            &original_lease,
+                            &workers.settings.works,
+                            &fixture_scope(workers, &original_lease.member),
+                        )
+                        .unwrap()
+                        .recover_native(&key, request)
                         .unwrap()
                         .unwrap();
                     assert!(recovered.assigned_id.is_none());
@@ -4489,7 +4651,7 @@ async fn run_fixture(mode: Fault) {
             result
         } else {
             workers
-                .execute_native_schedule(member, &id, &page, request, params.clone(), bounds())
+                .execute_native_schedule(&scope, &id, &page, request, params.clone(), bounds())
                 .await
         };
         assert_eq!(
@@ -4500,7 +4662,7 @@ async fn run_fixture(mode: Fault) {
         if let Some(before) = original_definition_revision {
             let after = workers
                 .read_native_ath(
-                    member,
+                    &scope,
                     &id,
                     &page,
                     crate::native::AthRead::WatcherDefinition("watcher-1"),
@@ -4520,17 +4682,23 @@ async fn run_fixture(mode: Fault) {
             let inventory = workers
                 .settings
                 .leases
-                .discover_native(&key, &original_lease)
+                .scoped_native_ledger(
+                    &original_lease,
+                    &workers.settings.works,
+                    &fixture_scope(workers, &original_lease.member),
+                )
+                .unwrap()
+                .discover_native(&key)
                 .unwrap();
             assert_eq!(inventory.len(), 1);
             assert!(inventory[0].dispatched && !inventory[0].quiesced);
             if worker_loss {
-                assert!(workers.discover_native_pending(member, &id).await.is_none());
+                assert!(workers.discover_native_pending(&scope, &id).await.is_none());
             } else {
                 // Cancellation alone must not promote the row; no new effect
                 // or positive readback is attempted until trusted retirement.
                 let recovery = workers
-                    .reconcile_native_schedule(member, &id, &page, request, bounds())
+                    .reconcile_native_schedule(&scope, &id, &page, request, bounds())
                     .await;
                 assert!(
                     matches!(
@@ -4542,14 +4710,14 @@ async fn run_fixture(mode: Fault) {
             }
             return;
         }
-        let inventory = workers.discover_native_pending(member, &id).await.unwrap();
+        let inventory = workers.discover_native_pending(&scope, &id).await.unwrap();
         if fault {
             assert_eq!(inventory.len(), 1);
             assert_eq!(inventory[0].request, request);
             assert!(inventory[0].dispatched && inventory[0].quiesced);
             assert_eq!(
                 workers
-                    .reconcile_native_schedule(member, &id, &page, request, bounds())
+                    .reconcile_native_schedule(&scope, &id, &page, request, bounds())
                     .await["status"],
                 "PENDING"
             );
@@ -4557,7 +4725,7 @@ async fn run_fixture(mode: Fault) {
             assert!(inventory.is_empty());
         }
         assert_eq!(
-            workers.native_schedule_receipt(member, &id, request).await,
+            workers.native_schedule_receipt(&scope, &id, request).await,
             if fault {
                 None
             } else {
@@ -4567,7 +4735,7 @@ async fn run_fixture(mode: Fault) {
         // A terminal ID is consumed before upstream planning, and pending
         // replay cannot dispatch. Test server counts all actual writes.
         let replay = workers
-            .execute_native_schedule(member, &id, &page, request, params, bounds())
+            .execute_native_schedule(&scope, &id, &page, request, params, bounds())
             .await;
         assert_eq!(
             replay["status"],
@@ -4637,24 +4805,35 @@ async fn run_fixture(mode: Fault) {
         )
         .unwrap();
         let workers = &app.workers;
+        let scope = fixture_scope(workers, "fixture-member");
         let result = async {
             assert!(matches!(
-                workers.open_for_connection(member, &id).await,
+                workers.open_for_connection(member, &scope.work, &id).await,
                 SiteActivation::Ready
             ));
-            let page = workers.pages(member, &id).await.unwrap().remove(0);
-            let pending = workers.discover_native_pending(member, &id).await.unwrap();
+            let page = workers
+                .pages(member, &scope.work, &id)
+                .await
+                .unwrap()
+                .remove(0);
+            let pending = workers.discover_native_pending(&scope, &id).await.unwrap();
             assert_eq!(pending.len(), 1);
             assert_eq!(pending[0].request, request);
             if let Some(ath) = creation {
                 let (operation, parameters, assigned) = fixture_creation(ath);
                 assert!(pending[0].dispatched && pending[0].quiesced);
                 // Graceful retirement proves local quiescence, not a remote ID.
-                let (_, _, lease, _) = workers.native_route(member, &id).await.unwrap();
+                let (_, _, lease, _) = workers.native_route(&scope, &id).await.unwrap();
                 let recovered = workers
                     .settings
                     .leases
-                    .recover_native(&key, &lease, request)
+                    .scoped_native_ledger(
+                        &lease,
+                        &workers.settings.works,
+                        &fixture_scope(workers, &lease.member),
+                    )
+                    .unwrap()
+                    .recover_native(&key, request)
                     .unwrap()
                     .unwrap();
                 assert_eq!(
@@ -4662,29 +4841,29 @@ async fn run_fixture(mode: Fault) {
                     creation_receipt.then_some(assigned)
                 );
                 let result = workers
-                    .reconcile_native_schedule(member, &id, &page, request, bounds())
+                    .reconcile_native_schedule(&scope, &id, &page, request, bounds())
                     .await;
                 if creation_receipt {
                     assert_eq!(result, json!({"status":"VERIFIED","data":{"id":assigned}}));
                     assert!(workers
-                        .discover_native_pending(member, &id)
+                        .discover_native_pending(&scope, &id)
                         .await
                         .unwrap()
                         .is_empty());
                     assert_eq!(
-                        workers.native_schedule_receipt(member, &id, request).await,
+                        workers.native_schedule_receipt(&scope, &id, request).await,
                         Some(reach_state::native_intent::TerminalReceipt::Verified)
                     );
                 } else {
                     assert_eq!(result["status"], "PENDING");
                     assert!(workers
-                        .native_schedule_receipt(member, &id, request)
+                        .native_schedule_receipt(&scope, &id, request)
                         .await
                         .is_none());
                 }
                 let replay = workers
                     .execute_native_creation(
-                        member,
+                        &scope,
                         &id,
                         &page,
                         request,
@@ -4742,14 +4921,14 @@ async fn run_fixture(mode: Fault) {
                         json!({"witness":variant})
                     );
                     let result = workers
-                        .reconcile_native_schedule(member, &id, &page, request, bounds())
+                        .reconcile_native_schedule(&scope, &id, &page, request, bounds())
                         .await;
                     assert_eq!(result["status"], "PENDING", "{variant}: {result}");
                     assert_eq!(
-                        workers.native_schedule_receipt(member, &id, request).await,
+                        workers.native_schedule_receipt(&scope, &id, request).await,
                         None
                     );
-                    let inventory = workers.discover_native_pending(member, &id).await.unwrap();
+                    let inventory = workers.discover_native_pending(&scope, &id).await.unwrap();
                     assert_eq!(inventory.len(), 1);
                     assert_eq!(inventory[0].request, request);
                     assert!(inventory[0].dispatched && inventory[0].quiesced);
@@ -4787,16 +4966,16 @@ async fn run_fixture(mode: Fault) {
                 );
             }
             let result = workers
-                .reconcile_native_schedule(member, &id, &page, request, bounds())
+                .reconcile_native_schedule(&scope, &id, &page, request, bounds())
                 .await;
             assert_eq!(result["status"], "VERIFIED", "{result}");
             assert!(workers
-                .discover_native_pending(member, &id)
+                .discover_native_pending(&scope, &id)
                 .await
                 .unwrap()
                 .is_empty());
             assert_eq!(
-                workers.native_schedule_receipt(member, &id, request).await,
+                workers.native_schedule_receipt(&scope, &id, request).await,
                 Some(reach_state::native_intent::TerminalReceipt::Verified)
             );
             fixture

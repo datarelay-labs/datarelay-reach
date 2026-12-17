@@ -611,10 +611,37 @@ fn verified_core_json(
     }
     serde_json::from_slice(bytes).ok()
 }
+// Historic envelopes remain readable only within their original allocation.
+// New scoped envelopes must carry all three provenance fields, and their
+// request hash must describe the entire operation (including batch references).
+fn scoped_envelope(v: &Value, legacy_len: usize) -> bool {
+    let Some(object) = v.as_object() else {
+        return false;
+    };
+    let fields = ["work_session", "work_generation", "request_sha256"];
+    if object.len() == legacy_len && fields.iter().all(|k| !object.contains_key(*k)) {
+        return true;
+    }
+    object.len() == legacy_len + fields.len()
+        && v["work_session"]
+            .as_str()
+            .is_some_and(reach_lease::work::valid_id)
+        && v["work_generation"].as_u64().is_some()
+        && v["request_sha256"]
+            == json!(format!(
+                "{:x}",
+                Sha256::digest(
+                    serde_json::to_vec(
+                        &json!({"operation":v["operation"],"parameters":v["parameters"]})
+                    )
+                    .expect("JSON value")
+                )
+            ))
+}
 // Validate a bundle independently of its producing worker. Every page
 // carries the original pinned relation revision and exact next offset.
 pub(crate) fn valid_source_bundle(v: &Value) -> bool {
-    if !v.as_object().is_some_and(|o| o.len() == 9)
+    if !scoped_envelope(v, 9)
         || v["operation"] != "internal.soc.selected_case_alerts"
         || v["parameters"]["include_source"] != true
     {
@@ -702,7 +729,7 @@ pub(crate) fn valid_source_bundle(v: &Value) -> bool {
 // Exact multi-document SER source bundle; every requested reference must
 // have one independently validated result, in order, with no partial success.
 pub(crate) fn valid_ser_source_batch(v: &Value) -> bool {
-    if !v.as_object().is_some_and(|o| o.len() == 8)
+    if !scoped_envelope(v, 8)
         || v["format"] != "reach-native-soc-ser-source-batch-v1"
         || v["operation"] != "internal.soc.selected_alert"
         || !v["parameters"].as_object().is_some_and(|o| o.len() == 2)
@@ -765,7 +792,8 @@ fn receipt_value(
     }
     let valid = match v["format"].as_str() {
         Some("reach-native-soc-report-v1") => {
-            valid_result(v["operation"].as_str()?, &v["parameters"], &v["result"])
+            scoped_envelope(&v, 8)
+                && valid_result(v["operation"].as_str()?, &v["parameters"], &v["result"])
         }
         Some("reach-native-soc-source-bundle-v1") => valid_source_bundle(&v),
         Some("reach-native-soc-ser-source-batch-v1") => valid_ser_source_batch(&v),
@@ -2503,6 +2531,16 @@ mod tests {
             "site_id":"site","page_id":"page","allocation_sha256":"allocation","observed_at_ms":1600,
             "parameters":{"selected_tenant_id":"tenant-a","references":refs[..16]},"pages":pages[..16]});
         assert!(valid_ser_source_batch(&bundle));
+        let mut scoped = bundle.clone();
+        scoped["work_session"] = json!("ws_11111111111111111111111111111111");
+        scoped["work_generation"] = json!(1);
+        scoped["request_sha256"] = json!(digest(&json!({
+            "operation": scoped["operation"], "parameters": scoped["parameters"]
+        }))
+        .unwrap());
+        assert!(valid_ser_source_batch(&scoped));
+        scoped["request_sha256"] = json!("0".repeat(64));
+        assert!(!valid_ser_source_batch(&scoped));
         let mut bad = bundle.clone();
         bad["pages"].as_array_mut().unwrap().pop();
         assert!(!valid_ser_source_batch(&bad));

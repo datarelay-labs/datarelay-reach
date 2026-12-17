@@ -298,10 +298,11 @@ impl AthRead<'_> {
 
 pub(crate) async fn preview(
     plane: &dyn Plane,
-    member: &str,
+    scope: &reach_lease::work::Scope,
     args: Value,
     bounds: Bounds,
 ) -> BindingReply {
+    let member = &scope.member;
     let Some(object) = args.as_object() else {
         return status("INVALID_INPUT");
     };
@@ -373,8 +374,8 @@ pub(crate) async fn preview(
         return status("DEADLINE_REACHED");
     }
     let outcome = plane
-        .page_call(
-            member,
+        .native_page_call(
+            scope,
             site_id,
             PageCall {
                 operation: "native_read".into(),
@@ -418,6 +419,13 @@ mod tests {
     use std::time::Duration;
     use tokio_util::sync::CancellationToken;
 
+    fn test_scope() -> reach_lease::work::Scope {
+        reach_lease::work::Scope {
+            member: "member".into(),
+            work: "ws_11111111111111111111111111111111".into(),
+            generation: 1,
+        }
+    }
     fn bounds() -> Bounds {
         Bounds {
             deadline: Instant::now() + Duration::from_secs(30),
@@ -446,7 +454,7 @@ mod tests {
         let answer = result(
             preview(
                 &fake,
-                "member",
+                &test_scope(),
                 json!({"site_id":id,"kind":"ath","id":"watcher","start":1000,"end":2000}),
                 bounds(),
             )
@@ -487,7 +495,7 @@ mod tests {
             for (key, value) in patch.as_object().unwrap() {
                 input[key] = value.clone();
             }
-            let answer = result(preview(&fake, "member", input, bounds()).await);
+            let answer = result(preview(&fake, &test_scope(), input, bounds()).await);
             assert_ne!(answer["status"], "OK");
         }
         assert!(fake.world.lock().unwrap().page_calls.is_empty());

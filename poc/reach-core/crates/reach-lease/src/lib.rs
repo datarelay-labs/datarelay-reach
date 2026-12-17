@@ -20,6 +20,7 @@
 //! the supervisor, independently of logical lease invalidation.
 
 mod native_ledger;
+pub mod work;
 pub use native_ledger::NativeLedger;
 
 use reach_state::{
@@ -237,7 +238,7 @@ impl LeaseManager {
         ttl_ms: Option<u64>,
         clock: fn() -> u64,
     ) -> Result<Self, Error> {
-        if !(1..=20).contains(&max_connections)
+        if !(1..=512).contains(&max_connections)
             || !(1..=20).contains(&per_connection)
             || ttl_ms == Some(0)
         {
@@ -885,6 +886,126 @@ mod native_intent_tests {
         );
         manager.close_session(&sa).unwrap();
         assert!(renewed.discover_native(&key).is_err());
+    }
+
+    #[test]
+    fn shared_work_registry_fences_native_dispatch_and_keeps_global_exclusion() {
+        let lab = Lab::new();
+        let manager = lab.manager();
+        let works = work::WorkRegistry::new(manager.store.clone(), 4, None).unwrap();
+        let a = work::Scope::from(&works.open("member", "c1", "reach").unwrap());
+        let b = work::Scope::from(&works.open("member", "c2", "soc").unwrap());
+        let sa = manager.open_session("member", &a.work).unwrap();
+        let sb = manager.open_session("member", &b.work).unwrap();
+        let la = manager.acquire_site(&sa, "site").unwrap();
+        let lb = manager.acquire_site(&sb, "site").unwrap();
+        let key = key();
+        let first = intent(&manager);
+        let ledger_a = manager.scoped_native_ledger(&la, &works, &a).unwrap();
+        let ledger_b = manager.scoped_native_ledger(&lb, &works, &b).unwrap();
+        let p = match ledger_a.reserve_native(&key, &first).unwrap() {
+            native_intent::Admission::Reserved(p) => p,
+            other => panic!("{other:?}"),
+        };
+        let request = ledger_a.discover_native(&key).unwrap()[0].request;
+        assert!(ledger_b.discover_native(&key).unwrap().is_empty());
+        assert!(ledger_b.recover_native(&key, request).is_err());
+        assert_eq!(
+            ledger_b.reserve_native(&key, &intent(&manager)).unwrap(),
+            native_intent::Admission::TargetBusy
+        );
+        assert!(manager
+            .scoped_native_ledger(&la, &works, &b)
+            .unwrap()
+            .native_lease_current()
+            .is_err());
+        works.renew_all().unwrap();
+        assert!(ledger_a.begin_native_dispatch(&key, p).is_err());
+        let renewed = works.scope("member", "c1", Some(&a.work)).unwrap();
+        let renewed_ledger = manager.scoped_native_ledger(&la, &works, &renewed).unwrap();
+        assert!(
+            !renewed_ledger
+                .recover_native(&key, request)
+                .unwrap()
+                .unwrap()
+                .dispatched
+        );
+        assert_eq!(
+            renewed_ledger.reserve_native(&key, &first).unwrap(),
+            native_intent::Admission::Pending
+        );
+        works.close("member", "c1", &a.work).unwrap();
+        assert!(renewed_ledger.discover_native(&key).is_err());
+    }
+
+    #[test]
+    fn actual_registry_fences_native_dispatch_and_recovery() {
+        let lab = Lab::new();
+        let manager = lab.manager();
+        let works = work::WorkRegistry::new(manager.store.clone(), 5, None).unwrap();
+        let a = work::Scope::from(&works.open("member", "principal-a", "ath").unwrap());
+        let b = work::Scope::from(&works.open("member", "principal-b", "soc").unwrap());
+        assert!(works.scope("member", "principal-b", Some(&a.work)).is_err());
+        let sa = manager.open_session("member", &a.work).unwrap();
+        let sb = manager.open_session("member", &b.work).unwrap();
+        let la = manager.acquire_site(&sa, "site").unwrap();
+        let lb = manager.acquire_site(&sb, "site").unwrap();
+        let ledger_a = manager.scoped_native_ledger(&la, &works, &a).unwrap();
+        let ledger_b = manager.scoped_native_ledger(&lb, &works, &b).unwrap();
+        assert!(manager
+            .scoped_native_ledger(&la, &works, &b)
+            .unwrap()
+            .native_lease_current()
+            .is_err());
+        let mut foreign = a.clone();
+        foreign.member = "other".into();
+        assert!(!works.current(&foreign));
+        assert!(manager.scoped_native_ledger(&la, &works, &foreign).is_err());
+        let first = intent(&manager);
+        let p = match ledger_a.reserve_native(&key(), &first).unwrap() {
+            native_intent::Admission::Reserved(p) => p,
+            other => panic!("{other:?}"),
+        };
+        let request = ledger_a.discover_native(&key()).unwrap()[0].request;
+        assert!(ledger_b.discover_native(&key()).unwrap().is_empty());
+        assert!(ledger_b.recover_native(&key(), request).is_err());
+        assert_eq!(
+            ledger_b.reserve_native(&key(), &intent(&manager)).unwrap(),
+            native_intent::Admission::TargetBusy
+        );
+        works.renew_all().unwrap();
+        assert!(ledger_a.begin_native_dispatch(&key(), p).is_err());
+        assert!(ledger_a.discover_native(&key()).is_err());
+        let a2 = works.scope("member", "principal-a", Some(&a.work)).unwrap();
+        let b2 = works.scope("member", "principal-b", Some(&b.work)).unwrap();
+        let ledger_a2 = manager.scoped_native_ledger(&la, &works, &a2).unwrap();
+        let ledger_b2 = manager.scoped_native_ledger(&lb, &works, &b2).unwrap();
+        assert!(
+            !ledger_a2
+                .recover_native(&key(), request)
+                .unwrap()
+                .unwrap()
+                .dispatched
+        );
+        assert_eq!(
+            ledger_a2
+                .cancel_native_before_dispatch(&key(), &first)
+                .unwrap(),
+            native_intent::Cancellation::Cancelled
+        );
+        let second = intent(&manager);
+        let p = match ledger_a2.reserve_native(&key(), &second).unwrap() {
+            native_intent::Admission::Reserved(p) => p,
+            other => panic!("{other:?}"),
+        };
+        works.close("member", "principal-a", &a2.work).unwrap();
+        assert!(ledger_a2.begin_native_dispatch(&key(), p).is_err());
+        assert!(ledger_b2.native_lease_current().is_ok());
+        assert!(ledger_b2.discover_native(&key()).unwrap().is_empty());
+        assert_eq!(
+            ledger_b2.reserve_native(&key(), &intent(&manager)).unwrap(),
+            native_intent::Admission::TargetBusy
+        );
     }
 
     #[test]

@@ -7,9 +7,11 @@
 use crate::{
     artifacts, desktop, pages,
     tools::{self, Plane},
+    work,
 };
 use futures_util::future::BoxFuture;
 use reach_gateway::{
+    catalog,
     mcp::{BindingCapabilities, BindingReply, BindingRuntime, Identity, ToolCall},
     member::MemberAuth,
     oauth::{
@@ -17,9 +19,10 @@ use reach_gateway::{
         StoredGrant,
     },
 };
+use reach_lease::work::WorkRegistry;
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, OnceLock},
 };
 use tokio_util::sync::CancellationToken;
@@ -40,6 +43,15 @@ pub(crate) struct CoreRuntime {
     desktop: Option<desktop::Desktop>,
     /// The whole resource reads under way, by member.
     whole_reads: artifacts::WholeReads,
+    /// The work sessions of the members' jobs. Without it every call is one job's: the plane is used as it is.
+    works: Option<Arc<WorkRegistry>>,
+    /// What a call that names no work session gets.
+    binding: crate::config::WorkBinding,
+    /// Whether every work-scoped call is written to the journal with the work session it was bound to.
+    audit: crate::config::WorkAudit,
+    /// The ways each connection has bound its calls so far (`connection:how`), so that the journal says once how a client
+    /// uses work sessions: it names them, leaves them out and is served by the default one, or is refused.
+    noted: Mutex<HashSet<String>>,
 }
 
 /// The member record a grant carries, in the form the Node gateway wrote (`{"m":member,"f":fingerprint}`), so a
@@ -67,7 +79,65 @@ impl CoreRuntime {
             native_reads: false,
             desktop: None,
             whole_reads: artifacts::WholeReads::default(),
+            works: None,
+            binding: crate::config::WorkBinding::Default,
+            audit: crate::config::WorkAudit::Off,
+            noted: Mutex::new(HashSet::new()),
         }
+    }
+
+    /// Whether the journal gets a line for every work-scoped call.
+    pub(crate) fn with_audit(mut self, audit: crate::config::WorkAudit) -> Self {
+        self.audit = audit;
+        self
+    }
+
+    /// One line for one call, when the deployment asks for it: the connection and the work session by the start of their
+    /// identifiers (never a whole one), the tool, and what happened to the call's binding (`named`, `default`,
+    /// `refused` or `refused_<reason>`; `work` is `none` where no work session took the call).
+    fn note_call(&self, connection: &str, work: Option<&str>, tool: &str, how: &str) {
+        if self.audit != crate::config::WorkAudit::Calls {
+            return;
+        }
+        let short: String = connection.chars().take(8).collect();
+        let work: String = work
+            .map(|id| id.trim_start_matches("ws_").chars().take(8).collect())
+            .unwrap_or_else(|| "none".to_owned());
+        crate::observe::event(
+            "work_call",
+            &[
+                ("connection", &short),
+                ("work", &work),
+                ("tool", &tool),
+                ("how", &how),
+            ],
+        );
+    }
+
+    /// Whether a call that names no work session is served by the connection's default one or refused.
+    pub(crate) fn with_binding(mut self, binding: crate::config::WorkBinding) -> Self {
+        self.binding = binding;
+        self
+    }
+
+    /// Writes to the journal, once per connection and way, how the connection binds its calls to work sessions. A
+    /// connection is named by the start of its identifier only.
+    fn note_binding(&self, connection: &str, how: &str) {
+        let key = format!("{connection}:{how}");
+        let mut noted = self.noted.lock().unwrap();
+        if noted.len() >= 4096 {
+            noted.clear();
+        }
+        if noted.insert(key) {
+            let short: String = connection.chars().take(8).collect();
+            crate::observe::event("work_binding", &[("connection", &short), ("how", &how)]);
+        }
+    }
+
+    /// Binds every browser, page and artifact call to a work session.
+    pub(crate) fn with_works(mut self, works: Arc<WorkRegistry>) -> Self {
+        self.works = Some(works);
+        self
     }
 
     pub(crate) fn with_desktop(mut self, desktop: desktop::Desktop) -> Self {
@@ -231,13 +301,28 @@ impl BindingRuntime for CoreRuntime {
                     return answer;
                 }
             }
-            artifacts::member_resource(self.plane.as_deref()?, member, &wanted, uri).await
+            // The artifact is read inside the work session its URI names (else the connection's own): a URI of another
+            // work session, member or connection is not found.
+            if wanted.work.is_none() && self.binding == crate::config::WorkBinding::Required {
+                return None;
+            }
+            let scoped = match (&self.works, &self.plane) {
+                (Some(works), Some(plane)) => {
+                    let record =
+                        work::resolve(works, member, &identity.connection, wanted.work.as_deref())
+                            .ok()?;
+                    plane.scoped(&record.id)
+                }
+                _ => None,
+            };
+            let plane = scoped.as_deref().or(self.plane.as_deref())?;
+            artifacts::member_resource(plane, member, &wanted, uri).await
         })
     }
 }
 
 impl CoreRuntime {
-    fn dispatch<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
+    fn dispatch<'a>(&'a self, mut call: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
         Box::pin(async move {
             // A grant outlives neither its member nor the invitation it was approved under.
             if self
@@ -247,6 +332,37 @@ impl CoreRuntime {
             {
                 return BindingReply::Status(json!({"status": "AUTH_REQUIRED"}));
             }
+            if catalog::is_work_tool(call.name) {
+                let Some(works) = &self.works else {
+                    return BindingReply::Status(json!({"status": "ROUTE_UNAVAILABLE"}));
+                };
+                return BindingReply::Status(
+                    work::tool(
+                        works,
+                        self.plane.as_deref(),
+                        &call.identity.member,
+                        &call.identity.connection,
+                        call.name,
+                        call.arguments,
+                    )
+                    .await,
+                );
+            }
+            // The work session the call names is not an argument of anything below it.
+            let named = if self.works.is_some() && catalog::work_scoped(call.name) {
+                match work::take_argument(&mut call.arguments) {
+                    Ok(named) => named,
+                    Err(refused) => {
+                        if let Some(reason) = refused["data"]["reason"].as_str() {
+                            let how = format!("refused_{reason}");
+                            self.note_call(&call.identity.connection, None, call.name, &how);
+                        }
+                        return BindingReply::Status(refused);
+                    }
+                }
+            } else {
+                None
+            };
             if desktop::is_desktop_tool(call.name) {
                 if let Some(desktop) = &self.desktop {
                     return BindingReply::Status(
@@ -272,51 +388,101 @@ impl CoreRuntime {
             }
             // The tools bound so far manage the member's sites; the rest reach the member's worker as MS-6C binds
             // them, and until then they are served by nothing and act on nothing.
-            let Some(plane) = &self.plane else {
+            let Some(base) = &self.plane else {
                 return BindingReply::Status(json!({"status": "ROUTE_UNAVAILABLE"}));
             };
-            let member = &call.identity.member;
-            if call.name == "native_preview_query" {
-                if !self.native_reads {
-                    return BindingReply::Status(tools::status("ROUTE_UNAVAILABLE"));
+            // The call's work session: the one it names, else the connection's own. Its plane has the work session's
+            // browsers, pages, references and artifacts and nobody else's.
+            let mut bound = None;
+            let mut scoped = None;
+            if let Some(works) = &self.works {
+                if catalog::work_scoped(call.name) {
+                    let required = self.binding == crate::config::WorkBinding::Required;
+                    let how = match (named.is_some(), required) {
+                        (true, _) => "named",
+                        (false, false) => "default",
+                        (false, true) => "refused",
+                    };
+                    self.note_binding(&call.identity.connection, how);
+                    if named.is_none() && required {
+                        self.note_call(&call.identity.connection, None, call.name, how);
+                        return BindingReply::Status(work::required());
+                    }
+                    match work::resolve(
+                        works,
+                        &call.identity.member,
+                        &call.identity.connection,
+                        named.as_deref(),
+                    ) {
+                        Ok(record) => {
+                            self.note_call(
+                                &call.identity.connection,
+                                Some(&record.id),
+                                call.name,
+                                how,
+                            );
+                            scoped = base.scoped(&record.id);
+                            bound = Some(record);
+                        }
+                        Err(refused) => {
+                            if let Some(reason) = refused["data"]["reason"].as_str() {
+                                let how = format!("refused_{reason}");
+                                self.note_binding(&call.identity.connection, &how);
+                                self.note_call(&call.identity.connection, None, call.name, &how);
+                            }
+                            return BindingReply::Status(refused);
+                        }
+                    }
                 }
-                return crate::native::preview(
-                    plane.as_ref(),
-                    member,
-                    call.arguments,
-                    pages::Bounds {
-                        deadline: call.deadline,
-                        cancellation: call.cancellation,
-                    },
-                )
-                .await;
             }
-            if tools::is_site_tool(call.name) {
-                if let Some(result) =
-                    tools::site_tool(plane.as_ref(), member, call.name, call.arguments).await
-                {
-                    return BindingReply::Status(result);
+            let plane = scoped.as_ref().unwrap_or(base);
+            let member = &call.identity.member;
+            let reply = if call.name == "native_preview_query" {
+                match (self.native_reads, bound.as_ref(), scoped.as_ref()) {
+                    (true, Some(record), Some(native_plane)) => Some(
+                        crate::native::preview(
+                            native_plane.as_ref(),
+                            &reach_lease::work::Scope::from(record),
+                            call.arguments,
+                            pages::Bounds {
+                                deadline: call.deadline,
+                                cancellation: call.cancellation,
+                            },
+                        )
+                        .await,
+                    ),
+                    _ => Some(BindingReply::Status(tools::status("ROUTE_UNAVAILABLE"))),
                 }
+            } else if tools::is_site_tool(call.name) {
+                tools::site_tool(plane.as_ref(), member, call.name, call.arguments)
+                    .await
+                    .map(BindingReply::Status)
             } else if artifacts::is_artifact_tool(call.name) {
-                if let Some(reply) =
-                    artifacts::artifact_tool(plane.as_ref(), member, call.name, call.arguments)
-                        .await
-                {
-                    return reply;
-                }
+                artifacts::artifact_tool(plane.as_ref(), member, call.name, call.arguments).await
             } else if pages::is_page_tool(call.name) {
                 let bounds = pages::Bounds {
                     deadline: call.deadline,
                     cancellation: call.cancellation,
                 };
-                if let Some(reply) =
-                    pages::page_tool(plane.as_ref(), member, call.name, call.arguments, bounds)
-                        .await
-                {
-                    return reply;
-                }
+                pages::page_tool(plane.as_ref(), member, call.name, call.arguments, bounds).await
+            } else {
+                None
+            };
+            let Some(reply) = reply else {
+                return BindingReply::Status(json!({"status": "ROUTE_UNAVAILABLE"}));
+            };
+            let (Some(works), Some(record)) = (&self.works, bound) else {
+                return reply;
+            };
+            // The work session may have been closed, expired or renewed while the call ran: what it answers is then
+            // about browsers that are gone, and a caller that acted on it would act on nothing.
+            if !works.is_current(&record.id, record.generation) {
+                return BindingReply::Status(json!({
+                    "status": "OUTCOME_UNKNOWN",
+                    "data": {"effect": "unknown", "reason": "work_session_ended", "work_session": record.id},
+                }));
             }
-            BindingReply::Status(json!({"status": "ROUTE_UNAVAILABLE"}))
+            work::stamp(reply, &record.id)
         })
     }
 }
@@ -741,5 +907,276 @@ mod tests {
             .await,
             json!({"status": "AUTH_REQUIRED"})
         );
+    }
+
+    /// A runtime whose tools reach a stand-in plane that serves each work session from a world of its own.
+    fn with_works() -> (CoreRuntime, Arc<tools::tests::Fake>, tempfile::TempDir) {
+        use reach_gateway::sites::Kind;
+        let directory = tempfile::tempdir().unwrap();
+        let works = Arc::new(
+            WorkRegistry::new(
+                reach_state::StateStore::open(directory.path().join("state")).unwrap(),
+                3,
+                None,
+            )
+            .unwrap(),
+        );
+        let site = tools::tests::site("Docs", "https://docs.example", Kind::Generic, None);
+        let plane = Arc::new(tools::tests::Fake::new(vec![site]));
+        let record = |id: &str, invitation: &str| MemberRecord {
+            id: id.to_owned(),
+            code_hash: hash_invitation(invitation).unwrap(),
+        };
+        let auth = MemberAuth::new(
+            member::Config::new(ORIGIN.to_owned()),
+            &[
+                record("alice", INVITATION),
+                record("bob", "another invitation, long enough here"),
+            ],
+        )
+        .unwrap();
+        let runtime = CoreRuntime::new(auth)
+            .with_works(works)
+            .with_plane(plane.clone());
+        (runtime, plane, directory)
+    }
+
+    async fn run(runtime: &CoreRuntime, who: &Identity, name: &str, arguments: Value) -> Value {
+        let name: &'static str = Box::leak(name.to_owned().into_boxed_str());
+        match runtime
+            .tool(ToolCall {
+                identity: who,
+                session: "session",
+                name,
+                arguments,
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+                cancellation: CancellationToken::new(),
+                resource_links: false,
+            })
+            .await
+        {
+            BindingReply::Status(value) | BindingReply::Result(value) => value,
+        }
+    }
+
+    fn reason(answer: &Value) -> (&str, &str) {
+        (
+            answer["status"].as_str().unwrap(),
+            answer["data"]["reason"].as_str().unwrap_or_default(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_work_session_is_opened_listed_and_closed_by_the_connection_that_owns_it() {
+        let (runtime, plane, _directory) = with_works();
+        let (alice, other) = (identity("alice"), identity("alice"));
+        let opened = run(
+            &runtime,
+            &alice,
+            "work_open",
+            json!({"label": "AI-SOC report"}),
+        )
+        .await;
+        assert_eq!(opened["status"], "OK", "{opened}");
+        let id = opened["data"]["work_session"].as_str().unwrap().to_owned();
+        assert_eq!(opened["data"]["label"], "AI-SOC report");
+        let listed = run(&runtime, &alice, "work_list", json!({})).await;
+        let ids: Vec<_> = listed["data"]["work_sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["work_session"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, [id.as_str()]);
+        // Another connection of the same member can neither use, close nor see it; another member cannot tell it exists.
+        let wrong_connection =
+            run(&runtime, &other, "site_list", json!({"work_session": id})).await;
+        assert_eq!(
+            reason(&wrong_connection),
+            ("FORBIDDEN", "work_session_forbidden")
+        );
+        let wrong_close = run(&runtime, &other, "work_close", json!({"work_session": id})).await;
+        assert_eq!(
+            reason(&wrong_close),
+            ("FORBIDDEN", "work_session_forbidden")
+        );
+        assert_eq!(
+            run(&runtime, &other, "work_list", json!({})).await["data"]["work_sessions"],
+            json!([])
+        );
+        let bob = identity("bob");
+        let foreign = run(&runtime, &bob, "site_list", json!({"work_session": id})).await;
+        assert_eq!(reason(&foreign), ("NOT_FOUND", "work_session_unknown"));
+        // Closing ends its browsers; a repeat is told it was closed already; a closed one is never used again.
+        let closed = run(&runtime, &alice, "work_close", json!({"work_session": id})).await;
+        assert_eq!(closed["data"]["state"], "closed", "{closed}");
+        assert_eq!(
+            plane.world.lock().unwrap().closed_works,
+            std::slice::from_ref(&id)
+        );
+        let again = run(&runtime, &alice, "work_close", json!({"work_session": id})).await;
+        assert_eq!(again["data"]["already_closed"], true);
+        let after = run(&runtime, &alice, "site_list", json!({"work_session": id})).await;
+        assert_eq!(reason(&after), ("NOT_FOUND", "work_session_closed"));
+        // What is not an identifier is refused before anything looks it up.
+        for bad in [
+            json!("x"),
+            json!(7),
+            json!("ws_ABCDEF0123456789abcdef0123456789"),
+        ] {
+            let refused = run(&runtime, &alice, "site_list", json!({"work_session": bad})).await;
+            assert_eq!(
+                reason(&refused),
+                ("INVALID_INPUT", "work_session_malformed")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_member_holds_only_so_many_work_sessions() {
+        let (runtime, _plane, _directory) = with_works();
+        let alice = identity("alice");
+        for _ in 0..3 {
+            let opened = run(&runtime, &alice, "work_open", json!({})).await;
+            assert_eq!(opened["status"], "OK", "{opened}");
+        }
+        let refused = run(&runtime, &alice, "work_open", json!({})).await;
+        assert_eq!(reason(&refused), ("LIMIT_EXCEEDED", "work_session_limit"));
+        // The limit is the member's own: another member is unaffected, and closing one makes room.
+        let bob = identity("bob");
+        assert_eq!(
+            run(&runtime, &bob, "work_open", json!({})).await["status"],
+            "OK"
+        );
+        let listed = run(&runtime, &alice, "work_list", json!({})).await;
+        let first = listed["data"]["work_sessions"][0]["work_session"].clone();
+        run(
+            &runtime,
+            &alice,
+            "work_close",
+            json!({"work_session": first}),
+        )
+        .await;
+        assert_eq!(
+            run(&runtime, &alice, "work_open", json!({})).await["status"],
+            "OK"
+        );
+    }
+
+    #[tokio::test]
+    async fn two_work_sessions_of_one_member_reach_two_planes_and_a_bare_call_reaches_neither() {
+        let (runtime, plane, _directory) = with_works();
+        let alice = identity("alice");
+        let open = |label: &'static str| {
+            let (runtime, alice) = (&runtime, &alice);
+            async move {
+                run(runtime, alice, "work_open", json!({"label": label})).await["data"]
+                    ["work_session"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            }
+        };
+        let (reach, soc) = (open("reach").await, open("soc").await);
+        assert_ne!(reach, soc);
+        let site = plane.world.lock().unwrap().sites[0].site_id.to_string();
+        // Only the first work session's browser is open.
+        plane.scope(&reach).world.lock().unwrap().live = Some(crate::workers::LiveState {
+            site: site.clone(),
+            ready: true,
+            restored: false,
+            restore_failure: None,
+        });
+        let in_reach = run(
+            &runtime,
+            &alice,
+            "site_list",
+            json!({"work_session": reach}),
+        )
+        .await;
+        let in_soc = run(&runtime, &alice, "site_list", json!({"work_session": soc})).await;
+        let bare = run(&runtime, &alice, "site_list", json!({})).await;
+        assert_eq!(in_reach["work_session"], json!(reach), "{in_reach}");
+        assert_eq!(in_soc["work_session"], json!(soc));
+        assert_ne!(in_reach["sites"], in_soc["sites"], "{in_reach} {in_soc}");
+        // A call without an identifier is the connection's own default work session: not the first, not the second.
+        let default = bare["work_session"].as_str().unwrap();
+        assert!(default != reach && default != soc, "{bare}");
+        assert_eq!(bare["sites"], in_soc["sites"]);
+        assert_eq!(
+            run(&runtime, &alice, "site_list", json!({})).await["work_session"],
+            json!(default)
+        );
+        // The listing tells where the browser is.
+        let listed = run(&runtime, &alice, "work_list", json!({})).await;
+        let sites_of = |id: &str| {
+            listed["data"]["work_sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["work_session"] == id)
+                .map(|item| item["sites"].as_array().unwrap().len())
+        };
+        assert_eq!((sites_of(&reach), sites_of(&soc)), (Some(1), Some(0)));
+        // The argument never reaches a tool that does not take it.
+        let refused = run(&runtime, &alice, "logout", json!({"work_session": reach})).await;
+        assert_ne!(refused["status"], "OK");
+    }
+
+    #[tokio::test]
+    async fn where_a_work_session_is_required_a_call_without_one_is_refused_and_touches_nothing() {
+        let (runtime, plane, _directory) = with_works();
+        let runtime = runtime.with_binding(crate::config::WorkBinding::Required);
+        let alice = identity("alice");
+        let bare = run(&runtime, &alice, "site_list", json!({})).await;
+        assert_eq!(
+            reason(&bare),
+            ("INVALID_INPUT", "work_session_required"),
+            "{bare}"
+        );
+        assert_eq!(bare["data"]["effect"], "none");
+        assert!(bare["data"]["next"].as_str().unwrap().contains("work_open"));
+        for name in [
+            "browser_navigate",
+            "browser_observe",
+            "artifact_list",
+            "site_login",
+            "native_preview_query",
+        ] {
+            let answer = run(&runtime, &alice, name, json!({"site_id": "Docs"})).await;
+            assert_eq!(
+                reason(&answer),
+                ("INVALID_INPUT", "work_session_required"),
+                "{name}"
+            );
+        }
+        // Nothing was opened for the connection on the way, not even its default work session.
+        let listed = run(&runtime, &alice, "work_list", json!({})).await;
+        assert_eq!(
+            listed["data"]["work_sessions"].as_array().unwrap().len(),
+            0,
+            "{listed}"
+        );
+        // The work session tools themselves are not refused, and a named work session is served as usual.
+        let opened = run(&runtime, &alice, "work_open", json!({"label": "job"})).await;
+        let id = opened["data"]["work_session"].as_str().unwrap().to_owned();
+        let served = run(&runtime, &alice, "site_list", json!({"work_session": id})).await;
+        assert_eq!(served["work_session"], json!(id), "{served}");
+        assert_eq!(plane.world.lock().unwrap().closed_works.len(), 0);
+        // A tool that is not one job's (the sign-out) is not asked for one.
+        let logout = run(&runtime, &alice, "logout", json!({})).await;
+        assert_ne!(reason(&logout).1, "work_session_required", "{logout}");
+    }
+
+    #[tokio::test]
+    async fn without_a_registry_the_plane_serves_every_call_as_before() {
+        let (runtime, plane, _directory) = with_works();
+        let bare = CoreRuntime::new(runtime.auth.clone()).with_plane(plane);
+        let alice = identity("alice");
+        let answer = run(&bare, &alice, "site_list", json!({})).await;
+        assert_eq!(answer["status"], "OK", "{answer}");
+        assert!(answer.get("work_session").is_none());
+        let refused = run(&bare, &alice, "work_open", json!({})).await;
+        assert_eq!(refused["status"], "ROUTE_UNAVAILABLE");
     }
 }

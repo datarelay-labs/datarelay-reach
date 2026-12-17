@@ -21,6 +21,23 @@ const server=https.createServer({key,cert},(request,response)=>{
       "document.getElementById('echo').textContent='echo:'+file.name+':'+file.size+':'+hex;});</script>");
     return;
   }
+  // A tenant the page picks for the browser, in a cookie and in localStorage, and a page that says which one it holds:
+  // what a site that keeps the person's tenant in the browser looks like to two browsers of one member.
+  const picked=/^\/tenant\/([a-z0-9-]{1,20})$/.exec(request.url);
+  if(picked){
+    response.setHeader("Set-Cookie",["session=abc123; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=3600",
+      "tenant="+picked[1]+"; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=3600"]);
+    response.end("<!doctype html><title>Tenant</title><h1>Tenant picked "+picked[1]+"</h1>"+
+      "<script>localStorage.setItem('tenant','"+picked[1]+"')</script>");
+    return;
+  }
+  if(request.url==="/who"){
+    const held=/(?:^|; )tenant=([a-z0-9-]+)/.exec(request.headers.cookie??"");
+    response.end("<!doctype html><title>Who</title><h1>Cookie tenant "+(held?held[1]:"none")+"</h1>"+
+      "<h2 id=stored>Storage tenant pending</h2><button id=mark onclick=\"document.title='marked'\">Mark this page</button> <a href=\"/tenant/alpha\">Pick alpha</a>"+
+      "<script>document.getElementById('stored').textContent='Storage tenant '+(localStorage.getItem('tenant')||'none')</script>");
+    return;
+  }
   response.setHeader("Set-Cookie","session=abc123; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=3600");
   response.end("<!doctype html><title>Registered fixture</title><h1>Dashboard "+(member?"member":"anonymous")+"</h1>"+
     "<img alt=\"\" src=\"https://cdn-fixture.test:"+server.address().port+"/pixel.png\" width=1 height=1>"+
