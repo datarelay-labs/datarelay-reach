@@ -2674,6 +2674,64 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(v["data"]["items"][0]["data"]["alert"], reference);
             assert_eq!(v["data"]["items"][1]["data"]["alert"]["id"], second_id);
             assert!(!v.to_string().contains("Fixture second note"));
+            // Distinguish a local failure from loss of the authenticated
+            // allocation. Do not attribute a successful first observation
+            // to the second object, or return it after a global denial.
+            for (mode, status) in [
+                ("batch-comment-missing", "NOT_OBSERVED"),
+                ("batch-comment-malformed", "UPSTREAM_ERROR"),
+                ("batch-comment-limit", "LIMIT_EXCEEDED"),
+            ] {
+                writeln!(
+                    fixture.0.stdin.as_mut().unwrap(),
+                    "investigation-mode {mode}"
+                )
+                .unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({"mode":mode})
+                );
+                let v = workers
+                    .native_soc_alert_comments_observe(
+                        &scope,
+                        &id,
+                        &page,
+                        "tenant-a",
+                        &receipt,
+                        &refs,
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(v["status"], "OK", "{mode}: {v}");
+                assert_eq!(v["data"]["requested_count"], 2);
+                assert_eq!(v["data"]["observed_exact_once_count"], 1);
+                assert_eq!(v["data"]["read_error_count"], 1);
+                assert_eq!(
+                    v["data"]["items"][0]["data"]["observation"],
+                    "observed_exact_once"
+                );
+                assert_eq!(
+                    v["data"]["items"][1],
+                    json!({"status":status,"alert":{"id":second_id,"index":second_index}}),
+                    "{mode}: {v}"
+                );
+                assert!(!v.to_string().contains("Fixture second note"));
+                eprintln!("ALERT_COMMENT_BATCH_MIXED {mode}: {status}");
+            }
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "investigation-mode normal"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"mode":"normal"})
+            );
+
             let v = workers
                 .native_soc_alert_comments_observe(
                     &scope,
@@ -3152,6 +3210,54 @@ async fn run_fixture(mode: Fault) {
                 preview["data"]["parameters"]["comment"]
             );
             assert_eq!(after["comments"][1]["user"], "fixture-user");
+            // Authentication loss is terminal for the current browser
+            // binding. Run this scenario after every other authenticated
+            // observation and writeback regression, not before them.
+            let stored = store
+                .lock()
+                .unwrap()
+                .store_generated_json(&multi, || Ok(()));
+            assert_eq!(stored.status, "OK");
+            let stored = stored.data.unwrap();
+            let receipt = crate::native::AnalysisSource {
+                id: stored["id"].as_str().unwrap(),
+                sha256: stored["sha256"].as_str().unwrap(),
+            };
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "alert-readback {both}").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"ready":true})
+            );
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "investigation-mode batch-comment-auth"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"mode":"batch-comment-auth"})
+            );
+            let v = workers
+                .native_soc_alert_comments_observe(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &receipt,
+                    &refs,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(v, json!({"status":"AUTH_REQUIRED"}), "{v}");
+            store
+                .lock()
+                .unwrap()
+                .discard(stored["id"].as_str().unwrap());
+            eprintln!("ALERT_COMMENT_BATCH_MIXED batch-comment-auth: AUTH_REQUIRED; terminal scenario, no partial data");
             eprintln!("SELECTED_INVESTIGATION two scoped reads, 52 retained rows each, artifact {total} bytes; private root Case comment exact one effect and preserved note");
             return;
         }
