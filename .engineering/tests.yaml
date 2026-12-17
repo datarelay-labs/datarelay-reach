@@ -437,6 +437,7 @@ scenarios:
       - "Legacy v8 overcommitted parents remain recoverable and consume existing reservation debt only within committed headroom; current binary authenticates v9 without rewriting"
       - "Work-owned Native Ledger uses exact lease/session/member and a same-transaction generation guard; legacy dispatch cannot consume scoped permits; owner isolation preserves global target exclusion and pending no-replay"
       - "Actual shared WorkRegistry scope fences stale generation, forged member, foreign principal/lease, and dispatch after work close; global target exclusion and private ledger recovery remain distinct"
+      - "Existing verified SER receipt projection distinguishes simple logical locator and documentation-only bounded correlation candidates; rejects mixed, foreign, malformed and duplicate correlation entries, does not expose embedded payload or claim original-event coverage"
       - Session eviction is idle-only and least recently used, and all busy sessions cause session_capacity with retry guidance
       - Site ownership survives restart, release is idempotent, revoke clears the member, and expiry preserves busy sessions
       - Scheduler refuses in Node order with all-or-nothing usage and holds grants until cleanup is confirmed

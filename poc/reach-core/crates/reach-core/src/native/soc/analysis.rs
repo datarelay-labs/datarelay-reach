@@ -804,6 +804,141 @@ fn receipt_value(
     valid.then_some(v)
 }
 
+fn logical_index_scope<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let tail = s.strip_prefix(prefix)?;
+    let (date, scope) = tail.split_once('-')?;
+    if date.len() != 10
+        || date.as_bytes()[4] != b'.'
+        || date.as_bytes()[7] != b'.'
+        || !date.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'.'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+        || scope.len() != 32
+        || !scope
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let (y, m, d) = (
+        date.get(..4)?.parse::<u32>().ok()?,
+        date.get(5..7)?.parse::<u32>().ok()?,
+        date.get(8..)?.parse::<u32>().ok()?,
+    );
+    let max_day = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+        2 => 28,
+        _ => 0,
+    };
+    if y == 0 || d == 0 || d > max_day {
+        return None;
+    }
+    Some(scope)
+}
+
+fn original_index_family(index: &str) -> Option<(&'static str, &'static str)> {
+    if index.starts_with("aella-maltrace-") {
+        Some(("idps", "aella-maltrace-"))
+    } else if index.starts_with("aella-adr-") {
+        Some(("traffic", "aella-adr-"))
+    } else {
+        None
+    }
+}
+
+// Documentation-only Correlation Alert reference shape (7.1.x). The
+// containing SER was admitted by the existing verified receipt path.
+// Embedded records are never returned or treated as independently acquired.
+const MAX_CORRELATION_REFS_PER_ALERT: usize = 16;
+const MAX_CORRELATION_REFS_PER_RECEIPT: usize = 128;
+
+fn correlation_locator(row: &Value, tenant: &str) -> Value {
+    let alert = json!({"id":row["id"],"index":row["index"]});
+    let source = &row["source"];
+    let result = |state| {
+        json!({
+            "alert":alert,"reference_kind":"correlation",
+            "reference_state":state,"schema_evidence":"documented_candidate"
+        })
+    };
+    if source.get("orig_index").is_some() || source.get("orig_id").is_some() {
+        return result("mixed_reference_forms");
+    }
+    if source["tenantid"] != tenant
+        || source
+            .get("stellar_index_id")
+            .is_some_and(|v| v != &row["index"])
+        || row["index"]
+            .as_str()
+            .and_then(|v| logical_index_scope(v, "aella-ser-"))
+            != Some(tenant)
+    {
+        return result("scope_mismatch");
+    }
+    let Some(entries) = source["correlation_info"].as_array() else {
+        return result("unsupported");
+    };
+    if entries.is_empty() {
+        return result("not_observed");
+    }
+    if entries.len() > MAX_CORRELATION_REFS_PER_ALERT {
+        return result("limit_exceeded");
+    }
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let (Some(index), Some(id)) = (
+            entry["index"].as_str(),
+            entry["_id"].as_str().filter(|v| super::super::valid_id(v)),
+        ) else {
+            return result("incomplete");
+        };
+        let Some((family, prefix)) = original_index_family(index) else {
+            return result("unsupported");
+        };
+        let Some(scope) = logical_index_scope(index, prefix) else {
+            return result("unsupported");
+        };
+        if scope != tenant || entry.get("tenantid").is_some_and(|v| v != tenant) {
+            return result("scope_mismatch");
+        }
+        if !seen.insert((index, id)) {
+            return result("ambiguous_duplicate");
+        }
+        let embedded = entry.get("original_event");
+        let embedded_scope = match embedded {
+            None => "not_returned",
+            Some(v) if v.is_object() => {
+                if v.get("tenantid").is_some_and(|t| t != tenant)
+                    || v.get("stellar_index_id").is_some_and(|i| i != index)
+                {
+                    return result("scope_mismatch");
+                }
+                if v.get("tenantid").is_some() {
+                    "tenant_matches"
+                } else {
+                    "unverified"
+                }
+            }
+            _ => return result("unsupported"),
+        };
+        candidates.push(json!({
+            "id":id,"index":index,"record_family":family,
+            "embedded_original_event_present":embedded.is_some(),
+            "embedded_scope":embedded_scope
+        }));
+    }
+    let mut output = result("correlation_candidate");
+    output["correlation_candidates"] = json!(candidates);
+    output
+}
+
 /// A logical originating record locator observed inside a verified SER,
 /// not evidence that its source exists or was retrieved. Only the witnessed
 /// tenant-suffixed date-index forms are admitted; no wildcard or physical
@@ -811,6 +946,9 @@ fn receipt_value(
 fn original_locator(row: &Value, tenant: &str) -> Value {
     let alert = json!({"id":row["id"],"index":row["index"]});
     let source = &row["source"];
+    if source.get("correlation_info").is_some() {
+        return correlation_locator(row, tenant);
+    }
     let result = |state| json!({"alert":alert,"reference_state":state});
     let (original_index, original_id) = (source.get("orig_index"), source.get("orig_id"));
     if original_index.is_none() && original_id.is_none() {
@@ -825,54 +963,16 @@ fn original_locator(row: &Value, tenant: &str) -> Value {
     if !super::super::valid_id(id) {
         return result("unsupported");
     }
-    let parse = |s: &str, prefix: &str| -> Option<String> {
-        let tail = s.strip_prefix(prefix)?;
-        let (date, scope) = tail.split_once('-')?;
-        if date.len() != 10
-            || date.as_bytes()[4] != b'.'
-            || date.as_bytes()[7] != b'.'
-            || !date.bytes().enumerate().all(|(i, b)| {
-                if i == 4 || i == 7 {
-                    b == b'.'
-                } else {
-                    b.is_ascii_digit()
-                }
-            })
-            || scope.len() != 32
-            || !scope
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return None;
-        }
-        let (y, m, d) = (
-            date.get(..4)?.parse::<u32>().ok()?,
-            date.get(5..7)?.parse::<u32>().ok()?,
-            date.get(8..)?.parse::<u32>().ok()?,
-        );
-        let max_day = match m {
-            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-            4 | 6 | 9 | 11 => 30,
-            2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
-            2 => 28,
-            _ => 0,
-        };
-        if y == 0 || d == 0 || d > max_day {
-            return None;
-        }
-        Some(scope.to_owned())
-    };
-    let (family, prefix) = if index.starts_with("aella-maltrace-") {
-        ("idps", "aella-maltrace-")
-    } else if index.starts_with("aella-adr-") {
-        ("traffic", "aella-adr-")
-    } else {
+    let Some((family, prefix)) = original_index_family(index) else {
         return result("unsupported");
     };
-    let Some(orig_scope) = parse(index, prefix) else {
+    let Some(orig_scope) = logical_index_scope(index, prefix) else {
         return result("unsupported");
     };
-    let Some(ser_scope) = row["index"].as_str().and_then(|v| parse(v, "aella-ser-")) else {
+    let Some(ser_scope) = row["index"]
+        .as_str()
+        .and_then(|v| logical_index_scope(v, "aella-ser-"))
+    else {
         return result("unsupported");
     };
     if orig_scope != tenant
@@ -926,9 +1026,24 @@ pub(crate) fn original_reference_projection(v: &Value) -> Option<Value> {
     if rows.is_empty() || rows.len() > 128 {
         return None;
     }
+    let mut correlation_count = 0usize;
     let items = rows
         .iter()
-        .map(|row| original_locator(row, tenant))
+        .map(|row| {
+            let mut item = original_locator(row, tenant);
+            if let Some(candidates) = item["correlation_candidates"].as_array() {
+                let count = candidates.len();
+                if correlation_count + count > MAX_CORRELATION_REFS_PER_RECEIPT {
+                    item.as_object_mut()
+                        .unwrap()
+                        .remove("correlation_candidates");
+                    item["reference_state"] = json!("limit_exceeded");
+                } else {
+                    correlation_count += count;
+                }
+            }
+            item
+        })
         .collect::<Vec<_>>();
     let observed = items
         .iter()
@@ -936,7 +1051,8 @@ pub(crate) fn original_reference_projection(v: &Value) -> Option<Value> {
         .count();
     Some(
         json!({"selected_tenant_id":tenant,"items":items,"ser_source_count":rows.len(),
-        "observed_locator_count":observed,"original_event_coverage":"unverified",
+        "observed_locator_count":observed,"correlation_candidate_count":correlation_count,
+        "original_event_coverage":"unverified",
         "wire_contract":"unverified","effect":"none"}),
     )
 }
@@ -2564,6 +2680,136 @@ mod tests {
             original_locator(&v, tenant)["reference_state"],
             "not_returned"
         );
+    }
+
+    fn correlation_row(tenant: &str) -> Value {
+        let index = format!("aella-ser-2026.12.17-{tenant}");
+        json!({"id":"correlated-alert","index":index,"timestamp":1500,
+        "source":{"tenantid":tenant,"stellar_index_id":index,"correlation_info":[
+            {"index":format!("aella-maltrace-2026.12.17-{tenant}"),"_id":"event-a",
+                "original_event":{"tenantid":tenant,"private_payload":"not projected"}},
+            {"index":format!("aella-adr-2026.12.17-{tenant}"),"_id":"event-b",
+                "original_event":{"private_payload":"not projected"}}
+        ]}})
+    }
+
+    #[test]
+    fn correlation_locator_is_documented_candidate_only_and_keeps_embedded_data_private() {
+        let tenant = "11111111111111111111111111111111";
+        let row = correlation_row(tenant);
+        let value = original_locator(&row, tenant);
+        assert_eq!(value["reference_state"], "correlation_candidate");
+        assert_eq!(value["schema_evidence"], "documented_candidate");
+        let refs = value["correlation_candidates"].as_array().unwrap();
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0]["id"], "event-a");
+        assert_eq!(refs[0]["record_family"], "idps");
+        assert_eq!(refs[0]["embedded_scope"], "tenant_matches");
+        assert_eq!(refs[1]["record_family"], "traffic");
+        assert_eq!(refs[1]["embedded_scope"], "unverified");
+        assert!(!value.to_string().contains("not projected"));
+        assert!(value.get("original").is_none());
+
+        for (path, change, state) in [
+            (
+                "/source/correlation_info/1/index",
+                json!("aella-adr-2026.12.17-22222222222222222222222222222222"),
+                "scope_mismatch",
+            ),
+            (
+                "/source/correlation_info/1/original_event",
+                json!({"tenantid":"foreign","private_payload":"foreign payload"}),
+                "scope_mismatch",
+            ),
+            (
+                "/source/correlation_info/1/original_event",
+                json!({"stellar_index_id":"foreign"}),
+                "scope_mismatch",
+            ),
+            (
+                "/source/correlation_info/1/index",
+                json!("aella-adr-*"),
+                "unsupported",
+            ),
+            (
+                "/source/correlation_info/1/_id",
+                json!("../foreign"),
+                "incomplete",
+            ),
+            (
+                "/source/correlation_info/1/index",
+                json!(format!("aella-ser-2026.12.17-{tenant}")),
+                "unsupported",
+            ),
+            (
+                "/source/correlation_info/1",
+                row["source"]["correlation_info"][0].clone(),
+                "ambiguous_duplicate",
+            ),
+            ("/source/correlation_info", json!([]), "not_observed"),
+            ("/source/correlation_info", json!({}), "unsupported"),
+            (
+                "/source/correlation_info",
+                json!(vec![row["source"]["correlation_info"][0].clone(); 17]),
+                "limit_exceeded",
+            ),
+            ("/source/tenantid", json!("foreign"), "scope_mismatch"),
+        ] {
+            let mut changed = row.clone();
+            *changed.pointer_mut(path).unwrap() = change;
+            let output = original_locator(&changed, tenant);
+            assert_eq!(output["reference_state"], state, "{path}");
+            assert!(output.get("correlation_candidates").is_none(), "{path}");
+            assert!(!output.to_string().contains("foreign payload"));
+        }
+        let mut mixed = row.clone();
+        mixed["source"]["orig_id"] = json!("also-present");
+        assert_eq!(
+            original_locator(&mixed, tenant)["reference_state"],
+            "mixed_reference_forms"
+        );
+        assert!(original_locator(&mixed, tenant)
+            .get("correlation_candidates")
+            .is_none());
+    }
+
+    #[test]
+    fn correlation_projection_bounds_receipt_and_separates_simple_locator_count() {
+        let tenant = "11111111111111111111111111111111";
+        let mut row = correlation_row(tenant);
+        let refs = (0..MAX_CORRELATION_REFS_PER_ALERT)
+            .map(|i| json!({"index":format!("aella-adr-2026.12.17-{tenant}"),"_id":format!("event-{i}")}))
+            .collect::<Vec<_>>();
+        row["source"]["correlation_info"] = json!(refs);
+        let mut rows = (0..9)
+            .map(|i| {
+                let mut v = row.clone();
+                v["id"] = json!(format!("alert-{i}"));
+                v
+            })
+            .collect::<Vec<_>>();
+        let mut simple = row;
+        simple["id"] = json!("simple-alert");
+        simple["source"]
+            .as_object_mut()
+            .unwrap()
+            .remove("correlation_info");
+        simple["source"]["orig_id"] = json!("simple-source");
+        simple["source"]["orig_index"] = json!(format!("aella-adr-2026.12.17-{tenant}"));
+        rows.push(simple);
+        let receipt = json!({"format":"reach-native-soc-source-bundle-v1",
+            "parameters":{"selected_tenant_id":tenant},
+            "pages":[{"result":{"data":{"associated_alerts":rows}}}]});
+        let output = original_reference_projection(&receipt).unwrap();
+        assert_eq!(output["correlation_candidate_count"], 128);
+        assert_eq!(output["observed_locator_count"], 1);
+        assert_eq!(output["ser_source_count"], 10);
+        assert_eq!(output["items"][8]["reference_state"], "limit_exceeded");
+        assert!(output["items"][8].get("correlation_candidates").is_none());
+        assert_eq!(output["items"][9]["reference_state"], "observed_locator");
+        assert_eq!(output["original_event_coverage"], "unverified");
+        assert_eq!(output["wire_contract"], "unverified");
+        assert_eq!(output["effect"], "none");
     }
 
     #[test]
