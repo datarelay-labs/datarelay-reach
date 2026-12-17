@@ -1607,6 +1607,55 @@ async fn run_fixture(mode: Fault) {
                             id: bundle["id"].as_str().unwrap(),
                             sha256: bundle["sha256"].as_str().unwrap(),
                         };
+                        let locators = workers
+                            .native_soc_original_references(
+                                &scope,
+                                &id,
+                                &page,
+                                "tenant-a",
+                                &prior,
+                                bounds(),
+                            )
+                            .await;
+                        assert_eq!(locators["status"], "OK", "{locators}");
+                        assert_eq!(locators["data"]["ser_source_count"], sources);
+                        assert_eq!(locators["data"]["observed_locator_count"], 0);
+                        assert_eq!(locators["data"]["original_event_coverage"], "unverified");
+                        assert!(locators["data"]["items"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .all(|r| r["reference_state"] == "not_returned"));
+                        let wrong = AnalysisSource {
+                            id: prior.id,
+                            sha256: &"0".repeat(64),
+                        };
+                        assert_eq!(
+                            workers
+                                .native_soc_original_references(
+                                    &scope,
+                                    &id,
+                                    &page,
+                                    "tenant-a",
+                                    &wrong,
+                                    bounds()
+                                )
+                                .await["status"],
+                            "ARTIFACT_UNAVAILABLE"
+                        );
+                        assert_eq!(
+                            workers
+                                .native_soc_original_references(
+                                    peer,
+                                    &id,
+                                    peer_page,
+                                    "tenant-a",
+                                    &prior,
+                                    bounds()
+                                )
+                                .await["status"],
+                            "FORBIDDEN"
+                        );
                         let complete = workers
                             .native_soc_receipt_followup(
                                 &scope,

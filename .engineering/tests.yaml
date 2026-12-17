@@ -675,6 +675,7 @@ scenarios:
       - "One pinned allocation, exact Case association receipt and existing bounded raw SER source bundle; five documents across two pages and two indexes, Work-qualified compatible receipts, no arbitrary cursor"
       - "Ten observed associations across three source pages; SER record family distinct from unverified originating-event coverage in V4 collection, analysis and writeback; historical V2/V3 projection retained"
       - "Force existing 4MiB limit with 36 x 120000-byte raw source payloads; automatically collect 32+4 into two SHA-verified files with no duplicate reference or effect; no quota increase"
+      - "Derive original-event locator state from the exact verified SER receipt; missing references remain explicit, wrong SHA and foreign Work rejected; original coverage and wire remain unverified"
       - "Reported/observed/source counts stay separate; partial and empty/missing relations remain explicit; late foreign source and changed relation refuse the package without effect"
       - "Read-only collection feeds existing analysis and Case comment pipeline in selected investigation fixture; no unsupported endpoint or public capability promotion"
     release_gate: false

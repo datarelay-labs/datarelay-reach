@@ -542,6 +542,57 @@ impl Workers {
             .await
     }
 
+    /// Derive original-event locators from an existing verified SER receipt.
+    /// No upstream lookup, new route or caller-provided locator is accepted.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_original_references(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        source: &crate::native::AnalysisSource<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(transport) = self.pin_native(scope, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
+        let Some(artifacts) = transport.artifacts().await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+            return crate::tools::status("DEADLINE_REACHED");
+        }
+        let data = tokio::task::block_in_place(|| {
+            crate::native::load_original_reference_projection(
+                &mut artifacts.lock().unwrap(),
+                source,
+                tenant,
+                site,
+                page,
+                &soc_analysis::allocation_digest(scope, &transport.lease, &transport.record),
+                now(),
+            )
+        });
+        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+            return crate::tools::status("DEADLINE_REACHED");
+        }
+        if !transport.tenant_current(page, tenant) || !transport.current().await {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        }
+        let answer = match data {
+            Ok(mut data) => {
+                data["source_artifact_sha256"] = json!(source.sha256);
+                crate::pages::annotate(json!({"status":"OK","data":data}), site, Some(page))
+            }
+            Err(code) => crate::tools::status(code),
+        };
+        self.finish_native_artifact(scope, answer)
+    }
+
     /// Collect several exact source pages into one bounded existing Artifact.
     /// Every page uses the same route/lease and original relation revision.
     #[allow(dead_code)]

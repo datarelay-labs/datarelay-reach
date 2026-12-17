@@ -804,6 +804,177 @@ fn receipt_value(
     valid.then_some(v)
 }
 
+/// A logical originating record locator observed inside a verified SER,
+/// not evidence that its source exists or was retrieved. Only the witnessed
+/// tenant-suffixed date-index forms are admitted; no wildcard or physical
+/// index substitution and no caller-selected upstream endpoint.
+fn original_locator(row: &Value, tenant: &str) -> Value {
+    let alert = json!({"id":row["id"],"index":row["index"]});
+    let source = &row["source"];
+    let result = |state| json!({"alert":alert,"reference_state":state});
+    let (original_index, original_id) = (source.get("orig_index"), source.get("orig_id"));
+    if original_index.is_none() && original_id.is_none() {
+        return result("not_returned");
+    }
+    let (Some(index), Some(id)) = (
+        original_index.and_then(Value::as_str),
+        original_id.and_then(Value::as_str),
+    ) else {
+        return result("incomplete");
+    };
+    if !super::super::valid_id(id) {
+        return result("unsupported");
+    }
+    let parse = |s: &str, prefix: &str| -> Option<String> {
+        let tail = s.strip_prefix(prefix)?;
+        let (date, scope) = tail.split_once('-')?;
+        if date.len() != 10
+            || date.as_bytes()[4] != b'.'
+            || date.as_bytes()[7] != b'.'
+            || !date.bytes().enumerate().all(|(i, b)| {
+                if i == 4 || i == 7 {
+                    b == b'.'
+                } else {
+                    b.is_ascii_digit()
+                }
+            })
+            || scope.len() != 32
+            || !scope
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        let (y, m, d) = (
+            date.get(..4)?.parse::<u32>().ok()?,
+            date.get(5..7)?.parse::<u32>().ok()?,
+            date.get(8..)?.parse::<u32>().ok()?,
+        );
+        let max_day = match m {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) => 29,
+            2 => 28,
+            _ => 0,
+        };
+        if y == 0 || d == 0 || d > max_day {
+            return None;
+        }
+        Some(scope.to_owned())
+    };
+    let (family, prefix) = if index.starts_with("aella-maltrace-") {
+        ("idps", "aella-maltrace-")
+    } else if index.starts_with("aella-adr-") {
+        ("traffic", "aella-adr-")
+    } else {
+        return result("unsupported");
+    };
+    let Some(orig_scope) = parse(index, prefix) else {
+        return result("unsupported");
+    };
+    let Some(ser_scope) = row["index"].as_str().and_then(|v| parse(v, "aella-ser-")) else {
+        return result("unsupported");
+    };
+    if orig_scope != tenant
+        || ser_scope != tenant
+        || source["tenantid"] != tenant
+        || source
+            .get("stellar_index_id")
+            .is_some_and(|v| v != &row["index"])
+    {
+        return result("scope_mismatch");
+    }
+    let mut output = result("observed_locator");
+    output["original"] = json!({"id":id,"index":index,"record_family":family});
+    if let (Some(start), Some(end), Some(timestamp)) = (
+        source["start_bucket_time"].as_u64(),
+        source["end_bucket_time"].as_u64(),
+        row["timestamp"].as_u64(),
+    ) {
+        if start <= timestamp && timestamp < end && end <= MAX_SAFE && end - start <= 3600000 {
+            output["observed_bucket"] = json!({"start":start,"end_exclusive":end});
+        }
+    }
+    output
+}
+
+/// Project locators from exactly the source JSON files already collected.
+/// Separate observed references from original event coverage. No new
+/// network call is authorized by this result.
+pub(crate) fn original_reference_projection(v: &Value) -> Option<Value> {
+    let tenant = v["parameters"]["selected_tenant_id"].as_str()?;
+    let mut rows = Vec::new();
+    match v["format"].as_str()? {
+        "reach-native-soc-report-v1"
+            if v["operation"] == "internal.soc.selected_alert"
+                && v["parameters"]["include_source"] == true =>
+        {
+            rows.push(&v["result"]["data"])
+        }
+        "reach-native-soc-source-bundle-v1" => {
+            for p in v["pages"].as_array()? {
+                rows.extend(p["result"]["data"]["associated_alerts"].as_array()?);
+            }
+        }
+        "reach-native-soc-ser-source-batch-v1" => {
+            for p in v["pages"].as_array()? {
+                rows.push(&p["result"]["data"]);
+            }
+        }
+        _ => return None,
+    }
+    if rows.is_empty() || rows.len() > 128 {
+        return None;
+    }
+    let items = rows
+        .iter()
+        .map(|row| original_locator(row, tenant))
+        .collect::<Vec<_>>();
+    let observed = items
+        .iter()
+        .filter(|v| v["reference_state"] == "observed_locator")
+        .count();
+    Some(
+        json!({"selected_tenant_id":tenant,"items":items,"ser_source_count":rows.len(),
+        "observed_locator_count":observed,"original_event_coverage":"unverified",
+        "wire_contract":"unverified","effect":"none"}),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_original_reference_projection<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    source: &AnalysisSource<'_>,
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now_ms: u64,
+) -> Result<Value, &'static str> {
+    let reach_artifact::ReadOutcome::Data {
+        metadata,
+        bytes,
+        range_start: Some(0),
+        ..
+    } = store.read(
+        source.id,
+        &reach_artifact::ReadOptions {
+            offset: Some(0),
+            limit: Some(4 * 1024 * 1024),
+            defer_delivery: true,
+        },
+    )
+    else {
+        return Err("ARTIFACT_UNAVAILABLE");
+    };
+    let v = receipt_value(source, &metadata, &bytes, site, page, allocation, now_ms)
+        .ok_or("ARTIFACT_UNAVAILABLE")?;
+    if v["parameters"]["selected_tenant_id"] != tenant {
+        return Err("FORBIDDEN");
+    }
+    original_reference_projection(&v).ok_or("INVALID_INPUT")
+}
+
 /// Derive a follow-up from a Core-generated receipt, not a client-supplied
 /// revision or an arbitrary document reference. Raw sources remain in the
 /// existing bounded Artifact Engine, not a new collection store.
@@ -2294,6 +2465,76 @@ mod tests {
             .contains("0 of 1 key findings included"));
         assert!(comment["parameters"]["comment"].as_str().unwrap().len() <= 4000);
     }
+    #[test]
+    fn original_locator_uses_verified_logical_ser_and_exact_tenant_suffix() {
+        let tenant = "11111111111111111111111111111111";
+        let logical = format!("aella-ser-2026.12.17-{tenant}");
+        let orig = format!("aella-maltrace-2026.12.17-{tenant}");
+        let row = json!({"id":"synthetic-alert","index":logical,"timestamp":1500,
+            "source":{"tenantid":tenant,"stellar_index_id":logical,"orig_index":orig,"orig_id":"synthetic-original","start_bucket_time":1000,"end_bucket_time":2000,
+                "_index":"stellar-index-v1-ser-physical-not-an-upstream-locator"}});
+        let good = original_locator(&row, tenant);
+        assert_eq!(good["reference_state"], "observed_locator");
+        assert_eq!(
+            good["original"],
+            json!({"id":"synthetic-original","index":orig,"record_family":"idps"})
+        );
+        assert_eq!(
+            good["observed_bucket"],
+            json!({"start":1000,"end_exclusive":2000})
+        );
+        for (path, value, state) in [
+            (
+                "/source/orig_index",
+                json!(format!("aella-adr-2026.12.17-{tenant}")),
+                "observed_locator",
+            ),
+            (
+                "/source/orig_index",
+                json!("aella-maltrace-*"),
+                "unsupported",
+            ),
+            (
+                "/source/orig_index",
+                json!(format!("aella-maltrace-2026.02.30-{tenant}")),
+                "unsupported",
+            ),
+            (
+                "/source/orig_index",
+                json!("aella-maltrace-2026.12.17-22222222222222222222222222222222"),
+                "scope_mismatch",
+            ),
+            (
+                "/source/orig_index",
+                json!(format!("aella-ser-2026.12.17-{tenant}")),
+                "unsupported",
+            ),
+            ("/source/orig_id", json!("../foreign"), "unsupported"),
+            (
+                "/source/stellar_index_id",
+                json!("aella-ser-other"),
+                "scope_mismatch",
+            ),
+            ("/source/tenantid", json!("foreign"), "scope_mismatch"),
+            ("/source/orig_id", Value::Null, "incomplete"),
+        ] {
+            let mut v = row.clone();
+            *v.pointer_mut(path).unwrap() = value;
+            let d = original_locator(&v, tenant);
+            assert_eq!(d["reference_state"], state, "{path}");
+            if state != "observed_locator" {
+                assert!(d.get("original").is_none());
+            }
+        }
+        let mut v = row.clone();
+        v["source"].as_object_mut().unwrap().remove("orig_id");
+        v["source"].as_object_mut().unwrap().remove("orig_index");
+        assert_eq!(
+            original_locator(&v, tenant)["reference_state"],
+            "not_returned"
+        );
+    }
+
     #[test]
     fn source_receipt_rejects_tampering_and_scope_changes() {
         let (p, r, _) = fixture();
