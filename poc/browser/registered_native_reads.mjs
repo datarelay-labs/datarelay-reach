@@ -7,7 +7,7 @@ import {createPublicNativeDispatcher,nativeOperationRegistry} from "../mcp/publi
 import Ajv from "ajv";
 import {composeReadEngines} from "../native-api/read_engines.mjs";
 import {collectNativeEvents} from "../native-api/collector.mjs";
-import {socReadRegistry,reportWindows,summarizeEventWindows,retainedTimeline,summarizeCasePages} from "../native-api/soc_reads.mjs";
+import {socReadRegistry,reportWindows,splitReportWindow,summarizeEventWindows,retainedTimeline,summarizeCasePages} from "../native-api/soc_reads.mjs";
 import {athReadRegistry} from "../native-api/ath_reads.mjs";
 import {inactiveAthBody,savedQueryCreateBody} from "./planned_body_permit.mjs";
 import {compileCreationQuery,verifyCreationQuery,compileHistoricalQuery} from "../native-api/query_creation_profiles.mjs";
@@ -722,14 +722,43 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(id==="internal.soc.event_report"||id==="internal.soc.selected_report"){
       const selected=id==="internal.soc.selected_report";
       const selection=selected?{selected_tenant_id:args.selected_tenant_id}:{};
-      const windows=[];
-      for(const input of reportWindows(args)){
+      const leaves=[];
+      const readWindow=async input=>{
         if(!live()||phase()!=="AI")return fail("AUTH_REQUIRED");
-        const result=await socReads.execute(selected?"internal.soc.selected_collection":"internal.soc.event_collection",
+        return socReads.execute(selected?"internal.soc.selected_collection":"internal.soc.event_collection",
           {...input,...selection},socReadRegistry.revision);
+      };
+      for(const input of reportWindows(args)){
+        const result=await readWindow(input);
         if(result.status!=="OK")return result;
-        windows.push(result.data);
+        leaves.push({input,data:result.data});
       }
+      // A split adds one retained leaf and at most two bounded collection
+      // calls. Never exceed four leaves / seven collections / 70 page reads.
+      // The saturated parent is discarded, not double-counted. Refuse
+      // disappearance or contradiction of previously observed keyed rows.
+      while(selected&&leaves.length<4){
+        const at=leaves.findIndex(w=>w.data.coverage==="partial"&&splitReportWindow(w.input)!==null);
+        if(at<0)break;
+        const parent=leaves[at],children=[];
+        for(const input of splitReportWindow(parent.input)){
+          const result=await readWindow(input);
+          if(result.status!=="OK")return result;
+          children.push({input,data:result.data});
+        }
+        const key=r=>JSON.stringify([r.alert.index,r.alert.id]);
+        const observed=new Map();
+        for(const {data} of children)for(const row of data.items){
+          if(!row.alert)continue;
+          const k=key(row);
+          if(observed.has(k))return fail("REVISION_CHANGED");
+          observed.set(k,row);
+        }
+        if(parent.data.items.some(row=>row.alert&&!isDeepStrictEqual(observed.get(key(row)),row)))
+          return fail("REVISION_CHANGED");
+        leaves.splice(at,1,...children);
+      }
+      const windows=leaves.map(w=>w.data);
       const summary=summarizeEventWindows(windows);
       if(summary===null)return fail("REVISION_CHANGED");
       return {status:"OK",data:{...args,windows,summary,coverage:summary.limited_windows?"partial":"unverified",

@@ -122,6 +122,28 @@ export function reportWindows(a){
  }
  return result;
 }
+// A saturated selected window may be replaced by its two exact half-open
+// children. Keep the original four-leaf/2000-row result budget, even when
+// the requested time range is short. Legacy tenant-bound reports are unchanged.
+export function splitReportWindow(a){
+ const span=a.end-a.start+1;
+ if(span<4)return null; // native inclusive filters require start < end
+ const mid=a.start+Math.floor(span/2);
+ return [{...a,end:mid-1},{...a,start:mid}];
+}
+function selectedReportWindows(a,windows){
+ if(windows.length<1||windows.length>4)return null;
+ let i=0;
+ const leaves=[];
+ const visit=w=>{
+  const row=windows[i];
+  if(!row||row.window_start!==w.start||row.window_end>w.end)return false;
+  if(row.window_end===w.end){leaves.push(w);i++;return true;}
+  const children=splitReportWindow(w);
+  return children!==null&&visit(children[0])&&visit(children[1]);
+ };
+ return reportWindows(a).every(visit)&&i===windows.length?leaves:null;
+}
 // Called only on validated leaf outputs. Retain the underlying evidence so the
 // independent Core validator can recompute statistics, not trust a summary.
 export function retainedTimeline(a,items){
@@ -259,8 +281,8 @@ export function summarizeCasePages(args,pages){
 const rule=(checkResult,checkInput=()=>true)=>Object.freeze({checkInput,checkResult});
 const validSelection=a=>!["all","all-tenants","all_tenants","root"].includes(a.selected_tenant_id.toLowerCase());
 function reportValid(a,d,selected){
- const expected=reportWindows(a);
- if(d.start!==a.start||d.end_exclusive!==a.end_exclusive||d.min_score!==a.min_score||
+ const expected=selected?selectedReportWindows(a,d.windows):reportWindows(a);
+ if(!expected||d.start!==a.start||d.end_exclusive!==a.end_exclusive||d.min_score!==a.min_score||
     expected.length!==d.windows.length||!d.windows.every((w,i)=>selected?
       selectedCollectionValid({...expected[i],selected_tenant_id:a.selected_tenant_id},w):collectedEvents(expected[i],w)))return false;
  const summary=summarizeEventWindows(d.windows);

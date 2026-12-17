@@ -308,6 +308,43 @@ test("selected report derives minute counts from retained scoped rows and refuse
  mode="foreign";assert.deepEqual(await run(),{status:"FORBIDDEN"});
 });
 
+test("selected report splits a saturated five-minute window without widening scope or double counting",async()=>{
+ const page={url:()=>origin};let phase="VERIFYING",mode="normal";const calls=[];
+ const start=0,end=300000,mid=150000,tenant="tenant-a";
+ const row=(i,timestamp)=>({timestamp,tenantid:tenant,alert:{id:"split-"+i,index:"aella-ser-fixture"},event_type:"sample",score:80});
+ const ordinary=[...Array.from({length:400},(_,i)=>row(i,200000)),...Array.from({length:308},(_,i)=>row(400+i,100000))];
+ const dense=Array.from({length:708},(_,i)=>row(i,200000));
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({inspectInventoryCandidate:async(op,a)=>{
+   assert.equal(op,"event.search");assert.equal(a.selected_tenant_id,tenant);
+   assert.ok(a.start>=start&&a.end<end&&a.offset+a.limit<=500);
+   calls.push([a.start,a.end,a.offset]);
+   const child=a.start!==start||a.end!==end-1;
+   if(mode==="denied"&&child&&a.start===mid)return {status:"FORBIDDEN"};
+   let items=(mode==="dense"?dense:ordinary).filter(r=>r.timestamp>=a.start&&r.timestamp<=a.end).slice(a.offset,a.offset+a.limit);
+   if(mode==="changed"&&child)items=items.map(r=>r.alert.id==="split-0"?{...r,score:81}:r);
+   if(mode==="missing"&&child)items=items.filter(r=>r.alert.id!=="split-0");
+   return {status:"OK",data:{items,selected_tenant_id:tenant,execution_authority:"unverified",
+     window_start:a.start,window_end:a.end,offset:a.offset,limit:a.limit,pagination:"unstable_snapshot",completeness:"unverified"}};
+  }})});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ const run=()=>carrier.execute(page,{operation:"internal.soc.selected_report",parameters:{selected_tenant_id:tenant,start,end_exclusive:end}});
+ const r=await run();assert.equal(r.status,"OK",JSON.stringify(r));
+ assert.equal(r.data.summary.rows_retained,708);assert.equal(r.data.summary.rows_received,708);
+ assert.equal(r.data.summary.observed_histogram_sum,"708");assert.equal(r.data.summary.duplicates,0);
+ assert.equal(r.data.coverage,"unverified");assert.equal(r.data.completeness,"unverified");
+ assert.deepEqual(r.data.windows.map(w=>[w.window_start,w.window_end,w.collected]),[[0,149999,308],[150000,299999,400]]);
+ assert.equal(calls.length,26);assert.equal(r.data.summary.pages,16);
+ for(const [m,status] of [["changed","REVISION_CHANGED"],["missing","REVISION_CHANGED"],["denied","FORBIDDEN"]]){
+  mode=m;calls.length=0;assert.deepEqual(await run(),{status},m);
+ }
+ mode="dense";calls.length=0;
+ const limited=await run();assert.equal(limited.status,"OK");assert.equal(limited.data.coverage,"partial");
+ assert.equal(limited.data.summary.rows_retained,500);assert.equal(limited.data.windows.length,4);
+ assert.equal(limited.data.summary.limited_windows,1);assert.ok(calls.length<=70);
+});
+
 test("selected lifecycle reports revision-pinned change without granting execution",async()=>{
  const page={url:()=>origin};let phase="VERIFYING",mode="ok",calls=[];
  const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,

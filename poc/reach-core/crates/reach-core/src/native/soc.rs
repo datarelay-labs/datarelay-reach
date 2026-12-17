@@ -824,7 +824,42 @@ fn report(p: &Value, d: &Value) -> bool {
     ) else {
         return false;
     };
-    if windows.len() != (end - start).div_ceil(3600000) as usize {
+    if windows.is_empty() || windows.len() > 4 {
+        return false;
+    }
+    // Independently reconstruct the exact binary partition within each
+    // original hour. No arbitrary gaps, overlaps, or widened time scope.
+    fn partition(windows: &[Value], i: &mut usize, start: u64, last: u64, selected: bool) -> bool {
+        let Some(w) = windows.get(*i) else {
+            return false;
+        };
+        if w["window_start"].as_u64() != Some(start) {
+            return false;
+        }
+        let Some(end) = w["window_end"].as_u64() else {
+            return false;
+        };
+        if end == last {
+            *i += 1;
+            return true;
+        }
+        if !selected || end > last || last - start + 1 < 4 {
+            return false;
+        }
+        let mid = start + (last - start).div_ceil(2);
+        partition(windows, i, start, mid - 1, selected)
+            && partition(windows, i, mid, last, selected)
+    }
+    let mut i = 0;
+    let mut base = start;
+    while base < end {
+        let last = (base + 3600000).min(end) - 1;
+        if !partition(windows, &mut i, base, last, selected) {
+            return false;
+        }
+        base = last + 1;
+    }
+    if i != windows.len() {
         return false;
     }
     let (
@@ -841,7 +876,7 @@ fn report(p: &Value, d: &Value) -> bool {
     let mut seen = HashSet::new();
     let mut types = HashMap::<&str, u64>::new();
     for w in windows {
-        let last = (start + 3600000).min(end) - 1;
+        let last = w["window_end"].as_u64().unwrap();
         let mut leaf = json!({"start":start,"end":last});
         if let Some(v) = p.get("selected_tenant_id") {
             leaf["selected_tenant_id"] = v.clone();
@@ -1316,6 +1351,44 @@ mod tests {
         body["data"]["summary"]["observed_histogram_sum"] = json!("1");
         body["data"]["windows"][0]["selected_tenant_id"] = json!("tenant-b");
         assert!(!valid_result("internal.soc.selected_report", p, &body));
+    }
+
+    #[test]
+    fn selected_report_validates_exact_partition_and_retained_counts() {
+        let p = json!({"selected_tenant_id":"tenant-a","start":0,"end_exclusive":300000});
+        let leaf = |start: u64, end: u64, timestamp: u64, id: &str| {
+            json!({
+            "selected_tenant_id":"tenant-a","execution_authority":"unverified","timeline_basis":"retained_rows",
+            "window_start":start,"window_end":end,
+            "items":[{"timestamp":timestamp,"tenantid":"tenant-a","alert":{"id":id,"index":"aella-ser-fixture"}}],
+            "collected":1,"duplicates":0,"unkeyed":0,"pages":1,"coverage":"unverified","reason":"coverage_unproven",
+            "completeness":"unverified","pagination":"unstable_snapshot",
+            "timeline":{"window_start":start,"window_end":end,"completeness":"unverified",
+                "items":[{"minute_start":timestamp/60000*60000,"event_count":1}]}})
+        };
+        let good = json!({"status":"OK","data":{
+            "selected_tenant_id":"tenant-a","execution_authority":"unverified","timeline_basis":"retained_rows",
+            "start":0,"end_exclusive":300000,"windows":[leaf(0,149999,100000,"a"),leaf(150000,299999,200000,"b")],
+            "coverage":"unverified","snapshot":"non_atomic","completeness":"unverified",
+            "summary":{"rows_received":2,"rows_retained":2,"duplicates":0,"unkeyed":0,"pages":2,"limited_windows":0,
+                "scored":0,"untyped":2,"other_typed":0,"event_types":[],"observed_histogram_sum":"2"}}});
+        let op = "internal.soc.selected_report";
+        assert!(valid_result(op, &p, &good));
+        for (start, end) in [(150001, 299999), (149999, 299999), (150000, 300000)] {
+            let mut bad = good.clone();
+            bad["data"]["windows"][1] = leaf(start, end, 200000, "b");
+            assert!(!valid_result(op, &p, &bad));
+        }
+        let mut bad = good.clone();
+        bad["data"]["windows"][0] = leaf(0, 139999, 100000, "a");
+        bad["data"]["windows"][1] = leaf(140000, 299999, 200000, "b");
+        assert!(!valid_result(op, &p, &bad));
+        let mut bad = good.clone();
+        bad["data"]["windows"][1] = leaf(150000, 299999, 200000, "a");
+        assert!(!valid_result(op, &p, &bad));
+        let mut bad = good.clone();
+        bad["data"]["summary"]["rows_retained"] = json!(3);
+        assert!(!valid_result(op, &p, &bad));
     }
 
     #[test]
