@@ -24,7 +24,7 @@ These are N1–N8 of the contract, stated as checks a reviewer can run on the la
 | # | Check |
 |---|---|
 | N1 | The operation takes a `Scope` argument end to end. Operation state, caches, cursors and artifacts are keyed by `Scope.work`; nothing is keyed by member alone. |
-| N2 | A tenant (or any object id) is *verified* only when this lane's own read in this work session returned it. The UI's selected tenant is never evidence. An unverified tenant is refused. |
+| N2 | A tenant (or any object id) is *verified* only when this lane's own read in this work session returned it. The UI's selected tenant is never evidence, and neither is the tenant a new work session inherits: its browser starts from a copy of the member's last saved sign-in, which carries the tenant the last browser had selected (contract rule 8). That initial selection is not a verified tenant, not even for the first call of a work session, and a native call relying on it is refused as an unverified tenant. |
 | N3 | A case or alert named together with a tenant is checked to belong to both before any read that names both and before any write. |
 | N4 | A mutation re-reads its target immediately before dispatch and compares revision and tenant with what the caller verified; any difference refuses with no effect. |
 | N5 | The tenant of a result is compared with the request's; a mismatch is `FORBIDDEN` and is never returned as data. |
@@ -55,7 +55,8 @@ The native lane stays product-specific and the Universal Browser stays neutral: 
 All of these on the exact PR #98 candidate that adopts the interface, not on this repository alone:
 
 1. The lane compiles against `reach_lease::work::Scope` and `WorkRegistry::{scope, current}` with no copy of either.
-2. A fixture test proves N2–N5 (wrong tenant, wrong case, changed revision, result tenant mismatch) refuse without an effect.
+2. A fixture test proves N2–N5 (wrong tenant, wrong case, changed revision, result tenant mismatch) refuse without an effect. It includes a new work session whose browser inherited a tenant selection from a saved sign-in: its first native call naming that tenant is refused until the lane's own read in that work session has returned it.
+   The lane also runs with `work_binding: "required"`: a native call with no `work_session` is refused with `work_session_required` and the lane's code is not reached.
 3. A restart test proves N7/N8: an in-flight call answers `OUTCOME_UNKNOWN` and is not replayed.
 4. The native tool names are in `work_scoped` and `work_binding: "required"` refuses a native call that names no work session.
 5. Real E2E, read-only, on approved PoC-APAC tenants: two work sessions (a Reach chat and an AI-SOC Analyst chat) read different tenants concurrently with 0 mixing, and a native call whose tenant differs from the work session's verified tenant is blocked.

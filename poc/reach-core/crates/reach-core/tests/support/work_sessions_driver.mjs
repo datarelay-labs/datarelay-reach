@@ -39,7 +39,7 @@ const form = fields => new URLSearchParams(fields).toString();
 const formHeaders = extra => ({ "content-type": "application/x-www-form-urlencoded", ...extra });
 
 /** One MCP connection: its own OAuth client and grant, so its own connection for the Core. */
-async function connect(label) {
+async function connect(label, member = {}) {
   const registered = await request("POST", "/register", {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ redirect_uris: [CALLBACK], client_name: label, token_endpoint_auth_method: "none",
@@ -53,7 +53,7 @@ async function connect(label) {
     code_challenge_method: "S256", resource: `${ORIGIN}/mcp`, scope: "mcp:tools", state: label });
   // The consent steps carry a cookie of their own besides the member's; what a response sets is sent on.
   const jar = new Map();
-  const cookies = () => [COOKIE, ...[...jar].map(([name, value]) => `${name}=${value}`)].join("; ");
+  const cookies = () => [member.cookie ?? COOKIE, ...[...jar].map(([name, value]) => `${name}=${value}`)].join("; ");
   const keep = response => { for (const line of response.headers["set-cookie"] ?? []) { const [pair] = line.split(";"); const at = pair.indexOf("="); jar.set(pair.slice(0, at), pair.slice(at + 1)); } return response; };
   const consent = keep(await request("GET", `/authorize?${query}`, { headers: { cookie: cookies() } }));
   const token = /name="request" value="([^"]+)"/u.exec(consent.text)?.[1];
@@ -61,9 +61,12 @@ async function connect(label) {
   const approved = keep(await request("POST", "/authorize", { headers: formHeaders({ cookie: cookies() }), body: form({ request: token, decision: "approve" }) }));
   // The approval may continue through more steps of the Core's own (each a redirect) before it reaches the client's callback.
   let step = approved;
-  for (let hops = 0; hops < 8 && step.headers.location && !step.headers.location.startsWith(CALLBACK); hops++) {
+  let at = "/authorize";
+  // A page that says it continues by itself ("Preparing your sign-in", a meta refresh) is waited on as a browser would.
+  for (let hops = 0; hops < 40 && (step.headers.location ? !step.headers.location.startsWith(CALLBACK) : /http-equiv="refresh"/.test(step.text)); hops++) {
     dump("approval step", { status: step.status, location: step.headers.location, text: step.text.slice(0, 300) });
-    step = keep(await request("GET", step.headers.location, { headers: { cookie: cookies() } }));
+    if (step.headers.location) at = step.headers.location; else await pause(1000);
+    step = keep(await request("GET", at, { headers: { cookie: cookies() } }));
   }
   const location = step.headers.location;
   if (!location?.startsWith(CALLBACK)) throw new Error(`approval did not reach the callback: ${step.status} ${location} ${step.text.slice(0, 300)}`);
@@ -73,7 +76,7 @@ async function connect(label) {
     client_id: clientId, code, code_verifier: verifier, redirect_uri: CALLBACK, resource: `${ORIGIN}/mcp` }) });
   if (granted.status !== 200) throw new Error(`token ${granted.status} ${granted.text}`);
   const issued = JSON.parse(granted.text);
-  const connection = { label, clientId, refresh: issued.refresh_token, bearer: issued.access_token, session: null, id: 0 };
+  const connection = { label, cookie: member.cookie, site: member.site, clientId, refresh: issued.refresh_token, bearer: issued.access_token, session: null, id: 0 };
   const init = await rpc(connection, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: `driver-${label}`, version: "1" } });
   connection.session = init.headers["mcp-session-id"] ?? null;
   await rpc(connection, "notifications/initialized", undefined, true);
@@ -122,18 +125,18 @@ async function openWork(connection, label) {
 
 /** The person signs in once: the sign-in link the opening gives leads to the browser's viewer, and the person's hand-back goes there. */
 async function signInAsThePerson(connection, work) {
-  const opening = await tool(connection, "site_login", { site_id: SITE, ...(work ? { work_session: work } : {}) });
+  const opening = await tool(connection, "site_login", { site_id: connection.site ?? SITE, ...(work ? { work_session: work } : {}) });
   let path = opening.data.login_url ? new URL(opening.data.login_url).pathname + new URL(opening.data.login_url).search : null;
   let viewer = null;
   for (let hops = 0; path && hops < 4; hops++) {
     viewer = /^\/native-login\/([0-9a-f-]{36})\//u.exec(path)?.[1];
     if (viewer) break;
-    const step = await request("GET", path, { headers: { cookie: COOKIE } });
+    const step = await request("GET", path, { headers: { cookie: connection.cookie ?? COOKIE } });
     dump("sign-in link", { path, status: step.status, location: step.headers.location });
     path = step.headers.location ? (step.headers.location.startsWith("http") ? new URL(step.headers.location).pathname : step.headers.location) : null;
   }
   if (!viewer) return { ok: false, opening, path };
-  const returned = await request("POST", `/native-login/${viewer}/return`, { headers: { cookie: COOKIE, "content-type": "application/json" }, body: "{}" });
+  const returned = await request("POST", `/native-login/${viewer}/return`, { headers: { cookie: connection.cookie ?? COOKIE, "content-type": "application/json" }, body: "{}" });
   dump("hand-back", { status: returned.status, text: returned.text.slice(0, 200) });
   return { ok: returned.status === 204 || returned.status === 200, status: returned.status, opening };
 }
@@ -143,7 +146,7 @@ async function readySite(connection, work, seconds = 90) {
   const end = Date.now() + seconds * 1000;
   let last;
   while (Date.now() < end) {
-    last = await tool(connection, "site_login", { site_id: SITE, ...(work ? { work_session: work } : {}) });
+    last = await tool(connection, "site_login", { site_id: connection.site ?? SITE, ...(work ? { work_session: work } : {}) });
     const data = last.data;
     if (data.state === "ready" || data.auth_state === "ready") return { ok: true, last };
     // A sign-in to wait for, or a refusal, is an answer: it is not asked again.
@@ -154,8 +157,8 @@ async function readySite(connection, work, seconds = 90) {
 }
 
 const textOf = answer => words(answer.data);
-const navigate = (connection, work, path) => tool(connection, "browser_navigate", { site_id: SITE, surface: "page", path, ...(work ? { work_session: work } : {}) });
-const observe = (connection, work, page, view = "text") => tool(connection, "browser_observe", { site_id: SITE, page_id: page, view, ...(work ? { work_session: work } : {}) });
+const navigate = (connection, work, path) => tool(connection, "browser_navigate", { site_id: connection.site ?? SITE, surface: "page", path, ...(work ? { work_session: work } : {}) });
+const observe = (connection, work, page, view = "text") => tool(connection, "browser_observe", { site_id: connection.site ?? SITE, page_id: page, view, ...(work ? { work_session: work } : {}) });
 
 /** What a client does when its access token is no longer good: it refreshes, under the same grant. */
 async function refreshed(connection) {
@@ -392,21 +395,24 @@ async function concurrency() {
   const works = [];
   for (let i = 0; i < count; i++) works.push((await openWork(chat, `job-${i}`)).id);
   check(`${count} work sessions are opened`, works.every(Boolean) && new Set(works).size === count, works.join(" "));
-  const signed = await signInAsThePerson(chat, works[0]);
+  // The person signs in once, in a work session of their own that then ends; its sign-in is what every work session below
+  // restores. All of them then start a browser at once, so the cost is N browsers coming up together, as for N members.
+  const seed = await openWork(chat, "sign-in");
+  const signed = await signInAsThePerson(chat, seed.id);
   check("the person signs in once", signed.ok, words(signed));
-  const first = await readySite(chat, works[0], 60);
-  check("the first work has the site ready", first.ok, textOf(first.last ?? { data: {} }));
-  const baseline = { ticks: browsers().reduce((sum, entry) => sum + entry.ticks, 0), at: Date.now() };
-  // Every other work session opens at once.
+  const seeded = await readySite(chat, seed.id, 60);
+  check("the sign-in work has the site ready", seeded.ok, textOf(seeded.last ?? { data: {} }));
+  await tool(chat, "work_close", { work_session: seed.id });
+  check("its browser is given back and the sign-in stays", await eventually(() => browsers().length === 0, 40), `${browsers().length}`);
   const started = Date.now();
-  const opened = await Promise.all(works.slice(1).map(async work => { const begun = Date.now(); const ready = await readySite(chat, work, 180); return { ok: ready.ok, ms: Date.now() - begun, last: ready.last }; }));
+  const opened = await Promise.all(works.map(async work => { const begun = Date.now(); const ready = await readySite(chat, work, 180); return { ok: ready.ok, ms: Date.now() - begun, last: ready.last }; }));
   const wall = Date.now() - started;
   const sum = opened.reduce((total, entry) => total + entry.ms, 0);
-  check(`the other ${count - 1} work sessions open their own browsers at once`, opened.every(entry => entry.ok), opened.filter(entry => !entry.ok).map(entry => textOf(entry.last ?? { data: {} })).join(" | ").slice(0, 400));
+  check(`all ${count} work sessions open their own browsers at once`, opened.every(entry => entry.ok), opened.filter(entry => !entry.ok).map(entry => textOf(entry.last ?? { data: {} })).join(" | ").slice(0, 400));
   metric(`open_wall_ms_${count}`, wall);
   metric(`open_p50_ms_${count}`, percentile(opened.map(entry => entry.ms), 0.5));
   metric(`open_p95_ms_${count}`, percentile(opened.map(entry => entry.ms), 0.95));
-  metric(`open_overlap_${count}`, opened.length ? sum / wall : 1);
+  metric(`open_overlap_${count}`, sum / wall);
   check(`${count} browsers are open`, browsers().length === count, `${browsers().length}`);
   // Each picks its own tenant at once, and every one finds its own.
   const timings = [];
@@ -420,8 +426,7 @@ async function concurrency() {
   metric(`browsers_${count}`, live.length);
   metric(`pss_mb_${count}`, pssKb(live.flatMap(entry => entry.tree)) / 1024);
   metric(`core_pss_mb_${count}`, pssKb([CORE]) / 1024);
-  const spent = live.reduce((sum, entry) => sum + entry.ticks, 0) - baseline.ticks;
-  metric(`cpu_seconds_${count}`, spent / 100);
+  metric(`cpu_seconds_${count}`, live.reduce((sum, entry) => sum + entry.ticks, 0) / 100);
   // Closing every one gives every browser back.
   for (const work of works) await tool(chat, "work_close", { work_session: work });
   const reclaimed = await eventually(() => browsers().length === 0, 40);
@@ -473,6 +478,57 @@ async function required() {
   check("a job that names its work session signs in and opens its site", signed.ok && (await readySite(chat, job.id, 60)).ok, words(signed));
   const page = await pickTenant(chat, job.id, "alpha");
   check("and works on it", holds(await sees(chat, job.id, page), "alpha"), "");
+  // Another connection (another chat's grant) is refused this job's work session by name, and the journal records it.
+  const other = await connect("other-chat");
+  const foreign = await tool(other, "browser_navigate", { site_id: SITE, surface: "page", path: "/who", work_session: job.id });
+  check("a work session of another connection is refused by name", !succeeded(foreign) && reasonOf(foreign) === "work_session_forbidden", textOf(foreign).slice(0, 300));
+  const closed = await tool(chat, "work_close", { work_session: job.id });
+  check("work_close ends the job", succeeded(closed), textOf(closed).slice(0, 300));
+}
+
+/** The same load without work sessions: N members, each with one browser of its own on its own registration of the site. It
+ *  runs against the Core that predates work sessions as well as against this one, so that N browsers cost the same where
+ *  they are N members and where they are N work sessions of one member. */
+async function members() {
+  const roster = JSON.parse(env.REACH_MEMBERS);
+  const count = roster.length;
+  const chats = await Promise.all(roster.map((member, index) => connect(`member-${index}`, member)));
+  // Each member signs in once to their own site, at once: every browser is started cold by its member's sign-in, which is
+  // the member's open (a member has no saved sign-in to restore from, so this is the cost of a browser coming up).
+  const started = Date.now();
+  const opened = await Promise.all(chats.map(async chat => { const begun = Date.now(); const signed = await signInAsThePerson(chat); const ready = signed.ok ? await readySite(chat, undefined, 180) : signed; return { ok: Boolean(signed.ok && ready.ok), ms: Date.now() - begun, last: ready.last ?? ready }; }));
+  const wall = Date.now() - started;
+  const sum = opened.reduce((total, entry) => total + entry.ms, 0);
+  check(`all ${count} members sign in and have their own browsers`, opened.every(entry => entry.ok), opened.filter(entry => !entry.ok).map(entry => words(entry.last ?? "")).join(" | ").slice(0, 400));
+  metric(`open_wall_ms_${count}`, wall);
+  metric(`open_p50_ms_${count}`, percentile(opened.map(entry => entry.ms), 0.5));
+  metric(`open_p95_ms_${count}`, percentile(opened.map(entry => entry.ms), 0.95));
+  metric(`open_overlap_${count}`, sum / wall);
+  check(`${count} browsers are open`, browsers().length === count, `${browsers().length}`);
+  const timings = [];
+  const pages = await Promise.all(chats.map(async (chat, index) => { const begun = Date.now(); await navigate(chat, undefined, `/tenant/t${index}`); const page = pageOf(await navigate(chat, undefined, "/who")); timings.push(Date.now() - begun); return page; }));
+  const seen = await Promise.all(chats.map(async (chat, index) => { const begun = Date.now(); const text = await sees(chat, undefined, pages[index]); timings.push(Date.now() - begun); return text; }));
+  const clean = seen.filter((text, index) => holds(text, `t${index}`)).length;
+  check(`each of the ${count} members holds their own tenant`, clean === count, `${clean}/${count}`);
+  metric(`op_p50_ms_${count}`, percentile(timings, 0.5));
+  metric(`op_p95_ms_${count}`, percentile(timings, 0.95));
+  const live = browsers();
+  metric(`browsers_${count}`, live.length);
+  metric(`pss_mb_${count}`, pssKb(live.flatMap(entry => entry.tree)) / 1024);
+  metric(`core_pss_mb_${count}`, pssKb([CORE]) / 1024);
+  metric(`cpu_seconds_${count}`, live.reduce((sum, entry) => sum + entry.ticks, 0) / 100);
+  const closeAll = async () => { for (const [index, chat] of chats.entries()) await tool(chat, "site_close", { site_id: roster[index].site }); return eventually(() => browsers().length === 0, 40); };
+  check(`closing all ${count} gives every browser back`, await closeAll(), `${browsers().length} left`);
+  // The same N browsers again, each now restored from its member's saved sign-in: the same condition as N work sessions
+  // of one member opening from the one saved sign-in.
+  const again = Date.now();
+  const reopened = await Promise.all(chats.map(async chat => { const begun = Date.now(); const ready = await readySite(chat, undefined, 180); return { ok: ready.ok, ms: Date.now() - begun, last: ready.last }; }));
+  const reopenWall = Date.now() - again;
+  check(`all ${count} members reopen from their saved sign-in`, reopened.every(entry => entry.ok), reopened.filter(entry => !entry.ok).map(entry => words(entry.last ?? "")).join(" | ").slice(0, 400));
+  metric(`reopen_wall_ms_${count}`, reopenWall);
+  metric(`reopen_p50_ms_${count}`, percentile(reopened.map(entry => entry.ms), 0.5));
+  metric(`reopen_p95_ms_${count}`, percentile(reopened.map(entry => entry.ms), 0.95));
+  check(`closing the ${count} reopened browsers gives every one back`, await closeAll(), `${browsers().length} left`);
 }
 
 const stateFile = env.REACH_STATE_FILE;
@@ -536,7 +592,41 @@ async function afterRestart() {
   check("the reopened works are independent", holds(await sees(chat, saved.a, pageA), "alpha2") && holds(await sees(chat, saved.b, pageB), "beta2"), "");
 }
 
-const scenarios = { isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
+/** The public Web context of two work sessions of one person: each has its own browser, pages and end. Needs a public network. */
+async function publicWeb() {
+  const chat = await connect("chat");
+  const a = (await openWork(chat, "public-a")).id;
+  const b = (await openWork(chat, "public-b")).id;
+  check("two work sessions are opened", Boolean(a && b && a !== b), `${a} ${b}`);
+  const goto = (work, url, page) => tool(chat, "browser_navigate", { url, ...(page ? { page_id: page } : {}), ...(work ? { work_session: work } : {}) });
+  const [first, second] = await Promise.all([goto(a, "https://example.com/"), goto(b, "https://example.org/")]);
+  dump("public navigate", [first.data, second.data]);
+  check("both public navigations succeed", succeeded(first) && succeeded(second), `${textOf(first).slice(0, 200)} | ${textOf(second).slice(0, 200)}`);
+  const pageA = pageOf(first), pageB = pageOf(second);
+  check("each work session has a page of its own", Boolean(pageA && pageB && pageA !== pageB), `${pageA} ${pageB}`);
+  check("each page is the address its work session asked for", /example\.com/u.test(textOf(first)) && /example\.org/u.test(textOf(second)) && !/example\.org/u.test(textOf(first)) && !/example\.com/u.test(textOf(second)), "");
+  check("each work session has its own public browser and context", browsers().length === 2 && Boolean(first.data?.context_id) && first.data.context_id !== second.data?.context_id, `${browsers().length} ${first.data?.context_id} ${second.data?.context_id}`);
+  const listedA = await tool(chat, "site_list", { work_session: a });
+  const listedB = await tool(chat, "site_list", { work_session: b });
+  check("a work session lists its own public page and not the other's", textOf(listedA).includes(pageA) && !textOf(listedA).includes(pageB) && textOf(listedB).includes(pageB) && !textOf(listedB).includes(pageA), `${textOf(listedA).slice(0, 200)} | ${textOf(listedB).slice(0, 200)}`);
+  const cross = await tool(chat, "browser_observe", { page_id: pageA, view: "compact", work_session: b });
+  check("work B cannot observe work A's public page", !succeeded(cross) && !/example\.com/iu.test(textOf(cross)), textOf(cross).slice(0, 200));
+  const crossGo = await goto(b, "https://example.net/", pageA);
+  check("work B cannot navigate work A's public page", !succeeded(crossGo), textOf(crossGo).slice(0, 200));
+  const stillA = await tool(chat, "browser_observe", { page_id: pageA, view: "compact", work_session: a });
+  check("work A's page is where it was after those attempts (its own context, observed again)", succeeded(stillA) && stillA.data?.context_id === first.data?.context_id, textOf(stillA).slice(0, 200));
+  const closed = await tool(chat, "work_close", { work_session: a });
+  check("closing work A answers success", succeeded(closed), textOf(closed).slice(0, 200));
+  check("work A's public browser is given back and B's stays", await eventually(() => browsers().length === 1, 40), `${browsers().length}`);
+  const keptB = await tool(chat, "browser_observe", { page_id: pageB, view: "compact", work_session: b });
+  check("work B still sees its own page (its own context, observed again)", succeeded(keptB) && keptB.data?.context_id === second.data?.context_id, textOf(keptB).slice(0, 200));
+  const afterClose = await tool(chat, "browser_observe", { page_id: pageA, view: "compact", work_session: a });
+  check("a closed work session's page is refused", !succeeded(afterClose), textOf(afterClose).slice(0, 200));
+  await tool(chat, "work_close", { work_session: b });
+  check("every browser is given back", await eventually(() => browsers().length === 0, 40), `${browsers().length}`);
+}
+
+const scenarios = { public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
 const scenario = scenarios[env.REACH_SCENARIO];
 if (!scenario) { log(`unknown scenario ${env.REACH_SCENARIO}`); process.exit(2); }
 try {

@@ -276,6 +276,21 @@ impl WorkRegistry {
         Ok(outcome)
     }
 
+    /// How far the recorded last use may lag behind the real one. The last use says how long a work session has been idle
+    /// and which is the least recently used, and a call that follows another by less than this does not move it: a busy
+    /// work session costs a durable write per grain and not one per call, which every other call of the Core would
+    /// otherwise wait behind. A work session is then closed for being idle at most one grain earlier than the limit says.
+    fn touch_grain_ms(&self) -> u64 {
+        self.ttl_ms
+            .map_or(60_000, |ttl| (ttl / 100).clamp(1, 60_000))
+    }
+
+    fn touch(record: &mut Record, now: u64, grain: u64) {
+        if now.saturating_sub(record.last_used_ms) >= grain {
+            record.last_used_ms = now;
+        }
+    }
+
     /// How many work sessions a member may hold open at once.
     pub fn limit(&self) -> usize {
         self.per_member
@@ -314,6 +329,7 @@ impl WorkRegistry {
         if member.is_empty() || principal.is_empty() {
             return Err(Error::Refused(Refusal::Unknown));
         }
+        let grain = self.touch_grain_ms();
         self.transition(|book, now| {
             if let Some(record) = book.works.values_mut().find(|record| {
                 record.kind == Kind::Default
@@ -321,7 +337,7 @@ impl WorkRegistry {
                     && record.member == member
                     && record.principal == principal
             }) {
-                record.last_used_ms = now;
+                Self::touch(record, now, grain);
                 return Ok(record.clone());
             }
             if book.open_count(member) >= self.per_member {
@@ -366,9 +382,10 @@ impl WorkRegistry {
 
     /// The open work session `id` of this member and principal; using it moves its last use.
     pub fn resolve(&self, member: &str, principal: &str, id: &str) -> Result<Record, Error> {
+        let grain = self.touch_grain_ms();
         self.transition(|book, now| {
             let record = Self::check(book, member, principal, id)?;
-            record.last_used_ms = now;
+            Self::touch(record, now, grain);
             Ok(record.clone())
         })
     }
@@ -724,6 +741,39 @@ mod tests {
             Refusal::Closed
         );
         assert!(work.peek("alice", "chatgpt", &used.id).is_ok());
+    }
+
+    #[test]
+    fn a_work_session_used_again_within_the_grain_is_not_written_again() {
+        let dir = Directory::new();
+        // A grain of 100 ms: the idle limit is 10 s.
+        let work = dir.registry(4, Some(10_000));
+        dir.at(50_000);
+        let job = work.open("alice", "chatgpt", "job").unwrap();
+        dir.at(50_060);
+        work.resolve("alice", "chatgpt", &job.id).unwrap();
+        assert_eq!(
+            work.peek("alice", "chatgpt", &job.id).unwrap().last_used_ms,
+            50_000,
+            "a use within the grain moved the recorded last use"
+        );
+        dir.at(50_100);
+        work.resolve("alice", "chatgpt", &job.id).unwrap();
+        assert_eq!(
+            work.peek("alice", "chatgpt", &job.id).unwrap().last_used_ms,
+            50_100
+        );
+        // The connection's own work session behaves the same.
+        let own = work.default_for("alice", "claude").unwrap();
+        dir.at(50_150);
+        work.default_for("alice", "claude").unwrap();
+        assert_eq!(
+            work.peek("alice", "claude", &own.id).unwrap().last_used_ms,
+            50_100
+        );
+        // Without an idle limit the grain is a minute.
+        let unlimited = dir.registry(4, None);
+        assert_eq!(unlimited.touch_grain_ms(), 60_000);
     }
 
     #[test]

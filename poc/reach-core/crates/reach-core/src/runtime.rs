@@ -364,7 +364,15 @@ impl CoreRuntime {
                             scoped = base.scoped(&record.id);
                             bound = Some(record);
                         }
-                        Err(refused) => return BindingReply::Status(refused),
+                        Err(refused) => {
+                            if let Some(reason) = refused["data"]["reason"].as_str() {
+                                self.note_binding(
+                                    &call.identity.connection,
+                                    &format!("refused_{reason}"),
+                                );
+                            }
+                            return BindingReply::Status(refused);
+                        }
                     }
                 }
             }

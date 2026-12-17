@@ -93,13 +93,20 @@ struct World {
     address: SocketAddr,
     cookie: String,
     site_id: String,
+    /// Every member's cookie and the id of the site they registered, for the runs that use several members.
+    members: Vec<(String, String)>,
     fixture_origin: String,
     log: Option<std::path::PathBuf>,
     _dir: tempfile::TempDir,
 }
 
 fn start_core(config: &Path, log: &Option<std::path::PathBuf>) -> (Process, SocketAddr) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_reach-core"));
+    // `REACH_CORE_BIN` runs another build of the Core (the one that predates work sessions, for a baseline).
+    let binary = std::env::var("REACH_CORE_BIN")
+        .ok()
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_reach-core").to_owned());
+    let mut command = Command::new(binary);
     command.arg(config).stdout(Stdio::piped());
     if let Some(log) = log {
         let file = fs::OpenOptions::new()
@@ -123,13 +130,13 @@ fn start_core(config: &Path, log: &Option<std::path::PathBuf>) -> (Process, Sock
     (core, address)
 }
 
-fn sign_in(address: SocketAddr) -> String {
+fn sign_in(address: SocketAddr, member: &str) -> String {
     let login = send(
         address,
         "POST",
         "/native-login/member/session",
         "",
-        &format!("member=alice&code={INVITATION}"),
+        &format!("member={member}&code={}", invitation(member)),
     );
     status(&login, "303");
     login
@@ -142,7 +149,29 @@ fn sign_in(address: SocketAddr) -> String {
         .to_owned()
 }
 
+/// A member's invitation: every member has one of their own.
+fn invitation(member: &str) -> String {
+    if member == "alice" {
+        INVITATION.to_owned()
+    } else {
+        format!("{INVITATION}-{member}")
+    }
+}
+
+/// The first member is `alice`, as in every other run; the others are `m1`, `m2`, ….
+fn member_name(index: usize) -> String {
+    if index == 0 {
+        "alice".to_owned()
+    } else {
+        format!("m{index}")
+    }
+}
+
 fn boot(extra: serde_json::Value) -> World {
+    boot_members(extra, 1)
+}
+
+fn boot_members(extra: serde_json::Value, count: usize) -> World {
     let project = Path::new(env!("CARGO_MANIFEST_DIR"));
     let fixture = project.join("../reach-supervisor/tests/support/https_site.mjs");
     let mut site = Process(
@@ -183,9 +212,11 @@ fn boot(extra: serde_json::Value) -> World {
     private_file(&pin, first["pin"].as_str().unwrap().as_bytes());
     private_file(
         &roster,
-        json!([{"id":"alice","code_hash":hash_invitation(INVITATION).unwrap()}])
-            .to_string()
-            .as_bytes(),
+        json!((0..count)
+            .map(|index| json!({"id": member_name(index), "code_hash": hash_invitation(&invitation(&member_name(index))).unwrap()}))
+            .collect::<Vec<_>>())
+        .to_string()
+        .as_bytes(),
     );
     let mut settings = json!({
         "listen":"127.0.0.1:0","origin":ORIGIN,"state_dir":data,
@@ -200,28 +231,37 @@ fn boot(extra: serde_json::Value) -> World {
     }
     let config = dir.path().join("config.json");
     fs::write(&config, settings.to_string()).unwrap();
-    let log = std::env::var("REACH_TEST_CORE_LOG")
-        .ok()
-        .map(std::path::PathBuf::from);
-    let (core, address) = start_core(&config, &log);
-    let cookie = sign_in(address);
-    let registration = send(
-        address,
-        "POST",
-        "/native-login/member/batch",
-        &cookie,
-        &format!("origins=https%3A%2F%2F127.0.0.1%3A{port}"),
+    // The Core's journal is kept in every run: some scenarios say what the journal must show.
+    let log = Some(
+        std::env::var("REACH_TEST_CORE_LOG")
+            .ok()
+            .map_or_else(|| dir.path().join("core.log"), std::path::PathBuf::from),
     );
-    status(&registration, "303");
-    let list = send(address, "GET", "/native-login/member/", &cookie, "");
-    let site_id = list
-        .split("name=\"site_id\" value=\"")
-        .nth(1)
-        .unwrap()
-        .split('"')
-        .next()
-        .unwrap()
-        .to_owned();
+    let (core, address) = start_core(&config, &log);
+    let members: Vec<(String, String)> = (0..count)
+        .map(|index| {
+            let cookie = sign_in(address, &member_name(index));
+            let registration = send(
+                address,
+                "POST",
+                "/native-login/member/batch",
+                &cookie,
+                &format!("origins=https%3A%2F%2F127.0.0.1%3A{port}"),
+            );
+            status(&registration, "303");
+            let list = send(address, "GET", "/native-login/member/", &cookie, "");
+            let site_id = list
+                .split("name=\"site_id\" value=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .to_owned();
+            (cookie, site_id)
+        })
+        .collect();
+    let (cookie, site_id) = members[0].clone();
     World {
         core: Some(core),
         _site: site,
@@ -229,6 +269,7 @@ fn boot(extra: serde_json::Value) -> World {
         address,
         cookie,
         site_id,
+        members,
         fixture_origin,
         log,
         _dir: dir,
@@ -251,6 +292,15 @@ impl World {
                 "REACH_CORE_PID",
                 self.core.as_ref().map_or(0, |core| core.0.id()).to_string(),
             )
+            .env(
+                "REACH_MEMBERS",
+                json!(self
+                    .members
+                    .iter()
+                    .map(|(cookie, site)| json!({"cookie": cookie, "site": site}))
+                    .collect::<Vec<_>>())
+                .to_string(),
+            )
             .env("REACH_SCENARIO", scenario)
             .status()
             .expect("node ran")
@@ -260,7 +310,7 @@ impl World {
     fn restart(&mut self) {
         drop(self.core.take());
         let (core, address) = start_core(&self.config, &self.log);
-        self.cookie = sign_in(address);
+        self.cookie = sign_in(address, &member_name(0));
         self.address = address;
         self.core = Some(core);
     }
@@ -312,13 +362,76 @@ fn a_full_member_refuses_a_new_browser_and_closes_none_of_its_open_ones() {
 #[test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
 fn where_a_work_session_is_required_a_call_without_one_is_refused_and_a_named_one_works() {
-    run("required", json!({"work_binding": "required"}), &[]);
+    let world = boot(json!({"work_binding": "required"}));
+    let status = world.driver("required", &[]);
+    if !status.success() {
+        journal(&world);
+    }
+    assert!(status.success(), "scenario required failed");
+    // What a person who runs the deployment can learn from the journal, and nothing more than the start of an identifier.
+    let text = fs::read_to_string(world.log.as_ref().unwrap()).unwrap();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            line.contains("work_binding")
+                || line.contains("work_opened")
+                || line.contains("work_closed")
+        })
+        .collect();
+    for needle in [
+        "work_binding connection=",
+        "how=refused",
+        "how=named",
+        "how=refused_work_session_forbidden",
+        "work_opened connection=",
+        "work_closed connection=",
+    ] {
+        assert!(
+            lines.iter().any(|line| line.contains(needle)),
+            "the journal has no `{needle}`:\n{}",
+            lines.join("\n")
+        );
+    }
+    assert!(
+        lines.iter().all(|line| !line.contains("ws_")),
+        "a journal line names a whole work session:\n{}",
+        lines.join("\n")
+    );
 }
 
 #[test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
 fn work_sessions_that_end_together_leave_one_whole_saved_sign_in() {
     run("snapshot_race", json!({}), &[]);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm, loopback and a public network"]
+fn work_sessions_of_one_person_keep_their_own_public_browsers_and_pages() {
+    run("public_web", json!({}), &[]);
+}
+
+fn members(count: usize) {
+    let world = boot_members(json!({}), count);
+    let status = world.driver("members", &[]);
+    if !status.success() {
+        journal(&world);
+    }
+    assert!(status.success(), "scenario members failed");
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn two_members_open_and_work_at_once() {
+    members(2);
+}
+
+// A Core serves at most four OAuth grants at once (`EnrollmentConfig::max_grants`), so four members is the most that can
+// each hold a browser of their own, as the baseline does; more browsers than that is what work sessions are for.
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn four_members_open_and_work_at_once() {
+    members(4);
 }
 
 fn concurrent(count: usize) {

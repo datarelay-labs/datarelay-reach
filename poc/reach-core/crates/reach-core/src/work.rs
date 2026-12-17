@@ -163,6 +163,14 @@ fn record_json(record: &Record) -> Value {
     })
 }
 
+/// Writes a work session's opening or closing to the journal. The connection and the work session are named by the start
+/// of their identifiers only, so a line shows which connection did it and cannot be used as a credential.
+fn note(kind: &str, connection: &str, work: &str) {
+    let connection: String = connection.chars().take(8).collect();
+    let work: String = work.chars().skip(3).take(8).collect();
+    crate::observe::event(kind, &[("connection", &connection), ("work", &work)]);
+}
+
 /// `work_open`, `work_close` and `work_list`: the AI's own job lifecycle. A work session is bound to the member and to
 /// the connection that opened it.
 pub(crate) async fn tool(
@@ -188,6 +196,7 @@ pub(crate) async fn tool(
             }
             match works.open(member, connection, &label) {
                 Ok(record) => {
+                    note("work_opened", connection, &record.id);
                     let mut data = record_json(&record);
                     data["state"] = json!("open");
                     data["limit"] = json!(works.limit());
@@ -210,6 +219,9 @@ pub(crate) async fn tool(
                 Err(Error::Refused(Refusal::Closed)) => true,
                 Err(error) => return refusal(&error),
             };
+            if !closed {
+                note("work_closed", connection, &id);
+            }
             if let Some(plane) = plane {
                 plane.close_work(member, &id).await;
             }
