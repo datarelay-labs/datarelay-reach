@@ -994,6 +994,56 @@ fn stage_archive(
     Ok(txn)
 }
 
+/// Ledger ownership only, not a work-session registry or execution authority.
+/// The caller must derive a scoped owner from the platform's authenticated
+/// Scope and validate that scope and lease in the admission transaction.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct NativeLedgerOwner<'a> {
+    member: &'a str,
+    site: &'a str,
+    work: Option<&'a str>,
+}
+impl<'a, A: AsRef<str> + ?Sized, B: AsRef<str> + ?Sized> From<(&'a A, &'a B)>
+    for NativeLedgerOwner<'a>
+{
+    fn from((member, site): (&'a A, &'a B)) -> Self {
+        Self {
+            member: member.as_ref(),
+            site: site.as_ref(),
+            work: None,
+        }
+    }
+}
+impl<'a> NativeLedgerOwner<'a> {
+    /// Stable work identity for durable ownership, not generation authority.
+    /// A renewed generation must be checked separately by the caller.
+    pub fn work(member: &'a str, site: &'a str, work: &'a str) -> io::Result<Self> {
+        let owner = Self {
+            member,
+            site,
+            work: Some(work),
+        };
+        owner.validate()?;
+        Ok(owner)
+    }
+    fn validate(self) -> io::Result<()> {
+        if [self.member, self.site]
+            .iter()
+            .any(|s| s.is_empty() || s.len() > 1024)
+            || self.work.is_some_and(|w| {
+                w.len() != 35
+                    || !w.starts_with("ws_")
+                    || !w.as_bytes()[3..]
+                        .iter()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+            })
+        {
+            return Err(invalid("invalid native intent owner"));
+        }
+        Ok(())
+    }
+}
+
 /// Stable, domain-separated key derived from the Core's existing state key.
 /// No secret key, native identity or request body is written to the ledger.
 /// An existing namespace is never silently re-keyed or re-created.
@@ -1283,51 +1333,79 @@ impl NativeIntentKey {
         })
     }
 
-    fn bind_owner(
+    fn bind_owner<'a>(
         &self,
         intent: &KeyedNativeIntent,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
     ) -> io::Result<NativeIntent> {
+        let owner = owner.into();
         use hmac::Mac;
         self.mac(ANCHOR_LABEL)
             .verify_slice(&intent.anchor)
             .map_err(|_| invalid("native intent key mismatch"))?;
-        let (member, site) = owner;
-        if member.is_empty() || member.len() > 1024 || site.is_empty() || site.len() > 1024 {
-            return Err(invalid("invalid native intent owner"));
-        }
+        owner.validate()?;
         let mut bound = intent.intent.clone();
-        bound.scope = self.digest_parts(
-            b"reach/native-intent/owner/v1",
-            &json!([member, site, bound.scope]),
-        )?;
+        // Only ownership changes: the upstream target exclusion digest
+        // and exact intent material remain independent of work identity.
+        bound.scope = if let Some(work) = owner.work {
+            self.digest_parts(
+                b"reach/native-intent/owner/v2",
+                &json!([owner.member, owner.site, work, bound.scope]),
+            )?
+        } else {
+            self.digest_parts(
+                b"reach/native-intent/owner/v1",
+                &json!([owner.member, owner.site, bound.scope]),
+            )?
+        };
         Ok(bound)
     }
 
-    fn owner_tag(&self, owner: (&str, &str)) -> io::Result<String> {
-        if [owner.0, owner.1]
-            .iter()
-            .any(|s| s.is_empty() || s.len() > 1024)
-        {
-            return Err(invalid("invalid native intent owner"));
+    fn owner_tag<'a>(&self, owner: impl Into<NativeLedgerOwner<'a>>) -> io::Result<String> {
+        let owner = owner.into();
+        owner.validate()?;
+        if let Some(work) = owner.work {
+            self.digest_parts(
+                b"reach/native-intent/discovery-owner/v2",
+                &json!([owner.member, owner.site, work]),
+            )
+        } else {
+            self.digest_parts(
+                b"reach/native-intent/discovery-owner/v1",
+                &json!([owner.member, owner.site]),
+            )
         }
-        self.digest_parts(
-            b"reach/native-intent/discovery-owner/v1",
-            &json!([owner.0, owner.1]),
-        )
     }
 
-    fn lease_tag(&self, owner: (&str, &str), lease: &str) -> io::Result<String> {
+    fn lease_tag<'a>(
+        &self,
+        owner: impl Into<NativeLedgerOwner<'a>>,
+        lease: &str,
+    ) -> io::Result<String> {
+        let owner = owner.into();
         if lease.is_empty() || lease.len() > 128 {
             return Err(invalid("invalid native intent lease"));
         }
-        self.digest_parts(
-            b"reach/native-intent/dispatch-lease/v1",
-            &json!([owner.0, owner.1, lease]),
-        )
+        owner.validate()?;
+        if let Some(work) = owner.work {
+            self.digest_parts(
+                b"reach/native-intent/dispatch-lease/v2",
+                &json!([owner.member, owner.site, work, lease]),
+            )
+        } else {
+            self.digest_parts(
+                b"reach/native-intent/dispatch-lease/v1",
+                &json!([owner.member, owner.site, lease]),
+            )
+        }
     }
 
-    fn open_workflow(&self, row: &Value, owner: (&str, &str)) -> io::Result<WorkflowCheckpoint> {
+    fn open_workflow<'a>(
+        &self,
+        row: &Value,
+        owner: impl Into<NativeLedgerOwner<'a>>,
+    ) -> io::Result<WorkflowCheckpoint> {
+        let owner = owner.into();
         if row["owner"] != self.owner_tag(owner)? {
             return Err(invalid("native workflow owner mismatch"));
         }
@@ -1374,12 +1452,13 @@ impl NativeIntentKey {
         })
     }
 
-    fn seal_workflow(
+    fn seal_workflow<'a>(
         &self,
         request: Uuid,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         checkpoint: &WorkflowCheckpoint,
     ) -> io::Result<Value> {
+        let owner = owner.into();
         if !checkpoint.input.is_object()
             || serde_json::to_vec(&checkpoint.input)?.len() > MAX_WORKFLOW_INPUT
             || !matches!(checkpoint.sequence, 0 | 1)
@@ -1418,14 +1497,15 @@ impl NativeIntentKey {
 
     /// Persist immutable parent input and two exclusive child request IDs before
     /// any native effect. Replay with a changed input is never a new workflow.
-    pub fn bind_workflow(
+    pub fn bind_workflow<'a>(
         &self,
         store: &StateStore,
         request: Uuid,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         input: &Value,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<WorkflowCheckpoint> {
+        let owner = owner.into();
         if request.is_nil() {
             return Err(invalid("invalid native workflow request"));
         }
@@ -1494,13 +1574,14 @@ impl NativeIntentKey {
     }
 
     /// Recovery is a read of the original checkpoint, not a fresh admission.
-    pub fn recover_workflow(
+    pub fn recover_workflow<'a>(
         &self,
         store: &StateStore,
         request: Uuid,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<WorkflowCheckpoint>> {
+        let owner = owner.into();
         let (txn, history) = self.read_projected(store, |_| false)?;
         check(&txn)?;
         history
@@ -1513,15 +1594,16 @@ impl NativeIntentKey {
 
     /// The positive creation receipt and immutable preview checkpoint are
     /// checked and committed under the same current-lease transaction.
-    pub fn checkpoint_workflow_preview(
+    pub fn checkpoint_workflow_preview<'a>(
         &self,
         store: &StateStore,
         request: Uuid,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         expected: &WorkflowCheckpoint,
         preview: &Value,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<WorkflowCheckpoint> {
+        let owner = owner.into();
         let txn = store.begin_native()?;
         check(&txn)?;
         let LoadedHistory {
@@ -1568,12 +1650,13 @@ impl NativeIntentKey {
     }
 
     /// Bounded authenticated snapshot. No plan, foreign request ID or permit.
-    pub fn discover(
+    pub fn discover<'a>(
         &self,
         store: &StateStore,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Vec<PendingIntent>> {
+        let owner = owner.into();
         let (txn, history) = self.read_projected(store, |r| r.phase.pending())?;
         check(&txn)?;
         let records = history.records;
@@ -1591,13 +1674,14 @@ impl NativeIntentKey {
 
     /// A receipt contains no native data or proof digest. It is historical
     /// and owner-scoped; unknown, foreign and unresolved IDs return None.
-    pub fn terminal_receipt(
+    pub fn terminal_receipt<'a>(
         &self,
         store: &StateStore,
         request: Uuid,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<TerminalReceipt>> {
+        let owner = owner.into();
         let (txn, history) = self.read_projected(store, |r| r.intent.request == request)?;
         check(&txn)?;
         let records = history.records;
@@ -1624,24 +1708,44 @@ impl NativeIntentKey {
         key
     }
 
-    fn recovery_aad(intent: &NativeIntent, owner: (&str, &str)) -> io::Result<Vec<u8>> {
-        Ok(serde_json::to_vec(&json!([
-            "reach/native-intent/recovery/v1",
-            intent.request.to_string(),
-            intent.scope,
-            intent.target,
-            intent.intent,
-            owner.0,
-            owner.1
-        ]))?)
+    fn recovery_aad<'a>(
+        intent: &NativeIntent,
+        owner: impl Into<NativeLedgerOwner<'a>>,
+    ) -> io::Result<Vec<u8>> {
+        let owner = owner.into();
+        owner.validate()?;
+        let aad = if let Some(work) = owner.work {
+            json!([
+                "reach/native-intent/recovery/v2",
+                intent.request.to_string(),
+                intent.scope,
+                intent.target,
+                intent.intent,
+                owner.member,
+                owner.site,
+                work
+            ])
+        } else {
+            json!([
+                "reach/native-intent/recovery/v1",
+                intent.request.to_string(),
+                intent.scope,
+                intent.target,
+                intent.intent,
+                owner.member,
+                owner.site
+            ])
+        };
+        Ok(serde_json::to_vec(&aad)?)
     }
 
-    fn seal_recovery(
+    fn seal_recovery<'a>(
         &self,
         intent: &KeyedNativeIntent,
         bound: &NativeIntent,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
     ) -> io::Result<String> {
+        let owner = owner.into();
         let bytes = crate::legacy::seal_bytes(
             &self.recovery_key(),
             &Self::recovery_aad(bound, owner)?,
@@ -1657,13 +1761,14 @@ impl NativeIntentKey {
 
     /// Retrieve only an existing unresolved reservation, never a fresh permit.
     /// The current lease check shares the same transaction as authenticated read.
-    pub fn recover(
+    pub fn recover<'a>(
         &self,
         store: &StateStore,
         request: Uuid,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<RecoveredIntent>> {
+        let owner = owner.into();
         let (txn, history) = self.read_projected(store, |r| r.intent.request == request)?;
         check(&txn)?;
         let records = history.records;
@@ -1736,39 +1841,42 @@ impl NativeIntentKey {
     }
 
     /// The lease check and key/history check share the ledger transaction.
-    pub fn reserve(
+    pub fn reserve<'a>(
         &self,
         store: &StateStore,
         intent: &KeyedNativeIntent,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         lease: &str,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Admission> {
+        let owner = owner.into();
         self.reserve_bound(store, intent, owner, lease, None, check)
     }
 
     /// Only a trusted parent coordinator may admit its named child.
-    pub fn reserve_workflow_child(
+    pub fn reserve_workflow_child<'a>(
         &self,
         store: &StateStore,
         intent: &KeyedNativeIntent,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         lease: &str,
         parent: Uuid,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Admission> {
+        let owner = owner.into();
         self.reserve_bound(store, intent, owner, lease, Some(parent), check)
     }
 
-    fn reserve_bound(
+    fn reserve_bound<'a>(
         &self,
         store: &StateStore,
         intent: &KeyedNativeIntent,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         lease: &str,
         parent: Option<Uuid>,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Admission> {
+        let owner = owner.into();
         let bound = self.bind_owner(intent, owner)?;
         let recovery = self.seal_recovery(intent, &bound, owner)?;
         if parent.is_some()
@@ -1809,14 +1917,15 @@ impl NativeIntentKey {
 
     /// Trusted caller must validate the private IPC completion and allocation.
     /// A replacement lease cannot manufacture local quiescence evidence.
-    pub fn mark_quiesced(
+    pub fn mark_quiesced<'a>(
         &self,
         store: &StateStore,
         intent: &KeyedNativeIntent,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         lease: &str,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<bool> {
+        let owner = owner.into();
         let bound = self.bind_owner(intent, owner)?;
         let tag = self.lease_tag(owner, lease)?;
         let txn = store.begin_native()?;
@@ -1858,13 +1967,22 @@ impl NativeIntentKey {
         ))
     }
 
-    fn receipt_aad(intent: &NativeIntent, owner: (&str, &str)) -> io::Result<Vec<u8>> {
+    fn receipt_aad<'a>(
+        intent: &NativeIntent,
+        owner: impl Into<NativeLedgerOwner<'a>>,
+    ) -> io::Result<Vec<u8>> {
+        let owner = owner.into();
         let mut aad = b"reach/native-intent/assigned-id/v1".to_vec();
         aad.extend(Self::recovery_aad(intent, owner)?);
         Ok(aad)
     }
 
-    fn open_assigned_id(&self, record: &Record, owner: (&str, &str)) -> io::Result<Option<String>> {
+    fn open_assigned_id<'a>(
+        &self,
+        record: &Record,
+        owner: impl Into<NativeLedgerOwner<'a>>,
+    ) -> io::Result<Option<String>> {
+        let owner = owner.into();
         let Some(value) = &record.assigned_id else {
             return Ok(None);
         };
@@ -1891,15 +2009,16 @@ impl NativeIntentKey {
     /// Only the original live allocation can atomically record a trusted
     /// server-assigned ID and local quiescence after dispatch. Neither a
     /// name lookup nor allocation retirement can manufacture this receipt.
-    pub fn mark_creation_receipt(
+    pub fn mark_creation_receipt<'a>(
         &self,
         store: &StateStore,
         intent: &KeyedNativeIntent,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         lease: &str,
         id: &str,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<bool> {
+        let owner = owner.into();
         if !Self::creation_operation(intent)? || !Self::valid_assigned_id(id) {
             return Err(invalid("invalid native creation receipt input"));
         }
@@ -1939,15 +2058,16 @@ impl NativeIntentKey {
     /// Persist the exact response status on the original allocation. This is
     /// an acknowledged request, NOT a verified run or proof of causation.
     /// Acknowledged records stay pending and retain their exclusion target.
-    pub fn mark_manual_ack(
+    pub fn mark_manual_ack<'a>(
         &self,
         store: &StateStore,
         intent: &KeyedNativeIntent,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         lease: &str,
         code: u16,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<bool> {
+        let owner = owner.into();
         let material: Value = serde_json::from_slice(&intent.recovery)?;
         if field(&material, "operation")? != "ath.run.manual" || !(200..=299).contains(&code) {
             return Err(invalid("invalid manual acknowledgement"));
@@ -1980,13 +2100,14 @@ impl NativeIntentKey {
 
     /// Historical assigned identity, not evidence of successful settlement.
     /// The authenticated owner and current lease check share the read transaction.
-    pub fn creation_receipt(
+    pub fn creation_receipt<'a>(
         &self,
         store: &StateStore,
         request: Uuid,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Option<String>> {
+        let owner = owner.into();
         let (txn, history) = self.read_projected(store, |r| r.intent.request == request)?;
         check(&txn)?;
         let tag = self.owner_tag(owner)?;
@@ -2005,13 +2126,14 @@ impl NativeIntentKey {
     /// a replacement lease as evidence about an original allocation.
     /// Reserved rows lose their permits; dispatched rows remain pending for
     /// independent exact positive readback. No fresh dispatch is possible.
-    pub fn retire_allocation(
+    pub fn retire_allocation<'a>(
         &self,
         store: &StateStore,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         original_lease: &str,
         check_retired: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<usize> {
+        let owner = owner.into();
         let tag = self.lease_tag(owner, original_lease)?;
         let txn = store.begin_native()?;
         check_retired(&txn)?;
@@ -2050,13 +2172,14 @@ impl NativeIntentKey {
     /// A reserved row is safe to cancel only if its original lease is no
     /// longer present. The current-owner check, lease inventory and atomic
     /// tombstone publication share the dispatch transaction lock.
-    pub fn cancel_abandoned(
+    pub fn cancel_abandoned<'a>(
         &self,
         store: &StateStore,
         intent: &KeyedNativeIntent,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         current_leases: impl FnOnce(&Txn) -> io::Result<Vec<String>>,
     ) -> io::Result<Cancellation> {
+        let owner = owner.into();
         let bound = self.bind_owner(intent, owner)?;
         let txn = store.begin_native()?;
         let LoadedHistory {
@@ -2094,25 +2217,27 @@ impl NativeIntentKey {
         Ok(Cancellation::Cancelled)
     }
 
-    pub fn cancel_before_dispatch(
+    pub fn cancel_before_dispatch<'a>(
         &self,
         store: &StateStore,
         intent: &KeyedNativeIntent,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Cancellation> {
+        let owner = owner.into();
         let bound = self.bind_owner(intent, owner)?;
         cancel_inner(store, &bound, Some(self), check, || Ok(()))
     }
 
     /// Authenticate the already validated witness without persisting the
     /// native response or a guessable unkeyed digest of its identity.
-    pub fn evidence_digest(
+    pub fn evidence_digest<'a>(
         &self,
         intent: &KeyedNativeIntent,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         witness: &Value,
     ) -> io::Result<String> {
+        let owner = owner.into();
         let bound = self.bind_owner(intent, owner)?;
         self.digest_parts(
             b"reach/native-intent/witness/v1",
@@ -2126,14 +2251,15 @@ impl NativeIntentKey {
         )
     }
 
-    pub fn confirm(
+    pub fn confirm<'a>(
         &self,
         store: &StateStore,
         intent: &KeyedNativeIntent,
-        owner: (&str, &str),
+        owner: impl Into<NativeLedgerOwner<'a>>,
         evidence: &str,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<Settlement> {
+        let owner = owner.into();
         let bound = self.bind_owner(intent, owner)?;
         let creation = Self::creation_operation(intent)?;
         let material: Value = serde_json::from_slice(&intent.recovery)?;
@@ -4456,6 +4582,228 @@ mod tests {
                 .unwrap()
                 .contains("server-id-42"));
         }
+    }
+
+    #[test]
+    fn work_owned_ledger_isolates_recovery_but_preserves_global_target_exclusion() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let wa = "ws_11111111111111111111111111111111";
+        let wb = "ws_22222222222222222222222222222222";
+        let a = NativeLedgerOwner::work("member-a", "site-a", wa).unwrap();
+        let b = NativeLedgerOwner::work("member-a", "site-a", wb).unwrap();
+        let legacy = ("member-a", "site-a");
+        assert!(NativeLedgerOwner::work("member-a", "site-a", "ws_bad").is_err());
+        assert!(NativeLedgerOwner::work(
+            "member-a",
+            "site-a",
+            "ws_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        )
+        .is_err());
+        assert!(NativeLedgerOwner::work("", "site-a", wa).is_err());
+        let material = keyed_material("actor-one", &["build"], b"input");
+        let request = Uuid::new_v4();
+        let intent = key
+            .derive(&store.begin().unwrap(), request, &material)
+            .unwrap();
+        let foreign = key
+            .derive(&store.begin().unwrap(), Uuid::new_v4(), &material)
+            .unwrap();
+        let bound_a = key.bind_owner(&intent, a).unwrap();
+        let bound_b = key.bind_owner(&intent, b).unwrap();
+        let bound_legacy = key.bind_owner(&intent, legacy).unwrap();
+        assert_ne!(bound_a.scope, bound_b.scope);
+        assert_ne!(bound_a.scope, bound_legacy.scope);
+        assert_eq!(bound_a.target, bound_b.target);
+        assert_eq!(bound_a.target, bound_legacy.target);
+        assert_ne!(
+            key.lease_tag(a, "same").unwrap(),
+            key.lease_tag(b, "same").unwrap()
+        );
+        let permit = match key
+            .reserve(&store, &intent, a, "lease-a", |_| Ok(()))
+            .unwrap()
+        {
+            Admission::Reserved(p) => p,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            key.reserve(&store, &intent, b, "lease-b", |_| Ok(()))
+                .unwrap(),
+            Admission::Conflict
+        );
+        assert_eq!(
+            key.reserve(&store, &foreign, b, "lease-b", |_| Ok(()))
+                .unwrap(),
+            Admission::TargetBusy
+        );
+        assert_eq!(
+            key.reserve(&store, &foreign, legacy, "lease-legacy", |_| Ok(()))
+                .unwrap(),
+            Admission::TargetBusy
+        );
+        assert_eq!(key.discover(&store, a, |_| Ok(())).unwrap().len(), 1);
+        assert!(key.discover(&store, b, |_| Ok(())).unwrap().is_empty());
+        assert!(key.discover(&store, legacy, |_| Ok(())).unwrap().is_empty());
+        assert!(key.recover(&store, request, b, |_| Ok(())).is_err());
+        assert!(key.recover(&store, request, legacy, |_| Ok(())).is_err());
+        assert_eq!(
+            key.cancel_before_dispatch(&store, &intent, b, |_| Ok(()))
+                .unwrap(),
+            Cancellation::Conflict
+        );
+        assert_eq!(
+            key.retire_allocation(&store, b, "lease-a", |_| Ok(()))
+                .unwrap(),
+            0
+        );
+        assert!(key
+            .begin_dispatch(&store, permit, "lease-a", |_| Ok(()))
+            .unwrap());
+        drop(store);
+        let reopened = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        assert!(
+            key.recover(&reopened, request, a, |_| Ok(()))
+                .unwrap()
+                .unwrap()
+                .dispatched
+        );
+        assert_eq!(
+            key.reserve(&reopened, &intent, a, "renewed-lease", |_| Ok(()))
+                .unwrap(),
+            Admission::Pending
+        );
+        assert!(!key
+            .mark_quiesced(&reopened, &intent, b, "lease-a", |_| Ok(()))
+            .unwrap());
+        assert!(!key
+            .mark_quiesced(&reopened, &intent, a, "renewed-lease", |_| Ok(()))
+            .unwrap());
+        assert!(key
+            .mark_quiesced(&reopened, &intent, a, "lease-a", |_| Ok(()))
+            .unwrap());
+        assert_eq!(
+            key.confirm(&reopened, &intent, b, &hash('d'), |_| Ok(()))
+                .unwrap(),
+            Settlement::Conflict
+        );
+        assert_eq!(
+            key.confirm(&reopened, &intent, a, &hash('d'), |_| Ok(()))
+                .unwrap(),
+            Settlement::Verified
+        );
+        assert_eq!(
+            key.terminal_receipt(&reopened, request, a, |_| Ok(()))
+                .unwrap(),
+            Some(TerminalReceipt::Verified)
+        );
+        assert!(key
+            .terminal_receipt(&reopened, request, b, |_| Ok(()))
+            .unwrap()
+            .is_none());
+        assert!(key
+            .terminal_receipt(&reopened, request, legacy, |_| Ok(()))
+            .unwrap()
+            .is_none());
+        // Legacy pending history must still exclude new scoped admissions.
+        let _p = match key
+            .reserve(&reopened, &foreign, legacy, "lease-legacy", |_| Ok(()))
+            .unwrap()
+        {
+            Admission::Reserved(p) => p,
+            other => panic!("{other:?}"),
+        };
+        let fresh = key
+            .derive(&reopened.begin().unwrap(), Uuid::new_v4(), &material)
+            .unwrap();
+        assert_eq!(
+            key.reserve(&reopened, &fresh, b, "lease-b", |_| Ok(()))
+                .unwrap(),
+            Admission::TargetBusy
+        );
+        assert!(key
+            .recover(&reopened, foreign.intent.request, a, |_| Ok(()))
+            .is_err());
+        assert!(key
+            .recover(&reopened, foreign.intent.request, legacy, |_| Ok(()))
+            .unwrap()
+            .is_some());
+        let txn = reopened.begin().unwrap();
+        assert!(key.verify(&txn).is_ok());
+        let raw = std::str::from_utf8(txn.get(NS, FILE).unwrap().unwrap()).unwrap();
+        assert!(!raw.contains(wa) && !raw.contains(wb));
+    }
+
+    #[test]
+    fn work_owned_parent_checkpoint_refuses_foreign_child_and_legacy_adoption() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let a = NativeLedgerOwner::work("m", "s", "ws_11111111111111111111111111111111").unwrap();
+        let b = NativeLedgerOwner::work("m", "s", "ws_22222222222222222222222222222222").unwrap();
+        let id = Uuid::new_v4();
+        let input = json!({"name":"example"});
+        let cp = key
+            .bind_workflow(&store, id, a, &input, |_| Ok(()))
+            .unwrap();
+        assert!(key
+            .bind_workflow(&store, id, b, &input, |_| Ok(()))
+            .is_err());
+        assert!(key.recover_workflow(&store, id, b, |_| Ok(())).is_err());
+        assert!(key
+            .recover_workflow(&store, id, ("m", "s"), |_| Ok(()))
+            .is_err());
+        assert_eq!(
+            key.recover_workflow(&store, id, a, |_| Ok(())).unwrap(),
+            Some(cp.clone())
+        );
+        let mut material = keyed_material("actor", &["build"], b"create");
+        material.operation = "query.saved.create";
+        material.resource_kind = "saved-query-name";
+        let child = key
+            .derive(&store.begin().unwrap(), cp.create, &material)
+            .unwrap();
+        assert_eq!(
+            key.reserve_workflow_child(&store, &child, b, "lease-b", id, |_| Ok(()))
+                .unwrap(),
+            Admission::Conflict
+        );
+        let p = match key
+            .reserve_workflow_child(&store, &child, a, "lease-a", id, |_| Ok(()))
+            .unwrap()
+        {
+            Admission::Reserved(p) => p,
+            other => panic!("{other:?}"),
+        };
+        assert!(key
+            .begin_dispatch(&store, p, "lease-a", |_| Ok(()))
+            .unwrap());
+        assert!(!key
+            .mark_creation_receipt(&store, &child, b, "lease-a", "created-1", |_| Ok(()))
+            .unwrap());
+        assert!(key
+            .mark_creation_receipt(&store, &child, a, "lease-a", "created-1", |_| Ok(()))
+            .unwrap());
+        assert!(key
+            .creation_receipt(&store, cp.create, b, |_| Ok(()))
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            key.creation_receipt(&store, cp.create, a, |_| Ok(()))
+                .unwrap()
+                .as_deref(),
+            Some("created-1")
+        );
+        let legacy_id = Uuid::new_v4();
+        key.bind_workflow(&store, legacy_id, ("m", "s"), &input, |_| Ok(()))
+            .unwrap();
+        assert!(key
+            .recover_workflow(&store, legacy_id, a, |_| Ok(()))
+            .is_err());
     }
 
     #[test]
