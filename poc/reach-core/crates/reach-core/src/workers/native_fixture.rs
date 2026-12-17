@@ -1419,6 +1419,108 @@ async fn run_fixture(mode: Fault) {
             line.clear();
             output.read_line(&mut line).unwrap();
             assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["effects"], 0);
+            // The external-agent assessment is also the source for an inert
+            // standalone alert writeback manifest. Verify original artifact
+            // bytes, exact reference, source fidelity and zero DP effects.
+            let alert_receipt = crate::native::AnalysisSource {
+                id: result["data"]["id"].as_str().unwrap(),
+                sha256: result["data"]["sha256"].as_str().unwrap(),
+            };
+            let alert_manifest = workers
+                .native_soc_alert_comment_plans(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &alert_receipt,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(alert_manifest["status"], "OK", "{alert_manifest}");
+            let read_manifest = |artifact_id: String| {
+                workers.artifact(
+                    member,
+                    &id,
+                    ArtifactOp::Read {
+                        id: artifact_id,
+                        options: reach_artifact::ReadOptions {
+                            offset: Some(0),
+                            ..Default::default()
+                        },
+                    },
+                )
+            };
+            let Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Data { bytes, .. })) =
+                read_manifest(alert_manifest["data"]["id"].as_str().unwrap().to_owned()).await
+            else {
+                panic!("missing standalone alert manifest");
+            };
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                alert_manifest["data"]["sha256"].as_str().unwrap()
+            );
+            let manifest: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                manifest["format"],
+                "reach-native-soc-alert-comment-plans-v1"
+            );
+            assert_eq!(
+                manifest["analysis_artifact"]["sha256"],
+                alert_receipt.sha256
+            );
+            assert_eq!(manifest["source_operation"], "internal.soc.selected_alert");
+            assert_eq!(manifest["source_parameters"]["include_source"], true);
+            assert_eq!(manifest["selected_tenant_id"], "tenant-a");
+            assert_eq!(manifest["prepared_count"], 1);
+            assert_eq!(manifest["reported_count"], 1);
+            assert_eq!(manifest["items"][0]["alert"], reference);
+            assert_eq!(manifest["items"][0]["native_source_observed"], true);
+            assert_eq!(manifest["items"][0]["effect"], "none");
+            assert_eq!(manifest["effect"], "none");
+            assert_eq!(manifest["wire_contract"], "unverified");
+            assert_eq!(manifest["native_ai_field"], false);
+            let rejected = workers
+                .native_soc_alert_comment_plans(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-b",
+                    &alert_receipt,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(rejected["status"], "INVALID_INPUT", "{rejected}");
+            let wrong_hash = crate::native::AnalysisSource {
+                id: alert_receipt.id,
+                sha256: &"0".repeat(64),
+            };
+            let rejected = workers
+                .native_soc_alert_comment_plans(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &wrong_hash,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(rejected["status"], "ARTIFACT_UNAVAILABLE", "{rejected}");
+            let Some(ArtifactAnswer::Reply(list)) =
+                workers.artifact(member, &id, ArtifactOp::List).await
+            else {
+                panic!("missing manifest list");
+            };
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 5);
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"investigation-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["effects"], 0);
             fixture
                 .0
                 .stdin
@@ -1469,6 +1571,86 @@ async fn run_fixture(mode: Fault) {
                 id: case_result["data"]["id"].as_str().unwrap(),
                 sha256: case_result["data"]["sha256"].as_str().unwrap(),
             };
+            // A Case assessment projects each observed Alert independently
+            // without converting the external classification into a DP field.
+            let case_manifest = workers
+                .native_soc_alert_comment_plans(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &case_receipt,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(case_manifest["status"], "OK", "{case_manifest}");
+            let Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Data { bytes, .. })) =
+                read_manifest(case_manifest["data"]["id"].as_str().unwrap().to_owned()).await
+            else {
+                panic!("missing Case alert manifest");
+            };
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                case_manifest["data"]["sha256"].as_str().unwrap()
+            );
+            let manifest: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                manifest["source_operation"],
+                "internal.soc.selected_case_inventory"
+            );
+            assert_eq!(manifest["source_parameters"]["id"], "case-tenant-a");
+            assert_eq!(manifest["analysis_artifact"]["sha256"], case_receipt.sha256);
+            assert_eq!(manifest["prepared_count"], 1);
+            assert_eq!(manifest["oversize_count"], 0);
+            assert_eq!(manifest["unclassified_count"], 0);
+            assert_eq!(manifest["items"][0]["alert"], reference);
+            assert_eq!(manifest["items"][0]["native_source_observed"], true);
+            assert_eq!(manifest["effect"], "none");
+            // Change only the fixture's observed case association. The
+            // manifest must fail closed and must not leave another artifact.
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"investigation-mode missing-relation\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"mode":"missing-relation"})
+            );
+            let denied = workers
+                .native_soc_alert_comment_plans(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &case_receipt,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(denied["status"], "REVISION_CHANGED", "{denied}");
+            let Some(ArtifactAnswer::Reply(list)) =
+                workers.artifact(member, &id, ArtifactOp::List).await
+            else {
+                panic!("missing post-rejection list");
+            };
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 8);
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"investigation-mode normal\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"mode":"normal"})
+            );
             let preview = workers
                 .native_soc_case_comment_preview(
                     member,
