@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
 mod analysis;
 pub(crate) use analysis::{
-    load_alert_comment_plans, load_case_comment_plan, package_from_receipts, AnalysisSource,
+    load_alert_comment_plans, load_case_comment_plan, package_from_receipts, valid_source_bundle,
+    AnalysisSource,
 };
 #[allow(dead_code)]
 pub(crate) enum SocRead<'a> {

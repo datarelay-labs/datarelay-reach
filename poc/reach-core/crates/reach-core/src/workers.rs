@@ -1468,6 +1468,11 @@ impl Workers {
                 "site_id":site,"page_id":page,"observed_at_ms":observed_at,"parameters":input["parameters"],
                 "allocation_sha256":soc_analysis::allocation_digest(&lease,&record),"pages":pages,"next_offset":continuation})
         };
+        // Independently validate the assembled bundle before storing it,
+        // including cross-page Case drift and repeated SER references.
+        if max_pages > 1 && !crate::native::valid_source_bundle(&evidence) {
+            return crate::tools::status("REVISION_CHANGED");
+        }
         let reply = tokio::task::block_in_place(|| {
             let mut store = artifacts.lock().unwrap();
             let check = || {

@@ -588,7 +588,7 @@ fn verified_core_json(
 }
 // Validate a bundle independently of its producing worker. Every page
 // carries the original pinned relation revision and exact next offset.
-fn valid_source_bundle(v: &Value) -> bool {
+pub(crate) fn valid_source_bundle(v: &Value) -> bool {
     if !v.as_object().is_some_and(|o| o.len() == 9)
         || v["operation"] != "internal.soc.selected_case_alerts"
         || v["parameters"]["include_source"] != true
@@ -605,6 +605,8 @@ fn valid_source_bundle(v: &Value) -> bool {
         return false;
     };
     let mut prior_time = 0;
+    let mut prior_key = String::new();
+    let first = &pages[0]["result"]["data"];
     let mut next = Value::Null;
     for (i, page) in pages.iter().enumerate() {
         let mut expected = v["parameters"].clone();
@@ -624,8 +626,42 @@ fn valid_source_bundle(v: &Value) -> bool {
         {
             return false;
         }
+        let data = &page["result"]["data"];
+        // Every page must describe the same Case snapshot, not merely echo
+        // its revision token. Validate ordering across the page boundary.
+        if [
+            "id",
+            "cust_id",
+            "selected_tenant_id",
+            "organization_evidence",
+            "status",
+            "severity",
+            "alert_count",
+            "observed_association_count",
+            "relation_revision",
+            "association_coverage",
+        ]
+        .iter()
+        .any(|k| data[*k] != first[*k])
+        {
+            return false;
+        }
+        let Some(rows) = data["associated_alerts"].as_array() else {
+            return false;
+        };
+        for row in rows {
+            let key = format!(
+                "{}/{}",
+                row["index"].as_str().unwrap(),
+                row["id"].as_str().unwrap()
+            );
+            if key <= prior_key {
+                return false;
+            }
+            prior_key = key;
+        }
         prior_time = time;
-        next = page["result"]["data"]["next_offset"].clone();
+        next = data["next_offset"].clone();
         if i + 1 < pages.len() {
             let Some(n) = next.as_u64() else {
                 return false;
@@ -1669,6 +1705,25 @@ mod tests {
             {"parameters":second_p,"result":second_r,"observed_at_ms":1501}
         ]});
         assert!(valid_source_bundle(&bundle));
+        // A separately valid page cannot substitute Case metadata or repeat
+        // the previous page's last reference with the same revision token.
+        let mut drift = bundle.clone();
+        drift["pages"][1]["result"]["data"]["status"] = json!("In Progress");
+        assert!(valid_result(
+            "internal.soc.selected_case_alerts",
+            &drift["pages"][1]["parameters"],
+            &drift["pages"][1]["result"]
+        ));
+        assert!(!valid_source_bundle(&drift));
+        let mut duplicate = bundle.clone();
+        duplicate["pages"][1]["result"]["data"]["associated_alerts"][0] =
+            bundle["pages"][0]["result"]["data"]["associated_alerts"][3].clone();
+        assert!(valid_result(
+            "internal.soc.selected_case_alerts",
+            &duplicate["pages"][1]["parameters"],
+            &duplicate["pages"][1]["result"]
+        ));
+        assert!(!valid_source_bundle(&duplicate));
         let mut bad = bundle.clone();
         bad["pages"][1]["parameters"]["offset"] = json!(8);
         assert!(!valid_source_bundle(&bad));
