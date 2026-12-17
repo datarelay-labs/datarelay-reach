@@ -1,0 +1,367 @@
+//! Real Core, real Gateway, real Chromium: independent AI work sessions of one member.
+//!
+//! The Core binary serves one pinned HTTPS fixture site. A member signs in to its console and registers the site, and
+//! `support/work_sessions_driver.mjs` then does what a client does: it approves OAuth connections, speaks MCP over HTTP,
+//! signs in once as the person (the viewer's hand-back) and drives several work sessions on the same site. The driver
+//! holds the assertions; this file boots the world and fails when the driver does.
+use reach_gateway::member::hash_invitation;
+use serde_json::json;
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpStream},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::Path,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const ORIGIN: &str = "https://reach.example";
+const INVITATION: &str = "synthetic-invitation-for-work-session-smoke";
+
+struct Process(Child);
+
+fn terminate(child: &mut Child) -> bool {
+    if child.try_wait().is_ok_and(|exit| exit.is_some()) {
+        return true;
+    }
+    // SAFETY: The test owns the child and has not reaped it.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) == 0 }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if terminate(&mut self.0) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < deadline {
+                if self.0.try_wait().is_ok_and(|exit| exit.is_some()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn private_file(path: &Path, contents: &[u8]) {
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap();
+    file.write_all(contents).unwrap();
+}
+
+fn send(addr: SocketAddr, method: &str, path: &str, cookie: &str, body: &str) -> String {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(80)))
+        .unwrap();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {ORIGIN}\r\nCookie: {cookie}\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    response
+}
+
+fn status(response: &str, expected: &str) {
+    let line = response.lines().next().unwrap();
+    assert_eq!(
+        line.split_whitespace().nth(1),
+        Some(expected),
+        "HTTP status mismatch: {} {}",
+        line,
+        response
+            .split("\r\n\r\n")
+            .nth(1)
+            .map_or("", |body| &body[..body.len().min(300)])
+    );
+}
+
+/// Starts the Core on the fixture site and returns what the driver needs. `restart` boots it again over the same state.
+struct World {
+    core: Option<Process>,
+    _site: Process,
+    config: std::path::PathBuf,
+    address: SocketAddr,
+    cookie: String,
+    site_id: String,
+    fixture_origin: String,
+    log: Option<std::path::PathBuf>,
+    _dir: tempfile::TempDir,
+}
+
+fn start_core(config: &Path, log: &Option<std::path::PathBuf>) -> (Process, SocketAddr) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_reach-core"));
+    command.arg(config).stdout(Stdio::piped());
+    if let Some(log) = log {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .unwrap();
+        command.stderr(Stdio::from(file));
+    }
+    let mut core = Process(command.spawn().unwrap());
+    let mut line = String::new();
+    BufReader::new(core.0.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let address = line
+        .trim()
+        .strip_prefix("Reach Core listening on ")
+        .expect("Core did not start")
+        .parse()
+        .unwrap();
+    (core, address)
+}
+
+fn sign_in(address: SocketAddr) -> String {
+    let login = send(
+        address,
+        "POST",
+        "/native-login/member/session",
+        "",
+        &format!("member=alice&code={INVITATION}"),
+    );
+    status(&login, "303");
+    login
+        .lines()
+        .find_map(|line| line.strip_prefix("set-cookie: "))
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+fn boot(extra: serde_json::Value) -> World {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture = project.join("../reach-supervisor/tests/support/https_site.mjs");
+    let mut site = Process(
+        Command::new("node")
+            .arg(fixture)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let first = {
+        let mut reader = BufReader::new(site.0.stdout.take().unwrap());
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+        // The fixture writes one line per document it serves; this reader keeps draining them.
+        std::thread::spawn(move || {
+            let mut next = String::new();
+            while reader.read_line(&mut next).is_ok_and(|read| read > 0) {
+                next.clear();
+            }
+        });
+        serde_json::from_str::<serde_json::Value>(&first).expect("HTTPS fixture did not start")
+    };
+    let port = first["port"].as_u64().unwrap();
+    let fixture_origin = format!("https://127.0.0.1:{port}");
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let (key, roster, secret, pin, data) = (
+        dir.path().join("key"),
+        dir.path().join("members"),
+        dir.path().join("secret"),
+        dir.path().join("pin"),
+        dir.path().join("state"),
+    );
+    private_file(&key, &[29; 32]);
+    private_file(&secret, b"synthetic-owner-secret-for-work-session-smoke");
+    private_file(&pin, first["pin"].as_str().unwrap().as_bytes());
+    private_file(
+        &roster,
+        json!([{"id":"alice","code_hash":hash_invitation(INVITATION).unwrap()}])
+            .to_string()
+            .as_bytes(),
+    );
+    let mut settings = json!({
+        "listen":"127.0.0.1:0","origin":ORIGIN,"state_dir":data,
+        "state_key_file":key,"members_file":roster,"node":"/usr/bin/node","openssl":"/usr/bin/openssl",
+        "worker_script":project.join("../../../worker-host/worker_main.mjs"),
+        "owner":{"secret_file":secret,"target_origin":fixture_origin,"target_pin_file":pin,"account":"owner"},
+        "network":{"allow_cidrs":["127.0.0.1/32"],"approved_pins":[{"address":format!("127.0.0.1:{port}"),"pin_file":pin}]}
+    });
+    // A test may ask for limits (a small member, to see what a full member does).
+    for (name, value) in extra.as_object().into_iter().flatten() {
+        settings[name] = value.clone();
+    }
+    let config = dir.path().join("config.json");
+    fs::write(&config, settings.to_string()).unwrap();
+    let log = std::env::var("REACH_TEST_CORE_LOG")
+        .ok()
+        .map(std::path::PathBuf::from);
+    let (core, address) = start_core(&config, &log);
+    let cookie = sign_in(address);
+    let registration = send(
+        address,
+        "POST",
+        "/native-login/member/batch",
+        &cookie,
+        &format!("origins=https%3A%2F%2F127.0.0.1%3A{port}"),
+    );
+    status(&registration, "303");
+    let list = send(address, "GET", "/native-login/member/", &cookie, "");
+    let site_id = list
+        .split("name=\"site_id\" value=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    World {
+        core: Some(core),
+        _site: site,
+        config,
+        address,
+        cookie,
+        site_id,
+        fixture_origin,
+        log,
+        _dir: dir,
+    }
+}
+
+impl World {
+    fn driver(&self, scenario: &str, more: &[(&str, String)]) -> std::process::ExitStatus {
+        let driver =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/work_sessions_driver.mjs");
+        Command::new("node")
+            .arg(driver)
+            .envs(more.iter().map(|(name, value)| (*name, value)))
+            .env("REACH_ADDR", self.address.to_string())
+            .env("REACH_ORIGIN", ORIGIN)
+            .env("REACH_COOKIE", &self.cookie)
+            .env("REACH_SITE_ID", &self.site_id)
+            .env("REACH_FIXTURE_ORIGIN", &self.fixture_origin)
+            .env(
+                "REACH_CORE_PID",
+                self.core.as_ref().map_or(0, |core| core.0.id()).to_string(),
+            )
+            .env("REACH_SCENARIO", scenario)
+            .status()
+            .expect("node ran")
+    }
+
+    /// Stops the Core the way a restart does (its state stays) and starts it again; the member signs in once more.
+    fn restart(&mut self) {
+        drop(self.core.take());
+        let (core, address) = start_core(&self.config, &self.log);
+        self.cookie = sign_in(address);
+        self.address = address;
+        self.core = Some(core);
+    }
+}
+
+/// Shows the Core's journal when a scenario failed: what it did is what the failure is about.
+fn journal(world: &World) {
+    if let Some(log) = &world.log {
+        let text = fs::read_to_string(log).unwrap_or_default();
+        let tail: Vec<&str> = text.lines().rev().take(60).collect();
+        eprintln!("--- Core journal (last lines) ---");
+        for line in tail.iter().rev() {
+            eprintln!("{line}");
+        }
+    }
+}
+
+fn run(scenario: &str, config: serde_json::Value, more: &[(&str, String)]) {
+    let world = boot(config);
+    let status = world.driver(scenario, more);
+    if !status.success() {
+        journal(&world);
+    }
+    assert!(status.success(), "scenario {scenario} failed");
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn independent_work_sessions_share_nothing_but_the_saved_sign_in() {
+    run("isolation", json!({}), &[]);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn a_work_session_is_refused_what_belongs_to_another_and_closing_one_leaves_the_others() {
+    run("boundaries", json!({}), &[]);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn a_full_member_refuses_a_new_browser_and_closes_none_of_its_open_ones() {
+    run(
+        "limits",
+        json!({"member_contexts": 3, "work_sessions": 4}),
+        &[],
+    );
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn where_a_work_session_is_required_a_call_without_one_is_refused_and_a_named_one_works() {
+    run("required", json!({"work_binding": "required"}), &[]);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn work_sessions_that_end_together_leave_one_whole_saved_sign_in() {
+    run("snapshot_race", json!({}), &[]);
+}
+
+fn concurrent(count: usize) {
+    run(
+        "concurrency",
+        json!({}),
+        &[("REACH_WORKS", count.to_string())],
+    );
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn two_work_sessions_open_and_work_at_once() {
+    concurrent(2);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn five_work_sessions_open_and_work_at_once() {
+    concurrent(5);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn ten_work_sessions_open_and_work_at_once() {
+    concurrent(10);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn work_sessions_survive_a_reconnect_and_a_core_restart_without_mixing() {
+    let mut world = boot(json!({}));
+    let state = world._dir.path().join("driver-state.json");
+    let more = [("REACH_STATE_FILE", state.to_string_lossy().into_owned())];
+    let before = world.driver("before_restart", &more);
+    if !before.success() {
+        journal(&world);
+    }
+    assert!(before.success(), "scenario before_restart failed");
+    world.restart();
+    let after = world.driver("after_restart", &more);
+    if !after.success() {
+        journal(&world);
+    }
+    assert!(after.success(), "scenario after_restart failed");
+}

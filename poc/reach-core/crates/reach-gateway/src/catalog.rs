@@ -123,7 +123,7 @@ pub fn tools(profile: &str) -> Option<&'static [Value]> {
 }
 
 /// What the AI is told once, when the connection starts, about work sessions.
-const WORK_INSTRUCTIONS: &str = " Each job you run in the browser is a work session: call work_open once when the job starts, pass the returned work_session on every browser, page, artifact and site call of that job, and call work_close when it is done. Other jobs of the same person, in this chat or another, have work sessions of their own, so what they open, search or select never changes yours, and a page, reference or artifact belongs to the work session that returned it. Calls without work_session share this connection's default work session.";
+const WORK_INSTRUCTIONS: &str = " Each job you run in the browser is a work session: call work_open once when the job starts, pass the returned work_session on every browser, page, artifact and site call of that job, and call work_close when it is done. Other jobs of the same person, in this chat or another, have work sessions of their own, so what they open, search or select never changes yours, and a page, reference or artifact belongs to the work session that returned it. A call without work_session is either refused (work_session_required: nothing was done, call work_open and pass its work_session) or served by this connection's default work session, which every such call on the connection shares: never rely on it for a job that runs beside another.";
 
 pub fn initialize(profile: Option<&str>, protocol_version: &str) -> Value {
     let handshake = profile.and_then(|profile| FIXTURE["handshakes"].get(profile));

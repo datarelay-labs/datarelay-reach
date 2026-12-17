@@ -19,7 +19,7 @@ use reach_gateway::{
 use reach_lease::work::WorkRegistry;
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, OnceLock},
 };
 use tokio_util::sync::CancellationToken;
@@ -41,6 +41,11 @@ pub(crate) struct CoreRuntime {
     whole_reads: artifacts::WholeReads,
     /// The work sessions of the members' jobs. Without it every call is one job's: the plane is used as it is.
     works: Option<Arc<WorkRegistry>>,
+    /// What a call that names no work session gets.
+    binding: crate::config::WorkBinding,
+    /// The ways each connection has bound its calls so far (`connection:how`), so that the journal says once how a client
+    /// uses work sessions: it names them, leaves them out and is served by the default one, or is refused.
+    noted: Mutex<HashSet<String>>,
 }
 
 /// The member record a grant carries, in the form the Node gateway wrote (`{"m":member,"f":fingerprint}`), so a
@@ -68,6 +73,28 @@ impl CoreRuntime {
             desktop: None,
             whole_reads: artifacts::WholeReads::default(),
             works: None,
+            binding: crate::config::WorkBinding::Default,
+            noted: Mutex::new(HashSet::new()),
+        }
+    }
+
+    /// Whether a call that names no work session is served by the connection's default one or refused.
+    pub(crate) fn with_binding(mut self, binding: crate::config::WorkBinding) -> Self {
+        self.binding = binding;
+        self
+    }
+
+    /// Writes to the journal, once per connection and way, how the connection binds its calls to work sessions. A
+    /// connection is named by the start of its identifier only.
+    fn note_binding(&self, connection: &str, how: &str) {
+        let key = format!("{connection}:{how}");
+        let mut noted = self.noted.lock().unwrap();
+        if noted.len() >= 4096 {
+            noted.clear();
+        }
+        if noted.insert(key) {
+            let short: String = connection.chars().take(8).collect();
+            crate::observe::event("work_binding", &[("connection", &short), ("how", &how)]);
         }
     }
 
@@ -229,6 +256,9 @@ impl BindingRuntime for CoreRuntime {
             }
             // The artifact is read inside the work session its URI names (else the connection's own): a URI of another
             // work session, member or connection is not found.
+            if wanted.work.is_none() && self.binding == crate::config::WorkBinding::Required {
+                return None;
+            }
             let scoped = match (&self.works, &self.plane) {
                 (Some(works), Some(plane)) => {
                     let record =
@@ -314,6 +344,16 @@ impl CoreRuntime {
             let mut scoped = None;
             if let Some(works) = &self.works {
                 if catalog::work_scoped(call.name) {
+                    let required = self.binding == crate::config::WorkBinding::Required;
+                    let how = match (named.is_some(), required) {
+                        (true, _) => "named",
+                        (false, false) => "default",
+                        (false, true) => "refused",
+                    };
+                    self.note_binding(&call.identity.connection, how);
+                    if named.is_none() && required {
+                        return BindingReply::Status(work::required());
+                    }
                     match work::resolve(
                         works,
                         &call.identity.member,
@@ -969,6 +1009,50 @@ mod tests {
         // The argument never reaches a tool that does not take it.
         let refused = run(&runtime, &alice, "logout", json!({"work_session": reach})).await;
         assert_ne!(refused["status"], "OK");
+    }
+
+    #[tokio::test]
+    async fn where_a_work_session_is_required_a_call_without_one_is_refused_and_touches_nothing() {
+        let (runtime, plane, _directory) = with_works();
+        let runtime = runtime.with_binding(crate::config::WorkBinding::Required);
+        let alice = identity("alice");
+        let bare = run(&runtime, &alice, "site_list", json!({})).await;
+        assert_eq!(
+            reason(&bare),
+            ("INVALID_INPUT", "work_session_required"),
+            "{bare}"
+        );
+        assert_eq!(bare["data"]["effect"], "none");
+        assert!(bare["data"]["next"].as_str().unwrap().contains("work_open"));
+        for name in [
+            "browser_navigate",
+            "browser_observe",
+            "artifact_list",
+            "site_login",
+        ] {
+            let answer = run(&runtime, &alice, name, json!({"site_id": "Docs"})).await;
+            assert_eq!(
+                reason(&answer),
+                ("INVALID_INPUT", "work_session_required"),
+                "{name}"
+            );
+        }
+        // Nothing was opened for the connection on the way, not even its default work session.
+        let listed = run(&runtime, &alice, "work_list", json!({})).await;
+        assert_eq!(
+            listed["data"]["work_sessions"].as_array().unwrap().len(),
+            0,
+            "{listed}"
+        );
+        // The work session tools themselves are not refused, and a named work session is served as usual.
+        let opened = run(&runtime, &alice, "work_open", json!({"label": "job"})).await;
+        let id = opened["data"]["work_session"].as_str().unwrap().to_owned();
+        let served = run(&runtime, &alice, "site_list", json!({"work_session": id})).await;
+        assert_eq!(served["work_session"], json!(id), "{served}");
+        assert_eq!(plane.world.lock().unwrap().closed_works.len(), 0);
+        // A tool that is not one job's (the sign-out) is not asked for one.
+        let logout = run(&runtime, &alice, "logout", json!({})).await;
+        assert_ne!(reason(&logout).1, "work_session_required", "{logout}");
     }
 
     #[tokio::test]

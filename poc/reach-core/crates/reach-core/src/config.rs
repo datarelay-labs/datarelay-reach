@@ -15,6 +15,17 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+/// How a call that names no work session is treated.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum WorkBinding {
+    /// It belongs to the connection's default work session.
+    #[default]
+    Default,
+    /// It is refused: every job names its work session.
+    Required,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -49,6 +60,11 @@ pub struct Config {
     /// How many registered-site browsers one member may have open at once across all of its work sessions. 16 by
     /// default; opening one more closes the member's least recently used idle one with its sign-in saved.
     pub(crate) member_contexts: Option<usize>,
+    /// What a browser, page, artifact or site call that names no work session gets. `default` (unset) serves it from the
+    /// connection's own default work session, which every such call of the connection shares; `required` refuses it with
+    /// `work_session_required` (nothing done) so that independent jobs cannot end up sharing one by leaving it out.
+    #[serde(default)]
+    pub(crate) work_binding: WorkBinding,
     /// How long a work session nobody uses stays open, in milliseconds. A day by default.
     #[serde(default = "work_idle_ms")]
     pub(crate) work_idle_ms: u64,
@@ -650,6 +666,25 @@ mod tests {
             None,
             "unset means the default of three"
         );
+    }
+
+    #[test]
+    fn a_call_without_a_work_session_is_served_unless_the_deployment_requires_one() {
+        let load = |value: Option<serde_json::Value>| {
+            let mut config = base();
+            if let Some(value) = value {
+                config["work_binding"] = value;
+            }
+            serde_json::from_value::<Config>(config).map(|config| config.work_binding)
+        };
+        assert_eq!(load(None).unwrap(), WorkBinding::Default);
+        assert_eq!(load(Some(json!("default"))).unwrap(), WorkBinding::Default);
+        assert_eq!(
+            load(Some(json!("required"))).unwrap(),
+            WorkBinding::Required
+        );
+        assert!(load(Some(json!("sometimes"))).is_err());
+        assert!(load(Some(json!(true))).is_err());
     }
 
     #[test]

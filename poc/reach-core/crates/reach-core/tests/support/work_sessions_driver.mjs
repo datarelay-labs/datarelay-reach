@@ -1,0 +1,549 @@
+// What a client does against the Core, for the work session tests: approve OAuth connections, speak MCP over HTTP, sign in
+// once as the person (the viewer's hand-back) and drive several work sessions on one site. The Rust test boots the world.
+import http from "node:http";
+import crypto from "node:crypto";
+import fs from "node:fs";
+
+const env = process.env;
+const ADDR = env.REACH_ADDR, ORIGIN = env.REACH_ORIGIN, COOKIE = env.REACH_COOKIE, SITE = env.REACH_SITE_ID;
+const CALLBACK = "http://127.0.0.1/callback";
+const DEBUG = Boolean(env.REACH_DEBUG);
+const results = [];
+
+const pause = ms => new Promise(done => setTimeout(done, ms));
+const log = (...parts) => console.log(...parts);
+const dump = (label, value) => { if (DEBUG) log("  [debug]", label, JSON.stringify(value).slice(0, 700)); };
+
+function check(name, ok, detail = "") {
+  results.push({ name, ok });
+  log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : ` -- ${String(detail).slice(0, 600)}`}`);
+  return ok;
+}
+
+function request(method, path, { headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const [host, port] = ADDR.split(":");
+    const req = http.request({ host, port: Number(port), method, path, headers: { Origin: ORIGIN, ...headers } }, res => {
+      const chunks = [];
+      res.on("data", chunk => chunks.push(chunk));
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.on("error", reject);
+    req.setTimeout(150000, () => req.destroy(new Error(`timeout ${method} ${path}`)));
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
+const form = fields => new URLSearchParams(fields).toString();
+const formHeaders = extra => ({ "content-type": "application/x-www-form-urlencoded", ...extra });
+
+/** One MCP connection: its own OAuth client and grant, so its own connection for the Core. */
+async function connect(label) {
+  const registered = await request("POST", "/register", {
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ redirect_uris: [CALLBACK], client_name: label, token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], scope: "mcp:tools" }),
+  });
+  if (registered.status !== 201 && registered.status !== 200) throw new Error(`register ${registered.status} ${registered.text}`);
+  const clientId = JSON.parse(registered.text).client_id;
+  const verifier = crypto.randomBytes(32).toString("base64url");
+  const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
+  const query = form({ response_type: "code", client_id: clientId, redirect_uri: CALLBACK, code_challenge: challenge,
+    code_challenge_method: "S256", resource: `${ORIGIN}/mcp`, scope: "mcp:tools", state: label });
+  // The consent steps carry a cookie of their own besides the member's; what a response sets is sent on.
+  const jar = new Map();
+  const cookies = () => [COOKIE, ...[...jar].map(([name, value]) => `${name}=${value}`)].join("; ");
+  const keep = response => { for (const line of response.headers["set-cookie"] ?? []) { const [pair] = line.split(";"); const at = pair.indexOf("="); jar.set(pair.slice(0, at), pair.slice(at + 1)); } return response; };
+  const consent = keep(await request("GET", `/authorize?${query}`, { headers: { cookie: cookies() } }));
+  const token = /name="request" value="([^"]+)"/u.exec(consent.text)?.[1];
+  if (!token) throw new Error(`no consent form: ${consent.status} ${consent.text.slice(0, 300)}`);
+  const approved = keep(await request("POST", "/authorize", { headers: formHeaders({ cookie: cookies() }), body: form({ request: token, decision: "approve" }) }));
+  // The approval may continue through more steps of the Core's own (each a redirect) before it reaches the client's callback.
+  let step = approved;
+  for (let hops = 0; hops < 8 && step.headers.location && !step.headers.location.startsWith(CALLBACK); hops++) {
+    dump("approval step", { status: step.status, location: step.headers.location, text: step.text.slice(0, 300) });
+    step = keep(await request("GET", step.headers.location, { headers: { cookie: cookies() } }));
+  }
+  const location = step.headers.location;
+  if (!location?.startsWith(CALLBACK)) throw new Error(`approval did not reach the callback: ${step.status} ${location} ${step.text.slice(0, 300)}`);
+  const code = new URL(location).searchParams.get("code");
+  if (!code) throw new Error(`no code: ${location}`);
+  const granted = await request("POST", "/token", { headers: formHeaders(), body: form({ grant_type: "authorization_code",
+    client_id: clientId, code, code_verifier: verifier, redirect_uri: CALLBACK, resource: `${ORIGIN}/mcp` }) });
+  if (granted.status !== 200) throw new Error(`token ${granted.status} ${granted.text}`);
+  const issued = JSON.parse(granted.text);
+  const connection = { label, clientId, refresh: issued.refresh_token, bearer: issued.access_token, session: null, id: 0 };
+  const init = await rpc(connection, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: `driver-${label}`, version: "1" } });
+  connection.session = init.headers["mcp-session-id"] ?? null;
+  await rpc(connection, "notifications/initialized", undefined, true);
+  return connection;
+}
+
+async function rpc(connection, method, params, notification = false) {
+  const message = { jsonrpc: "2.0", method, ...(params === undefined ? {} : { params }), ...(notification ? {} : { id: ++connection.id }) };
+  const headers = { authorization: `Bearer ${connection.bearer}`, accept: "application/json, text/event-stream",
+    "content-type": "application/json", "mcp-protocol-version": "2025-06-18" };
+  if (connection.session) headers["mcp-session-id"] = connection.session;
+  const response = await request("POST", "/mcp", { headers, body: JSON.stringify(message) });
+  let payload = null;
+  if (response.text.trim()) {
+    const text = (response.headers["content-type"] ?? "").includes("text/event-stream")
+      ? response.text.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trim()).pop() ?? "null"
+      : response.text;
+    try { payload = JSON.parse(text); } catch { payload = { raw: text }; }
+  }
+  return { status: response.status, headers: response.headers, payload };
+}
+
+/** A tool call: the answer's JSON (from its text or its structured content) and whether it was an error. */
+async function tool(connection, name, args = {}) {
+  const started = Date.now();
+  const answer = await rpc(connection, "tools/call", { name, arguments: args });
+  const result = answer.payload?.result;
+  let data = result?.structuredContent ?? null;
+  if (!data && Array.isArray(result?.content)) {
+    const text = result.content.find(part => part.type === "text")?.text;
+    try { data = JSON.parse(text); } catch { data = { text }; }
+  }
+  if (!data && answer.payload?.error) data = { rpc_error: answer.payload.error };
+  dump(`${name} ${JSON.stringify(args).slice(0, 120)}`, data);
+  return { data: data ?? {}, error: Boolean(result?.isError || answer.payload?.error), ms: Date.now() - started, http: answer.status };
+}
+
+const words = value => JSON.stringify(value ?? "");
+const refusal = answer => words(answer.data);
+
+async function openWork(connection, label) {
+  const opened = await tool(connection, "work_open", { label });
+  const id = opened.data.work_session ?? opened.data.id ?? /ws_[0-9a-f]{32}/u.exec(words(opened.data))?.[0];
+  return { id, answer: opened };
+}
+
+/** The person signs in once: the sign-in link the opening gives leads to the browser's viewer, and the person's hand-back goes there. */
+async function signInAsThePerson(connection, work) {
+  const opening = await tool(connection, "site_login", { site_id: SITE, ...(work ? { work_session: work } : {}) });
+  let path = opening.data.login_url ? new URL(opening.data.login_url).pathname + new URL(opening.data.login_url).search : null;
+  let viewer = null;
+  for (let hops = 0; path && hops < 4; hops++) {
+    viewer = /^\/native-login\/([0-9a-f-]{36})\//u.exec(path)?.[1];
+    if (viewer) break;
+    const step = await request("GET", path, { headers: { cookie: COOKIE } });
+    dump("sign-in link", { path, status: step.status, location: step.headers.location });
+    path = step.headers.location ? (step.headers.location.startsWith("http") ? new URL(step.headers.location).pathname : step.headers.location) : null;
+  }
+  if (!viewer) return { ok: false, opening, path };
+  const returned = await request("POST", `/native-login/${viewer}/return`, { headers: { cookie: COOKIE, "content-type": "application/json" }, body: "{}" });
+  dump("hand-back", { status: returned.status, text: returned.text.slice(0, 200) });
+  return { ok: returned.status === 204 || returned.status === 200, status: returned.status, opening };
+}
+
+/** Opens the site for a work session until it is ready (a saved sign-in is restored), a refusal comes, or the limit passes. */
+async function readySite(connection, work, seconds = 90) {
+  const end = Date.now() + seconds * 1000;
+  let last;
+  while (Date.now() < end) {
+    last = await tool(connection, "site_login", { site_id: SITE, ...(work ? { work_session: work } : {}) });
+    const data = last.data;
+    if (data.state === "ready" || data.auth_state === "ready") return { ok: true, last };
+    // A sign-in to wait for, or a refusal, is an answer: it is not asked again.
+    if (data.state === "login_required" || last.error || (data.status && data.status !== "OK")) return { ok: false, last, login: data.state === "login_required" };
+    await pause(500);
+  }
+  return { ok: false, last };
+}
+
+const textOf = answer => words(answer.data);
+const navigate = (connection, work, path) => tool(connection, "browser_navigate", { site_id: SITE, surface: "page", path, ...(work ? { work_session: work } : {}) });
+const observe = (connection, work, page, view = "text") => tool(connection, "browser_observe", { site_id: SITE, page_id: page, view, ...(work ? { work_session: work } : {}) });
+
+/** What a client does when its access token is no longer good: it refreshes, under the same grant. */
+async function refreshed(connection) {
+  const answer = await request("POST", "/token", { headers: formHeaders(), body: form({ grant_type: "refresh_token", client_id: connection.clientId, refresh_token: connection.refresh, resource: `${ORIGIN}/mcp` }) });
+  if (answer.status !== 200) return { ok: false, answer };
+  const issued = JSON.parse(answer.text);
+  return { ok: true, connection: { ...connection, bearer: issued.access_token, refresh: issued.refresh_token ?? connection.refresh, session: null, id: 0 } };
+}
+
+// ---- what the host says about the Core's browsers -------------------------------------------------------------------------
+
+const CORE = Number(env.REACH_CORE_PID || 0);
+
+function processTable() {
+  const table = new Map();
+  for (const entry of fs.readdirSync("/proc")) {
+    if (!/^\d+$/u.test(entry)) continue;
+    try {
+      const stat = fs.readFileSync(`/proc/${entry}/stat`, "utf8");
+      const after = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      const command = fs.readFileSync(`/proc/${entry}/cmdline`, "utf8").split("\0").join(" ");
+      table.set(Number(entry), { ppid: Number(after[1]), ticks: Number(after[11]) + Number(after[12]), command });
+    } catch { /* the process ended */ }
+  }
+  return table;
+}
+
+function listeningPorts(pid) {
+  const held = new Set();
+  for (const entry of fs.readdirSync(`/proc/${pid}/fd`)) {
+    try { const target = fs.readlinkSync(`/proc/${pid}/fd/${entry}`); const inode = /^socket:\[(\d+)\]$/u.exec(target)?.[1]; if (inode) held.add(inode); } catch { /* closed */ }
+  }
+  const ports = new Set();
+  for (const file of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    for (const row of fs.readFileSync(file, "utf8").split("\n").slice(1)) {
+      const fields = row.trim().split(/\s+/u);
+      if (fields[3] === "0A" && held.has(fields[9])) ports.add(parseInt(fields[1].split(":").pop(), 16));
+    }
+  }
+  return ports;
+}
+
+/** The browsers this Core started: each one was given the Core's own proxy, and only that proxy. */
+function browsers() {
+  if (!CORE) return [];
+  const own = Number(ADDR.split(":")[1]);
+  const proxies = new Set([...listeningPorts(CORE)].filter(port => port !== own));
+  const table = processTable();
+  const mains = [];
+  for (const [pid, info] of table) {
+    const match = /--proxy-server=http:\/\/127\.0\.0\.1:(\d+)/u.exec(info.command);
+    if (match && proxies.has(Number(match[1])) && !/--type=/u.test(info.command)) mains.push(pid);
+  }
+  const treeOf = root => { const found = [root]; for (let i = 0; i < found.length; i++) for (const [pid, info] of table) if (info.ppid === found[i] && !found.includes(pid)) found.push(pid); return found; };
+  return mains.map(pid => ({ pid, tree: treeOf(pid), ticks: treeOf(pid).reduce((sum, member) => sum + (table.get(member)?.ticks ?? 0), 0) }));
+}
+
+function pssKb(pids) {
+  let total = 0;
+  for (const pid of pids) {
+    try { total += Number(/Pss:\s+(\d+) kB/u.exec(fs.readFileSync(`/proc/${pid}/smaps_rollup`, "utf8"))?.[1] ?? 0); } catch { /* ended */ }
+  }
+  return total;
+}
+
+const percentile = (values, share) => { const sorted = [...values].sort((x, y) => x - y); return sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(share * sorted.length) - 1)] : 0; };
+const metric = (name, value) => log(`METRIC ${name} ${typeof value === "number" ? Math.round(value * 10) / 10 : value}`);
+const eventually = async (condition, seconds = 20) => { const end = Date.now() + seconds * 1000; while (Date.now() < end) { if (await condition()) return true; await pause(250); } return false; };
+
+// ---- helpers over the answers ----------------------------------------------------------------------------------------
+
+const status = answer => answer.data?.status ?? (answer.data?.rpc_error ? "RPC_ERROR" : "");
+const succeeded = answer => !answer.error && status(answer) === "OK";
+const reasonOf = answer => answer.data?.data?.reason ?? answer.data?.reason ?? answer.data?.error?.reason ?? answer.data?.error?.class ?? status(answer);
+const pageOf = answer => answer.data?.page_id;
+
+async function twoJobs(chat) {
+  const a = await openWork(chat, "job-a");
+  const b = await openWork(chat, "job-b");
+  check("two work sessions are opened on one connection", /^ws_[0-9a-f]{32}$/u.test(a.id ?? "") && /^ws_[0-9a-f]{32}$/u.test(b.id ?? "") && a.id !== b.id, words(a.answer.data));
+  if (!a.id || !b.id) return null;
+  const signed = await signInAsThePerson(chat, a.id);
+  check("the person signs in to the site once (work A)", signed.ok, words(signed));
+  const readyA = await readySite(chat, a.id, 60);
+  check("work A has the site ready", readyA.ok, textOf(readyA.last ?? { data: {} }));
+  const readyB = await readySite(chat, b.id, 90);
+  check("work B has the site ready from the saved sign-in, with no second sign-in", readyB.ok, textOf(readyB.last ?? { data: {} }));
+  if (!readyA.ok || !readyB.ok) return null;
+  return { a: a.id, b: b.id };
+}
+
+/** Picks a tenant in a work session's browser and returns the page it is on. */
+async function pickTenant(chat, work, name) {
+  await navigate(chat, work, `/tenant/${name}`);
+  return pageOf(await navigate(chat, work, "/who"));
+}
+
+const sees = async (chat, work, page) => textOf(await observe(chat, work, page, "compact"));
+const holds = (text, name) => new RegExp(`Cookie tenant ${name}\\b`, "u").test(text) && new RegExp(`Storage tenant ${name}\\b`, "u").test(text);
+
+// ---- scenarios -------------------------------------------------------------------------------------------------------
+
+async function isolation() {
+  const chat = await connect("chat");
+  const listed = await rpc(chat, "tools/list", {});
+  const names = (listed.payload?.result?.tools ?? []).map(entry => entry.name);
+  check("work_open, work_close and work_list are offered", ["work_open", "work_close", "work_list"].every(name => names.includes(name)), names.join(" "));
+  const observeSchema = (listed.payload?.result?.tools ?? []).find(entry => entry.name === "browser_observe")?.inputSchema;
+  check("a browser tool takes an optional work_session", Boolean(observeSchema?.properties?.work_session) && !(observeSchema.required ?? []).includes("work_session"), words(observeSchema).slice(0, 200));
+  const jobs = await twoJobs(chat);
+  if (!jobs) return;
+  const { a, b } = jobs;
+  const pageA = await pickTenant(chat, a, "alpha");
+  const pageB = await pickTenant(chat, b, "beta");
+  const seenA = await sees(chat, a, pageA);
+  const seenB = await sees(chat, b, pageB);
+  check("work A holds tenant alpha in its cookie and its storage, and nothing of beta", holds(seenA, "alpha") && !/tenant beta/u.test(seenA), seenA.slice(0, 300));
+  check("work B holds tenant beta in its cookie and its storage, and nothing of alpha", holds(seenB, "beta") && !/tenant alpha/u.test(seenB), seenB.slice(0, 300));
+  check("the two works' pages are different pages", pageA && pageB && pageA !== pageB, `${pageA} ${pageB}`);
+  // One work navigating away or switching tenant does not move the other.
+  await pickTenant(chat, a, "gamma");
+  check("work B is unmoved when work A switches tenant", holds(await sees(chat, b, pageB), "beta"), "");
+  check("work A shows the tenant it switched to", holds(await sees(chat, a, pageA), "gamma"), "");
+}
+
+async function boundaries() {
+  const chat = await connect("chat");
+  const other = await connect("other-chat");
+  const jobs = await twoJobs(chat);
+  if (!jobs) return;
+  const { a, b } = jobs;
+  const pageA = await pickTenant(chat, a, "alpha");
+  const pageB = await pickTenant(chat, b, "beta");
+
+  // A page of one work session is not a page of another.
+  const crossPage = await observe(chat, b, pageA, "compact");
+  check("work B cannot observe work A's page", !succeeded(crossPage) && !/tenant alpha/u.test(textOf(crossPage)), textOf(crossPage));
+  const crossNavigate = await tool(chat, "browser_navigate", { site_id: SITE, page_id: pageA, surface: "page", path: "/tenant/intruder", work_session: b });
+  check("work B cannot navigate work A's page", !succeeded(crossNavigate), textOf(crossNavigate));
+
+  // A reference of one work session does nothing in another, even with that work session's own page and revision.
+  const forA = await observe(chat, a, pageA, "interactive");
+  const forB = await observe(chat, b, pageB, "interactive");
+  const refA = forA.data?.data?.items?.find(item => item.role === "link")?.ref ?? /"ref":"([0-9a-f-]{36})"/u.exec(textOf(forA))?.[1];
+  const revisionA = forA.data?.data?.revision, revisionB = forB.data?.data?.revision;
+  check("both works observed their own interactive elements", Boolean(refA && revisionA && revisionB), `${textOf(forA).slice(0, 200)} ${textOf(forB).slice(0, 200)}`);
+  const crossRef = await tool(chat, "browser_act_ref", { site_id: SITE, page_id: pageB, revision: revisionB, ref: refA, kind: "click", work_session: b });
+  check("a reference of work A is refused in work B (with B's own page and revision)", !succeeded(crossRef), textOf(crossRef));
+  const crossRefA = await tool(chat, "browser_act_ref", { site_id: SITE, page_id: pageA, revision: revisionA, ref: refA, kind: "click", work_session: b });
+  check("a reference of work A is refused in work B (with A's page and revision)", !succeeded(crossRefA), textOf(crossRefA));
+  check("work B is still on tenant beta after those attempts", holds(await sees(chat, b, pageB), "beta"), "");
+
+  // An artifact of one work session is not served to another.
+  const captured = await tool(chat, "browser_capture", { site_id: SITE, page_id: pageA, kind: "viewport", work_session: a });
+  dump("capture", captured.data);
+  const artifactId = /"(?:artifact_id|id)":"([0-9a-f-]{36})"/u.exec(textOf(captured))?.[1];
+  const artifactUri = /isoc-artifact:\/\/[^"\\ ]+/u.exec(textOf(captured))?.[0];
+  check("work A captured an artifact", succeeded(captured) && Boolean(artifactId || artifactUri), textOf(captured).slice(0, 400));
+  if (artifactId) {
+    const listedA = await tool(chat, "artifact_list", { site_id: SITE, work_session: a });
+    const listedB = await tool(chat, "artifact_list", { site_id: SITE, work_session: b });
+    check("work A lists its artifact and work B does not", textOf(listedA).includes(artifactId) && !textOf(listedB).includes(artifactId), `${textOf(listedA).slice(0, 200)} | ${textOf(listedB).slice(0, 200)}`);
+    const fetchedB = await tool(chat, "artifact_fetch", { id: artifactId, site_id: SITE, work_session: b });
+    check("work B cannot fetch work A's artifact", !succeeded(fetchedB), textOf(fetchedB).slice(0, 300));
+  }
+  if (artifactUri) {
+    check("the artifact's address names its work session", artifactUri.includes(a), artifactUri);
+    const read = await rpc(other, "resources/read", { uri: artifactUri });
+    check("another connection cannot read it by its address", Boolean(read.payload?.error) || !read.payload?.result?.contents?.length, words(read.payload).slice(0, 300));
+  }
+
+  // Another connection of the same member is another principal.
+  const foreign = await tool(other, "browser_observe", { site_id: SITE, page_id: pageA, view: "compact", work_session: a });
+  check("another connection cannot use work A's id", !succeeded(foreign) && /work_session_forbidden|forbidden/iu.test(textOf(foreign)), textOf(foreign).slice(0, 300));
+  check("and the refusal says nothing was done", /"effect":"none"/u.test(textOf(foreign)), textOf(foreign).slice(0, 300));
+  const foreignClose = await tool(other, "work_close", { work_session: a });
+  check("another connection cannot close work A", !succeeded(foreignClose), textOf(foreignClose).slice(0, 300));
+  const listing = await tool(other, "work_list", {});
+  check("another connection does not see work A or B in its list", !textOf(listing).includes(a) && !textOf(listing).includes(b), textOf(listing).slice(0, 300));
+  const unknown = await tool(chat, "browser_observe", { site_id: SITE, page_id: pageA, view: "compact", work_session: `ws_${"0".repeat(32)}` });
+  check("an id that was never issued is refused as unknown", !succeeded(unknown) && /unknown/iu.test(textOf(unknown)), textOf(unknown).slice(0, 300));
+  const malformed = await tool(chat, "browser_observe", { site_id: SITE, page_id: pageA, view: "compact", work_session: "not-a-work-session" });
+  check("an id of no valid shape is refused as malformed", !succeeded(malformed) && /malformed/iu.test(textOf(malformed)), textOf(malformed).slice(0, 300));
+
+  // A call that names no work session is the connection's default work, which is none of the explicit ones.
+  const asDefault = await readySite(chat, undefined, 90);
+  check("the default work opens its own browser from the saved sign-in", asDefault.ok, textOf(asDefault.last ?? { data: {} }));
+  const pageD = await pickTenant(chat, undefined, "delta");
+  check("the default work has its own tenant", holds(await sees(chat, undefined, pageD), "delta"), "");
+  check("works A and B are unmoved by the default work", holds(await sees(chat, a, pageA), "alpha") && holds(await sees(chat, b, pageB), "beta"), "");
+  const said = textOf(asDefault.last ?? { data: {} });
+  check("the default work's answer names neither explicit work session", !said.includes(a) && !said.includes(b), said.slice(0, 300));
+
+  // Closing one work session leaves the others, and gives its browser back.
+  const before = browsers().length;
+  const closed = await tool(chat, "work_close", { work_session: a });
+  check("work A is closed", succeeded(closed), textOf(closed));
+  check("work B is open and unmoved after A closed", holds(await sees(chat, b, pageB), "beta"), "");
+  const afterClose = await tool(chat, "browser_observe", { site_id: SITE, page_id: pageA, view: "compact", work_session: a });
+  check("work A answers as closed", !succeeded(afterClose) && /closed/iu.test(textOf(afterClose)), textOf(afterClose).slice(0, 300));
+  const gone = await eventually(() => browsers().length < before, 30);
+  check("work A's browser is given back", gone, `${before} -> ${browsers().length}`);
+}
+
+async function limits() {
+  // The Rust test starts this Core with member_contexts 3 and work_sessions 4.
+  const chat = await connect("chat");
+  const works = [];
+  for (let i = 0; i < 4; i++) works.push((await openWork(chat, `job-${i}`)).id);
+  const fifth = await tool(chat, "work_open", { label: "one-too-many" });
+  check("a fifth work session is refused by name", !succeeded(fifth) && /work_session_limit/u.test(textOf(fifth)), textOf(fifth).slice(0, 300));
+  check("and the refusal says nothing was done", /"effect":"none"/u.test(textOf(fifth)), textOf(fifth).slice(0, 300));
+  const signed = await signInAsThePerson(chat, works[0]);
+  check("the person signs in once", signed.ok, words(signed));
+  const pages = [];
+  for (let i = 0; i < 3; i++) {
+    const ready = await readySite(chat, works[i], 90);
+    check(`work ${i} has the site ready`, ready.ok, textOf(ready.last ?? { data: {} }));
+    pages.push(await pickTenant(chat, works[i], `t${i}`));
+  }
+  // The member holds as many browsers as it may. A fourth work session asking for one takes nothing from the others.
+  const refused = await tool(chat, "site_login", { site_id: SITE, work_session: works[3] });
+  check("a fourth work session is refused a browser, by limit", !succeeded(refused) || /limit/iu.test(textOf(refused)), textOf(refused).slice(0, 400));
+  check("the refusal says which limit it was", /LIMIT|limit/u.test(textOf(refused)), textOf(refused).slice(0, 400));
+  let kept = 0;
+  for (let i = 0; i < 3; i++) if (holds(await sees(chat, works[i], pages[i]), `t${i}`)) kept++;
+  check("the three browsers that were open are still open, each on its own tenant", kept === 3, `${kept}`);
+  check("no browser was closed for the fourth", browsers().length === 3, `${browsers().length}`);
+}
+
+async function concurrency() {
+  const count = Number(env.REACH_WORKS || 5);
+  const chat = await connect("chat");
+  const works = [];
+  for (let i = 0; i < count; i++) works.push((await openWork(chat, `job-${i}`)).id);
+  check(`${count} work sessions are opened`, works.every(Boolean) && new Set(works).size === count, works.join(" "));
+  const signed = await signInAsThePerson(chat, works[0]);
+  check("the person signs in once", signed.ok, words(signed));
+  const first = await readySite(chat, works[0], 60);
+  check("the first work has the site ready", first.ok, textOf(first.last ?? { data: {} }));
+  const baseline = { ticks: browsers().reduce((sum, entry) => sum + entry.ticks, 0), at: Date.now() };
+  // Every other work session opens at once.
+  const started = Date.now();
+  const opened = await Promise.all(works.slice(1).map(async work => { const begun = Date.now(); const ready = await readySite(chat, work, 180); return { ok: ready.ok, ms: Date.now() - begun, last: ready.last }; }));
+  const wall = Date.now() - started;
+  const sum = opened.reduce((total, entry) => total + entry.ms, 0);
+  check(`the other ${count - 1} work sessions open their own browsers at once`, opened.every(entry => entry.ok), opened.filter(entry => !entry.ok).map(entry => textOf(entry.last ?? { data: {} })).join(" | ").slice(0, 400));
+  metric(`open_wall_ms_${count}`, wall);
+  metric(`open_p50_ms_${count}`, percentile(opened.map(entry => entry.ms), 0.5));
+  metric(`open_p95_ms_${count}`, percentile(opened.map(entry => entry.ms), 0.95));
+  metric(`open_overlap_${count}`, opened.length ? sum / wall : 1);
+  check(`${count} browsers are open`, browsers().length === count, `${browsers().length}`);
+  // Each picks its own tenant at once, and every one finds its own.
+  const timings = [];
+  const pages = await Promise.all(works.map(async (work, index) => { const begun = Date.now(); const page = await pickTenant(chat, work, `t${index}`); timings.push(Date.now() - begun); return page; }));
+  const seen = await Promise.all(works.map(async (work, index) => { const begun = Date.now(); const text = await sees(chat, work, pages[index]); timings.push(Date.now() - begun); return text; }));
+  const clean = seen.filter((text, index) => holds(text, `t${index}`) && !works.some((_, other) => other !== index && new RegExp(`tenant t${other}\\b`, "u").test(text))).length;
+  check(`each of the ${count} works holds its own tenant and no other`, clean === count, `${clean}/${count}`);
+  metric(`op_p50_ms_${count}`, percentile(timings, 0.5));
+  metric(`op_p95_ms_${count}`, percentile(timings, 0.95));
+  const live = browsers();
+  metric(`browsers_${count}`, live.length);
+  metric(`pss_mb_${count}`, pssKb(live.flatMap(entry => entry.tree)) / 1024);
+  metric(`core_pss_mb_${count}`, pssKb([CORE]) / 1024);
+  const spent = live.reduce((sum, entry) => sum + entry.ticks, 0) - baseline.ticks;
+  metric(`cpu_seconds_${count}`, spent / 100);
+  // Closing every one gives every browser back.
+  for (const work of works) await tool(chat, "work_close", { work_session: work });
+  const reclaimed = await eventually(() => browsers().length === 0, 40);
+  check(`closing all ${count} gives every browser back`, reclaimed, `${browsers().length} left`);
+  metric(`pss_mb_after_close_${count}`, pssKb(browsers().flatMap(entry => entry.tree)) / 1024);
+}
+
+async function snapshot_race() {
+  // Two work sessions end together, each with its own tenant selected: the sign-in kept for the next one is one of
+  // them whole, never a cookie of one and a storage of the other.
+  const chat = await connect("chat");
+  const jobs = await twoJobs(chat);
+  if (!jobs) return;
+  await pickTenant(chat, jobs.a, "alpha");
+  await pickTenant(chat, jobs.b, "beta");
+  const closed = await Promise.all([tool(chat, "work_close", { work_session: jobs.a }), tool(chat, "work_close", { work_session: jobs.b })]);
+  check("both close at once", closed.every(succeeded), closed.map(textOf).join(" | ").slice(0, 300));
+  let consistent = 0, ready = 0;
+  for (let round = 0; round < 3; round++) {
+    const next = await openWork(chat, `next-${round}`);
+    const up = await readySite(chat, next.id, 90);
+    if (up.ok) ready++;
+    const page = await navigate(chat, next.id, "/who");
+    const text = await sees(chat, next.id, pageOf(page));
+    const cookie = /Cookie tenant (\w+)/u.exec(text)?.[1], storage = /Storage tenant (\w+)/u.exec(text)?.[1];
+    log(`round ${round}: cookie=${cookie} storage=${storage}`);
+    // A cookie and a storage of the same tenant, or neither: the one pair that was saved.
+    if (cookie === storage) consistent++;
+    await tool(chat, "work_close", { work_session: next.id });
+  }
+  check("the saved sign-in restores a site for the next work every time", ready === 3, `${ready}/3`);
+  check("and what it restores is one tenant whole", consistent === 3, `${consistent}/3`);
+}
+
+async function required() {
+  // The Core of this scenario requires every browser, page, artifact and site call to name its work session.
+  const chat = await connect("chat");
+  for (const [name, args] of [["site_list", {}], ["browser_navigate", { site_id: SITE, surface: "page", path: "/who" }], ["artifact_list", { site_id: SITE }], ["site_login", { site_id: SITE }]]) {
+    const bare = await tool(chat, name, args);
+    check(`${name} without a work session is refused by name`, !succeeded(bare) && reasonOf(bare) === "work_session_required", textOf(bare).slice(0, 300));
+    check(`${name}'s refusal says nothing was done and what to do`, /"effect":"none"/u.test(textOf(bare)) && /work_open/u.test(textOf(bare)), textOf(bare).slice(0, 300));
+  }
+  const listing = await tool(chat, "work_list", {});
+  check("a refused call opened no default work session", !/"default":true/u.test(textOf(listing)), textOf(listing).slice(0, 300));
+  const job = await openWork(chat, "job");
+  check("work_open is served as usual", /^ws_[0-9a-f]{32}$/u.test(job.id ?? ""), words(job.answer.data));
+  if (!job.id) return;
+  const signed = await signInAsThePerson(chat, job.id);
+  check("a job that names its work session signs in and opens its site", signed.ok && (await readySite(chat, job.id, 60)).ok, words(signed));
+  const page = await pickTenant(chat, job.id, "alpha");
+  check("and works on it", holds(await sees(chat, job.id, page), "alpha"), "");
+}
+
+const stateFile = env.REACH_STATE_FILE;
+
+async function beforeRestart() {
+  const chat = await connect("chat");
+  const jobs = await twoJobs(chat);
+  if (!jobs) return;
+  const pageA = await pickTenant(chat, jobs.a, "alpha");
+  const pageB = await pickTenant(chat, jobs.b, "beta");
+  // The client's transport reconnects (a new MCP session over the same grant): its work sessions are still its own.
+  const again = { ...chat, session: null, id: 0 };
+  const init = await rpc(again, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "driver-reconnect", version: "1" } });
+  again.session = init.headers["mcp-session-id"] ?? null;
+  await rpc(again, "notifications/initialized", undefined, true);
+  const listing = await tool(again, "work_list", {});
+  check("after the transport reconnects, the same work sessions are listed", textOf(listing).includes(jobs.a) && textOf(listing).includes(jobs.b), textOf(listing).slice(0, 300));
+  const seenA = await sees(again, jobs.a, pageA);
+  check("and work A's page, found again, is still its own", holds(seenA, "alpha"), seenA.slice(0, 200));
+  // A refreshed access token (a new token of the same grant) is the same connection.
+  const renewed = await refreshed(chat);
+  check("the client refreshes its access token under the same grant", renewed.ok, renewed.answer ? `${renewed.answer.status} ${renewed.answer.text}`.slice(0, 200) : "");
+  if (!renewed.ok) return;
+  const next = renewed.connection;
+  const init2 = await rpc(next, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "driver-refreshed", version: "1" } });
+  next.session = init2.headers["mcp-session-id"] ?? null;
+  await rpc(next, "notifications/initialized", undefined, true);
+  const afterRefresh = await tool(next, "work_list", {});
+  check("after a refresh the same work sessions are listed", textOf(afterRefresh).includes(jobs.a) && textOf(afterRefresh).includes(jobs.b), textOf(afterRefresh).slice(0, 300));
+  check("and work B's page is still its own", holds(await sees(next, jobs.b, pageB), "beta"), "");
+  fs.writeFileSync(stateFile, JSON.stringify({ connection: { label: next.label, clientId: next.clientId, refresh: next.refresh, bearer: next.bearer }, a: jobs.a, b: jobs.b, pageA, pageB }));
+}
+
+async function afterRestart() {
+  const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  let chat = { ...saved.connection, session: null, id: 0 };
+  // An access token is short and kept in memory: after a restart the old one is refused, and the client refreshes.
+  const old = await rpc(chat, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "driver-stale", version: "1" } });
+  check("the old access token is not honoured by the new Core", old.status === 401, `${old.status}`);
+  const renewed = await refreshed(chat);
+  check("the grant survives the restart: the client refreshes and is let in", renewed.ok, renewed.answer ? `${renewed.answer.status} ${renewed.answer.text}`.slice(0, 200) : "");
+  if (!renewed.ok) return;
+  chat = renewed.connection;
+  const init = await rpc(chat, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "driver-after-restart", version: "1" } });
+  check("the refreshed connection initializes", init.status === 200, `${init.status} ${words(init.payload).slice(0, 200)}`);
+  if (init.status !== 200) return;
+  chat.session = init.headers["mcp-session-id"] ?? null;
+  await rpc(chat, "notifications/initialized", undefined, true);
+  const listing = await tool(chat, "work_list", {});
+  check("the work sessions are still listed after the restart", textOf(listing).includes(saved.a) && textOf(listing).includes(saved.b), textOf(listing).slice(0, 400));
+  // A page of the old Core is not found, and never answers as another work's page.
+  const stale = await observe(chat, saved.a, saved.pageA, "compact");
+  check("a page of the old Core is not found in the new one", !succeeded(stale), textOf(stale).slice(0, 300));
+  const wrong = await observe(chat, saved.b, saved.pageA, "compact");
+  check("and work B asking for A's old page gets nothing of A", !succeeded(wrong) && !/tenant alpha/u.test(textOf(wrong)), textOf(wrong).slice(0, 300));
+  const readyA = await readySite(chat, saved.a, 90);
+  const readyB = await readySite(chat, saved.b, 90);
+  check("both work sessions open their site again from the saved sign-in", readyA.ok && readyB.ok, `${textOf(readyA.last ?? { data: {} }).slice(0, 200)} | ${textOf(readyB.last ?? { data: {} }).slice(0, 200)}`);
+  const pageA = await pickTenant(chat, saved.a, "alpha2");
+  const pageB = await pickTenant(chat, saved.b, "beta2");
+  check("the reopened works are independent", holds(await sees(chat, saved.a, pageA), "alpha2") && holds(await sees(chat, saved.b, pageB), "beta2"), "");
+}
+
+const scenarios = { isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
+const scenario = scenarios[env.REACH_SCENARIO];
+if (!scenario) { log(`unknown scenario ${env.REACH_SCENARIO}`); process.exit(2); }
+try {
+  await scenario();
+} catch (error) {
+  check(`scenario ${env.REACH_SCENARIO} ran to its end`, false, error?.stack ?? error);
+}
+const failed = results.filter(entry => !entry.ok);
+log(`${results.length - failed.length}/${results.length} checks passed`);
+process.exit(failed.length ? 1 : 0);

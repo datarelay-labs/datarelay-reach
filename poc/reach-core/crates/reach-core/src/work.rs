@@ -24,6 +24,16 @@ fn refused(status: &str, reason: &str) -> Value {
     json!({"status": status, "data": {"reason": reason, "effect": "none"}})
 }
 
+/// The answer to a call that names no work session where the deployment requires one: nothing was done, and the answer
+/// says what to do.
+pub(crate) fn required() -> Value {
+    json!({"status": "INVALID_INPUT", "data": {
+        "reason": "work_session_required",
+        "effect": "none",
+        "next": "Call work_open once at the start of this job, pass the returned work_session on every browser, page, artifact and site call of the job, and call work_close when it is done.",
+    }})
+}
+
 /// The answer to a refused work session. None of them says whether another member's identifier exists.
 pub(crate) fn refusal(error: &Error) -> Value {
     match error {

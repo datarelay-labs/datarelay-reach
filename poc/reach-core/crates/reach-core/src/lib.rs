@@ -391,6 +391,7 @@ fn assemble_with(
 
     let mut core_runtime = runtime::CoreRuntime::new(auth.clone())
         .with_works(works.clone())
+        .with_binding(config.work_binding)
         .with_plane(Arc::new(tools::CorePlane {
             registry: registry.clone(),
             workers: workers.clone(),

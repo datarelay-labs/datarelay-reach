@@ -8,19 +8,21 @@ Contract: WORK_SESSION_CONTRACT. Real verification is read-only on an approved P
 
 | # | Case | Required result | Status |
 |---|---|---|---|
-| W1 | Two work sessions, different tenants, concurrent | 0 mixing of tenant, case, alert, search state | L3 NOT RUN |
+| W1 | Two work sessions, different tenants, concurrent | 0 mixing of tenant, case, alert, search state | L2 (two works, two tenants, cookie and storage, switch in one leaves the other); L3 NOT RUN |
 | W2 | Same tenant, different cases | 0 mixing | L3 NOT RUN |
 | W3 | Concurrent Threat Hunting, independent query and time range | Each keeps its own | L3 NOT RUN |
-| W4 | Navigation in one work session | The others' URL, page and state unchanged | L2 NOT RUN, L3 NOT RUN |
-| W5 | A DOM reference, page id or artifact of work A used in B | Rejected clearly, never resolved against B's page | L1 for artifact URI and plane scoping; L2 reference rejection NOT RUN |
-| W6 | `work_close` of one | The others stay open and signed in | L1 (plane close); L2 NOT RUN |
-| W7 | MCP reconnect on the same connection | The same work session and browser | L3 NOT RUN |
-| W8 | Core or worker restart | No mixing; generation moves; browsers reopen from the saved sign-in | L1 (registry); restart E2E NOT RUN |
-| W9 | Auth refresh and restore | Existing policy kept; older snapshot never overwrites a newer one | L1 (ordering); real refresh NOT RUN |
-| W10 | Screenshot and artifact provenance | 0 mixing; URI and answer carry the work session | L1 (stamping, URI parse); L3 NOT RUN |
-| W11 | 2, 5 and 10 work sessions of one member | Independent; compare CPU, PSS, p50/p95, success rate, context count and reclaim after close with the existing baseline | NOT RUN |
-| W12 | Native API tenant mismatch | Blocked by the plugin using the Scope interface | Depends on PR #98; NOT RUN |
-| W13 | RBAC and Credential Isolation | No regression: full existing suites unchanged and green | L1 in progress |
+| W4 | Navigation in one work session | The others' URL, page and state unchanged | L2 (a work switches tenant, the other's page unmoved); L3 NOT RUN |
+| W5 | A DOM reference, page id or artifact of work A used in B | Rejected clearly, never resolved against B's page | L1 for artifact URI and plane scoping; L2 (real Chromium: another work's page id, reference and revision, artifact id and URI, a second connection, an unknown and a malformed id are refused and the work that owns them is unmoved) |
+| W6 | `work_close` of one | The others stay open and signed in | L1 (plane close); L2 (the others stay open and unmoved, the closed id answers closed, its browser is gone) |
+| W7 | MCP reconnect on the same connection | The same work session and browser | L2 (new MCP session and refreshed token: same work sessions, same page); L3 with real ChatGPT and Claude clients NOT RUN |
+| W8 | Core or worker restart | No mixing; generation moves; browsers reopen from the saved sign-in | L1 (registry); L2 (Core restart: old access token refused, grant refreshes, work sessions listed, old pages not found and never another work's, both reopen from the saved sign-in and are independent); real-site restart NOT RUN |
+| W9 | Auth refresh and restore | Existing policy kept; older snapshot never overwrites a newer one | L1 (ordering); L2 (two works ending together leave one whole saved sign-in, three restores consistent); real refresh and real-site races NOT RUN |
+| W10 | Screenshot and artifact provenance | 0 mixing; URI and answer carry the work session | L1 (stamping, URI parse); L2 (capture of work A is listed only in A, not fetched in B, its URI names A and another connection cannot read it); L3 NOT RUN |
+| W11 | 2, 5 and 10 work sessions of one member | Independent; compare CPU, PSS, p50/p95, success rate, context count and reclaim after close with the existing baseline | L2 functional (2, 5, 10 open at once, each its own tenant, all closed and reclaimed to 0 browsers; opens overlap 3.9x at 5 and 8.2x at 10). Benchmark against the baseline NOT RUN: the L2 timings were taken under the 24 h soak's load and are not a baseline comparison |
+| W12 | Native API tenant mismatch | Blocked by the plugin using the Scope interface | Interface and migration conditions in NATIVE_API_WORK_SESSION_INTEGRATION; depends on PR #98; NOT RUN |
+| W13 | RBAC and Credential Isolation | No regression: full existing suites unchanged and green | L1 in progress (full workspace gate on the exact candidate pending) |
+
+Also L2 (fixture, real Chromium and real Gateway, `tests/work_sessions.rs`): a member at `member_contexts` is refused a further browser by name and none of its open browsers is closed for it; `work_binding: "required"` refuses a browser, page, artifact or site call that names no work session with `work_session_required` and creates no default; one tenant selected in the fixture does not follow into another work after both are open (the new work starts from the saved sign-in copy and shares nothing afterwards). Not covered by L2: Public Browser (needs a public network), RDP/desktop (a desktop target is the member's, not one job's, and is not work-scoped by the contract), a live tenant.
 
 Server-side evidence required on the real site (read-only, WS3): whether a restored sign-in shares the server session; where tenant selection lives (cookie, storage, server session, account); tenant consistency after reload and in API responses; token refresh races; effect of `work_close` versus a real site sign-out; concurrent save and restore of the saved sign-in. An unavoidable site-side limit is recorded with its evidence and the supported alternative; the auth policy is never bypassed and credential isolation is never weakened.
 
