@@ -2071,7 +2071,14 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(r.status===404)return {status:"NOT_OBSERVED"};
             return {status:r.status===200?"OK":"UPSTREAM_ERROR"};
           };
-          const list=await read("/api/alert_watchers",262144),listed=await check(list);
+          // Root inventory includes full definitions across tenants; the witnessed
+          // POC APAC response exceeds the per-definition 256 KiB budget.
+          // Bound the complete inventory separately, retain the row ceiling,
+          // and never return unselected definitions or partial authority.
+          let list;
+          try{list=await read("/api/alert_watchers",1048576);}
+          catch(error){if(error?.message==="Response too large")return {status:"LIMIT_EXCEEDED"};throw error;}
+          const listed=await check(list);
           if(listed.status!=="OK")return listed;
           const projected=project(list.body?.data);
           if(projected.status!=="OK")return {status:projected.status};
@@ -2202,7 +2209,24 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
                     default_config:d.default_config,time_window:d.time_window,add_to_incident:d.add_to_incident,
                     whitelist_field_count:0,condition_name:predicate.name,timezone:conf.trigger.timezone}};
               };
-              const configuration_evidence=simple?null:customAlertShape()??actionShape();
+              // Actual shared POC APAC definitions carry webhook and
+              // universal_webhook actions. Positive evidence only: no URL,
+              // secret, body, script, execution authority or absence claim.
+              const sharedWebhookShape=()=>{
+                if(item.scope!=="shared"||!conf.actions||Object.getPrototypeOf(conf.actions)!==Object.prototype)return null;
+                const actions=Object.values(conf.actions);
+                if(actions.length<1||actions.length>64||actions.some(a=>!a||Object.getPrototypeOf(a)!==Object.prototype))return null;
+                let webhook_action_count=0,universal_webhook_action_count=0;
+                for(const a of actions){
+                  const webhook=Object.hasOwn(a,"webhook"),universal=Object.hasOwn(a,"universal_webhook");
+                  if(webhook&&universal)return null;
+                  if(webhook){if(!a.webhook||Object.getPrototypeOf(a.webhook)!==Object.prototype)return null;webhook_action_count++;}
+                  if(universal){if(!a.universal_webhook||Object.getPrototypeOf(a.universal_webhook)!==Object.prototype)return null;universal_webhook_action_count++;}
+                }
+                if(!webhook_action_count&&!universal_webhook_action_count)return null;
+                return {layout:"shared_webhook_actions",action_count:actions.length,webhook_action_count,universal_webhook_action_count,semantics:"unverified"};
+              };
+              const configuration_evidence=simple?null:customAlertShape()??sharedWebhookShape()??actionShape();
               const definition={...item,definition_revision,
                 definition_kind:simple?"single_query_threshold_actionless":"unrecognized",query_ids:[...row.query_ids],
                 ...(simple?{interval_minutes,minimum_hits}:configuration_evidence?{configuration_evidence}:{})};

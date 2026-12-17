@@ -41,6 +41,8 @@ const actionConfigurationBase={interval_minutes:time,calculation_count:shapeCoun
  action_count:{type:"integer",minimum:1,maximum:64},email_action_count:shapeCount,action_condition_count:shapeCount,
  total_hits_gte:{type:"array",maxItems:64,items:time},semantics:{const:"unverified"}};
 const actionConfiguration={oneOf:[
+ object({layout:{const:"shared_webhook_actions"},action_count:{type:"integer",minimum:1,maximum:64},
+  webhook_action_count:shapeCount,universal_webhook_action_count:shapeCount,semantics:{const:"unverified"}}),
  object({layout:{const:"action_local_conditions"},default_definition:{type:"boolean"},...actionConfigurationBase}),
  object({layout:{const:"custom_alert_action_local"},default_definition:{enum:[false,"not_returned"]},...actionConfigurationBase,
   custom_alert:object({event_name:{type:"string",pattern:"^custom_[a-z0-9_]{1,121}$"},event_source:{const:"playbook"},
@@ -135,10 +137,13 @@ const validWindow=args=>args.end>args.start&&args.end-args.start<=3600000&&args.
 const validSelection=a=>!["all","all-tenants","all_tenants","root"].includes(a.selected_tenant_id.toLowerCase());
 const conditionEvidence=data=>data.conditions.conditions.reduce((n,b)=>n+b.conditions.length,0)<=1024&&
   data.conditions.conditions.every(b=>b.conditions.every(l=>text(l.field)&&text(l.type)&&text(l.op)&&l.value.every(v=>typeof v!=="string"||text(v))));
-const actionEvidence=v=>!v||(v.email_action_count<=v.action_count&&v.action_condition_count<=v.action_count&&
+const actionEvidence=v=>!v||(v.layout==="shared_webhook_actions"?
+ v.webhook_action_count+v.universal_webhook_action_count>0&&v.webhook_action_count+v.universal_webhook_action_count<=v.action_count:
+ v.email_action_count<=v.action_count&&v.action_condition_count<=v.action_count&&
  v.total_hits_gte.length<=v.action_condition_count&&v.total_hits_gte.every((n,i)=>i===0||v.total_hits_gte[i-1]<=n));
 const watcherEvidence=w=>row(w)&&w.name.trim().length>0&&w.logical_id===w.logical_id.trim()&&
  (w.definition_kind!=="single_query_threshold_actionless"||w.query_ids.length===1)&&actionEvidence(w.configuration_evidence)&&
+ (w.configuration_evidence?.layout!=="shared_webhook_actions"||w.scope==="shared")&&
  (w.configuration_evidence?.layout!=="custom_alert_action_local"||(w.scope==="selected"&&w.organization_evidence==="matched"&&
   w.query_ids.length===1&&w.configuration_evidence.action_count===1&&w.configuration_evidence.condition_count===1&&
   w.configuration_evidence.action_condition_count===1&&w.configuration_evidence.email_action_count===0&&

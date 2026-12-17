@@ -317,7 +317,7 @@ test("selected lifecycle reports revision-pinned change without granting executi
     assert.equal(account,"fixture");assert.equal(binding,pin);
     return {status:"OK",data:{selected_tenant_id:a.selected_tenant_id,definition:{
      id:a.id,logical_id:"Shared ATH definition",name:"Shared ATH",active:false,scope:"shared",organization_evidence:"not_returned",
-     definition_revision:pin,definition_kind:"single_query_threshold_actionless",query_ids:["q-shared"],interval_minutes:5,minimum_hits:2},
+     definition_revision:pin,query_ids:["q-shared"],...(mode.startsWith("webhook")?{definition_kind:"unrecognized",configuration_evidence:{layout:"shared_webhook_actions",action_count:1,webhook_action_count:mode==="webhook-bad"?2:1,universal_webhook_action_count:0,semantics:"unverified"}}:{definition_kind:"single_query_threshold_actionless",interval_minutes:5,minimum_hits:2})},
      queries:[{id:mode==="foreign"?"q-other":"q-shared",name:"Shared",scope:"shared",definition_revision:pin,state:"observed"}],
      history:{state:"observed",scope:mode==="history-scope"?"selected":"shared",runs:[{kind:"scheduled",run_id_sha256:pin,
        config_token_sha256:pin,start_ts:1,end_ts:2,scope_evidence:"history_row_only",stages:{check:"failure"},
@@ -335,7 +335,8 @@ test("selected lifecycle reports revision-pinned change without granting executi
  assert.equal((await run({selected_tenant_id:"all-tenants"})).status,"INVALID_INPUT");
  assert.equal((await run({id:"Shared ATH definition"})).status,"INVALID_INPUT");
  assert.equal(calls.length,2);
- for(const m of ["foreign","wrong-change","grant","history-scope","history-grant","contradictory-outcome"]){mode=m;assert.notEqual((await run()).status,"OK");}
+ mode="webhook-good";assert.equal((await run()).status,"OK");
+ for(const m of ["foreign","wrong-change","grant","history-scope","history-grant","contradictory-outcome","webhook-bad"]){mode=m;assert.notEqual((await run()).status,"OK");}
 });
 
 test("selected investigation binds the relation, retained rows and before/after scope",async()=>{

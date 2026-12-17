@@ -7354,7 +7354,7 @@ test("selected actionful ATH exposes bounded structure without treating it as an
   actions:{a:{email:{body:"not returned"},condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},transform:{script:{source:"not returned"}}}},
   metadata:{conditions:JSON.stringify({default:{fixture:true}}),aggs:"[]"}};
  let row={_id:id,id:logical,name:logical,cust_id:"all-tenants",default:true,active:false,tenants:["all-tenants"],
-  tenant_grps:[],per_tenant:false,query_ids:["q1"],conf:JSON.stringify(conf)},detailReads=0,drift=false;
+  tenant_grps:[],per_tenant:false,query_ids:["q1"],conf:JSON.stringify(conf)},detailReads=0,drift=false,large=0;
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
@@ -7364,7 +7364,7 @@ test("selected actionful ATH exposes bounded structure without treating it as an
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[{cust_id:"tenant-a",cust_name:"Test A"}]});
-  if(url==="/api/alert_watchers")return reply({data:[row]});
+  if(url==="/api/alert_watchers")return reply({data:[row,...(large?[{_id:"bbbbbbbbbbbbbbbbbbbbbbbb",id:"unrelated",cust_id:"other",conf:"x".repeat(large)}]:[])]});
   assert.equal(url,"/api/alert_watchers/"+encodeURIComponent(logical));detailReads++;
   return reply({data:drift&&detailReads===2?{...row,active:true}:row});
  };
@@ -7379,6 +7379,14 @@ test("selected actionful ATH exposes bounded structure without treating it as an
   assert.deepEqual(result.data.definition.configuration_evidence,{layout:"action_local_conditions",default_definition:true,
    interval_minutes:5,calculation_count:0,condition_count:1,action_count:1,email_action_count:1,action_condition_count:1,total_hits_gte:[2],semantics:"unverified"});
   assert.equal(JSON.stringify(result).includes("not returned"),false);
+  large=380000;const larger=await run();assert.deepEqual(larger,result);
+  large=1048576;assert.deepEqual(await run(),{status:"LIMIT_EXCEEDED"});
+  large=0;row.conf=JSON.stringify({actions:{a:{webhook:{secret:"not returned"}},b:{universal_webhook:{body:"not returned"}}}});
+  const webhooks=await run();assert.equal(webhooks.status,"OK");
+  assert.deepEqual(webhooks.data.definition.configuration_evidence,{layout:"shared_webhook_actions",action_count:2,webhook_action_count:1,universal_webhook_action_count:1,semantics:"unverified"});
+  assert.equal(JSON.stringify(webhooks).includes("not returned"),false);
+  assert.equal(webhooks.data.execution_authority,"unverified");
+  row.conf=JSON.stringify(conf);
   detailReads=0;drift=true;assert.equal((await run()).status,"REVISION_CHANGED");
   drift=false;detailReads=0;row.conf=JSON.stringify({...conf,metadata:{conditions:"invalid",aggs:"[]"}});
   const unknown=await run();assert.equal(unknown.status,"OK");assert.equal(unknown.data.definition.configuration_evidence,undefined);

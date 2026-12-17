@@ -3474,6 +3474,15 @@ fn valid_action_configuration(w: &Value) -> bool {
     let Some(actions) = count("action_count").filter(|n| *n > 0) else {
         return false;
     };
+    if v["layout"] == "shared_webhook_actions" {
+        return w["definition_kind"] == "unrecognized"
+            && w["scope"] == "shared"
+            && v.as_object().is_some_and(|o| o.len() == 5)
+            && v["semantics"] == "unverified"
+            && count("webhook_action_count")
+                .zip(count("universal_webhook_action_count"))
+                .is_some_and(|(a, b)| (1..=actions).contains(&(a + b)));
+    }
     let Some(conditions) = count("action_condition_count").filter(|n| *n <= actions) else {
         return false;
     };
@@ -4665,6 +4674,22 @@ mod tests {
         w["definition_kind"] = json!("single_query_threshold_actionless");
         assert!(!valid_action_configuration(&w));
     }
+    #[test]
+    fn shared_webhook_evidence_is_positive_and_bounded_without_authority() {
+        let mut w = json!({"definition_kind":"unrecognized","scope":"shared",
+            "configuration_evidence":{"layout":"shared_webhook_actions","action_count":2,
+            "webhook_action_count":1,"universal_webhook_action_count":1,"semantics":"unverified"}});
+        assert!(valid_action_configuration(&w));
+        w["scope"] = json!("selected");
+        assert!(!valid_action_configuration(&w));
+        w["scope"] = json!("shared");
+        w["configuration_evidence"]["universal_webhook_action_count"] = json!(2);
+        assert!(!valid_action_configuration(&w));
+        w["configuration_evidence"]["universal_webhook_action_count"] = json!(0);
+        w["configuration_evidence"]["webhook_action_count"] = json!(0);
+        assert!(!valid_action_configuration(&w));
+    }
+
     #[test]
     fn observed_custom_alert_structure_is_selected_read_evidence_only() {
         let mut w = json!({"definition_kind":"unrecognized","scope":"selected","organization_evidence":"matched","query_ids":["q1"],"configuration_evidence":{
