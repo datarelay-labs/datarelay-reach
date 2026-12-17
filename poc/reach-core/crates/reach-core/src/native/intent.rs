@@ -1861,9 +1861,10 @@ impl ScheduleExecution<'_> {
         let Ok(witness) = plan.witness(&witness, assigned_id) else {
             return status("PENDING");
         };
-        let Ok(digest) =
-            self.key
-                .evidence_digest(intent, (&self.lease.member, &self.lease.site), &witness)
+        let Ok(digest) = self
+            .leases
+            .native_ledger(self.lease)
+            .evidence_digest(self.key, intent, &witness)
         else {
             return status("PENDING");
         };

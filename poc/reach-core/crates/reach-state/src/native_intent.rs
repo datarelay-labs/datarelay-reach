@@ -406,6 +406,7 @@ pub struct DispatchPermit {
     request: Uuid,
     nonce: Uuid,
     lease: String,
+    scoped_owner_tag: Option<String>,
 }
 
 impl std::fmt::Debug for DispatchPermit {
@@ -1899,6 +1900,7 @@ impl NativeIntentKey {
                 )?
                 .to_owned(),
                 parent,
+                scoped: owner.work.is_some(),
             }),
             check,
             || Ok(()),
@@ -1912,6 +1914,26 @@ impl NativeIntentKey {
         lease: &str,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<bool> {
+        if permit.scoped_owner_tag.is_some() {
+            return Ok(false);
+        }
+        dispatch_inner(store, permit, lease, Some(self), check, || Ok(()))
+    }
+
+    /// Scoped permits can only cross the dispatch boundary with the same
+    /// work owner and original lease, plus the caller's transactional guard.
+    pub fn begin_dispatch_owned<'a>(
+        &self,
+        store: &StateStore,
+        permit: DispatchPermit,
+        owner: NativeLedgerOwner<'a>,
+        lease: &str,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        if owner.work.is_none() || permit.scoped_owner_tag.as_ref() != Some(&self.owner_tag(owner)?)
+        {
+            return Ok(false);
+        }
         dispatch_inner(store, permit, lease, Some(self), check, || Ok(()))
     }
 
@@ -2316,6 +2338,7 @@ struct KeyedReservation<'a> {
     lease_tag: String,
     operation: String,
     parent: Option<Uuid>,
+    scoped: bool,
 }
 
 fn reserve_inner(
@@ -2376,6 +2399,10 @@ fn reserve_inner(
         return Ok(Admission::TargetBusy);
     }
     let nonce = Uuid::new_v4();
+    let scoped_owner_tag = keyed_recovery
+        .as_ref()
+        .filter(|r| r.scoped)
+        .map(|r| r.owner_tag.clone());
     let (key, recovery, owner_tag, lease_tag) = match keyed_recovery {
         Some(r) => (
             Some(r.key),
@@ -2434,6 +2461,7 @@ fn reserve_inner(
         request: intent.request,
         nonce,
         lease: lease.to_owned(),
+        scoped_owner_tag,
     }))
 }
 
@@ -4660,7 +4688,7 @@ mod tests {
             0
         );
         assert!(key
-            .begin_dispatch(&store, permit, "lease-a", |_| Ok(()))
+            .begin_dispatch_owned(&store, permit, a, "lease-a", |_| Ok(()))
             .unwrap());
         drop(store);
         let reopened = lab.store();
@@ -4780,7 +4808,7 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert!(key
-            .begin_dispatch(&store, p, "lease-a", |_| Ok(()))
+            .begin_dispatch_owned(&store, p, a, "lease-a", |_| Ok(()))
             .unwrap());
         assert!(!key
             .mark_creation_receipt(&store, &child, b, "lease-a", "created-1", |_| Ok(()))
