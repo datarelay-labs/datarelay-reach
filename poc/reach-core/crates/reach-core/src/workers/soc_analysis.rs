@@ -2,8 +2,9 @@
 //! source receipts. No DP write permit or public MCP registration.
 use super::*;
 use crate::native::{
-    load_alert_comment_observation, load_alert_comment_plans, load_case_comment_plan,
-    package_from_receipts, AnalysisSource, NativeScheduleTransport, NativeSourceWitness, SocRead,
+    load_alert_comment_observation, load_alert_comment_observations, load_alert_comment_plans,
+    load_case_comment_plan, package_from_receipts, AlertCommentObservation, AnalysisSource,
+    NativeScheduleTransport, NativeSourceWitness, SocRead,
 };
 use sha2::{Digest, Sha256};
 
@@ -496,8 +497,106 @@ impl Workers {
             Ok(v) => v,
             Err(code) => return crate::tools::status(code),
         };
-        if !transport.current().await {
+        let mut data = match Self::observe_alert_comment_pinned(
+            &transport, page, tenant, &plan, &bounds,
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(code) => return crate::tools::status(code),
+        };
+        data["manifest_sha256"] = json!(manifest.sha256);
+        self.finish_native_artifact(
+            scope,
+            crate::pages::annotate(json!({"status":"OK","data":data}), site, Some(page)),
+        )
+    }
+
+    /// Read back several explicitly selected prepared Alert comments under
+    /// a single admitted allocation and immutable manifest. A record-local
+    /// missing/malformed result is distinct from a loss of authorization.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_alert_comments_observe(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        manifest: &AnalysisSource<'_>,
+        refs: &[(&str, &str)],
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
+        let Some(artifacts) = transport.artifacts().await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+            return crate::tools::status("DEADLINE_REACHED");
+        }
+        let plans = tokio::task::block_in_place(|| {
+            load_alert_comment_observations(
+                &mut artifacts.lock().unwrap(),
+                manifest,
+                tenant,
+                site,
+                page,
+                &allocation_digest(scope, &transport.lease, &transport.record),
+                refs,
+            )
+        });
+        let plans = match plans {
+            Ok(v) => v,
+            Err(code) => return crate::tools::status(code),
+        };
+        let mut items = Vec::with_capacity(plans.len());
+        let mut exact = 0usize;
+        let mut failed = 0usize;
+        for plan in &plans {
+            match Self::observe_alert_comment_pinned(&transport, page, tenant, plan, &bounds).await
+            {
+                Ok(data) => {
+                    if data["observation"] == "observed_exact_once" {
+                        exact += 1;
+                    }
+                    items.push(json!({"status":"OK","data":data}));
+                }
+                Err(code @ ("NOT_OBSERVED" | "UPSTREAM_ERROR" | "LIMIT_EXCEEDED")) => {
+                    failed += 1;
+                    items.push(json!({"status":code,"alert":plan.reference()}));
+                }
+                Err(code) => return crate::tools::status(code),
+            }
+        }
+        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+            return crate::tools::status("DEADLINE_REACHED");
+        }
+        if !transport.tenant_current(page, tenant) || !transport.current().await {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        }
+        self.finish_native_artifact(scope,crate::pages::annotate(json!({"status":"OK","data":{
+            "selected_tenant_id":tenant,"manifest_sha256":manifest.sha256,"requested_count":plans.len(),
+            "observed_exact_once_count":exact,"read_error_count":failed,"items":items,
+            "completeness":"unverified","execution_authority":"unverified","wire_contract":"unverified","effect":"none"
+        }}),site,Some(page)))
+    }
+
+    async fn observe_alert_comment_pinned(
+        transport: &super::native_worker::PinnedNative<'_>,
+        page: &str,
+        tenant: &str,
+        plan: &AlertCommentObservation,
+        bounds: &crate::pages::Bounds,
+    ) -> Result<Value, &'static str> {
+        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+            return Err("DEADLINE_REACHED");
+        }
+        if !transport.tenant_current(page, tenant) || !transport.current().await {
+            return Err("ROUTE_UNAVAILABLE");
         }
         let input = plan.input(tenant);
         let remaining = bounds
@@ -505,7 +604,7 @@ impl Workers {
             .saturating_duration_since(Instant::now())
             .as_millis() as u64;
         if remaining <= 1100 {
-            return crate::tools::status("DEADLINE_REACHED");
+            return Err("DEADLINE_REACHED");
         }
         let outcome = transport
             .call(PageCall {
@@ -516,11 +615,11 @@ impl Workers {
                 cancellation: bounds.cancellation.clone(),
             })
             .await;
-        if !transport.current().await {
-            return crate::tools::status("ROUTE_UNAVAILABLE");
+        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+            return Err("DEADLINE_REACHED");
         }
-        if let Err(code) = check() {
-            return crate::tools::status(code);
+        if !transport.tenant_current(page, tenant) || !transport.current().await {
+            return Err("ROUTE_UNAVAILABLE");
         }
         let body =
             match crate::native::validate_inspection(&transport.record, page, &input, outcome) {
@@ -532,25 +631,22 @@ impl Workers {
                 PageOutcome::Done { body, .. } | PageOutcome::Bare(body)
                     if body["status"] != "OK" =>
                 {
-                    return crate::tools::status(
-                        body["status"].as_str().unwrap_or("UPSTREAM_ERROR"),
-                    )
+                    return Err(match body["status"].as_str() {
+                        Some("NOT_OBSERVED") => "NOT_OBSERVED",
+                        Some("LIMIT_EXCEEDED") => "LIMIT_EXCEEDED",
+                        Some("FORBIDDEN") => "FORBIDDEN",
+                        Some("AUTH_REQUIRED") => "AUTH_REQUIRED",
+                        Some("DEADLINE_REACHED") => "DEADLINE_REACHED",
+                        Some("BROWSER_BUSY") => "BROWSER_BUSY",
+                        Some("ROUTE_UNAVAILABLE") => "ROUTE_UNAVAILABLE",
+                        _ => "UPSTREAM_ERROR",
+                    })
                 }
-                PageOutcome::Timeout | PageOutcome::Cancelled => {
-                    return crate::tools::status("DEADLINE_REACHED")
-                }
-                PageOutcome::Busy => return crate::tools::status("BROWSER_BUSY"),
-                _ => return crate::tools::status("ROUTE_UNAVAILABLE"),
+                PageOutcome::Timeout | PageOutcome::Cancelled => return Err("DEADLINE_REACHED"),
+                PageOutcome::Busy => return Err("BROWSER_BUSY"),
+                _ => return Err("ROUTE_UNAVAILABLE"),
             };
-        let mut data = match plan.observe(tenant, &body) {
-            Ok(v) => v,
-            Err(code) => return crate::tools::status(code),
-        };
-        data["manifest_sha256"] = json!(manifest.sha256);
-        self.finish_native_artifact(
-            scope,
-            crate::pages::annotate(json!({"status":"OK","data":data}), site, Some(page)),
-        )
+        plan.observe(tenant, &body)
     }
 
     #[allow(dead_code, clippy::too_many_arguments)]

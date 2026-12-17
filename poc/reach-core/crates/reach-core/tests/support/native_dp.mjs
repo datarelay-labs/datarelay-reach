@@ -122,7 +122,8 @@ const server=https.createServer({key,cert},async(req,res)=>{
      }):undefined;
      if(batchId!==undefined){
        const row={...batchRef(batchId),_source:{tenantid:investigationMode==="batch-foreign"&&batchId===1?"foreign":tenant,
-         timestamp:120000,score:80,event_type:"fixture-event",fixture_source:investigationMode!=="batch-source-drift"}};
+         timestamp:120000,score:80,event_type:"fixture-event",fixture_source:investigationMode!=="batch-source-drift",
+         ...(alertReadbackComments!==undefined?{comments:alertReadbackComments}:{})}};
        return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[row]}}});
      }
      const isPage=q.size===5&&q.from===0&&isDeepStrictEqual(q.sort,[{timestamp:{order:"desc"}}])&&

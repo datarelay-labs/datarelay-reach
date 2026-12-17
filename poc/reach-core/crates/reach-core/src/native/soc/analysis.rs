@@ -1878,6 +1878,10 @@ pub(crate) struct AlertCommentObservation {
     comment: String,
 }
 impl AlertCommentObservation {
+    pub(crate) fn reference(&self) -> Value {
+        json!(self.reference)
+    }
+
     pub(crate) fn input(&self, tenant: &str) -> Value {
         json!({"operation":"internal.soc.selected_alert","parameters":{
             "selected_tenant_id":tenant,"id":self.reference.id,"index":self.reference.index,"include_source":true}})
@@ -1997,6 +2001,33 @@ pub(crate) fn load_alert_comment_observation<E: reach_artifact::Env>(
 ) -> Result<AlertCommentObservation, &'static str> {
     let manifest = read_admitted_analysis(store, source)?;
     alert_comment_observation(&manifest, tenant, site, page, allocation, id, index)
+}
+
+/// Admit an ordered, bounded set of prepared comments from one immutable
+/// manifest before making any source read. No arbitrary caller text.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_alert_comment_observations<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    source: &AnalysisSource<'_>,
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    refs: &[(&str, &str)],
+) -> Result<Vec<AlertCommentObservation>, &'static str> {
+    if refs.is_empty() || refs.len() > MAX_SER_SOURCE_BATCH {
+        return Err("INVALID_INPUT");
+    }
+    let mut seen = HashSet::new();
+    if !refs.iter().all(|r| seen.insert(*r)) {
+        return Err("INVALID_INPUT");
+    }
+    let manifest = read_admitted_analysis(store, source)?;
+    refs.iter()
+        .map(|(index, id)| {
+            alert_comment_observation(&manifest, tenant, site, page, allocation, id, index)
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]

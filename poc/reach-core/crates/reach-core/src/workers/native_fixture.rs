@@ -2628,6 +2628,111 @@ async fn run_fixture(mode: Fault) {
                 .await;
             assert_eq!(result, json!({"status":"NOT_OBSERVED"}));
             eprintln!("ALERT_COMMENT_READBACK absent, unmatched, exact once, duplicate, malformed, wrong receipt/tenant/object refused; read-only");
+            // Test-only two-plan manifest uses the same trusted storage path,
+            // with another exact, independently served synthetic SER reference.
+            // No production path accepts external plan bytes.
+            let second_id = "report-tenant-a-0-1";
+            let second_index = "aella-ser-fixture-other";
+            let second_comment=format!("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: {}\nAlert: {second_index}/{second_id}\nFixture second note",alert_receipt.sha256);
+            let mut multi = manifest.clone();
+            multi["items"].as_array_mut().unwrap().push(json!({"alert":{"id":second_id,"index":second_index},"status":"PREPARED","comment":second_comment,"effect":"none"}));
+            multi["prepared_count"] = json!(2);
+            multi["reported_count"] = json!(2);
+            let transport = workers.pin_native(&scope, &id).await.unwrap();
+            let store = transport.artifacts().await.unwrap();
+            let stored = store
+                .lock()
+                .unwrap()
+                .store_generated_json(&multi, || Ok(()));
+            assert_eq!(stored.status, "OK");
+            let stored = stored.data.unwrap();
+            let receipt = crate::native::AnalysisSource {
+                id: stored["id"].as_str().unwrap(),
+                sha256: stored["sha256"].as_str().unwrap(),
+            };
+            drop(transport);
+            let refs = [(observed_index, observed_id), (second_index, second_id)];
+            let both = json!([exact,{"comment_time":1700000000002u64,"comment_user":"fixture-analyst","comment":second_comment}]);
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "alert-readback {both}").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let v = workers
+                .native_soc_alert_comments_observe(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &receipt,
+                    &refs,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(v["status"], "OK", "{v}");
+            assert_eq!(v["data"]["requested_count"], 2);
+            assert_eq!(v["data"]["observed_exact_once_count"], 2);
+            assert_eq!(v["data"]["read_error_count"], 0);
+            assert_eq!(v["data"]["items"][0]["data"]["alert"], reference);
+            assert_eq!(v["data"]["items"][1]["data"]["alert"]["id"], second_id);
+            assert!(!v.to_string().contains("Fixture second note"));
+            let v = workers
+                .native_soc_alert_comments_observe(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &receipt,
+                    &[refs[0], refs[0]],
+                    bounds(),
+                )
+                .await;
+            assert_eq!(v, json!({"status":"INVALID_INPUT"}));
+            let v = workers
+                .native_soc_alert_comments_observe(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &receipt,
+                    &[refs[0], (second_index, "unknown")],
+                    bounds(),
+                )
+                .await;
+            assert_eq!(v, json!({"status":"NOT_OBSERVED"}));
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "investigation-mode batch-foreign"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let v = workers
+                .native_soc_alert_comments_observe(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &receipt,
+                    &refs,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(v, json!({"status":"FORBIDDEN"}), "{v}");
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "investigation-mode normal"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "alert-readback null").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            // Remove only this test-created artifact; production retention is unchanged.
+            store
+                .lock()
+                .unwrap()
+                .discard(stored["id"].as_str().unwrap());
+            eprintln!("ALERT_COMMENT_BATCH two exact refs, duplicate/unknown refused, late foreign refused without partial data");
             let rejected = workers
                 .native_soc_alert_comment_plans(
                     &scope,
