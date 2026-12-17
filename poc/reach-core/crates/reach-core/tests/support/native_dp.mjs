@@ -93,6 +93,20 @@ const server=https.createServer({key,cert},async(req,res)=>{
      const ref=selectedRef(tenant);
      const isAlert=q.size===1&&isDeepStrictEqual(must,[
        {term:{"tenantid.keyword":tenant}},{term:{_index:ref._index}},{ids:{values:[ref._id]}}]);
+     // Only the composite SOC fixture has two reviewed synthetic search rows
+     // in distinct SER indexes, with exact source responses.
+     const batchIndex=i=>i===1?"aella-ser-fixture-other":"aella-ser-fixture";
+     const batchRef=i=>({_id:"report-"+tenant+"-0-"+i,_index:batchIndex(i)});
+     const batchId=compositeMode&&q.size===1?[0,1].find(i=>{
+       const r=batchRef(i);
+       return isDeepStrictEqual(must,[{term:{"tenantid.keyword":tenant}},
+         {term:{_index:r._index}},{ids:{values:[r._id]}}]);
+     }):undefined;
+     if(batchId!==undefined){
+       const row={...batchRef(batchId),_source:{tenantid:investigationMode==="batch-foreign"&&batchId===1?"foreign":tenant,
+         timestamp:120000,score:80,event_type:"fixture-event",fixture_source:true}};
+       return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[row]}}});
+     }
      const isPage=q.size===5&&q.from===0&&isDeepStrictEqual(q.sort,[{timestamp:{order:"desc"}}])&&
        isDeepStrictEqual(must,[{range:{timestamp:{gte:1000,lte:2000}}},{range:{score:{gte:70}}},{term:{"tenantid.keyword":tenant}}]);
      const start=must?.[0]?.range?.timestamp?.gte;
@@ -101,7 +115,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
        isDeepStrictEqual(must,[{range:{timestamp:{gte:start,lte:start+3599999}}},{range:{score:{gte:70}}},{term:{"tenantid.keyword":tenant}}]);
      if(isReport){
        selectedReportRequests.push([tenant,start,q.from]);
-       const row=(i,timestamp,keyed=true)=>({...(keyed?{_id:"report-"+tenant+"-"+start+"-"+i,_index:"aella-ser-fixture"}:{}),
+       const row=(i,timestamp,keyed=true)=>({...(keyed?{_id:"report-"+tenant+"-"+start+"-"+i,_index:compositeMode&&start===0?batchIndex(i):"aella-ser-fixture"}:{}),
           _source:{tenantid:(selectedForeign||investigationMode==="late-foreign")&&q.from===50?"foreign":tenant,timestamp,score:80,event_type:"fixture-event"}});
        const items=q.from===0?Array.from({length:50},(_,i)=>row(i,start+120000)):
          [row(49,start+120000),row(50,start+60000),row(51,start+1000,false)];
@@ -421,7 +435,7 @@ commands.on("line",line=>{
  if(line==="selected-foreign"){selectedForeign=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line.startsWith("investigation-mode ")){
    const mode=line.slice("investigation-mode ".length);
-   if(["normal","missing-relation","duplicate-relation","foreign-alert","late-foreign","case-drift","relation-drift","alert-drift"].includes(mode)){
+   if(["normal","missing-relation","duplicate-relation","foreign-alert","late-foreign","case-drift","relation-drift","alert-drift","batch-foreign"].includes(mode)){
      investigationMode=mode;investigationCaseReads=0;investigationRelationReads=0;investigationAlertReads=0;
      selectedReportRequests=[];
      process.stdout.write(JSON.stringify({mode})+"\n");

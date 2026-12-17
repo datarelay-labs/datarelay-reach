@@ -13,7 +13,12 @@ const MAX_ANALYSIS_BYTES: usize = 512 * 1024;
 // page contains four records; context receipts keep their previous bound.
 const MAX_CASE_SOURCE_PAGES: usize = 250;
 const MAX_CONTEXT_RECEIPTS: usize = 4;
-const MAX_SUPPLEMENTAL_RECEIPTS: usize = MAX_CASE_SOURCE_PAGES + MAX_CONTEXT_RECEIPTS;
+// Source-only exact reads have a separate bounded budget, independent of
+// search windows and Asset receipts. No increase to artifact-store quotas.
+const MAX_EXACT_SOURCE_READS: usize = 32;
+pub(crate) const MAX_SER_SOURCE_BATCH: usize = 16;
+const MAX_SUPPLEMENTAL_RECEIPTS: usize =
+    MAX_CASE_SOURCE_PAGES + MAX_CONTEXT_RECEIPTS + MAX_EXACT_SOURCE_READS;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(deny_unknown_fields)]
@@ -235,6 +240,7 @@ fn package_iter(
     }
     let data = &target_result["data"];
     let mut observed = BTreeSet::new();
+    let mut original_rows = BTreeMap::new();
     let (reported_count, observed_count, association_coverage) =
         match (&analysis.target, target_operation) {
             (Target::Case { id }, "internal.soc.selected_case_inventory")
@@ -247,6 +253,7 @@ fn package_iter(
                         {
                             return None;
                         }
+                        original_rows.insert(evidence_ref(row)?, row);
                     }
                 }
                 (
@@ -264,6 +271,7 @@ fn package_iter(
                     return None;
                 }
                 observed.insert(alert.clone());
+                original_rows.insert(alert.clone(), data);
                 (1, 1, "standalone")
             }
             _ => return None,
@@ -282,25 +290,19 @@ fn package_iter(
             "source_fidelity":"native_json","relationship":"standalone","completeness":"unverified"}));
     }
     let mut alert_sources = HashSet::new();
+    let mut full_alert_sources = BTreeSet::new();
+    if target_operation == "internal.soc.selected_alert" && target_input["include_source"] == true {
+        full_alert_sources.insert(evidence_ref(data)?);
+    }
     let mut context_rows: BTreeMap<EvidenceRef, (Value, String)> = BTreeMap::new();
     let mut context_sources = BTreeSet::new();
     let mut context_observations = Vec::new();
     // Only original Case membership grants admission as an associated
     // alert. A preceding scoped search can identify supporting documents,
     // but can never add Case membership or inflate alert source coverage.
-    let associated = |reference: &EvidenceRef| -> Option<u64> {
-        if target_operation != "internal.soc.selected_case_inventory" {
-            return None;
-        }
-        data["pages"]
-            .as_array()?
-            .iter()
-            .flat_map(|page| page["associated_alerts"].as_array().into_iter().flatten())
-            .find(|row| evidence_ref(row).as_ref() == Some(reference))?["timestamp"]
-            .as_u64()
-    };
     let mut source_pages = 0;
     let mut context_receipts = 0;
+    let mut exact_source_reads = 0;
     for receipt in collections {
         let (input, result) = receipt?;
         let (input, result) = (&input, &result);
@@ -308,6 +310,11 @@ fn package_iter(
         if op == "internal.soc.selected_case_alerts" {
             source_pages += 1;
             if source_pages > MAX_CASE_SOURCE_PAGES {
+                return None;
+            }
+        } else if op == "internal.soc.selected_alert" && input["include_source"] == true {
+            exact_source_reads += 1;
+            if exact_source_reads > MAX_EXACT_SOURCE_READS {
                 return None;
             }
         } else {
@@ -380,6 +387,7 @@ fn package_iter(
                     .iter()
                     .any(|k| row.get(*k) != prior.get(*k))
                     || !alert_sources.insert(("internal.soc.selected_alert", reference.clone()))
+                    || !full_alert_sources.insert(reference.clone())
                 {
                     return None;
                 }
@@ -423,10 +431,21 @@ fn package_iter(
                     "search_result_sha256":search_hash,"relationship":"supporting_search_row","completeness":"unverified"}));
                 continue;
             }
-            let timestamp = associated(&reference)?;
+            // Standalone target source is bound to the original target receipt;
+            // a later supplemental read cannot silently upgrade that writeback scope.
+            if target_operation != "internal.soc.selected_case_inventory" {
+                return None;
+            }
+            let prior = original_rows.get(&reference)?;
+            let timestamp = prior["timestamp"].as_u64()?;
             if alert["timestamp"].as_u64() != Some(timestamp)
+                || ["score", "severity"]
+                    .iter()
+                    .any(|k| prior.get(*k).is_some_and(|v| alert.get(*k) != Some(v)))
                 || timestamp > analysis.analysis_timestamp_ms
                 || !alert_sources.insert((op, reference.clone()))
+                || (input["include_source"] == true
+                    && !full_alert_sources.insert(reference.clone()))
             {
                 return None;
             }
@@ -435,7 +454,7 @@ fn package_iter(
                 if input["case_id"] != target_input["id"]
                     || d["case"]["id"] != target_input["id"]
                     || d["case"]["alert_count"] != data["reported_alert_count"]
-                    || ["status", "severity", "cust_id"]
+                    || ["status", "severity", "cust_id", "organization_evidence"]
                         .iter()
                         .any(|k| d["case"][*k] != first[*k])
                     || input["end"].as_u64()? > analysis.analysis_timestamp_ms
@@ -475,7 +494,15 @@ fn package_iter(
             for row in window["items"].as_array()? {
                 if let Some(reference) = row.get("alert") {
                     let reference = evidence_ref(reference)?;
-                    if !observed.contains(&reference) {
+                    if let Some(prior) = original_rows.get(&reference) {
+                        if row["timestamp"] != prior["timestamp"]
+                            || ["score", "severity"].iter().any(|k| {
+                                prior.get(*k).zip(row.get(*k)).is_some_and(|(a, b)| a != b)
+                            })
+                        {
+                            return None;
+                        }
+                    } else {
                         // Preserve only bounded projected fields, not raw
                         // source bytes. Refuse inconsistent repeat observations.
                         match context_rows.entry(reference.clone()) {
@@ -535,10 +562,7 @@ fn package_iter(
     } else {
         classified.len()
     };
-    let source_alert_count = alert_observations
-        .iter()
-        .filter(|o| o["source_fidelity"] == "native_json")
-        .count();
+    let source_alert_count = full_alert_sources.len();
     // Classification presence is not a malicious/benign decision; unknown
     // is an explicit verdict. No collection or count can certify exhaustive
     // DP coverage or confer a write permit.
@@ -674,6 +698,51 @@ pub(crate) fn valid_source_bundle(v: &Value) -> bool {
     }
     v["observed_at_ms"] == json!(prior_time) && v["next_offset"] == next
 }
+// Exact multi-document SER source bundle; every requested reference must
+// have one independently validated result, in order, with no partial success.
+pub(crate) fn valid_ser_source_batch(v: &Value) -> bool {
+    if !v.as_object().is_some_and(|o| o.len() == 8)
+        || v["format"] != "reach-native-soc-ser-source-batch-v1"
+        || v["operation"] != "internal.soc.selected_alert"
+        || !v["parameters"].as_object().is_some_and(|o| o.len() == 2)
+    {
+        return false;
+    }
+    let (Some(tenant), Some(refs), Some(pages)) = (
+        v["parameters"]["selected_tenant_id"].as_str(),
+        v["parameters"]["references"].as_array(),
+        v["pages"].as_array(),
+    ) else {
+        return false;
+    };
+    if refs.is_empty() || refs.len() > MAX_SER_SOURCE_BATCH || refs.len() != pages.len() {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    let mut prior_time = 0;
+    for (reference, page) in refs.iter().zip(pages) {
+        if !super::reference(reference) || !page.as_object().is_some_and(|o| o.len() == 3) {
+            return false;
+        }
+        let Some(key) = evidence_ref(reference) else {
+            return false;
+        };
+        let expected = json!({"selected_tenant_id":tenant,"id":key.id,"index":key.index,"include_source":true});
+        let Some(time) = page["observed_at_ms"].as_u64() else {
+            return false;
+        };
+        if !seen.insert(key)
+            || time == 0
+            || time < prior_time
+            || page["parameters"] != expected
+            || !valid_result("internal.soc.selected_alert", &expected, &page["result"])
+        {
+            return false;
+        }
+        prior_time = time;
+    }
+    v["observed_at_ms"] == json!(prior_time)
+}
 fn receipt_value(
     source: &AnalysisSource<'_>,
     metadata: &Value,
@@ -698,6 +767,7 @@ fn receipt_value(
             valid_result(v["operation"].as_str()?, &v["parameters"], &v["result"])
         }
         Some("reach-native-soc-source-bundle-v1") => valid_source_bundle(&v),
+        Some("reach-native-soc-ser-source-batch-v1") => valid_ser_source_batch(&v),
         _ => false,
     };
     valid.then_some(v)
@@ -748,7 +818,13 @@ pub(crate) fn package_from_receipts<E: reach_artifact::Env>(
             .ok_or("ARTIFACT_UNAVAILABLE")?;
         let mut receipt =
             json!({"id":source.id,"sha256":source.sha256,"observed_at_ms":v["observed_at_ms"]});
-        if v["format"] == "reach-native-soc-source-bundle-v1" {
+        if v["format"] == "reach-native-soc-ser-source-batch-v1" {
+            let pages = v["pages"].as_array().ok_or("INVALID_INPUT")?.iter()
+                .map(|p| Ok(json!({"reference":{"id":p["parameters"]["id"],"index":p["parameters"]["index"]},
+                    "result_sha256":digest(&p["result"]).ok_or("INVALID_INPUT")?})))
+                .collect::<Result<Vec<Value>, &'static str>>()?;
+            receipt["documents"] = json!(pages);
+        } else if v["format"] == "reach-native-soc-source-bundle-v1" {
             let pages=v["pages"].as_array().ok_or("INVALID_INPUT")?.iter().map(|p|
                 Ok(json!({"offset":p["parameters"]["offset"],"result_sha256":digest(&p["result"]).ok_or("INVALID_INPUT")?})))
                 .collect::<Result<Vec<Value>,&'static str>>()?;
@@ -772,10 +848,11 @@ pub(crate) fn package_from_receipts<E: reach_artifact::Env>(
                 return vec![None];
             }
         };
-        if supplemental_operation(&v["parameters"]) != v["operation"].as_str() {
+        let ser_batch = v["format"] == "reach-native-soc-ser-source-batch-v1";
+        if !ser_batch && supplemental_operation(&v["parameters"]) != v["operation"].as_str() {
             return vec![None];
         }
-        if v["format"] == "reach-native-soc-source-bundle-v1" {
+        if ser_batch || v["format"] == "reach-native-soc-source-bundle-v1" {
             let Some(pages) = v["pages"].as_array_mut() else {
                 return vec![None];
             };
@@ -1878,6 +1955,21 @@ mod tests {
         assert_eq!(good["execution_authority"], "unverified");
         assert!(run(&[(&ap, &ar)]).is_none());
         assert!(run(&[(&ap, &ar), (&ap, &ar), (&ip, &ir)]).is_none());
+        let mut full_ip = ip.clone();
+        full_ip["include_source"] = json!(true);
+        let mut full_ir = ir.clone();
+        full_ir["data"]["alert"]["source_fidelity"] = json!("native_json");
+        full_ir["data"]["alert"]["source"] =
+            json!({"tenantid":"tenant-a","timestamp":1000,"score":80});
+        let out = run(&[(&ap, &ar), (&full_ip, &full_ir)]).unwrap();
+        assert_eq!(out["coverage"]["native_source_alert_count"], 1);
+        let duplicate_p = json!({"selected_tenant_id":"tenant-a","id":"b","index":"aella-ser-fixture","include_source":true});
+        let duplicate_r = json!({"status":"OK","data":full_ir["data"]["alert"]});
+        assert!(run(&[(&duplicate_p, &duplicate_r), (&full_ip, &full_ir)]).is_none());
+        assert!(run(&[(&full_ip, &full_ir), (&duplicate_p, &duplicate_r)]).is_none());
+        let mut bad = ir.clone();
+        bad["data"]["case"]["organization_evidence"] = json!("not_returned");
+        assert!(run(&[(&ap, &ar), (&ip, &bad)]).is_none());
         let mut bad = ir.clone();
         bad["data"]["case"]["alert_count"] = json!(3);
         assert!(run(&[(&ap, &ar), (&ip, &bad)]).is_none());
@@ -1895,6 +1987,73 @@ mod tests {
         bad["data"]["id"] = json!("c");
         assert!(run(&[(&foreign, &bad), (&ip, &ir)]).is_none());
     }
+    #[test]
+    fn multi_index_ser_batch_validates_identity_and_admits_bounded_supporting_sources() {
+        let p = json!({"selected_tenant_id":"tenant-a","id":"target","index":"aella-ser-fixture"});
+        let r = json!({"status":"OK","data":{"id":"target","index":"aella-ser-fixture","timestamp":1000,
+            "selected_tenant_id":"tenant-a","tenantid":"tenant-a","execution_authority":"unverified"}});
+        let a = json!({"tenant_id":"tenant-a","target":{"kind":"alert","alert":reference("target")},
+            "analysis_timestamp_ms":2000,"model":"local","model_version":"1","assessment":assessment("target"),"alerts":[]});
+        // Reused document ID across two indexes is two distinct references.
+        let refs = (0..33)
+            .map(|n| json!({"id":"shared","index":format!("aella-ser-fixture-{n}")}))
+            .collect::<Vec<_>>();
+        let pages = refs.iter().map(|r| json!({"parameters":{"selected_tenant_id":"tenant-a","id":r["id"],"index":r["index"],"include_source":true},
+            "result":{"status":"OK","data":{"id":r["id"],"index":r["index"],"timestamp":1500,"selected_tenant_id":"tenant-a",
+                "tenantid":"tenant-a","execution_authority":"unverified","source_fidelity":"native_json","source":{"tenantid":"tenant-a","timestamp":1500}}},
+            "observed_at_ms":1600})).collect::<Vec<_>>();
+        let bundle = json!({"format":"reach-native-soc-ser-source-batch-v1","operation":"internal.soc.selected_alert",
+            "site_id":"site","page_id":"page","allocation_sha256":"allocation","observed_at_ms":1600,
+            "parameters":{"selected_tenant_id":"tenant-a","references":refs[..16]},"pages":pages[..16]});
+        assert!(valid_ser_source_batch(&bundle));
+        let mut bad = bundle.clone();
+        bad["pages"].as_array_mut().unwrap().pop();
+        assert!(!valid_ser_source_batch(&bad));
+        let mut bad = bundle.clone();
+        bad["pages"].as_array_mut().unwrap().swap(0, 1);
+        assert!(!valid_ser_source_batch(&bad));
+        let mut bad = bundle.clone();
+        bad["pages"][1] = bad["pages"][0].clone();
+        bad["parameters"]["references"][1] = bad["parameters"]["references"][0].clone();
+        assert!(!valid_ser_source_batch(&bad));
+        let mut bad = bundle.clone();
+        bad["pages"][1]["result"]["data"]["source"]["tenantid"] = json!("foreign");
+        assert!(!valid_ser_source_batch(&bad));
+        let mut bad = bundle.clone();
+        bad["pages"][0]["observed_at_ms"] = json!(1601);
+        assert!(!valid_ser_source_batch(&bad));
+        let mut bad = bundle.clone();
+        bad["parameters"]["references"] = json!(refs[..17]);
+        bad["pages"] = json!(pages[..17]);
+        assert!(!valid_ser_source_batch(&bad));
+        let cp = json!({"selected_tenant_id":"tenant-a","start":1000,"end":2000});
+        let cr = json!({"status":"OK","data":{"items":refs.iter().map(|r|json!({"timestamp":1500,"tenantid":"tenant-a","alert":r})).collect::<Vec<_>>(),
+            "window_start":1000,"window_end":2000,"completeness":"unverified","collected":33,"pages":1,"duplicates":0,"unkeyed":0,
+            "coverage":"unverified","reason":"coverage_unproven","pagination":"unstable_snapshot",
+            "timeline":{"items":[{"minute_start":0,"event_count":33}],"window_start":1000,"window_end":2000,"completeness":"unverified"},
+            "selected_tenant_id":"tenant-a","execution_authority":"unverified","timeline_basis":"retained_rows"}});
+        let run = |n: usize| {
+            package_iter(
+                "tenant-a",
+                "internal.soc.selected_alert",
+                &p,
+                &r,
+                std::iter::once(Some((cp.clone(), cr.clone()))).chain(
+                    pages[..n]
+                        .iter()
+                        .map(|x| Some((x["parameters"].clone(), x["result"].clone()))),
+                ),
+                &serde_json::to_vec(&a).unwrap(),
+                3000,
+            )
+        };
+        let good = run(32).unwrap();
+        assert_eq!(good["evidence_inventory"]["supporting_source_count"], 32);
+        assert_eq!(good["evidence_inventory"]["unique_document_count"], 34);
+        assert_eq!(good["coverage"]["native_source_alert_count"], 0);
+        assert!(run(33).is_none());
+    }
+
     #[test]
     fn standalone_and_selected_event_evidence_are_bound_without_claiming_full_coverage() {
         let p = json!({"selected_tenant_id":"tenant-a","id":"a","index":"aella-ser-fixture"});

@@ -1,5 +1,5 @@
 import {isIP} from "node:net";
-import {selectedCaseAlertsValid} from "../native-api/soc_reads.mjs";
+import {selectedCaseAlertsValid,validSerReference,socReadHandlers} from "../native-api/soc_reads.mjs";
 
 // Trusted operator identity binding around a dedicated native browser adapter.
 // No identity fingerprint, user data or credentials are returned to MCP.
@@ -133,9 +133,11 @@ export function bindNativeIdentity(proof,expected){
      const p=parameters,detail=id.endsWith(".detail"),hasAlert=id==="case.detail"&&Object.hasOwn(p??{},"alert");
      const includeAlerts=id==="case.detail"&&Object.hasOwn(p??{},"include_alerts");
      const alertPage=includeAlerts&&(Object.hasOwn(p,"offset")||Object.hasOwn(p,"expected_revision"));
-     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1+Number(detail)+Number(hasAlert)+Number(includeAlerts)+2*Number(alertPage)||
+     const sourcePage=includeAlerts&&Object.hasOwn(p,"include_source");
+     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1+Number(detail)+Number(hasAlert)+Number(includeAlerts)+2*Number(alertPage)+Number(sourcePage)||
+        (sourcePage&&(!alertPage||p.include_source!==true))||
         (includeAlerts&&(hasAlert||p.include_alerts!==true))||
-        (alertPage&&(!Number.isSafeInteger(p.offset)||p.offset<1||p.offset>999||
+        (alertPage&&(!Number.isSafeInteger(p.offset)||p.offset<(sourcePage?0:1)||p.offset>999||
           typeof p.expected_revision!=="string"||!/^[a-f0-9]{64}$/.test(p.expected_revision)))||
         (detail&&(typeof p.id!=="string"||!(id==="alert.watcher.detail"?/^[a-f0-9]{24}$/:/^[A-Za-z0-9_-]{1,128}$/).test(p.id)))||
         !Object.hasOwn(p,"selected_tenant_id")||typeof p.selected_tenant_id!=="string"||
@@ -144,11 +146,10 @@ export function bindNativeIdentity(proof,expected){
      if(hasAlert){
        const a=p.alert;
        if(!a||Object.getPrototypeOf(a)!==Object.prototype||Reflect.ownKeys(a).length!==2||
-          typeof a.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(a.id)||
-          typeof a.index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(a.index))return {status:"INVALID_INPUT"};
+          !validSerReference(a.id,a.index))return {status:"INVALID_INPUT"};
        caseAlert=Object.freeze({id:a.id,index:a.index});
      }
-     search=Object.freeze({selected_tenant_id:p.selected_tenant_id,...(detail?{id:p.id}:{}),...(caseAlert?{alert:caseAlert}:{}),...(includeAlerts?{include_alerts:true}:{}) ,...(alertPage?{offset:p.offset,expected_revision:p.expected_revision}:{})});
+     search=Object.freeze({selected_tenant_id:p.selected_tenant_id,...(detail?{id:p.id}:{}),...(caseAlert?{alert:caseAlert}:{}),...(includeAlerts?{include_alerts:true}:{}) ,...(alertPage?{offset:p.offset,expected_revision:p.expected_revision}:{}) ,...(sourcePage?{include_source:true}:{})});
    }else if(id==="tenant.rbac.inventory"){
      const p=parameters;
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||
@@ -181,13 +182,14 @@ export function bindNativeIdentity(proof,expected){
         !["manual","scheduled"].includes(p.kind))return {status:"INVALID_INPUT"};
      search=Object.freeze({id:p.id,kind:p.kind});
    }else if(id==="alert.detail"){
-     const p=parameters,selected=Object.hasOwn(p??{},"selected_tenant_id");
-     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(selected?3:2)||
+     const p=parameters,selected=Object.hasOwn(p??{},"selected_tenant_id"),source=Object.hasOwn(p??{},"include_source");
+     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(selected?3:2)+Number(source)||
+        (source&&(!selected||p.include_source!==true))||
         (selected&&(typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
          ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())))||
-        !Object.hasOwn(p,"id")||!Object.hasOwn(p,"index")||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
-        typeof p.index!=="string"||!/^aella-ser-[a-z0-9_.-]+$/u.test(p.index))return {status:"INVALID_INPUT"};
-     search=Object.freeze({id:p.id,index:p.index,...(selected?{selected_tenant_id:p.selected_tenant_id}:{})});
+        !Object.hasOwn(p,"id")||!Object.hasOwn(p,"index")||(selected?!validSerReference(p.id,p.index):
+        typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||typeof p.index!=="string"||!/^aella-ser-[a-z0-9_.-]+$/u.test(p.index)))return {status:"INVALID_INPUT"};
+     search=Object.freeze({id:p.id,index:p.index,...(selected?{selected_tenant_id:p.selected_tenant_id}:{}),...(source?{include_source:true}:{})});
    }else if(["event.search","event.count_by_minute"].includes(id)){
      const p=parameters,list=id==="event.search";
      const selected=list&&Object.hasOwn(p??{},"selected_tenant_id");
@@ -291,7 +293,7 @@ export function bindNativeIdentity(proof,expected){
        if(id==="case.detail"&&search.include_alerts){
          // The registered SOC engine independently checks the descriptor;
          // this boundary also refuses an invalid or unexpected projection.
-         if(!selectedCaseAlertsValid({id:search.id,selected_tenant_id:tenant,...(search.offset!==undefined?{offset:search.offset,expected_revision:search.expected_revision}:{})},d))
+         if(!selectedCaseAlertsValid({id:search.id,selected_tenant_id:tenant,...(search.offset!==undefined?{offset:search.offset,expected_revision:search.expected_revision}:{}),...(search.include_source===true?{include_source:true}:{})},d))
            return {status:"UPSTREAM_ERROR"};
          return {status:"OK",data:d};
        }
@@ -554,9 +556,11 @@ export function bindNativeIdentity(proof,expected){
        if(v?.status!=="OK"||d?.id!==search.id||d.index!==search.index||
           !Number.isSafeInteger(d.timestamp)||d.timestamp<0)return {status:"UPSTREAM_ERROR"};
        if(search.selected_tenant_id&&(d.selected_tenant_id!==search.selected_tenant_id||d.tenantid!==search.selected_tenant_id||
-          d.execution_authority!=="unverified"||Reflect.ownKeys(d).some(k=>!["id","index","timestamp","score","severity","selected_tenant_id","tenantid","execution_authority"].includes(k))))
+          d.execution_authority!=="unverified"||Reflect.ownKeys(d).some(k=>!["id","index","timestamp","score","severity","selected_tenant_id","tenantid","execution_authority",...(search.include_source===true?["source","source_fidelity"]:[])].includes(k))||
+          !socReadHandlers["internal.soc.selected_alert"].checkResult(search,d)))
          return {status:"UPSTREAM_ERROR"};
-       const data={...search,timestamp:d.timestamp,...(search.selected_tenant_id?{tenantid:d.tenantid,execution_authority:"unverified"}:{})};
+       const data={id:search.id,index:search.index,timestamp:d.timestamp,...(search.selected_tenant_id?{selected_tenant_id:search.selected_tenant_id,tenantid:d.tenantid,execution_authority:"unverified"}:{}),
+         ...(search.include_source===true?{source:d.source,source_fidelity:d.source_fidelity}:{})};
        for(const field of ["score","severity"]){
          if(!Object.hasOwn(d,field))continue;
          const n=d[field];
@@ -595,8 +599,8 @@ export function bindNativeIdentity(proof,expected){
          const out={timestamp:row.timestamp,...(search?.selected_tenant_id?{tenantid:row.tenantid}:{})};
          if(search&&Object.hasOwn(row,"alert")){
            const {alert}=row;
-           if(!alert||typeof alert.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/u.test(alert.id)||
-              typeof alert.index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/u.test(alert.index))return {status:"UPSTREAM_ERROR"};
+           if(!alert||(search.selected_tenant_id?!validSerReference(alert.id,alert.index):typeof alert.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/u.test(alert.id)||
+              typeof alert.index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/u.test(alert.index)))return {status:"UPSTREAM_ERROR"};
            out.alert={id:alert.id,index:alert.index};
          }
          for(const key of ["event_name","event_type","score","severity"]){

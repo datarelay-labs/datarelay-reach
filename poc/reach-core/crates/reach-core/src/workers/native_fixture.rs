@@ -1298,6 +1298,73 @@ async fn run_fixture(mode: Fault) {
                 id: collection["data"]["id"].as_str().unwrap(),
                 sha256: collection["data"]["sha256"].as_str().unwrap(),
             };
+            let refs = [
+                ("report-tenant-a-0-0", "aella-ser-fixture"),
+                ("report-tenant-a-0-1", "aella-ser-fixture-other"),
+            ];
+            let batch = workers
+                .native_soc_ser_source_batch_artifact(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &refs,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(batch["status"], "OK", "{batch}");
+            assert_eq!(batch["data"]["source_document_count"], 2);
+            let supporting = crate::native::AnalysisSource {
+                id: batch["data"]["id"].as_str().unwrap(),
+                sha256: batch["data"]["sha256"].as_str().unwrap(),
+            };
+            // A foreign second row must discard the entire batch, even
+            // after the first row has already returned.
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "investigation-mode batch-foreign"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"mode":"batch-foreign"})
+            );
+            let rejected = workers
+                .native_soc_ser_source_batch_artifact(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &refs,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(rejected["status"], "FORBIDDEN", "{rejected}");
+            assert!(rejected.get("data").is_none());
+            let invalid = workers
+                .native_soc_ser_source_batch_artifact(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &[refs[0], refs[0]],
+                    bounds(),
+                )
+                .await;
+            assert_eq!(invalid["status"], "INVALID_INPUT");
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "investigation-mode normal"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"mode":"normal"})
+            );
             let reference = json!({"id":alert_a,"index":"aella-ser-fixture"});
             let analysis = json!({"tenant_id":"tenant-a","target":{"kind":"alert","alert":reference},
                 "analysis_timestamp_ms":crate::now(),"model":"fixture","model_version":"1",
@@ -1372,7 +1439,7 @@ async fn run_fixture(mode: Fault) {
                     &page,
                     "tenant-a",
                     &source,
-                    &[extra],
+                    &[extra.clone(), supporting.clone()],
                     &raw,
                     bounds(),
                 )
@@ -1402,7 +1469,36 @@ async fn run_fixture(mode: Fault) {
             let admitted: Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(admitted["format"], "reach-native-soc-analysis-v1");
             assert_eq!(admitted["source_artifacts"][0]["id"], source.id);
-            assert_eq!(admitted["source_artifacts"].as_array().unwrap().len(), 2);
+            assert_eq!(admitted["source_artifacts"].as_array().unwrap().len(), 3);
+            assert_eq!(
+                admitted["source_artifacts"][2]["documents"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2
+            );
+            assert_eq!(admitted["evidence_inventory"]["supporting_source_count"], 2);
+            assert_eq!(admitted["coverage"]["native_source_alert_count"], 1);
+            assert_eq!(
+                admitted["evidence_inventory"]["indexes"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2
+            );
+            let denied = workers
+                .native_soc_analysis_artifact(
+                    member,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &source,
+                    &[supporting.clone(), extra.clone()],
+                    &raw,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(denied["status"], "INVALID_INPUT", "{denied}");
             assert_eq!(admitted["execution_authority"], "unverified");
             assert_eq!(admitted["coverage"]["completeness"], "unverified");
             let Some(ArtifactAnswer::Reply(list)) =
@@ -1410,7 +1506,7 @@ async fn run_fixture(mode: Fault) {
             else {
                 panic!("missing analysis list");
             };
-            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 4);
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 5);
             fixture
                 .0
                 .stdin
@@ -1512,7 +1608,7 @@ async fn run_fixture(mode: Fault) {
             else {
                 panic!("missing manifest list");
             };
-            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 5);
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 6);
             fixture
                 .0
                 .stdin
@@ -1639,7 +1735,7 @@ async fn run_fixture(mode: Fault) {
             else {
                 panic!("missing post-rejection list");
             };
-            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 8);
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 9);
             fixture
                 .0
                 .stdin

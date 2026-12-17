@@ -1308,7 +1308,7 @@ impl Workers {
         read: crate::native::SocRead<'_>,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        self.native_soc_artifact_inner(member, site, page, read, bounds, 1)
+        self.native_soc_artifact_inner(member, site, page, read, bounds, 1, None)
             .await
     }
 
@@ -1326,10 +1326,53 @@ impl Workers {
         if !matches!(read, crate::native::SocRead::SelectedCaseSourcePage { .. }) {
             return crate::tools::status("INVALID_INPUT");
         }
-        self.native_soc_artifact_inner(member, site, page, read, bounds, 32)
+        self.native_soc_artifact_inner(member, site, page, read, bounds, 32, None)
             .await
     }
 
+    /// Collect an explicit bounded set of exact, tenant-scoped SER sources
+    /// through the existing private reader. Analysis admission separately
+    /// requires original Case membership or a preceding scoped search.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_ser_source_batch_artifact(
+        &self,
+        member: &str,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        references: &[(&str, &str)],
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        if references.is_empty() || references.len() > crate::native::MAX_SER_SOURCE_BATCH {
+            return crate::tools::status("INVALID_INPUT");
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut inputs = Vec::with_capacity(references.len());
+        for &(id, index) in references {
+            let Some(input) =
+                (crate::native::SocRead::SelectedAlertSource { tenant, id, index }).input()
+            else {
+                return crate::tools::status("INVALID_INPUT");
+            };
+            if !seen.insert((id, index)) {
+                return crate::tools::status("INVALID_INPUT");
+            }
+            inputs.push(input);
+        }
+        let (id, index) = references[0];
+        self.native_soc_artifact_inner(
+            member,
+            site,
+            page,
+            crate::native::SocRead::SelectedAlertSource { tenant, id, index },
+            bounds,
+            inputs.len(),
+            Some(inputs),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn native_soc_artifact_inner(
         &self,
         member: &str,
@@ -1338,6 +1381,7 @@ impl Workers {
         read: crate::native::SocRead<'_>,
         bounds: crate::pages::Bounds,
         max_pages: usize,
+        ser_batch: Option<Vec<Value>>,
     ) -> Value {
         let Some(input) = read.input() else {
             return crate::tools::status("INVALID_INPUT");
@@ -1345,8 +1389,10 @@ impl Workers {
         let Some((worker, control, lease, record)) = self.native_route(member, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
+        let generation = worker.generation();
         let current = || {
             self.connection_current(member)
+                && worker.generation() == generation
                 && control.ready.load(Ordering::Acquire)
                 && !control.closed.load(Ordering::Acquire)
                 && worker.ended().is_none()
@@ -1363,7 +1409,10 @@ impl Workers {
         let mut continuation = Value::Null;
         let mut observed_at = 0u64;
         let mut last_page_ms = 0u64;
-        for _ in 0..max_pages {
+        for i in 0..max_pages {
+            if let Some(inputs) = &ser_batch {
+                next = inputs[i].clone();
+            }
             let remaining = bounds
                 .deadline
                 .saturating_duration_since(Instant::now())
@@ -1376,7 +1425,8 @@ impl Workers {
             }
             // Return the already observed prefix before starting another
             // page when its measured cost would threaten the store budget.
-            if max_pages > 1
+            if ser_batch.is_none()
+                && max_pages > 1
                 && !pages.is_empty()
                 && remaining <= last_page_ms.saturating_mul(2).saturating_add(2100)
             {
@@ -1423,10 +1473,10 @@ impl Workers {
             let size = serde_json::to_vec(&entry).map_or(usize::MAX, |v| v.len());
             // Reserve envelope overhead, and do not include a page that
             // would overflow the existing generated-JSON file limit.
-            if max_pages > 1
+            if (max_pages > 1 || ser_batch.is_some())
                 && encoded_bytes.saturating_add(size).saturating_add(4096) > 4 * 1024 * 1024
             {
-                if pages.is_empty() {
+                if pages.is_empty() || ser_batch.is_some() {
                     return crate::tools::status("FILE_TOO_LARGE");
                 }
                 break;
@@ -1435,6 +1485,9 @@ impl Workers {
             observed_at = entry["observed_at_ms"].as_u64().unwrap_or(0);
             continuation = entry["result"]["data"]["next_offset"].clone();
             pages.push(entry);
+            if ser_batch.is_some() {
+                continue;
+            }
             if max_pages == 1 || continuation.is_null() {
                 break;
             }
@@ -1460,7 +1513,16 @@ impl Workers {
         let Some(artifacts) = artifacts else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
-        let evidence = if max_pages == 1 {
+        let evidence = if let Some(inputs) = &ser_batch {
+            let references = inputs
+                .iter()
+                .map(|p| json!({"id":p["parameters"]["id"],"index":p["parameters"]["index"]}))
+                .collect::<Vec<_>>();
+            json!({"format":"reach-native-soc-ser-source-batch-v1","operation":"internal.soc.selected_alert",
+                "site_id":site,"page_id":page,"observed_at_ms":observed_at,
+                "parameters":{"selected_tenant_id":input["parameters"]["selected_tenant_id"],"references":references},
+                "allocation_sha256":soc_analysis::allocation_digest(&lease,&record),"pages":pages})
+        } else if max_pages == 1 {
             let entry = pages.pop().expect("nonempty");
             json!({"format":"reach-native-soc-report-v1","operation":input["operation"],
                 "site_id":site,"page_id":page,"observed_at_ms":observed_at,"parameters":input["parameters"],
@@ -1472,7 +1534,11 @@ impl Workers {
         };
         // Independently validate the assembled bundle before storing it,
         // including cross-page Case drift and repeated SER references.
-        if max_pages > 1 && !crate::native::valid_source_bundle(&evidence) {
+        if (ser_batch.is_some() && !crate::native::valid_ser_source_batch(&evidence))
+            || (ser_batch.is_none()
+                && max_pages > 1
+                && !crate::native::valid_source_bundle(&evidence))
+        {
             return crate::tools::status("REVISION_CHANGED");
         }
         let reply = tokio::task::block_in_place(|| {
@@ -1493,7 +1559,9 @@ impl Workers {
         });
         match reply.data {
             Some(mut data) if reply.status == "OK" => {
-                if max_pages > 1 {
+                if ser_batch.is_some() {
+                    data["source_document_count"] = json!(max_pages);
+                } else if max_pages > 1 {
                     data["next_offset"] = continuation;
                     data["source_page_count"] =
                         json!(evidence["pages"].as_array().map_or(0, Vec::len));
