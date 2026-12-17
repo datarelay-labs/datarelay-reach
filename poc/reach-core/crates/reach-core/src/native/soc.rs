@@ -52,6 +52,7 @@ pub(crate) enum SocRead<'a> {
         start: u64,
         end: u64,
         min_score: Option<f64>,
+        include_source: bool,
     },
     SelectedCases(&'a str),
     SelectedCaseInventory {
@@ -272,10 +273,11 @@ fn input_ok(op: &str, p: &Value) -> bool {
             fields(
                 p,
                 &["selected_tenant_id", "case_id", "alert", "start", "end"],
-                &["min_score"],
-            ) && p["selected_tenant_id"]
-                .as_str()
-                .is_some_and(valid_selected_tenant)
+                &["min_score", "include_source"],
+            ) && p.get("include_source").is_none_or(|v| v == true)
+                && p["selected_tenant_id"]
+                    .as_str()
+                    .is_some_and(valid_selected_tenant)
                 && id(&p["case_id"])
                 && reference(&p["alert"])
                 && window(p)
@@ -387,11 +389,14 @@ impl SocRead<'_> {
                 start,
                 end,
                 min_score,
-            } => (
-                "internal.soc.selected_investigation",
-                json!({"selected_tenant_id":tenant,"case_id":case_id,"alert":{"id":id,"index":index},"start":start,"end":end}),
-                min_score,
-            ),
+                include_source,
+            } => {
+                let mut p = json!({"selected_tenant_id":tenant,"case_id":case_id,"alert":{"id":id,"index":index},"start":start,"end":end});
+                if include_source {
+                    p["include_source"] = json!(true);
+                }
+                ("internal.soc.selected_investigation", p, min_score)
+            }
             Self::SelectedCollection {
                 tenant,
                 start,
@@ -1242,7 +1247,10 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
             // Validate each leaf independently, including its exact selected
             // scope, relation, and retained rows; no trusted summary alone.
             let case = json!({"id":p["case_id"],"alert":p["alert"],"selected_tenant_id":p["selected_tenant_id"]});
-            let alert = json!({"id":p["alert"]["id"],"index":p["alert"]["index"],"selected_tenant_id":p["selected_tenant_id"]});
+            let mut alert = json!({"id":p["alert"]["id"],"index":p["alert"]["index"],"selected_tenant_id":p["selected_tenant_id"]});
+            if p["include_source"] == true {
+                alert["include_source"] = json!(true);
+            }
             let mut window = json!({"start":p["start"],"end":p["end"],"selected_tenant_id":p["selected_tenant_id"]});
             if let Some(score) = p.get("min_score") {
                 window["min_score"] = score.clone();
@@ -1492,6 +1500,7 @@ mod tests {
             start: 1000,
             end: 2000,
             min_score: Some(70.0),
+            include_source: false,
         }
         .input()
         .unwrap();
@@ -1510,6 +1519,22 @@ mod tests {
                 "timeline":{"items":[{"minute_start":0,"event_count":1}],"window_start":1000,"window_end":2000,"completeness":"unverified"}}}});
         let verify = |v: &Value| valid_result("internal.soc.selected_investigation", p, v);
         assert!(verify(&body));
+        let mut source_p = p.clone();
+        source_p["include_source"] = json!(true);
+        let mut source_body = body.clone();
+        source_body["data"]["alert"]["source"] =
+            json!({"timestamp":1500,"tenantid":"tenant-a","score":80,"event_name":"fixture"});
+        source_body["data"]["alert"]["source_fidelity"] = json!("native_json");
+        let source_verify =
+            |v: &Value| valid_result("internal.soc.selected_investigation", &source_p, v);
+        assert!(source_verify(&source_body));
+        assert!(!source_verify(&body));
+        assert!(!verify(&source_body));
+        source_body["data"]["alert"]["source"]["tenantid"] = json!("tenant-b");
+        assert!(!source_verify(&source_body));
+        let mut invalid_p = source_p.clone();
+        invalid_p["include_source"] = json!(false);
+        assert!(!input_ok("internal.soc.selected_investigation", &invalid_p));
         for (pointer, replacement) in [
             ("/data/selected_tenant_id", json!("tenant-b")),
             ("/data/case/cust_id", json!("tenant-b")),

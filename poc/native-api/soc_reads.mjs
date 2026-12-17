@@ -97,7 +97,7 @@ export const socReadRegistry=createNativeRegistry([
  spec("internal.soc.selected_asset_context","Read exact asset tags within verified tenant scope, without claiming an event relationship",obj({id:assetId,selected_tenant_id:id}),assetContext),
  spec("internal.soc.selected_collection","Collect bounded selected event pages and derive a retained-row timeline",obj({...window,selected_tenant_id:id},["start","end","selected_tenant_id"]),selectedCollection),
  spec("internal.soc.selected_investigation","Investigate an observed selected case-alert relationship with bounded event evidence",
-   obj({selected_tenant_id:id,case_id:id,alert:ref,...window},["selected_tenant_id","case_id","alert","start","end"]),selectedInvestigation),
+   obj({selected_tenant_id:id,case_id:id,alert:ref,...window,include_source:{const:true}},["selected_tenant_id","case_id","alert","start","end"]),selectedInvestigation),
  spec("internal.soc.selected_report","Report disjoint selected historical windows from retained row evidence",selectedReportArgs,selectedReportData),
  spec("case.list","List observed cases in the bound tenant",obj({}),obj({items:{type:"array",maxItems:50,items:caseRow},observed_count:{...time,maximum:50},completeness:unknown})),
  spec("case.detail","Read one bound-tenant case and optional verified alert relation",obj({id,alert:ref},["id"]),caseDetail),
@@ -311,7 +311,7 @@ export const socReadHandlers=Object.freeze({
  "internal.soc.selected_collection":rule(selectedCollectionValid,a=>validSelection(a)&&validWindow(a)),
  "internal.soc.selected_investigation":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&
    selectedCaseValid({selected_tenant_id:a.selected_tenant_id,id:a.case_id,alert:a.alert},d.case)&&
-   selectedAlertValid({...a.alert,selected_tenant_id:a.selected_tenant_id},d.alert)&&
+   selectedAlertValid({...a.alert,selected_tenant_id:a.selected_tenant_id,...(a.include_source===true?{include_source:true}:{})},d.alert)&&
    d.alert.timestamp>=a.start&&d.alert.timestamp<=a.end&&selectedCollectionValid(a,d.collection),
    a=>validSelection(a)&&validWindow(a)&&validSerReference(a.alert.id,a.alert.index)),
  "internal.soc.selected_report":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&reportValid(a,d,true),

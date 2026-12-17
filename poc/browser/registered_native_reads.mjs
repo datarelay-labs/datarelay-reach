@@ -819,7 +819,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const selected=id==="internal.soc.selected_investigation";
     const scope=selected?{selected_tenant_id:args.selected_tenant_id}:{};
     const caseArgs={id:args.case_id,alert:args.alert,...scope};
-    const alertArgs={...args.alert,...scope};
+    const alertArgs={...args.alert,...scope,...(selected&&args.include_source===true?{include_source:true}:{})};
     const window={start:args.start,end:args.end,...(Object.hasOwn(args,"min_score")?{min_score:args.min_score}:{}),...scope};
     const caseOp=selected?"internal.soc.selected_case":"case.detail";
     const alertOp=selected?"internal.soc.selected_alert":"alert.detail";

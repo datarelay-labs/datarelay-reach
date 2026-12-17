@@ -391,8 +391,11 @@ test("selected investigation binds the relation, retained rows and before/after 
        related_alert:mode==="wrong-relation"?{...ref,id:"wrong"}:ref}};
    }
    if(op==="alert.detail"){
-     alertReads++;return {status:"OK",data:{...scope,...ref,timestamp:1500,tenantid:tenant,
-       score:mode==="alert-drift"&&alertReads>1?81:80}};
+     alertReads++;const score=mode==="alert-drift"&&alertReads>1?81:80;
+     const source={timestamp:1500,tenantid:mode==="source-foreign"?"tenant-b":tenant,score,
+       event_name:mode==="source-drift"&&alertReads>1?"changed":"fixture"};
+     return {status:"OK",data:{...scope,...ref,timestamp:1500,tenantid:tenant,score,
+       ...((a.include_source===true&&mode!=="source-missing")||mode==="source-unsolicited"?{source,source_fidelity:"native_json"}:{})}};
    }
    assert.equal(op,"event.search");
    if(mode==="late-denial"&&a.offset>0)return {status:"FORBIDDEN"};
@@ -409,6 +412,14 @@ test("selected investigation binds the relation, retained rows and before/after 
  assert.equal(good.status,"OK");assert.equal(good.data.collection.collected,50);
  assert.deepEqual(good.data.collection.timeline.items,[{minute_start:0,event_count:50}]);
  assert.deepEqual(calls,["case.detail","alert.detail","event.search","event.search","case.detail","alert.detail"]);
+ const source=await run("normal",{include_source:true});
+ assert.equal(source.status,"OK");assert.equal(source.data.alert.source.event_name,"fixture");
+ assert.equal(source.data.alert.source_fidelity,"native_json");
+ for(const [m,status] of [["source-missing","NOT_OBSERVED"],["source-foreign","NOT_OBSERVED"],["source-drift","REVISION_CHANGED"]]){
+   assert.deepEqual(await run(m,{include_source:true}),{status},m);
+ }
+ assert.deepEqual(await run("source-unsolicited"),{status:"NOT_OBSERVED"});
+ assert.deepEqual(await run("normal",{include_source:false}),{status:"INVALID_INPUT"});
  for(const [m,status] of [["wrong-relation","NOT_OBSERVED"],["foreign","UPSTREAM_ERROR"],
      ["late-denial","FORBIDDEN"],["case-drift","REVISION_CHANGED"],["alert-drift","REVISION_CHANGED"]]){
    assert.deepEqual(await run(m),{status},m);

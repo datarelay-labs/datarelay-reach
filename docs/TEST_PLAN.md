@@ -987,3 +987,6 @@ G2 existing POC Native investigation fixture now asserts standalone and Case ale
 
 O-21 G2 private Root-selected Asset context: exact existing GET, organization/tenant checks before/after, missing roster/denied/foreign organization/late drift/wrong asset ID/foreign asset/foreign asset org reject; legacy Root read and Root update remain refused. Existing tenant-account asset tests and private selected SOC reads retained. No live Root Asset response or asset/event relationship inferred.
 Affected Worker checks 4/4 PASS (including existing tag mutation regression); Carrier/Collector 32/32 PASS; Git diff --check PASS. No integration or live acceptance claim.
+
+
+O-21 G2 selected investigation original source (2026-12-17): existing Carrier/Collector 32/32 PASS, including explicit source success, missing/foreign/unsolicited source refusal, source-only drift, invalid false and unchanged default. Independent Rust validator positive/negative unit added; library Clippy PASS; targeted unit compilation terminated by remote 30-second timeout (NOT RUN). Actual DP, multi-index native source and integrated gates remain pending.

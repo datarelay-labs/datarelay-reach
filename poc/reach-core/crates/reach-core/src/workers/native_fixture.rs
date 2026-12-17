@@ -1103,6 +1103,7 @@ async fn run_fixture(mode: Fault) {
                         start: 0,
                         end: 3599999,
                         min_score: Some(70.0),
+                        include_source: false,
                     },
                     bounds(),
                 )
@@ -1118,6 +1119,7 @@ async fn run_fixture(mode: Fault) {
                     0,
                     3599999,
                     Some(70.0),
+                    false,
                     bounds(),
                 )
             };

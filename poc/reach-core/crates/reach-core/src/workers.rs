@@ -1259,6 +1259,7 @@ impl Workers {
         start: u64,
         end: u64,
         min_score: Option<f64>,
+        include_source: bool,
         bounds: crate::pages::Bounds,
     ) -> Value {
         self.native_soc_artifact(
@@ -1272,6 +1273,7 @@ impl Workers {
                 start,
                 end,
                 min_score,
+                include_source,
             },
             bounds,
         )
