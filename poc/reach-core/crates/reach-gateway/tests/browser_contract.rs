@@ -205,11 +205,12 @@ impl Exchange {
         }
         let site_prefix = "name=\"site_id\" value=\"";
         if let Some((_, suffix)) = body.split_once(site_prefix) {
-            let id = &suffix[..36];
+            let id = suffix[..36].to_owned();
             body = body.replace(
                 &format!("{site_prefix}{id}"),
                 &format!("{site_prefix}<site>"),
             );
+            body = body.replace(&format!("id=\"site-{id}\""), "id=\"site-<site>\"");
         }
         assert!(
             !body.contains(MARKER)
