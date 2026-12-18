@@ -1,5 +1,8 @@
 # DataRelay Reach — Native API integration with work sessions (O-22, WS4)
 
+## O-23 future portal integration
+Native API-only and combined Browser/API capabilities use the existing compatible authenticated worker, never a second login/credential path by default. Preserve native account proof, tenant/revision/effect and O-22 fences; API-only need not expose Browser tools. Official API credentials are independent and future. See [O-23](PORTAL_AUTHENTICATION_CONTRACT.md). Active PR #98 is not modified by this documentation batch.
+
 For: the developer of the Native API lane (PR #98, `chatgpt/stellar-native-api`). Authority: `WORK_SESSION_CONTRACT.md` (this file only says how to adopt it). PR #92 does not modify or duplicate PR #98; nothing here is a change request against its uncommitted work. The contract and this interface alone are not the WS4 integration: WS4 is done when a native operation runs under a work session in a real E2E (conditions in section 5), and until then it is not claimed.
 
 ## 1. What the platform hands a native operation

@@ -754,3 +754,55 @@ fn bench_the_durable_vault() {
         );
     }
 }
+
+#[test]
+fn portal_kept_scope_and_durable_delete() {
+    use crate::runtime::portal::{access, Answer, Operation};
+    use reach_gateway::member::console::portal::{Actor, Scope};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("evidence");
+    let (vault, usage) = vault_over(&root);
+    let mut live = session(dir.path(), &usage, "alice");
+    let (id, bytes) = page(&mut live, 3);
+    let a = Actor {
+        member: "alice".into(),
+        fingerprint: "synthetic".into(),
+        cancelled: Default::default(),
+    };
+    let mut s = Scope {
+        work: "work".into(),
+        site: "site-a".into(),
+        id,
+        generation: 1,
+    };
+    assert!(matches!(
+        access(&mut live, &vault, &a, &s, Operation::Retain),
+        Ok(Answer::Done)
+    ));
+    assert!(access(&mut live, &vault, &a, &s, Operation::Read(0)).is_err());
+    assert!(vault.peek("bob").is_none());
+    s.work = "member".into();
+    s.generation = 0;
+    let store = vault.peek("alice").unwrap();
+    let mut kept = store.lock().unwrap();
+    let Ok(Answer::Files(rows)) = access(&mut kept, &vault, &a, &s, Operation::List) else {
+        panic!("list unavailable")
+    };
+    assert!(rows.len() == 1 && rows[0].scope == s);
+    s.site = "site-b".into();
+    for op in [Operation::Read(0), Operation::Delete] {
+        assert!(access(&mut kept, &vault, &a, &s, op).is_err())
+    }
+    s.site = "site-a".into();
+    assert!(
+        matches!(access(&mut kept,&vault,&a,&s,Operation::Read(0)),Ok(Answer::Chunk(c)) if c.bytes==bytes)
+    );
+    assert!(matches!(
+        access(&mut kept, &vault, &a, &s, Operation::Delete),
+        Ok(Answer::Done)
+    ));
+    assert!(access(&mut kept, &vault, &a, &s, Operation::Read(0)).is_err());
+    drop(kept);
+    drop(vault);
+    assert_eq!(vault_over(&root).0.restore().kept, 0);
+}

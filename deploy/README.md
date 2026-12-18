@@ -1,5 +1,8 @@
 # DataRelay Reach — Central Linux deployment — Rev20
 
+## O-23 planned deployment integration
+Foundation frontend will be served with Reach and its authoritative Core/Gateway; no per-user gateway or extra IAM/DB. Preserve current deployment, TLS, session-state and operator procedures until accepted. [Portal contract](../docs/PORTAL_AUTHENTICATION_CONTRACT.md). No deployment authorized.
+
 Current selected runtime: direct Playwright/Chromium and existing Rust core. Central hosted first; ten-user target is a measured product goal, not a default config guarantee. No production/release authorization.
 
 ## Prepare development runtime

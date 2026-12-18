@@ -213,7 +213,7 @@ impl EvidenceVault {
         self.keep_for(live, member, site, "", id)
     }
 
-    fn keep_for<E: Env>(
+    pub(crate) fn keep_for<E: Env>(
         &self,
         live: &mut ArtifactStore<E>,
         member: &str,
@@ -805,5 +805,18 @@ mod tests {
         let store = vault.store("alice");
         let read = store.lock().unwrap().read(&ib, &ReadOptions::default());
         assert!(matches!(read, ReadOutcome::Status(_)));
+    }
+}
+
+impl EvidenceVault {
+    /// Invalidate the durable commit record before releasing a listed member item.
+    pub(crate) fn uncommit(&self, member: &str, id: &str) -> Result<(), &'static str> {
+        if !reach_artifact::text::is_file_id(id) {
+            return Err("DENIED");
+        }
+        if let Some(dir) = self.directory(member) {
+            fs::remove_file(dir.join(id).join(RECORD)).map_err(|_| "OUTCOME_UNKNOWN")?;
+        }
+        Ok(())
     }
 }

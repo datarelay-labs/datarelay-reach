@@ -1,5 +1,7 @@
 # DataRelay Reach
 
+**Planned O-23:** Foundation-backed login, shared Administration and personal Applications, AI Clients, Sessions, Artifacts. One shared MCP endpoint; individual grants, compatible Browser/Native API auth reuse and independent supported engines. [Design and roadmap](docs/PORTAL_AUTHENTICATION_CONTRACT.md). Not yet implemented.
+
 **Universal AI Application Access Gateway.** The current Chromium browser milestone supports public and authenticated web application interaction. The standalone platform gate also covers Windows Native RDP via IronRDP (target, not yet qualified); the optional Stellar Cyber Native API Plugin follows that gate. See ROADMAP for qualification status.
 
 One MCP connects AI clients to Chromium web applications, native Windows RDP (IronRDP target), and later optional product APIs. Use it for document search, public browsing, authenticated application navigation, content extraction, native interaction and original evidence. AI clients own planning, reasoning and report authoring.

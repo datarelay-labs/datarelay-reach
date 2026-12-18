@@ -597,3 +597,64 @@ async fn full_grant_pool_refuses_without_eviction_and_reuses_a_revoked_slot() {
         assert_eq!(connections.len(), limit);
     }
 }
+
+#[tokio::test]
+async fn portal_revokes_only_the_selected_owned_grant() {
+    let mut config = EnrollmentConfig::new(
+        Discovery::new("https://fixture.invalid/mcp", false).unwrap(),
+        CallbackPolicy::new(&["https://synthetic.invalid/callback".to_owned()]).unwrap(),
+    );
+    let tree = GrantTree(std::env::temp_dir().join(format!("reach-portal-{}", Uuid::new_v4())));
+    std::fs::create_dir(&tree.0).unwrap();
+    let state = StateStore::open(tree.0.join("state")).unwrap();
+    let mut txn = state.begin().unwrap();
+    txn.put("oauth", "oauth-grants.key", vec![42; 32]).unwrap();
+    txn.put(
+        "oauth",
+        "oauth-grants.enc",
+        include_bytes!("../../../contract/state/oauth/oauth-grants.enc").to_vec(),
+    )
+    .unwrap();
+    txn.commit().unwrap();
+    let store = GrantStore::new(state, "oauth".into());
+    let mut fixture = store.load().unwrap().unwrap();
+    let mut first = fixture.grants[0].clone();
+    first.extra = Some("synthetic-owner".into());
+    let mut second = first.clone();
+    second.id = Uuid::new_v4().to_string();
+    let mut refresh = fixture
+        .refresh
+        .iter()
+        .find(|r| r.owner == first.id)
+        .unwrap()
+        .clone();
+    let earliest = first.expires.min(first.hard).min(refresh.expires);
+    static NOW: AtomicU64 = AtomicU64::new(0);
+    NOW.store((earliest - 1) * 1000, Ordering::Relaxed);
+    config.clock = || NOW.load(Ordering::Relaxed);
+    refresh.owner = second.id.clone();
+    refresh.digest = "a".repeat(64);
+    fixture.refresh.push(refresh);
+    fixture.grants = vec![first.clone(), second.clone()];
+    store
+        .change(|snapshot| {
+            *snapshot = fixture;
+            Ok(())
+        })
+        .unwrap();
+    let runtime = Arc::new(OAuthRuntime::default());
+    let provider = Enrollment::new(config, runtime.clone(), Some(store.clone())).unwrap();
+    let mine = |v: &str| v == "synthetic-owner";
+    assert!(provider.portal_grants(|_| false).is_empty());
+    assert_eq!(provider.portal_grants(mine).len(), 2);
+    assert!(provider.portal_revoke(&first.id, |_| false).await.is_err());
+    assert!(provider.portal_revoke(&first.id, mine).await.is_ok());
+    assert!(provider.portal_revoke(&first.id, mine).await.is_err());
+    let left = provider.portal_grants(mine);
+    assert!(left.len() == 1 && left[0].0 == second.id && left[0].2 > NOW.load(Ordering::Relaxed));
+    assert_eq!(store.load().unwrap().unwrap().grants.len(), 1);
+    assert_eq!(
+        *runtime.revoked.lock().unwrap(),
+        vec![GrantEnd::ClientRevoked]
+    );
+}

@@ -495,6 +495,11 @@ fn assemble_with(
         enrollment = enrollment.with_client_metadata(resolver);
     }
     runtime.serve(&enrollment);
+    let console = console.with_portal(Arc::new(runtime::portal::MemberPortal {
+        runtime: runtime.clone(),
+        workers: workers.clone(),
+        enrollment: enrollment.clone(),
+    }));
     let health_workers = workers.clone();
     let health_desktops = desktop_manager.clone();
     let mut authorization = Router::new().route(

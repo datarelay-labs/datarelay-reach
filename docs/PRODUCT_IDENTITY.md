@@ -1,5 +1,8 @@
 # DataRelay Reach — product identity and compatibility migration
 
+## O-23 product family integration (planned)
+Reach is the proposed fourth Foundation consumer. Reuse common brand, shell, authentication and administration UX; Reach owns Applications, AI Clients, Sessions, Artifacts and application execution. See [O-23](PORTAL_AUTHENTICATION_CONTRACT.md).
+
 Owner-selected product identity: **DataRelay Reach (DR Reach)**, Universal AI Application Access Gateway. Canonical repository: [datarelay-labs/datarelay-reach](https://github.com/datarelay-labs/datarelay-reach), repository ID 1475796375. Formerly named Stellar Cyber ISOC MCP / ISOC Universal Browser MCP. The transfer preserves Git history, Issue #2 and PR #92.
 
 ## Scope and authoritative documents

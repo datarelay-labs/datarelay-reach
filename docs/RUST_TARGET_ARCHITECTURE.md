@@ -3,6 +3,9 @@
 ## O-17 — Independent Native API component ownership
 ChatGPT implements the optional product API component independently; Claude retains shared Core, Browser Worker and RDP integration. Native API still executes in the authorized Browser Worker, not a new process. No duplicate state or auth owner. No wire changes by this document; shared protocol changes must follow the existing interface change log and tests. Independent descriptor/domain implementation can proceed before integrated qualification. See NATIVE_API_ARCHITECTURE.md.
 
+## O-23 portal integration constraint
+Foundation frontend is a versioned consumer of product-owned Rust Core/Gateway adapters. Reuse member/grant, registry, encrypted state, leases, work registry, supervisor and artifacts; no gateway per member, independent IAM, auth DB or execution plane. Management APIs require versioned contracts, migrations and existing acceptance. See [O-23](PORTAL_AUTHENTICATION_CONTRACT.md).
+
 Status: ACTIVE from 2026-12-14. Authority: the Owner's execution-strategy directive of 2026-12-14 07:50 KST (recorded in ROADMAP "Execution strategy" and Issue #2). Scope and final quality bars of O-16 are unchanged; only the way the work is cut and verified changes.
 
 ## 1. Principles

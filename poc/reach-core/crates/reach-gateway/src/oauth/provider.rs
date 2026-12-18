@@ -333,6 +333,49 @@ impl Enrollment {
         }
     }
 
+    /// Only opaque IDs, a client digest and expiry in milliseconds leave the grant store. The predicate checks the
+    /// member and invitation fingerprint captured before acquiring this lock.
+    pub fn portal_grants(&self, owns: impl Fn(&str) -> bool) -> Vec<(String, String, u64)> {
+        let state = self.state.lock().unwrap();
+        let now = self.now();
+        state
+            .grants
+            .values()
+            .filter_map(|g| {
+                let r = &g.record;
+                (r.expires > now && owns(r.extra.as_deref()?)).then(|| {
+                    (
+                        r.id.clone(),
+                        digest(&r.client)[..12].to_owned(),
+                        r.expires.saturating_mul(1000),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    pub async fn portal_revoke(
+        &self,
+        id: &str,
+        owns: impl Fn(&str) -> bool,
+    ) -> Result<(), &'static str> {
+        let (grant, saved) = {
+            let mut state = self.state.lock().unwrap();
+            let g = state.grants.get(id).ok_or("DENIED")?;
+            if g.record.expires <= self.now() || !g.record.extra.as_deref().is_some_and(owns) {
+                return Err("DENIED");
+            }
+            let grant = state.remove(id).ok_or("DENIED")?;
+            (grant, self.persist(&mut state))
+        };
+        self.runtime.revoked(&grant, GrantEnd::ClientRevoked).await;
+        if saved {
+            Ok(())
+        } else {
+            Err("OUTCOME_UNKNOWN")
+        }
+    }
+
     pub async fn revoke_connection(&self, connection: &str, reason: GrantEnd) {
         let (grant, abandon) = {
             let mut state = self.state.lock().unwrap();

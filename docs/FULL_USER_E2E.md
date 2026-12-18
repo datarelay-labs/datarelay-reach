@@ -1,5 +1,8 @@
 # DataRelay Reach — Full User E2E — release user-gate contract, Rev20
 
+## O-23 future portal coverage
+When O-23 is implemented, include PH-T01–06 from TEST_PLAN on the same exact deployed candidate in the existing Full User E2E gate. Do not replace current workflows or mark unimplemented portal features as passed. See [O-23](PORTAL_AUTHENTICATION_CONTRACT.md).
+
 ## Execution and identity
 Before any scenario, wrapper, source/test or CI inspection, read this entire committed contract and bind exact clean candidate HEAD/build, committed contract digest, run ID, actual client/runtime and browser version, authorized lab DP/version, role and run-owned resources. Default AI_DIRECT: execution-profile runtime directly acts as the applicable persona and final auditor on the actual supported public surface; real Chrome/Chromium for browser UI. Scripts, API-only tests, CI and alternate AI runtimes are supplemental, never substitutes or PASS authority. HUMAN_OWNER_WITH_CHATGPT_AUDIT only with explicit live authenticated owner opt-in for the exact candidate/gate under canonical USER_ACCEPTANCE.md; independently verified provenance and ChatGPT audit required, otherwise BLOCKED. Discover through public UX without source/test answer keys; freeze observations before post-hoc auditor comparison. No production, actual destructive operation, credentials in evidence, authorization bypass or unapproved traffic. Only run-owned state may be modified/cleaned. Missing required capabilities are findings, not N/A.
 

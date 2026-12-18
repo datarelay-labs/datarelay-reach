@@ -9,6 +9,17 @@ NATIVE_API_SCOPE.md defines P0 ATH end-to-end, discovery/query, event search and
 ## O-17 — Native API product requirements (current)
 API-FR-01–09 remain mandatory; implementation starts independently now. One versioned operation definition owns input/output schema, effects, semantic identity, collection and verification rules; a common runtime executes it in the existing authorized context. No API key requirement, arbitrary request tool, duplicate login or browser-specific DP branch. Ordinary reads and supported writes use target RBAC and existing effect gates. Support complete Sensor, ATH, Receiver, Parser, Threat Hunting, Case/Alert, Connector and System workflows with explicit supported/unsupported capabilities per build. Preserve all 66 frozen operation contracts and five existing helper contracts; establish exact-candidate parity before retiring old execution paths. See NATIVE_API_ARCHITECTURE.md.
 
+## O-23 portal requirements (planned)
+| ID | Requirement |
+|---|---|
+| PH-FR-01 | Foundation SDK login, shell, account and admin; supported capabilities only; Reach backend authoritative. |
+| PH-FR-02 | Member self-service Applications, AI Clients, Sessions, Artifacts; one MCP endpoint with per-member grants and revoke. |
+| PH-FR-03 | Independent engine selection; compatible Browser/Native API same-account auth reuse without new handback; independent Public API/RDP auth. |
+| PH-FR-04 | Trusted Native Login in portal/task flow; distinguish registration/auth/runtime, expiry, reconnect, revoke, verified identity. |
+| PH-FR-05 | Admin member/status/role, health/capacity/audit through Foundation; no cross-member secrets or impersonation. |
+| PH-FR-06 | Preserve O-22/O-21; no permanent target passwords in P0; future providers separately gated. |
+[Full contract](PORTAL_AUTHENTICATION_CONTRACT.md) · [Nine-screen design baseline](REACH_PORTAL_UI_BASELINE.md).
+
 Normative scope: PROJECT_CHARTER. The requirements below describe the Rev20 browser milestone; the broader DataRelay Reach product includes the standalone Web/Native RDP (IronRDP-only) platform gate and optional Native API Plugin described in ROADMAP. AI business decisions are outside the product.
 
 **MCP error contract (C43).** Non-OK-like browser tool responses include an additive `error` object in the JSON body when there is no existing `error` field. Its `class` distinguishes argument errors, denials, unproven isolation, sign-in or hand-back requirements, stale references, loading, unverified effects and other failures. Its `retry` says whether the caller should stop (`never`), change the arguments (`after_fix`), observe and then decide (`after_observe`), wait (`after_wait`), or wait for the person to act (`after_user`). The fixed `next` sentence contains no page or user data. An unverified action or a timeout that may have dispatched an effect requires observation before any repeat. Existing status, result content order and MCP `isError` semantics are preserved.
