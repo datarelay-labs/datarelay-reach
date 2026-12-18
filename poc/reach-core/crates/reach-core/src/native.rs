@@ -378,6 +378,9 @@ fn operation_input(args: &Value) -> Option<Value> {
             }
             .input()
         }
+        ("soc.original_reference", 3) => {
+            soc::original_input(tenant, p["id"].as_str()?, p["index"].as_str()?)
+        }
         ("ath.inventory", 1) => AthRead::SelectedWatchers(tenant).input(),
         ("ath.detail", 2) => AthRead::SelectedWatcher {
             tenant,
@@ -523,6 +526,12 @@ pub(crate) async fn public_read(
                         != input["parameters"]["selected_tenant_id"]
                 {
                     return status("FORBIDDEN");
+                }
+                if input["operation"] == "internal.soc.selected_alert" {
+                    body["data"] = match soc::original_evidence(&input["parameters"], &body) {
+                        Ok(data) => data,
+                        Err(code) => return status(code),
+                    };
                 }
                 if input["operation"] == "internal.ath.selected_lifecycle" {
                     body["data"]["assessment"] = ath_observation::assessment(&body["data"]);

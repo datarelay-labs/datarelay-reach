@@ -182,6 +182,31 @@ impl Workers {
         let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
+        self.case_comment_pinned(
+            &transport,
+            page,
+            tenant,
+            source,
+            bounds,
+            worker_plan,
+            execute,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn case_comment_pinned(
+        &self,
+        transport: &PinnedNative<'_>,
+        page: &str,
+        tenant: &str,
+        source: &AnalysisSource<'_>,
+        bounds: crate::pages::Bounds,
+        worker_plan: bool,
+        execute: Option<Uuid>,
+    ) -> Value {
+        let scope = transport.scope;
+        let site = transport.site;
         if !transport.tenant_current(page, tenant) {
             return crate::tools::status("FORBIDDEN");
         }
@@ -215,7 +240,7 @@ impl Workers {
             Err(code) => return crate::tools::status(code),
         };
         if let Err(code) =
-            Self::recheck_soc_sources(&transport, tenant, page, &plan.source_witnesses, &bounds)
+            Self::recheck_soc_sources(transport, tenant, page, &plan.source_witnesses, &bounds)
                 .await
         {
             return crate::tools::status(code);
@@ -275,7 +300,7 @@ impl Workers {
                             parameters,
                             bounds,
                         }
-                        .run_case_comment(&transport)
+                        .run_case_comment(transport)
                         .await;
                         self.finish_native_scope(scope, answer)
                     }
@@ -344,6 +369,114 @@ impl Workers {
         }
     }
 
+    /// Private Case-only adapter. The caller retains each request ID. Recovery
+    /// is a distinct operation and cannot enter the execution branch.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_comment_batch(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        items: &[(Uuid, &str, AnalysisSource<'_>)],
+        recover_only: bool,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let status = crate::tools::status;
+        if !distinct_comments(items) {
+            return status("INVALID_INPUT");
+        }
+        let Some(pin) = self.pin_native(scope, site).await else {
+            return status("ROUTE_UNAVAILABLE");
+        };
+        if !pin.tenant_current(page, tenant) {
+            return status("FORBIDDEN");
+        }
+        let key =
+            reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
+        if !recover_only {
+            // Reject wrong receipts, duplicate/reused requests or stale targets
+            // before the first effect. Repeat source checks at item dispatch.
+            for (request, case, source) in items {
+                match (
+                    pin.ledger().native_receipt(&key, *request),
+                    pin.ledger().recover_native(&key, *request),
+                ) {
+                    (Ok(None), Ok(None)) => {}
+                    (Ok(Some(_)), _) => return status("REQUEST_ID_IN_USE"),
+                    _ => return status("OUTCOME_UNKNOWN"),
+                }
+                let preview = self
+                    .case_comment_pinned(&pin, page, tenant, source, bounds.clone(), false, None)
+                    .await;
+                if preview["status"] != "OK" {
+                    return preview;
+                }
+                if preview["data"]["parameters"]["id"] != *case {
+                    return status("FORBIDDEN");
+                }
+            }
+        }
+        let mut results = Vec::with_capacity(items.len());
+        let mut unknown = false;
+        let mut verified = 0;
+        for (request, case, source) in items {
+            if !pin.tenant_current(page, tenant) || !pin.current().await {
+                return self.finish_native_scope(scope, status("OUTCOME_UNKNOWN"));
+            }
+            let answer = if unknown && !recover_only
+                || bounds.cancellation.is_cancelled()
+                || Instant::now() >= bounds.deadline
+            {
+                status("NOT_ATTEMPTED")
+            } else if recover_only {
+                crate::native::ScheduleExecution {
+                    store: &self.settings.store,
+                    ledger: pin.ledger(),
+                    key: &key,
+                    lease: &pin.lease,
+                    site: &pin.record,
+                    page,
+                    request: *request,
+                    parameters: Value::Null,
+                    bounds: bounds.clone(),
+                }
+                .recover_comment(&pin, tenant, case, source.sha256)
+                .await
+            } else {
+                self.case_comment_pinned(
+                    &pin,
+                    page,
+                    tenant,
+                    source,
+                    bounds.clone(),
+                    false,
+                    Some(*request),
+                )
+                .await
+            };
+            let code = answer["status"].as_str().unwrap_or("OUTCOME_UNKNOWN");
+            let code = if matches!(code, "PENDING" | "OUTCOME_UNKNOWN") {
+                unknown = true;
+                "OUTCOME_UNKNOWN"
+            } else {
+                code
+            };
+            if code == "VERIFIED" {
+                verified += 1
+            }
+            results.push(
+                json!({"request_id":request,"case_id":case,"analysis_sha256":source.sha256,
+                "status":code,"replay":false}),
+            );
+        }
+        if !pin.current().await || !pin.tenant_current(page, tenant) {
+            return self.finish_native_scope(scope, status("OUTCOME_UNKNOWN"));
+        }
+        self.finish_native_scope(scope,json!({"status":if unknown {"OUTCOME_UNKNOWN"}else if verified==items.len() {"VERIFIED"}else{"PARTIAL"},
+            "data":{"items":results,"verified_count":verified,"selected_tenant_id":tenant,
+            "provenance":"external_analysis","native_verdict":false,"coverage":"requested_cases_only","recovery_only":recover_only}}))
+    }
     /// Generate a bounded, per-alert writeback manifest in the existing
     /// Artifact Engine. The fresh target read and source receipt must belong
     /// to the same allocation. No unsupported native effect is dispatched.
@@ -1092,4 +1225,44 @@ impl Workers {
         };
         self.finish_native_artifact(scope, answer)
     }
+}
+fn distinct_comments(items: &[(Uuid, &str, AnalysisSource<'_>)]) -> bool {
+    let mut requests = std::collections::HashSet::new();
+    let mut cases = std::collections::HashSet::new();
+    let mut receipts = std::collections::HashSet::new();
+    (1..=16).contains(&items.len())
+        && items.iter().all(|(request, case, source)| {
+            !request.is_nil()
+                && requests.insert(*request)
+                && cases.insert(*case)
+                && !case.is_empty()
+                && receipts.insert(source.sha256)
+                && source.sha256.len() == 64
+                && source
+                    .sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+#[test]
+fn comment_batch_refuses_duplicate_case_receipt_or_request() {
+    let a = "a".repeat(64);
+    let b = "b".repeat(64);
+    let x = AnalysisSource {
+        id: "x",
+        sha256: &a,
+    };
+    let y = AnalysisSource {
+        id: "y",
+        sha256: &b,
+    };
+    let one = Uuid::new_v4();
+    let two = Uuid::new_v4();
+    let first = (one, "1", x.clone());
+    assert!(distinct_comments(&[first.clone(), (two, "2", y.clone())]));
+    for bad in [(one, "2", y.clone()), (two, "1", y), (two, "2", x)] {
+        assert!(!distinct_comments(&[first.clone(), bad]));
+    }
+    assert!(!distinct_comments(&[]));
 }

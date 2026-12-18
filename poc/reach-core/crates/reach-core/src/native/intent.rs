@@ -1844,6 +1844,32 @@ impl ScheduleExecution<'_> {
         self.settle(transport, &plan, &intent, assigned_id).await
     }
 
+    /// A recovery request cannot select a different object or turn into a write.
+    pub(crate) async fn recover_comment(
+        self,
+        transport: &dyn NativeScheduleTransport,
+        tenant: &str,
+        case: &str,
+        sha: &str,
+    ) -> Value {
+        let pending = match self.ledger.recover_native(self.key, self.request) {
+            Ok(Some(p)) => p,
+            Ok(None) => return tools::status("NOT_OBSERVED"),
+            Err(_) => return tools::status("OUTCOME_UNKNOWN"),
+        };
+        let Ok(WritePlan::CaseComment(plan)) = WritePlan::restore(self.site, self.lease, &pending)
+        else {
+            return tools::status("FORBIDDEN");
+        };
+        if plan.parameters["selected_tenant_id"] != tenant
+            || plan.parameters["id"] != case
+            || plan.parameters["analysis_sha256"] != sha
+        {
+            return tools::status("FORBIDDEN");
+        }
+        self.recover(transport).await
+    }
+
     /// A separate private recovery path takes only a discovered request ID.
     /// The durable original plan, not new input or a new preflight, is used.
     pub(crate) async fn recover(self, transport: &dyn NativeScheduleTransport) -> Value {
@@ -4177,6 +4203,7 @@ pub(crate) fn validate_inspection(
             "internal.work.tenant.verify"
                 | "internal.ath.selected_inventory"
                 | "internal.ath.selected_detail"
+                | "internal.soc.selected_alert"
                 | "internal.ath.selected_lifecycle"
         )
     ) && body["status"] == "OK"

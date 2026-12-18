@@ -851,6 +851,66 @@ fn logical_index_scope<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     Some(scope)
 }
 
+pub(crate) fn original_input(tenant: &str, id: &str, index: &str) -> Option<Value> {
+    if logical_index_scope(index, "aella-ser-")? != tenant || id.len() > 256 {
+        return None;
+    }
+    super::SocRead::SelectedAlertSource { tenant, id, index }.input()
+}
+
+pub(crate) fn original_evidence(p: &Value, body: &Value) -> Result<Value, &'static str> {
+    let tenant = p["selected_tenant_id"].as_str().ok_or("INVALID_INPUT")?;
+    let row = &body["data"];
+    if !valid_result("internal.soc.selected_alert", p, body)
+        || row["index"]
+            .as_str()
+            .and_then(|v| logical_index_scope(v, "aella-ser-"))
+            != Some(tenant)
+    {
+        return Err("FORBIDDEN");
+    }
+    let item = original_locator(row, tenant);
+    if item["reference_state"] == "scope_mismatch" {
+        return Err("FORBIDDEN");
+    }
+    Ok(
+        json!({"selected_tenant_id":tenant,"item":item,"source_sha256":digest(&row["source"]).ok_or("UPSTREAM_ERROR")?,
+        "provenance":"selected_ser_read","original_event_coverage":"unverified","effect":"none",
+        "writeback":writeback_capabilities()}),
+    )
+}
+
+pub(crate) fn writeback_capabilities() -> Value {
+    let path = |comment: &str| {
+        json!({"summary":"unsupported","verdict":"unsupported","key_findings":"unsupported",
+        "tags":"unverified","comment":comment,"public_writable_fields":[]})
+    };
+    json!({"case":path("private_create_and_reconcile"),"alert":path("observation_only"),
+        "external_analysis_is_dp_verdict":false})
+}
+
+#[test]
+fn scoped_original_read_denies_foreign_index_and_redacts_sources() {
+    let t = "1".repeat(32);
+    let i = format!("aella-ser-2026.12.17-{t}");
+    assert!(original_input(&"2".repeat(32), "a", &i).is_none());
+    assert!(original_input(&t, "a", "aella-ser-*").is_none());
+    let input = original_input(&t, "a", &i).unwrap();
+    let mut body = json!({"status":"OK","data":{"id":"a","index":i,"timestamp":1000,"score":80,
+        "selected_tenant_id":t,"tenantid":t,"execution_authority":"unverified","source_fidelity":"native_json",
+        "source":{"tenantid":t,"timestamp":1000,"score":80,"private":"must-stay-private","orig_id":"o","orig_index":format!("aella-adr-2026.12.17-{t}")}}});
+    let result = original_evidence(&input["parameters"], &body).unwrap();
+    assert!(!result.to_string().contains("must-stay-private"));
+    assert_eq!(result["item"]["reference_state"], "observed_locator");
+    assert_eq!(result["writeback"]["alert"]["verdict"], "unsupported");
+    body["data"]["source"]["orig_index"] =
+        json!(format!("aella-adr-2026.12.17-{}", "2".repeat(32)));
+    assert_eq!(
+        original_evidence(&input["parameters"], &body),
+        Err("FORBIDDEN")
+    );
+}
+
 fn original_index_family(index: &str) -> Option<(&'static str, &'static str)> {
     if index.starts_with("aella-maltrace-") {
         Some(("idps", "aella-maltrace-"))

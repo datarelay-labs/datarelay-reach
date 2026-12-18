@@ -4258,6 +4258,38 @@ async fn run_fixture(mode: Fault) {
                 preview["data"]["parameters"]["comment"]
             );
             assert_eq!(after["comments"][1]["user"], "fixture-user");
+            // A completed request cannot be re-entered by the Case batch or by
+            // recovery. Neither may add an effect or replay a mutation.
+            let used = [(
+                comment_request,
+                "case-tenant-a",
+                crate::native::AnalysisSource {
+                    id: case_receipt.id,
+                    sha256: case_receipt.sha256,
+                },
+            )];
+            let rerun = workers
+                .native_soc_comment_batch(&scope, &id, &page, "tenant-a", &used, false, bounds())
+                .await;
+            assert_eq!(rerun["status"], "REQUEST_ID_IN_USE", "{rerun}");
+            let recovered = workers
+                .native_soc_comment_batch(&scope, &id, &page, "tenant-a", &used, true, bounds())
+                .await;
+            assert_ne!(recovered["data"]["items"][0]["status"], "VERIFIED", "{recovered}");
+            assert_eq!(recovered["data"]["items"][0]["replay"], false, "{recovered}");
+            assert_eq!(recovered["data"]["native_verdict"], false, "{recovered}");
+            fixture
+                .0
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(b"case-comment-count\n")
+                .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let unchanged: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(unchanged["writes"], 1);
+            assert_eq!(unchanged["effects"], 1);
             // Authentication loss is terminal for the current browser
             // binding. Run this scenario after every other authenticated
             // observation and writeback regression, not before them.

@@ -1,6 +1,6 @@
 {
   "name": "execute_operation",
-  "description": "Verify a tenant against the native roster, then read ATH assignments in the same Work and page. Verification grants no write authority. ath.lifecycle reads definition and history. Optional expected_revision pins readback. Calculation writes, Custom Alert publication and Run Now are unsupported.",
+  "description": "Verify a tenant against the native roster, then read ATH assignments in the same Work and page. Verification grants no write authority. ath.lifecycle reads definition and history. Optional expected_revision pins readback. Calculation writes, Custom Alert publication and Run Now are unsupported. soc.original_reference reads a tenant-scoped SER locator and digest only. No original document or DP verdict is implied. No public writes.",
   "annotations": {
     "readOnlyHint": true,
     "destructiveHint": false,
@@ -171,6 +171,56 @@
               "selected_tenant_id",
               "id",
               "desired_active"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "site_id",
+          "page_id",
+          "operation_id",
+          "parameters"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "site_id": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "page_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "operation_id": {
+            "type": "string",
+            "enum": [
+              "soc.original_reference"
+            ]
+          },
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "selected_tenant_id": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "index": {
+                "type": "string",
+                "pattern": "^aella-ser-[0-9]{4}[.][0-9]{2}[.][0-9]{2}-[a-f0-9]{32}$"
+              }
+            },
+            "required": [
+              "selected_tenant_id",
+              "id",
+              "index"
             ],
             "additionalProperties": false
           }

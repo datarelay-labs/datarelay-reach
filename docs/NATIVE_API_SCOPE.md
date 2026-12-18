@@ -147,3 +147,35 @@ semantics, Run Now acknowledgement and manual history correlation, and an
 independently fetched resulting alert linked to that run and tenant. Export
 alone cannot establish the write wire. Live login and effects need separate
 approval. Existing private candidates grant no public write capability.
+
+### F02-C — SOC G2 implementation boundary
+
+Implemented (fixture-verified only; no live DP qualification):
+
+- `execute_operation` `soc.original_reference` reads one selected SER locator and
+  digest inside the current Work, page and verified tenant. It returns the locator
+  state and `source_sha256`, never the original document. Original-event coverage
+  stays `unverified`; a foreign tenant index is rejected before any projection.
+- Per-field write-back capability, returned with every original read and fixed in
+  code by `writeback_capabilities`:
+
+  | Object | Summary | Verdict | Key Findings | Tags | Comment |
+  |---|---|---|---|---|---|
+  | Case | unsupported | unsupported | unsupported | unverified | private create and reconcile |
+  | Alert | unsupported | unsupported | unsupported | unverified | observation only (no native writer) |
+
+  `public_writable_fields` is empty for both. `external_analysis_is_dp_verdict`
+  is always false. External analysis keeps provenance `external_analysis`; a Case
+  comment is the only verified alternative and never becomes a DP verdict field.
+- Private Case-only comment batch (`native_soc_comment_batch`): every request ID
+  is checked unused and every target and source receipt is re-previewed before the
+  first effect; each item is re-read through the existing reconcile path; an
+  uncertain item stops later effects (`NOT_ATTEMPTED`) and reports
+  `OUTCOME_UNKNOWN`; `recover_only` can only restore the durable original plan
+  for the same tenant, Case and analysis digest and can never select another
+  object or become a write. No effect is replayed, and a used request ID returns
+  `REQUEST_ID_IN_USE`. Not published as a public tool.
+
+Still BLOCKED (owner evidence and separate approval required): any Alert-level
+writer, Summary, Verdict, Key Findings and Tags support, original-event coverage
+beyond the observed locator, and a live DP check of the Case comment path.
