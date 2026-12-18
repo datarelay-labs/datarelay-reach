@@ -86,7 +86,7 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
             let Ok(_gate) = self.control.native_scope_gate.try_lock() else {
                 return PageOutcome::Busy;
             };
-            if !self.ready() {
+            if !self.ready() || !self.current().await {
                 return PageOutcome::Gone;
             }
             let verify =
@@ -317,6 +317,13 @@ impl Workers {
             return PageOutcome::Cancelled;
         }
         if !transport.current().await {
+            return PageOutcome::Gone;
+        }
+        if matches!(&outcome, PageOutcome::Done{body,..} if body["status"]=="OK")
+            && input["parameters"]["selected_tenant_id"]
+                .as_str()
+                .is_some_and(|tenant| !transport.tenant_current(&page, tenant))
+        {
             return PageOutcome::Gone;
         }
         crate::native::validate_inspection(&transport.record, &page, &input, outcome)

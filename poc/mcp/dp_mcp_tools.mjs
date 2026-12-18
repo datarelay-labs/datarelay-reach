@@ -5,6 +5,8 @@ import {createReadGateway} from "./read_gateway.mjs";
 import {publicNativeOperations} from "./public_native_operations.mjs";
 import {executableIds as ids,executableCatalog,searchOperations,searchSchema} from "./catalog_registry.mjs";
 import {empty} from "./browser_mcp_server.mjs";
+import workOperation from "./contract/work_operation.json" with {type:"json"};
+export {workOperation};
 const tools=[
  {name:"auth_status",description:"Read native authentication state",inputSchema:empty},
  {name:"search_operations",description:"Search and paginate verified read-only PoC operations",inputSchema:searchSchema},

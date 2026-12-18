@@ -354,7 +354,44 @@ fn public_preview_result(body: &Value, ath: bool, id: &str, start: u64, end: u64
         })
 }
 
-pub(crate) async fn preview(
+fn operation_input(args: &Value) -> Option<Value> {
+    if args.as_object()?.len() != 4 || !valid_id(args["page_id"].as_str()?) {
+        return None;
+    }
+    let p = &args["parameters"];
+    let tenant = p["selected_tenant_id"]
+        .as_str()
+        .filter(|t| valid_selected_tenant(t))?;
+    match (args["operation_id"].as_str()?, p.as_object()?.len()) {
+        ("work.tenant.verify", 1) => {
+            Some(json!({"operation":"internal.work.tenant.verify","parameters":p}))
+        }
+        ("ath.inventory", 1) => AthRead::SelectedWatchers(tenant).input(),
+        ("ath.detail", 2) => AthRead::SelectedWatcher {
+            tenant,
+            id: p["id"].as_str()?,
+        }
+        .input(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn public_operation_rejects_extra_authority_and_private_ids() {
+    let mut a = json!({"site_id":"s","page_id":"p","operation_id":"ath.inventory","parameters":{"selected_tenant_id":"t"}});
+    assert!(operation_input(&a).is_some());
+    a["parameters"]["role"] = json!("root");
+    assert!(operation_input(&a).is_none());
+    a["parameters"] = json!({"selected_tenant_id":"all"});
+    assert!(operation_input(&a).is_none());
+    a["parameters"]["selected_tenant_id"] = json!("t");
+    a["operation_id"] = json!("internal.ath.selected_inventory");
+    assert!(operation_input(&a).is_none());
+}
+
+pub(crate) async fn public_read(
+    name: &str,
     plane: &dyn Plane,
     scope: &reach_lease::work::Scope,
     args: Value,
@@ -364,35 +401,49 @@ pub(crate) async fn preview(
     let Some(object) = args.as_object() else {
         return status("INVALID_INPUT");
     };
-    if object.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "site_id" | "page_id" | "kind" | "id" | "start" | "end"
-        )
-    }) {
-        return status("INVALID_INPUT");
-    }
-    let operation = match args["kind"].as_str() {
-        Some("saved_query") => "query.saved.test",
-        Some("ath") => "ath.query.preview",
-        _ => return status("INVALID_INPUT"),
-    };
-    let Some(id) = args["id"].as_str().filter(|id| valid_id(id)) else {
-        return status("INVALID_INPUT");
-    };
     let Some(site_id) = args["site_id"]
         .as_str()
         .filter(|id| Uuid::parse_str(id).is_ok_and(|value| value.to_string() == *id))
     else {
         return status("INVALID_INPUT");
     };
-    let (Some(start), Some(end)) = (args["start"].as_u64(), args["end"].as_u64()) else {
-        return status("INVALID_INPUT");
+    let (input, preview) = if name == "execute_operation" {
+        let Some(input) = operation_input(&args) else {
+            return status("INVALID_INPUT");
+        };
+        (input, None)
+    } else {
+        if object.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "site_id" | "page_id" | "kind" | "id" | "start" | "end"
+            )
+        }) {
+            return status("INVALID_INPUT");
+        }
+        let operation = match args["kind"].as_str() {
+            Some("saved_query") => "query.saved.test",
+            Some("ath") => "ath.query.preview",
+            _ => return status("INVALID_INPUT"),
+        };
+        let Some(id) = args["id"].as_str().filter(|id| valid_id(id)) else {
+            return status("INVALID_INPUT");
+        };
+        let (Some(start), Some(end)) = (args["start"].as_u64(), args["end"].as_u64()) else {
+            return status("INVALID_INPUT");
+        };
+        if end <= start
+            || end - start > 3_600_000
+            || end > crate::now()
+            || end > 9_007_199_254_740_991
+        {
+            return status("INVALID_INPUT");
+        }
+        (
+            json!({"operation":operation,"parameters":{"id":id,"start":start,"end":end}}),
+            Some((operation, id, start, end)),
+        )
     };
-    if end <= start || end - start > 3_600_000 || end > crate::now() || end > 9_007_199_254_740_991
-    {
-        return status("INVALID_INPUT");
-    }
     let requested_page = match object.get("page_id") {
         None => None,
         Some(value) => match value.as_str().filter(|page| valid_id(page)) {
@@ -438,7 +489,7 @@ pub(crate) async fn preview(
             PageCall {
                 operation: "native_read".into(),
                 page: page.clone(),
-                input: json!({"operation":operation,"parameters":{"id":id,"start":start,"end":end}}),
+                input: input.clone(),
                 deadline_ms: remaining - 1100,
                 cancellation: bounds.cancellation.clone(),
             },
@@ -447,10 +498,23 @@ pub(crate) async fn preview(
     if bounds.cancellation.is_cancelled() || bounds.deadline <= Instant::now() {
         return status("DEADLINE_REACHED");
     }
+    let outcome = if preview.is_none() {
+        validate_inspection(site, &page, &input, outcome)
+    } else {
+        outcome
+    };
     match outcome {
         PageOutcome::Done { body, pages } if pages.contains(&page) => {
             if body["status"] == "OK" {
-                if !public_preview_result(&body, operation == "ath.query.preview", id, start, end) {
+                if preview.is_none()
+                    && body["data"]["selected_tenant_id"]
+                        != input["parameters"]["selected_tenant_id"]
+                {
+                    return status("FORBIDDEN");
+                }
+                if preview.is_some_and(|(operation, id, start, end)| {
+                    !public_preview_result(&body, operation == "ath.query.preview", id, start, end)
+                }) {
                     return status("UPSTREAM_ERROR");
                 }
             } else if !matches!(
@@ -522,6 +586,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn public_operation_checks_exact_roster_projection() {
+        for (tenant, expected) in [("t", "OK"), ("foreign", "FORBIDDEN")] {
+            let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+            let fake=Fake::new(vec![dp.clone()]).with_live(true,false,&dp).with_pages(&["p1"])
+                .then(PageOutcome::Done{pages:vec!["p1".into()],body:json!({"status":"OK","data":{
+                    "selected_tenant_id":tenant,"role":"tenant","source":"native_roster","authorization":"unverified"}})});
+            let reply = result(
+                public_read(
+                    "execute_operation",
+                    &fake,
+                    &test_scope(),
+                    json!({
+                "site_id":dp.site_id.to_string(),"page_id":"p1","operation_id":"work.tenant.verify",
+                "parameters":{"selected_tenant_id":"t"}}),
+                    bounds(),
+                )
+                .await,
+            );
+            assert_eq!(reply["status"], expected);
+            assert_eq!(
+                fake.world.lock().unwrap().page_calls[0].2["operation"],
+                "internal.work.tenant.verify"
+            );
+            assert!(!reply.to_string().contains("foreign"));
+        }
+    }
+
+    #[tokio::test]
     async fn reviewed_preview_routes_to_exact_registered_page() {
         let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
         let id = dp.site_id.to_string();
@@ -533,7 +625,8 @@ mod tests {
                 body: json!({"status":"OK","data":{"id":"watcher","window_start":1000,"window_end":2000,"reported_total":3,"match_observed":true,"completeness":"unverified","minimum_hits":2,"threshold_met":true}}),
             });
         let answer = result(
-            preview(
+            public_read(
+                "native_preview_query",
                 &fake,
                 &test_scope(),
                 json!({"site_id":id,"kind":"ath","id":"watcher","start":1000,"end":2000}),
@@ -586,7 +679,16 @@ mod tests {
                     pages: vec!["p1".into()],
                     body,
                 });
-            let result = result(preview(&fake, &test_scope(), args.clone(), bounds()).await);
+            let result = result(
+                public_read(
+                    "native_preview_query",
+                    &fake,
+                    &test_scope(),
+                    args.clone(),
+                    bounds(),
+                )
+                .await,
+            );
             assert_eq!(result, json!({"status":expected}));
         }
     }
@@ -613,7 +715,16 @@ mod tests {
             for (key, value) in patch.as_object().unwrap() {
                 input[key] = value.clone();
             }
-            let answer = result(preview(&fake, &test_scope(), input, bounds()).await);
+            let answer = result(
+                public_read(
+                    "native_preview_query",
+                    &fake,
+                    &test_scope(),
+                    input,
+                    bounds(),
+                )
+                .await,
+            );
             assert_ne!(answer["status"], "OK");
         }
         assert!(fake.world.lock().unwrap().page_calls.is_empty());

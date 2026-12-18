@@ -437,10 +437,11 @@ impl CoreRuntime {
             }
             let plane = scoped.as_ref().unwrap_or(base);
             let member = &call.identity.member;
-            let reply = if call.name == "native_preview_query" {
+            let reply = if matches!(call.name, "native_preview_query" | "execute_operation") {
                 match (self.native_reads, bound.as_ref(), scoped.as_ref()) {
                     (true, Some(record), Some(native_plane)) => Some(
-                        crate::native::preview(
+                        crate::native::public_read(
+                            call.name,
                             native_plane.as_ref(),
                             &reach_lease::work::Scope::from(record),
                             call.arguments,
@@ -1139,6 +1140,7 @@ mod tests {
             "artifact_list",
             "site_login",
             "native_preview_query",
+            "execute_operation",
         ] {
             let answer = run(&runtime, &alice, name, json!({"site_id": "Docs"})).await;
             assert_eq!(

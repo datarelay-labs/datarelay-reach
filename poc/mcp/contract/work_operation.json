@@ -1,0 +1,136 @@
+{
+  "name": "execute_operation",
+  "description": "Verify a tenant against the native roster, then read ATH assignments in the same Work and page. Verification grants no write authority.",
+  "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": true
+  },
+  "inputSchema": {
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "site_id": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "page_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "operation_id": {
+            "type": "string",
+            "enum": [
+              "work.tenant.verify"
+            ]
+          },
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "selected_tenant_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,128}$"
+              }
+            },
+            "required": [
+              "selected_tenant_id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "site_id",
+          "page_id",
+          "operation_id",
+          "parameters"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "site_id": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "page_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "operation_id": {
+            "type": "string",
+            "enum": [
+              "ath.inventory"
+            ]
+          },
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "selected_tenant_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,128}$"
+              }
+            },
+            "required": [
+              "selected_tenant_id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "site_id",
+          "page_id",
+          "operation_id",
+          "parameters"
+        ],
+        "additionalProperties": false
+      },
+      {
+        "type": "object",
+        "properties": {
+          "site_id": {
+            "type": "string",
+            "maxLength": 36
+          },
+          "page_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "operation_id": {
+            "type": "string",
+            "enum": [
+              "ath.detail"
+            ]
+          },
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "selected_tenant_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,128}$"
+              },
+              "id": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{24}$"
+              }
+            },
+            "required": [
+              "selected_tenant_id",
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "site_id",
+          "page_id",
+          "operation_id",
+          "parameters"
+        ],
+        "additionalProperties": false
+      }
+    ]
+  }
+}

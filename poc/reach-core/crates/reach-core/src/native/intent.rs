@@ -4057,6 +4057,20 @@ pub(crate) fn validate_inspection(
     else {
         return outcome;
     };
+    if matches!(
+        operation,
+        Some(
+            "internal.work.tenant.verify"
+                | "internal.ath.selected_inventory"
+                | "internal.ath.selected_detail"
+                | "internal.ath.selected_lifecycle"
+        )
+    ) && body["status"] == "OK"
+        && body["data"]["selected_tenant_id"].is_string()
+        && body["data"]["selected_tenant_id"] != input["parameters"]["selected_tenant_id"]
+    {
+        return PageOutcome::Bare(tools::status("FORBIDDEN"));
+    }
     let exact_page = || pages.iter().any(|id| id == page);
     if matches!(
         operation,

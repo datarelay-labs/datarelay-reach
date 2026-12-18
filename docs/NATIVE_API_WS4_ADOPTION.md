@@ -92,3 +92,15 @@ Verification: real Chromium loopback fixed-account and selected-receiver configu
 O-21 G3 installation observation (2026-12-17): extend the existing private ConfigReview through one pinned fixed-account allocation. Require matching baseline revisions and explicit tenant/organization/build, at least one exact expected Sensor Profile and a Log Source target. Only on an all-matched stored configuration, reuse reviewed sensor.profile.assigned, ingestion.syslog.verify and ingestion.syslog.errors reads. Exact source/parser/event type and <=1-hour past window; separate normalized sample and error-field sample/counts, before/after exact saved Sensor assignment and before/after configuration revision review. Dedicated private Worker operation verifies the existing native binding and actual fixed scope for every leaf; Core independently checks exact result projection and strips invalid responses. Initial mismatch skips sample queries, drift or global failure discards runtime observations. No new upstream endpoint, public tool, mutation, injection, or new authority; the _test POST is a reviewed read-only query. Runtime observations are non-atomic, stored assignment is not device propagation, and historical samples do not prove that the matched configuration, sensor, or connector caused ingestion. Selected Receiver review remains separate; actual receiver telemetry, connector collection, sensor propagation, live installation and external-client qualification remain open. G1/G2 P0 actual wire and isolated data remain blocked; no priority demotion.
 
 Verification: final actual Chromium loopback ConfigReview + Installation Review integrations 2/2 PASS, 97.54s total. Nine new fixed-account scenarios: normalized sample and empty error search; absent data; separate observed parser error; stable wrong assignment; initial config mismatch with zero sample queries; assignment drift; post-observation config drift; foreign sample refused; terminal HTTP 401 refuses whole result. Exact query shape and no effects asserted. Prior fixed/selected comparison scenarios remain passing; existing Node syslog and sensor assignment tests 3/3 PASS. All-target Clippy/fmt/diff and Node syntax PASS, no full Core repeat (prior exact implementation 357/357). No actual DP effects or native live acceptance. Logs /tmp/reach-install-review.q19hhL.
+
+### F02-A — Core public selected reads
+
+In the opted-in Core profiles, call `execute_operation` with the registered
+`site_id`, exact `page_id`, `work_session` (required under required binding),
+`operation_id: work.tenant.verify` and `parameters: {selected_tenant_id}`.
+Then use `ath.inventory` or `ath.detail` (also supply the 24-hex watcher
+`id` inside parameters). Results are assignment summaries only. No definition
+revision, mutation, artifact, or execution permission is implied. Core uses the
+same pinned worker, lease, roster and independent projection checks as private
+reads. Other IDs fail closed. The Node PoC catalog remains separate.
+F04 must reconcile the F01 Scope/lease implementation. Live WS4 remains open.

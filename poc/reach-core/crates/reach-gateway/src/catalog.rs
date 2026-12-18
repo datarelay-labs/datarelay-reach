@@ -50,6 +50,10 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
             .unwrap()
             .push(json!("site_id"));
         tools.push(tool);
+        tools.push(
+            serde_json::from_str(include_str!("../../../../mcp/contract/work_operation.json"))
+                .expect("Work operation schema"),
+        );
         listed.insert(name.to_owned(), json!(tools));
     }
     let profiles = listed
@@ -71,7 +75,7 @@ const WORK_TOOLS: [&str; 3] = ["work_open", "work_close", "work_list"];
 
 /// Whether a call to the tool belongs to a work session: its browser, pages, references, artifacts and sign-in state
 /// are the work session's own. The sign-out (`logout`), the registry (`site_add`, `site_update`, `site_remove`), the
-/// desktops and the native operations are the member's or the site's, not one job's.
+/// desktops are the member's or the site's, not one job's.
 pub fn work_scoped(name: &str) -> bool {
     name.starts_with("browser_")
         || name.starts_with("artifact_")
@@ -85,6 +89,7 @@ pub fn work_scoped(name: &str) -> bool {
                 | "site_close"
                 | "site_request_control"
                 | "native_preview_query"
+                | "execute_operation"
         )
 }
 
@@ -265,7 +270,7 @@ mod tests {
         ] {
             let ordinary = tools(base).unwrap();
             let native = tools(extended).unwrap();
-            assert_eq!(native.len(), ordinary.len() + 1);
+            assert_eq!(native.len(), ordinary.len() + 2);
             let preview = native
                 .iter()
                 .find(|t| t["name"] == "native_preview_query")
@@ -273,7 +278,9 @@ mod tests {
             assert_eq!(
                 native
                     .iter()
-                    .filter(|t| t["name"] != "native_preview_query")
+                    .filter(
+                        |t| t["name"] != "native_preview_query" && t["name"] != "execute_operation"
+                    )
                     .collect::<Vec<_>>(),
                 ordinary.iter().collect::<Vec<_>>()
             );
@@ -324,6 +331,12 @@ mod tests {
             "../../../../mcp/contract/tool_catalog.snapshot.json"
         ))
         .unwrap();
+        assert!(work_scoped("execute_operation"));
+        let mut expected = frozen["work_operation"].clone();
+        add_argument(&mut expected["inputSchema"]);
+        assert!(tools("desktop_with_native_preview")
+            .unwrap()
+            .contains(&expected));
         assert_eq!(hash(native_catalog_json()), frozen["native_catalog_sha256"]);
         assert_eq!(
             hash(CATALOG.rest["statuses"].to_string()),
@@ -426,13 +439,7 @@ mod tests {
             let takes = remove_argument(&mut tool["inputSchema"].clone());
             assert_eq!(takes, work_scoped(name) || name == "work_close", "{name}");
         }
-        for name in [
-            "logout",
-            "site_add",
-            "site_update",
-            "site_remove",
-            "execute_operation",
-        ] {
+        for name in ["logout", "site_add", "site_update", "site_remove"] {
             assert!(!work_scoped(name), "{name}");
         }
         assert!(is_work_tool("work_open") && !is_work_tool("site_close"));
