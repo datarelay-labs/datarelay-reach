@@ -2208,6 +2208,9 @@ pub(crate) fn load_alert_comment_plans<E: reach_artifact::Env>(
     alert_comment_projection(&v, source, tenant, site, page, allocation, now_ms)
 }
 
+pub(crate) const DURABLE_ANALYSIS_REVIEW_LIMIT: usize = 64;
+pub(crate) const INLINE_ANALYSIS_REVIEW_LIMIT: usize = 16;
+
 /// Read-only review of retained target and assessment references. The
 /// underlying comment projection is never rendered, persisted, or executed.
 pub(crate) struct AnalysisReview {
@@ -2242,6 +2245,56 @@ impl AnalysisReview {
             "snapshot":"non_atomic","completeness":"unverified",
             "execution_authority":"unverified","effect":"none"})
     }
+    pub(crate) fn receipt_body(
+        &self,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        allocation: &str,
+    ) -> Value {
+        let mut report = self.reviewed();
+        report["format"] = json!("reach-native-soc-analysis-review-v1");
+        report["target_rechecks"] = json!("before_and_after");
+        report["target_result_sha256"] = json!(self.target.expected_result);
+        report["site_id"] = json!(site);
+        report["page_id"] = json!(page);
+        report["selected_tenant_id"] = json!(tenant);
+        report["allocation_sha256"] = json!(allocation);
+        report
+    }
+
+    /// A retained comparison can establish what was observed at capture
+    /// time, never that these bytes describe the current upstream state.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn verify_receipt<E: reach_artifact::Env>(
+        &self,
+        store: &mut reach_artifact::ArtifactStore<E>,
+        receipt: &AnalysisSource<'_>,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        allocation: &str,
+        now: u64,
+    ) -> Result<Value, &'static str> {
+        let mut persisted = read_admitted_analysis(store, receipt)?;
+        let time = persisted
+            .as_object_mut()
+            .and_then(|v| v.remove("observed_at_ms"))
+            .and_then(|v| v.as_u64())
+            .filter(|t| (1..=now).contains(t))
+            .ok_or("ARTIFACT_UNAVAILABLE")?;
+        if persisted != self.receipt_body(site, page, tenant, allocation) {
+            return Err("ARTIFACT_UNAVAILABLE");
+        }
+        Ok(
+            json!({"review_receipt":{"id":receipt.id,"sha256":receipt.sha256},
+            "analysis_artifact":persisted["analysis_artifact"],"target":persisted["target"],
+            "observed_at_ms":time,"exact_ser_rechecked_count":persisted["exact_ser_rechecked_count"],
+            "references_without_exact_ser_count":persisted["references_without_exact_ser_count"],
+            "verification":"retained_review_matched","upstream_rechecked":false,
+            "original_event_coverage":"unverified","execution_authority":"unverified","effect":"none"}),
+        )
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2253,6 +2306,7 @@ pub(crate) fn load_analysis_review<E: reach_artifact::Env>(
     page: &str,
     allocation: &str,
     now_ms: u64,
+    limit: usize,
 ) -> Result<AnalysisReview, &'static str> {
     let v = read_admitted_analysis(store, source)?;
     if v["writeback_projection"] != "evidence_summary_v4" {
@@ -2265,10 +2319,8 @@ pub(crate) fn load_analysis_review<E: reach_artifact::Env>(
         cited.insert(item.alert.clone());
         cited_refs(&item.assessment, &mut cited);
     }
-    let mut standalone = false;
     let mut target_reference_checked = false;
     if let Target::Alert { alert } = &target.analysis.target {
-        standalone = true;
         cited.insert(alert.clone());
         target_reference_checked = target.parameters["include_source"] == true;
     }
@@ -2279,7 +2331,7 @@ pub(crate) fn load_analysis_review<E: reach_artifact::Env>(
     let witnesses = source_witnesses(&v, &cited)?;
     // Refuse an oversized review before any request rather than suggesting
     // that a sampled subset proves the same evidence remained current.
-    if witnesses.len() + usize::from(standalone && target_reference_checked) > 16 {
+    if witnesses.len() + usize::from(target_reference_checked) > limit {
         return Err("LIMIT_EXCEEDED");
     }
     target.source_witnesses.clear();

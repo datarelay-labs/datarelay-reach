@@ -10,7 +10,8 @@ pub(crate) use analysis::{
     load_case_comment_plan, load_case_evidence_prefix, load_original_reference_projection,
     load_source_followup, package_from_receipts, read_admitted_analysis, valid_ser_source_batch,
     valid_source_bundle, AlertCommentObservation, AnalysisSource, NativeSourceWitness,
-    SourceFollowup, MAX_SER_SOURCE_BATCH,
+    SourceFollowup, DURABLE_ANALYSIS_REVIEW_LIMIT, INLINE_ANALYSIS_REVIEW_LIMIT,
+    MAX_SER_SOURCE_BATCH,
 };
 #[allow(dead_code)]
 pub(crate) enum SocRead<'a> {

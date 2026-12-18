@@ -5,9 +5,16 @@ use crate::native::{
     load_alert_comment_observation, load_alert_comment_observation_page,
     load_alert_comment_observations, load_alert_comment_plans, load_analysis_review,
     load_case_comment_plan, package_from_receipts, AlertCommentObservation, AnalysisSource,
-    NativeScheduleTransport, NativeSourceWitness, SocRead,
+    NativeScheduleTransport, NativeSourceWitness, SocRead, DURABLE_ANALYSIS_REVIEW_LIMIT,
+    INLINE_ANALYSIS_REVIEW_LIMIT,
 };
 use sha2::{Digest, Sha256};
+
+enum ReviewDelivery<'a> {
+    Inline,
+    Store,
+    Readback(&'a AnalysisSource<'a>),
+}
 
 enum AlertReadbackSelection<'a> {
     Explicit(&'a [(&'a str, &'a str)]),
@@ -423,7 +430,7 @@ impl Workers {
         self.finish_native_artifact(scope, answer)
     }
 
-    /// Verify a stored analysis at review time without preparing any effect.
+    /// Verify a small stored analysis without preparing any effect.
     #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) async fn native_soc_analysis_review(
         &self,
@@ -432,6 +439,78 @@ impl Workers {
         page: &str,
         tenant: &str,
         source: &AnalysisSource<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        self.native_soc_analysis_review_inner(
+            scope,
+            site,
+            page,
+            tenant,
+            source,
+            ReviewDelivery::Inline,
+            bounds,
+        )
+        .await
+    }
+
+    /// Durable review rechecks the target a second time after all exact SER
+    /// reads and retains a redacted, receipt-bound summary on success only.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_analysis_review_artifact(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        source: &AnalysisSource<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        self.native_soc_analysis_review_inner(
+            scope,
+            site,
+            page,
+            tenant,
+            source,
+            ReviewDelivery::Store,
+            bounds,
+        )
+        .await
+    }
+
+    /// Reopen an independently retained review for the exact original analysis.
+    /// No DP request is made and a retained observation is never called fresh.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_analysis_review_readback(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        source: &AnalysisSource<'_>,
+        receipt: &AnalysisSource<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        self.native_soc_analysis_review_inner(
+            scope,
+            site,
+            page,
+            tenant,
+            source,
+            ReviewDelivery::Readback(receipt),
+            bounds,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn native_soc_analysis_review_inner(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        source: &AnalysisSource<'_>,
+        delivery: ReviewDelivery<'_>,
         bounds: crate::pages::Bounds,
     ) -> Value {
         let Some(transport) = self.pin_native(scope, site).await else {
@@ -443,10 +522,23 @@ impl Workers {
         let Some(artifacts) = transport.artifacts().await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
-        let outcome = async {
+        let allocation = allocation_digest(scope, &transport.lease, &transport.record);
+        let check = || {
             if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
                 return Err("DEADLINE_REACHED");
             }
+            if !transport.tenant_current(page, tenant) {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            Ok(())
+        };
+        let outcome = async {
+            check()?;
+            let limit = if matches!(delivery, ReviewDelivery::Inline) {
+                INLINE_ANALYSIS_REVIEW_LIMIT
+            } else {
+                DURABLE_ANALYSIS_REVIEW_LIMIT
+            };
             let review = tokio::task::block_in_place(|| {
                 load_analysis_review(
                     &mut artifacts.lock().unwrap(),
@@ -454,41 +546,80 @@ impl Workers {
                     tenant,
                     site,
                     page,
-                    &allocation_digest(scope, &transport.lease, &transport.record),
+                    &allocation,
                     now(),
+                    limit,
                 )
             })?;
-            let result = Self::read_pinned_native_observation(
-                &transport,
-                page,
-                Some(tenant),
-                review.input(),
-                &bounds,
-            )
-            .await
-            .map_err(|code| {
-                if code == "NOT_OBSERVED" {
-                    "REVISION_CHANGED"
+            let data = if let ReviewDelivery::Readback(receipt) = delivery {
+                tokio::task::block_in_place(|| {
+                    review.verify_receipt(
+                        &mut artifacts.lock().unwrap(),
+                        receipt,
+                        site,
+                        page,
+                        tenant,
+                        &allocation,
+                        now(),
+                    )
+                })?
+            } else {
+                let target = || {
+                    Self::read_pinned_native_observation(
+                        &transport,
+                        page,
+                        Some(tenant),
+                        review.input(),
+                        &bounds,
+                    )
+                };
+                let strict_target = |result: Result<Value, &'static str>| {
+                    let body = result.map_err(|code| {
+                        if code == "NOT_OBSERVED" {
+                            "REVISION_CHANGED"
+                        } else {
+                            code
+                        }
+                    })?;
+                    review.verify_target(&body)
+                };
+                strict_target(target().await)?;
+                Self::recheck_soc_sources(&transport, tenant, page, &review.witnesses, &bounds)
+                    .await?;
+                if matches!(delivery, ReviewDelivery::Store) {
+                    strict_target(target().await)?;
+                    check()?;
+                    if !transport.current().await {
+                        return Err("ROUTE_UNAVAILABLE");
+                    }
+                    let mut report = review.receipt_body(site, page, tenant, &allocation);
+                    report["observed_at_ms"] = json!(now());
+                    let reply = tokio::task::block_in_place(|| {
+                        artifacts
+                            .lock()
+                            .unwrap()
+                            .store_generated_json(&report, check)
+                    });
+                    reply
+                        .data
+                        .filter(|_| reply.status == "OK")
+                        .ok_or(reply.status)?
                 } else {
-                    code
+                    review.reviewed()
                 }
-            })?;
-            review.verify_target(&result)?;
-            Self::recheck_soc_sources(&transport, tenant, page, &review.witnesses, &bounds).await?;
-            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
-                return Err("DEADLINE_REACHED");
-            }
-            if !transport.tenant_current(page, tenant) || !transport.current().await {
+            };
+            check()?;
+            if !transport.current().await {
                 return Err("ROUTE_UNAVAILABLE");
             }
             Ok(crate::pages::annotate(
-                json!({"status":"OK","data":review.reviewed()}),
+                json!({"status":"OK","data":data}),
                 site,
                 Some(page),
             ))
         }
         .await;
-        self.finish_native_scope(scope, outcome.unwrap_or_else(crate::tools::status))
+        self.finish_native_artifact(scope, outcome.unwrap_or_else(crate::tools::status))
     }
 
     /// Exact read-only observation from an immutable, previously generated

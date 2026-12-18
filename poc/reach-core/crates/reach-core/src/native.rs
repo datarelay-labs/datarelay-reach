@@ -14,7 +14,7 @@ pub(crate) use soc::{
     load_case_comment_plan, load_case_evidence_prefix, load_original_reference_projection,
     load_source_followup, package_from_receipts, valid_ser_source_batch, valid_source_bundle,
     AlertCommentObservation, AnalysisSource, NativeSourceWitness, SocRead, SourceFollowup,
-    MAX_SER_SOURCE_BATCH,
+    DURABLE_ANALYSIS_REVIEW_LIMIT, INLINE_ANALYSIS_REVIEW_LIMIT, MAX_SER_SOURCE_BATCH,
 };
 
 use crate::{

@@ -2108,7 +2108,11 @@ async fn run_fixture(mode: Fault) {
                 assert_eq!(body["parameters"]["offset"], offset);
                 for p in body["pages"].as_array().unwrap() {
                     for r in p["result"]["data"]["associated_alerts"].as_array().unwrap() {
-                        assert!(seen.insert(format!("{}/{}", r["index"], r["id"])));
+                        assert!(seen.insert(format!(
+                            "{}/{}",
+                            r["index"].as_str().unwrap(),
+                            r["id"].as_str().unwrap()
+                        )));
                         assert_eq!(
                             r["source"]["fixture_padding"].as_str().unwrap().len(),
                             120000
@@ -2264,6 +2268,13 @@ async fn run_fixture(mode: Fault) {
                     v["source_artifacts"].as_array().unwrap().len(),
                     receipts.len() + 1
                 );
+                // The fixture exercises many independent review scenarios
+                // in one Work. Release only these checked, superseded
+                // intermediate analyses without changing the real quotas.
+                store
+                    .lock()
+                    .unwrap()
+                    .discard(reply["data"]["id"].as_str().unwrap());
             }
             for (receipts, error) in [
                 (vec![last.clone()], "REVISION_CHANGED"),
@@ -2349,6 +2360,144 @@ async fn run_fixture(mode: Fault) {
             let counts: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(counts["effects"], 0);
             eprintln!("CASE_EVIDENCE_MULTI_BUNDLE 36 unique raw records, two SHA-verified files, actual 4 MiB cap; {counts}");
+            let mut review_analysis: Value = serde_json::from_slice(&analysis_raw).unwrap();
+            let assessment = review_analysis["assessment"].clone();
+            review_analysis["alerts"] = json!(seen
+                .iter()
+                .take(17)
+                .map(|key| {
+                    let (index, id) = key.split_once('/').unwrap();
+                    json!({"alert":{"index":index,"id":id},"assessment":assessment})
+                })
+                .collect::<Vec<_>>());
+            review_analysis["analysis_timestamp_ms"] = json!(crate::now());
+            let submitted = workers
+                .native_soc_analysis_artifact(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &target,
+                    &[first.clone(), last.clone()],
+                    &serde_json::to_vec(&review_analysis).unwrap(),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(submitted["status"], "OK", "{submitted}");
+            let analysis_receipt = AnalysisSource {
+                id: submitted["data"]["id"].as_str().unwrap(),
+                sha256: submitted["data"]["sha256"].as_str().unwrap(),
+            };
+            assert_eq!(
+                workers
+                    .native_soc_analysis_review(
+                        &scope,
+                        &id,
+                        &page,
+                        "tenant-a",
+                        &analysis_receipt,
+                        bounds()
+                    )
+                    .await,
+                json!({"status":"LIMIT_EXCEEDED"})
+            );
+            let review_bounds = || crate::pages::Bounds {
+                deadline: Instant::now() + Duration::from_secs(120),
+                cancellation: tokio_util::sync::CancellationToken::new(),
+            };
+            let stored_review = workers
+                .native_soc_analysis_review_artifact(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &analysis_receipt,
+                    review_bounds(),
+                )
+                .await;
+            assert_eq!(stored_review["status"], "OK", "{stored_review}");
+            let review_receipt = AnalysisSource {
+                id: stored_review["data"]["id"].as_str().unwrap(),
+                sha256: stored_review["data"]["sha256"].as_str().unwrap(),
+            };
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "case-evidence-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let verify_before: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(
+                verify_before["reads"].as_u64(),
+                counts["reads"].as_u64().map(|n| n + 36 + 17 + 36)
+            );
+            let verify = workers
+                .native_soc_analysis_review_readback(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &analysis_receipt,
+                    &review_receipt,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(verify["status"], "OK", "{verify}");
+            assert_eq!(verify["data"]["exact_ser_rechecked_count"], 17);
+            assert_eq!(verify["data"]["upstream_rechecked"], false);
+            assert_eq!(verify["data"]["original_event_coverage"], "unverified");
+            let wrong_review = AnalysisSource {
+                id: review_receipt.id,
+                sha256: analysis_receipt.sha256,
+            };
+            let bad = workers
+                .native_soc_analysis_review_readback(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &analysis_receipt,
+                    &wrong_review,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(bad, json!({"status":"ARTIFACT_UNAVAILABLE"}));
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "case-evidence-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), verify_before);
+            let before_len = store.lock().unwrap().list().data.unwrap()["artifacts"]
+                .as_array()
+                .unwrap()
+                .len();
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "case-evidence-mode large-review-drift"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                workers
+                    .native_soc_analysis_review_artifact(
+                        &scope,
+                        &id,
+                        &page,
+                        "tenant-a",
+                        &analysis_receipt,
+                        review_bounds()
+                    )
+                    .await,
+                json!({"status":"REVISION_CHANGED"})
+            );
+            let after_len = store.lock().unwrap().list().data.unwrap()["artifacts"]
+                .as_array()
+                .unwrap()
+                .len();
+            assert_eq!(after_len, before_len);
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "case-evidence-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let late: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(late["reviewDriftAt"], 36 + 17);
+            assert_eq!(late["effects"], 0);
             return;
         }
         if receipt_epoch {
