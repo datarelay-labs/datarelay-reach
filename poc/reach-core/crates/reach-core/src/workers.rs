@@ -3028,6 +3028,128 @@ fn persist_state(
     })
 }
 
+impl Workers {
+    /// What the Core itself holds about a browser's Native capability. Registration as a DP never raises it: only a
+    /// tenant the provider confirmed for this Work generation, worker and control epoch does.
+    fn native_status(&self, entry: &Live, work_generation: u64) -> &'static str {
+        if !crate::native::eligible(&entry.site) {
+            return "unavailable";
+        }
+        if !self.settings.native_reads {
+            return "off";
+        }
+        let current = entry.control.ready.load(Ordering::Acquire)
+            && !entry.control.closed.load(Ordering::Acquire)
+            && entry.worker.ended().is_none()
+            && entry
+                .control
+                .native_tenant
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|binding| {
+                    binding.current(
+                        work_generation,
+                        entry.worker.generation(),
+                        entry.control.native_epoch.load(Ordering::Acquire),
+                    )
+                });
+        if current {
+            "tenant verified"
+        } else {
+            "candidate"
+        }
+    }
+
+    /// The best Native state of a site over the member's open Work. Conservative: a busy table answers `unavailable`.
+    pub(crate) fn portal_native_state(&self, member: &str, site: &str) -> &'static str {
+        let Ok(live) = self.live.try_lock() else {
+            return "unavailable";
+        };
+        let mut best = "unavailable";
+        for ((owner, work, entry_site), entry) in live.iter() {
+            if owner != member || entry_site != site || entry.control.closed.load(Ordering::Acquire)
+            {
+                continue;
+            }
+            let generation = entry
+                .control
+                .native_tenant
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map_or(0, |binding| binding.work_generation());
+            let current = generation != 0 && self.settings.works.is_current(work, generation);
+            let state = self.native_status(entry, if current { generation } else { 0 });
+            let rank = |s: &str| match s {
+                "tenant verified" => 3,
+                "candidate" => 2,
+                "off" => 1,
+                _ => 0,
+            };
+            if rank(state) > rank(best) {
+                best = state;
+            }
+        }
+        best
+    }
+
+    pub(crate) async fn portal_browsers(
+        &self,
+        member: &str,
+        work: &str,
+        work_generation: u64,
+    ) -> Vec<reach_gateway::member::console::portal::Browser> {
+        self.live
+            .lock()
+            .await
+            .iter()
+            .filter(|((owner, w, _), entry)| {
+                owner == member && w == work && !entry.control.closed.load(Ordering::Acquire)
+            })
+            .map(|((_, _, site), entry)| {
+                let c = &entry.control;
+                let state = if c.ready.load(Ordering::Acquire) {
+                    if c.restored.load(Ordering::Acquire) {
+                        "AI · restored, unverified"
+                    } else {
+                        "AI · signed in"
+                    }
+                } else if c.handoff.load(Ordering::Acquire) {
+                    "Human · awaiting return"
+                } else {
+                    "Human · sign-in required"
+                };
+                reach_gateway::member::console::portal::Browser {
+                    site: site.clone(),
+                    ready: c.ready.load(Ordering::Acquire),
+                    control: state,
+                    native: self.native_status(entry, work_generation),
+                }
+            })
+            .collect()
+    }
+    pub(crate) async fn portal_file(
+        &self,
+        a: &reach_gateway::member::console::portal::Actor,
+        s: &reach_gateway::member::console::portal::Scope,
+        op: crate::runtime::portal::Operation,
+    ) -> Result<crate::runtime::portal::Answer, &'static str> {
+        let store = self
+            .live
+            .lock()
+            .await
+            .get(&(a.member.clone(), s.work.clone(), s.site.clone()))
+            .map(|entry| entry.artifacts.clone())
+            .ok_or("DENIED")?;
+        let mut store = store.lock().unwrap();
+        if !self.settings.works.is_current(&s.work, s.generation) {
+            return Err("DENIED");
+        }
+        crate::runtime::portal::access(&mut store, &self.evidence, a, s, op)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3910,127 +4032,5 @@ mod tests {
             site_lookup(Ok(vec![]), "https://example.org"),
             SiteLookup::Unregistered
         );
-    }
-}
-
-impl Workers {
-    /// What the Core itself holds about a browser's Native capability. Registration as a DP never raises it: only a
-    /// tenant the provider confirmed for this Work generation, worker and control epoch does.
-    fn native_status(&self, entry: &Live, work_generation: u64) -> &'static str {
-        if !crate::native::eligible(&entry.site) {
-            return "unavailable";
-        }
-        if !self.settings.native_reads {
-            return "off";
-        }
-        let current = entry.control.ready.load(Ordering::Acquire)
-            && !entry.control.closed.load(Ordering::Acquire)
-            && entry.worker.ended().is_none()
-            && entry
-                .control
-                .native_tenant
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|binding| {
-                    binding.current(
-                        work_generation,
-                        entry.worker.generation(),
-                        entry.control.native_epoch.load(Ordering::Acquire),
-                    )
-                });
-        if current {
-            "tenant verified"
-        } else {
-            "candidate"
-        }
-    }
-
-    /// The best Native state of a site over the member's open Work. Conservative: a busy table answers `unavailable`.
-    pub(crate) fn portal_native_state(&self, member: &str, site: &str) -> &'static str {
-        let Ok(live) = self.live.try_lock() else {
-            return "unavailable";
-        };
-        let mut best = "unavailable";
-        for ((owner, work, entry_site), entry) in live.iter() {
-            if owner != member || entry_site != site || entry.control.closed.load(Ordering::Acquire)
-            {
-                continue;
-            }
-            let generation = entry
-                .control
-                .native_tenant
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map_or(0, |binding| binding.work_generation());
-            let current = generation != 0 && self.settings.works.is_current(work, generation);
-            let state = self.native_status(entry, if current { generation } else { 0 });
-            let rank = |s: &str| match s {
-                "tenant verified" => 3,
-                "candidate" => 2,
-                "off" => 1,
-                _ => 0,
-            };
-            if rank(state) > rank(best) {
-                best = state;
-            }
-        }
-        best
-    }
-
-    pub(crate) async fn portal_browsers(
-        &self,
-        member: &str,
-        work: &str,
-        work_generation: u64,
-    ) -> Vec<reach_gateway::member::console::portal::Browser> {
-        self.live
-            .lock()
-            .await
-            .iter()
-            .filter(|((owner, w, _), entry)| {
-                owner == member && w == work && !entry.control.closed.load(Ordering::Acquire)
-            })
-            .map(|((_, _, site), entry)| {
-                let c = &entry.control;
-                let state = if c.ready.load(Ordering::Acquire) {
-                    if c.restored.load(Ordering::Acquire) {
-                        "AI · restored, unverified"
-                    } else {
-                        "AI · signed in"
-                    }
-                } else if c.handoff.load(Ordering::Acquire) {
-                    "Human · awaiting return"
-                } else {
-                    "Human · sign-in required"
-                };
-                reach_gateway::member::console::portal::Browser {
-                    site: site.clone(),
-                    ready: c.ready.load(Ordering::Acquire),
-                    control: state,
-                    native: self.native_status(entry, work_generation),
-                }
-            })
-            .collect()
-    }
-    pub(crate) async fn portal_file(
-        &self,
-        a: &reach_gateway::member::console::portal::Actor,
-        s: &reach_gateway::member::console::portal::Scope,
-        op: crate::runtime::portal::Operation,
-    ) -> Result<crate::runtime::portal::Answer, &'static str> {
-        let store = self
-            .live
-            .lock()
-            .await
-            .get(&(a.member.clone(), s.work.clone(), s.site.clone()))
-            .map(|entry| entry.artifacts.clone())
-            .ok_or("DENIED")?;
-        let mut store = store.lock().unwrap();
-        if !self.settings.works.is_current(&s.work, s.generation) {
-            return Err("DENIED");
-        }
-        crate::runtime::portal::access(&mut store, &self.evidence, a, s, op)
     }
 }

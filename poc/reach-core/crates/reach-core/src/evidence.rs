@@ -572,6 +572,19 @@ pub(crate) fn digest(member: &str) -> String {
         .collect()
 }
 
+impl EvidenceVault {
+    /// Invalidate the durable commit record before releasing a listed member item.
+    pub(crate) fn uncommit(&self, member: &str, id: &str) -> Result<(), &'static str> {
+        if !reach_artifact::text::is_file_id(id) {
+            return Err("DENIED");
+        }
+        if let Some(dir) = self.directory(member) {
+            fs::remove_file(dir.join(id).join(RECORD)).map_err(|_| "OUTCOME_UNKNOWN")?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod durable_tests;
 
@@ -805,18 +818,5 @@ mod tests {
         let store = vault.store("alice");
         let read = store.lock().unwrap().read(&ib, &ReadOptions::default());
         assert!(matches!(read, ReadOutcome::Status(_)));
-    }
-}
-
-impl EvidenceVault {
-    /// Invalidate the durable commit record before releasing a listed member item.
-    pub(crate) fn uncommit(&self, member: &str, id: &str) -> Result<(), &'static str> {
-        if !reach_artifact::text::is_file_id(id) {
-            return Err("DENIED");
-        }
-        if let Some(dir) = self.directory(member) {
-            fs::remove_file(dir.join(id).join(RECORD)).map_err(|_| "OUTCOME_UNKNOWN")?;
-        }
-        Ok(())
     }
 }
