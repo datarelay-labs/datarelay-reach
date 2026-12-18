@@ -671,7 +671,7 @@ function createReadAhead(concurrency){
 const candidateLimit=8;
 
 export function createSemanticObserver(page,fileTransfer=false,
- {snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=defaultDenseNodeThreshold,resolveMode="auto",loginDominanceK=3,readConcurrency=12,mainStatus,textResponse}={}){
+ {snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=defaultDenseNodeThreshold,resolveMode="auto",loginDominanceK=3,readConcurrency=12,mainStatus,textResponse,readRender}={}){
  if(!Number.isInteger(readConcurrency)||readConcurrency<1||readConcurrency>32)
    throw Error("Invalid readConcurrency");
  if(!Number.isInteger(snapshotBudgetMs)||snapshotBudgetMs<1000||snapshotBudgetMs>30000)
@@ -768,14 +768,14 @@ export function createSemanticObserver(page,fileTransfer=false,
    return end;
  };
 
- function interactivePage(state,start){
+ function interactivePage(state,start,metadata={}){
    const counts={...state.counts,items:state.items.length};
    const partial=state.truncated?{reason:state.reason,hint:state.hint}:{};
    const cursor=randomUUID();
    // Allow for the largest core envelope on either the initial or cursor page.
    const envelope={...state.observed,view:state.view,revision:state.revision,
      credential_fields:counts.credential_fields,snapshot_ms:state.snapshotMs,format:"full",
-     items:[],truncated:false,next_cursor:cursor,counts,render:renderReserve,...partial};
+     items:[],truncated:false,next_cursor:cursor,counts,render:renderReserve,...partial,...metadata};
    const end=readLimit(state.items,start,caps.bytes-bytes(envelope)+2);
    const items=state.items.slice(start,end);
    for(const item of items)if(state.pendingRefs.has(item.ref))
@@ -849,12 +849,13 @@ export function createSemanticObserver(page,fileTransfer=false,
      };
      if(mark&&!sameMutation(mark,state.mark))return changedSince(mark);
      if(!projectionCurrent(state)||!stableIsolation(state.isolation,isolation,state.dependencies))return stale();
+     const metadata=readRender?{render:await readRender()}:{};
      if(mark){const after=await mutationProbe();if(!sameMutation(mark,after))return changedSince(after);}
      const denial=await finish(state.dependencies);
      if(denial)return denial;
      if(!live(state,scope)||!projectionCurrent(state))return stale();
      return {status:"OK",data:{...shown,revision:state.revision,credential_fields:isolation.count,
-       ...interactivePage(state,state.next)}};
+       ...interactivePage(state,state.next,metadata),...metadata}};
    }
    if(view==="overview"){
      const data=await extractOverview(page);
@@ -1485,6 +1486,7 @@ export function createSemanticObserver(page,fileTransfer=false,
        refs.set(ref,{handle,name});
      }
    }
+   const metadata=paged&&readRender?{render:await readRender()}:{};
    const sameBinding=sameScope(binding,await readBinding());
    {
      const after=await protectedView();
@@ -1518,14 +1520,14 @@ export function createSemanticObserver(page,fileTransfer=false,
      state.pendingRefs=new Map(refs);
      refs.clear();
      Object.assign(state,{counts,truncated,reason,hint:dense?viewportHint:viewportScoped?interactiveHint:adaptiveHint,mark,isolation});
-     pageData=interactivePage(state,0);
+     pageData=interactivePage(state,0,{...imageData,...metadata});
    }else{
      Object.assign(pageData,{counts:{...counts,items:items.length},next_cursor:null,
        ...(truncated?{reason:"projection_limit",hint:adaptiveHint}:{})});
    }
    active=state;
    const data={...observed,revision,view,...pageData,...imageData,credential_fields:count,
-     snapshot_ms:snapshotMs};
+     snapshot_ms:snapshotMs,...metadata};
    if(comparable){
      const {items:visible,...metadata}=data;
      const delta={...metadata,format:"delta",base_revision:since,...changes(previous.firstItems??previous.items,visible)};

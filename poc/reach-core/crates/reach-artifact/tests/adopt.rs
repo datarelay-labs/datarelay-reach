@@ -425,3 +425,58 @@ fn quota_expiry_authentication_and_close_apply_to_what_was_taken_over() {
     assert_eq!(after.status, "AUTH_REQUIRED");
     assert_eq!(fs::read_dir(&f.directory).unwrap().count(), 0);
 }
+
+#[test]
+fn generated_json_uses_existing_file_quota_digest_ranges_and_final_authority() {
+    let mut f = fixture("generated-json", Limits::default());
+    let value = json!({"format":"test","data":"증거".repeat(100000)});
+    let expected = serde_json::to_vec(&value).unwrap();
+    let reply = f.store.store_generated_json(&value, || Ok(()));
+    assert_eq!(reply.status, "OK");
+    let meta = reply.data.unwrap();
+    let id = meta["id"].as_str().unwrap();
+    assert_eq!(meta["sha256"], hex(&expected));
+    assert_eq!(meta["bytes"], expected.len());
+    assert_eq!(meta["mime_type"], "application/json");
+    assert_eq!(meta["source"], "native_api");
+    assert_eq!(read_all(&mut f.store, id), expected);
+    assert_eq!(
+        f.store.file_usage(),
+        (expected.len() as u64, expected.len() as u64)
+    );
+    let denied = f
+        .store
+        .store_generated_json(&value, || Err("DEADLINE_REACHED"));
+    assert_eq!(denied.status, "DEADLINE_REACHED");
+    assert_eq!(
+        f.store.file_usage(),
+        (expected.len() as u64, expected.len() as u64)
+    );
+    assert_eq!(
+        f.store.list().data.unwrap()["artifacts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    f.clock.authenticated.set(false);
+    assert_eq!(
+        f.store.store_generated_json(&value, || Ok(())).status,
+        "AUTH_REQUIRED"
+    );
+    f.clock.authenticated.set(true);
+    f.store.close();
+    assert_eq!(f.store.file_usage(), (0, 0));
+    let mut small = fixture(
+        "generated-quota",
+        Limits {
+            file: 128,
+            ..Limits::default()
+        },
+    );
+    assert_eq!(
+        small.store.store_generated_json(&value, || Ok(())).status,
+        "FILE_TOO_LARGE"
+    );
+    assert_eq!(small.store.file_usage(), (0, 0));
+}

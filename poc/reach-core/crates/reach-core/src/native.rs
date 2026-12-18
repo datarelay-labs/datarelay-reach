@@ -1,0 +1,621 @@
+//! Member-scoped routing for the first reviewed Native DP read slice.
+//! The browser worker remains the sole holder of the native sign-in.
+mod ath_observation;
+mod config_review;
+mod intent;
+#[allow(unused_imports)]
+pub(crate) use config_review::{ConfigKind, ConfigReview, ConfigTarget};
+mod soc;
+pub(crate) use ath_observation::{
+    ath_threshold_study, compare_historical_previews, load_ath_continuity,
+    valid_hypothetical_thresholds, AthObservation, AthReadiness, HistoricalPreview,
+    PreviewRevision,
+};
+pub(crate) use intent::{validate_inspection, NativeScheduleTransport, ScheduleExecution};
+pub(crate) use soc::{
+    load_alert_comment_observation, load_alert_comment_observation_page,
+    load_alert_comment_observations, load_alert_comment_plans, load_analysis_review,
+    load_case_comment_plan, load_case_evidence_prefix, load_original_reference_projection,
+    load_period_source_followup, load_selected_report_period, load_soc_handoff,
+    load_source_followup, package_from_receipts, valid_ser_source_batch, valid_source_bundle,
+    verify_soc_handoff, AlertCommentObservation, AnalysisSource, NativeSourceWitness, SocRead,
+    SourceFollowup, DURABLE_ANALYSIS_REVIEW_LIMIT, INLINE_ANALYSIS_REVIEW_LIMIT,
+    MAX_SER_SOURCE_BATCH,
+};
+
+use crate::{
+    pages::{self, Bounds},
+    tools::{self, PageCall, PageOutcome, Plane},
+};
+use reach_gateway::{
+    mcp::BindingReply,
+    sites::{Kind, Site},
+};
+use serde_json::{json, Value};
+use std::time::Instant;
+use uuid::Uuid;
+
+pub(crate) fn eligible(site: &Site) -> bool {
+    site.kind == Kind::Dp
+        && site
+            .account
+            .as_ref()
+            .is_some_and(|account| !account.is_empty())
+}
+
+fn status(code: &str) -> BindingReply {
+    BindingReply::Status(tools::status(code))
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub(super) fn valid_selected_tenant(id: &str) -> bool {
+    valid_id(id)
+        && !["all", "all-tenants", "all_tenants", "root"]
+            .contains(&id.to_ascii_lowercase().as_str())
+}
+fn valid_watcher_handle(id: &str) -> bool {
+    id.len() == 24
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn valid_revision(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn valid_preview_window(start: u64, end: u64) -> bool {
+    end > start && end - start <= 3600000 && end <= crate::now() && end <= 9_007_199_254_740_991
+}
+
+/// Private typed inventory route, not the public MCP operation catalog.
+#[allow(dead_code)]
+pub(crate) enum AthRead<'a> {
+    SavedQueries,
+    SelectedQueries(&'a str),
+    SelectedWatchers(&'a str),
+    SelectedLifecycle {
+        tenant: &'a str,
+        id: &'a str,
+        desired_active: bool,
+        expected_revision: Option<&'a str>,
+    },
+    SelectedWatcher {
+        tenant: &'a str,
+        id: &'a str,
+    },
+    SelectedQuery {
+        tenant: &'a str,
+        id: &'a str,
+    },
+    SelectedQueryDefinition {
+        tenant: &'a str,
+        id: &'a str,
+    },
+    SelectedWatcherReferences {
+        tenant: &'a str,
+        id: &'a str,
+    },
+    SelectedQueryReview {
+        tenant: &'a str,
+        id: &'a str,
+        profile_revision: Option<&'a str>,
+    },
+    PlanSavedQuery {
+        name: &'a str,
+        event_type: &'a str,
+    },
+    PlanInactiveWatcher {
+        name: &'a str,
+        query_id: &'a str,
+        interval_minutes: u64,
+        minimum_hits: u64,
+    },
+    PlanManualRun {
+        id: &'a str,
+        expected_name: &'a str,
+        definition_revision: &'a str,
+    },
+    PinnedPreview {
+        id: &'a str,
+        start: u64,
+        end: u64,
+        query_revision: &'a str,
+        definition_revision: Option<&'a str>,
+        profile_revision: Option<&'a str>,
+    },
+    QueryDependencies {
+        id: &'a str,
+        query_revision: &'a str,
+    },
+    Lifecycle {
+        id: &'a str,
+        definition_revision: &'a str,
+        query_revision: &'a str,
+        expected_active: bool,
+    },
+    SavedQuery(&'a str),
+    SavedDefinition(&'a str),
+    Watchers,
+    Watcher(&'a str),
+    WatcherDefinition(&'a str),
+    RunHistory {
+        id: &'a str,
+        manual: bool,
+    },
+}
+impl AthRead<'_> {
+    #[allow(dead_code)]
+    pub(crate) fn input(self) -> Option<Value> {
+        let (operation, parameters) = match self {
+            Self::SavedQueries => ("query.saved.list", json!({})),
+            Self::SelectedQueries(id) if valid_selected_tenant(id) => (
+                "internal.query.selected_inventory",
+                json!({"selected_tenant_id":id}),
+            ),
+            Self::PlanSavedQuery { name, event_type } => {
+                let p = json!({"name":name,"event_type":event_type});
+                if !intent::valid_creation_input("internal.query.create.plan", &p) {
+                    return None;
+                }
+                ("internal.query.create.plan", p)
+            }
+            Self::PlanInactiveWatcher {
+                name,
+                query_id,
+                interval_minutes,
+                minimum_hits,
+            } => {
+                let p = json!({"name":name,"query_id":query_id,"interval_minutes":interval_minutes,"minimum_hits":minimum_hits});
+                if !intent::valid_creation_input("internal.ath.create.plan", &p) {
+                    return None;
+                }
+                ("internal.ath.create.plan", p)
+            }
+            Self::PlanManualRun {
+                id,
+                expected_name,
+                definition_revision,
+            } if valid_id(id)
+                && !expected_name.is_empty()
+                && expected_name.trim() == expected_name
+                && expected_name.len() <= 256
+                && !expected_name.chars().any(char::is_control)
+                && definition_revision.len() == 64
+                && definition_revision
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) =>
+            {
+                (
+                    "internal.ath.manual.plan",
+                    json!({"id":id,"expected_name":expected_name,"definition_revision":definition_revision}),
+                )
+            }
+            Self::PinnedPreview {
+                id,
+                start,
+                end,
+                query_revision,
+                definition_revision,
+                profile_revision,
+            } if valid_id(id)
+                && valid_preview_window(start, end)
+                && valid_revision(query_revision)
+                && definition_revision.is_none_or(valid_revision)
+                && profile_revision.is_none_or(valid_revision) =>
+            {
+                let mut p =
+                    json!({"id":id,"start":start,"end":end,"query_revision":query_revision});
+                if let Some(revision) = profile_revision {
+                    p["profile_revision"] = json!(revision);
+                }
+                if let Some(revision) = definition_revision {
+                    p["definition_revision"] = json!(revision);
+                }
+                (
+                    if definition_revision.is_some() {
+                        "internal.ath.query.preview"
+                    } else {
+                        "internal.query.saved.test"
+                    },
+                    p,
+                )
+            }
+            Self::Lifecycle {
+                id,
+                definition_revision,
+                query_revision,
+                expected_active,
+            } if valid_id(id)
+                && valid_revision(definition_revision)
+                && valid_revision(query_revision) =>
+            {
+                (
+                    "internal.ath.lifecycle",
+                    json!({"id":id,"definition_revision":definition_revision,
+                    "query_revision":query_revision,"expected_active":expected_active}),
+                )
+            }
+            Self::QueryDependencies { id, query_revision }
+                if valid_id(id) && valid_revision(query_revision) =>
+            {
+                (
+                    "internal.query.dependencies",
+                    json!({"id":id,"query_revision":query_revision}),
+                )
+            }
+            Self::SelectedLifecycle {
+                tenant,
+                id,
+                desired_active,
+                expected_revision,
+            } if valid_selected_tenant(tenant)
+                && valid_watcher_handle(id)
+                && expected_revision.is_none_or(valid_revision) =>
+            {
+                let mut p =
+                    json!({"selected_tenant_id":tenant,"id":id,"desired_active":desired_active});
+                if let Some(revision) = expected_revision {
+                    p["expected_revision"] = json!(revision);
+                }
+                ("internal.ath.selected_lifecycle", p)
+            }
+            Self::SelectedWatchers(tenant) if valid_selected_tenant(tenant) => (
+                "internal.ath.selected_inventory",
+                json!({"selected_tenant_id":tenant}),
+            ),
+            Self::SelectedWatcher { tenant, id }
+                if valid_selected_tenant(tenant) && valid_watcher_handle(id) =>
+            {
+                (
+                    "internal.ath.selected_detail",
+                    json!({"selected_tenant_id":tenant,"id":id}),
+                )
+            }
+            Self::SelectedQuery { tenant, id } if valid_selected_tenant(tenant) && valid_id(id) => {
+                (
+                    "internal.query.selected_detail",
+                    json!({"selected_tenant_id":tenant,"id":id}),
+                )
+            }
+            Self::SelectedQueryDefinition { tenant, id }
+                if valid_selected_tenant(tenant) && valid_id(id) =>
+            {
+                (
+                    "internal.query.selected_definition",
+                    json!({"selected_tenant_id":tenant,"id":id}),
+                )
+            }
+            Self::SelectedWatcherReferences { tenant, id }
+                if valid_selected_tenant(tenant) && valid_watcher_handle(id) =>
+            {
+                (
+                    "internal.ath.selected_references",
+                    json!({"selected_tenant_id":tenant,"id":id}),
+                )
+            }
+            Self::SelectedQueryReview {
+                tenant,
+                id,
+                profile_revision,
+            } if valid_selected_tenant(tenant)
+                && valid_id(id)
+                && profile_revision.is_none_or(valid_revision) =>
+            {
+                let mut p = json!({"selected_tenant_id":tenant,"id":id});
+                if let Some(rev) = profile_revision {
+                    p["profile_revision"] = json!(rev);
+                }
+                ("internal.query.selected_review", p)
+            }
+            Self::SavedQuery(id) if valid_id(id) => ("query.saved.detail", json!({"id":id})),
+            Self::SavedDefinition(id) if valid_id(id) => {
+                ("query.saved.definition", json!({"id":id}))
+            }
+            Self::WatcherDefinition(id) if valid_id(id) => {
+                ("ath.definition.read", json!({"id":id}))
+            }
+            Self::Watchers => ("alert.watcher.list", json!({})),
+            Self::Watcher(id) if valid_id(id) => ("alert.watcher.detail", json!({"id":id})),
+            Self::RunHistory { id, manual } if valid_id(id) => (
+                "ath.run.history",
+                json!({"id":id,"kind":if manual {"manual"} else {"scheduled"}}),
+            ),
+            _ => return None,
+        };
+        Some(json!({"operation":operation,"parameters":parameters}))
+    }
+}
+
+/// Independent Core validation of the public fixed-account preview projection.
+fn public_preview_result(body: &Value, ath: bool, id: &str, start: u64, end: u64) -> bool {
+    let d = &body["data"];
+    body.as_object().is_some_and(|o| o.len() == 2)
+        && d.as_object()
+            .is_some_and(|o| o.len() == if ath { 8 } else { 6 })
+        && d["id"] == id
+        && d["window_start"] == start
+        && d["window_end"] == end
+        && d["completeness"] == "unverified"
+        && d["reported_total"].as_u64().is_some_and(|n| {
+            n <= 9_007_199_254_740_991
+                && d["match_observed"] == json!(n > 0)
+                && (!ath
+                    || d["minimum_hits"].as_u64().is_some_and(|h| {
+                        h > 0 && h <= 9_007_199_254_740_991 && d["threshold_met"] == json!(n >= h)
+                    }))
+        })
+}
+
+pub(crate) async fn preview(
+    plane: &dyn Plane,
+    scope: &reach_lease::work::Scope,
+    args: Value,
+    bounds: Bounds,
+) -> BindingReply {
+    let member = &scope.member;
+    let Some(object) = args.as_object() else {
+        return status("INVALID_INPUT");
+    };
+    if object.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "site_id" | "page_id" | "kind" | "id" | "start" | "end"
+        )
+    }) {
+        return status("INVALID_INPUT");
+    }
+    let operation = match args["kind"].as_str() {
+        Some("saved_query") => "query.saved.test",
+        Some("ath") => "ath.query.preview",
+        _ => return status("INVALID_INPUT"),
+    };
+    let Some(id) = args["id"].as_str().filter(|id| valid_id(id)) else {
+        return status("INVALID_INPUT");
+    };
+    let Some(site_id) = args["site_id"]
+        .as_str()
+        .filter(|id| Uuid::parse_str(id).is_ok_and(|value| value.to_string() == *id))
+    else {
+        return status("INVALID_INPUT");
+    };
+    let (Some(start), Some(end)) = (args["start"].as_u64(), args["end"].as_u64()) else {
+        return status("INVALID_INPUT");
+    };
+    if end <= start || end - start > 3_600_000 || end > crate::now() || end > 9_007_199_254_740_991
+    {
+        return status("INVALID_INPUT");
+    }
+    let requested_page = match object.get("page_id") {
+        None => None,
+        Some(value) => match value.as_str().filter(|page| valid_id(page)) {
+            Some(page) => Some(page),
+            None => return status("INVALID_INPUT"),
+        },
+    };
+    if bounds.cancellation.is_cancelled() || bounds.deadline <= Instant::now() {
+        return status("DEADLINE_REACHED");
+    }
+    let sites = match plane.sites(member) {
+        Ok(sites) => sites,
+        Err(code) => return status(code),
+    };
+    let Some(site) = sites
+        .iter()
+        .find(|site| site.site_id.to_string() == site_id && eligible(site))
+    else {
+        return status("ROUTE_UNAVAILABLE");
+    };
+    if let Err(answer) = pages::ready_site(plane, member, site).await {
+        return answer;
+    }
+    let Some(pages) = plane.pages(member, site_id).await else {
+        return status("ROUTE_UNAVAILABLE");
+    };
+    let page = match requested_page {
+        Some(page) if pages.iter().any(|known| known == page) => page.to_owned(),
+        None if pages.len() == 1 => pages[0].clone(),
+        _ => return status("ROUTE_UNAVAILABLE"),
+    };
+    let remaining = bounds
+        .deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis() as u64;
+    if remaining <= 1100 || bounds.cancellation.is_cancelled() {
+        return status("DEADLINE_REACHED");
+    }
+    let outcome = plane
+        .native_page_call(
+            scope,
+            site_id,
+            PageCall {
+                operation: "native_read".into(),
+                page: page.clone(),
+                input: json!({"operation":operation,"parameters":{"id":id,"start":start,"end":end}}),
+                deadline_ms: remaining - 1100,
+                cancellation: bounds.cancellation.clone(),
+            },
+        )
+        .await;
+    if bounds.cancellation.is_cancelled() || bounds.deadline <= Instant::now() {
+        return status("DEADLINE_REACHED");
+    }
+    match outcome {
+        PageOutcome::Done { body, pages } if pages.contains(&page) => {
+            if body["status"] == "OK" {
+                if !public_preview_result(&body, operation == "ath.query.preview", id, start, end) {
+                    return status("UPSTREAM_ERROR");
+                }
+            } else if !matches!(
+                body["status"].as_str(),
+                Some(
+                    "AUTH_REQUIRED"
+                        | "FORBIDDEN"
+                        | "CONFLICT"
+                        | "NOT_OBSERVED"
+                        | "REVISION_CHANGED"
+                        | "INVALID_INPUT"
+                        | "UPSTREAM_ERROR"
+                        | "BROWSER_BUSY"
+                        | "DEADLINE_REACHED"
+                        | "UNVERIFIED_OPERATION"
+                        | "LIMIT_EXCEEDED"
+                )
+            ) {
+                return status("UPSTREAM_ERROR");
+            } else {
+                // No unverified data may accompany a failed projection.
+                return status(body["status"].as_str().unwrap());
+            }
+            BindingReply::Status(pages::annotate(body, site_id, Some(&page)))
+        }
+        PageOutcome::Bare(body) if body["status"] != "OK" => {
+            status(body["status"].as_str().unwrap_or("UPSTREAM_ERROR"))
+        }
+        PageOutcome::Timeout | PageOutcome::Cancelled => status("DEADLINE_REACHED"),
+        PageOutcome::Busy => status("BROWSER_BUSY"),
+        _ => status("ROUTE_UNAVAILABLE"),
+    }
+}
+
+/// Scoped target of the private Traffic configuration revision read.
+#[allow(dead_code)]
+pub(crate) struct TrafficConfigTarget<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) kind: &'a str,
+    pub(crate) cust_id: &'a str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::tests::{site, Fake, PUBLIC};
+    use std::time::Duration;
+    use tokio_util::sync::CancellationToken;
+
+    fn test_scope() -> reach_lease::work::Scope {
+        reach_lease::work::Scope {
+            member: "member".into(),
+            work: "ws_11111111111111111111111111111111".into(),
+            generation: 1,
+        }
+    }
+    fn bounds() -> Bounds {
+        Bounds {
+            deadline: Instant::now() + Duration::from_secs(30),
+            cancellation: CancellationToken::new(),
+        }
+    }
+
+    fn result(reply: BindingReply) -> Value {
+        match reply {
+            BindingReply::Status(value) => value,
+            _ => panic!("expected status"),
+        }
+    }
+
+    #[tokio::test]
+    async fn reviewed_preview_routes_to_exact_registered_page() {
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let id = dp.site_id.to_string();
+        let fake = Fake::new(vec![dp.clone()])
+            .with_live(true, false, &dp)
+            .with_pages(&["p1"])
+            .then(PageOutcome::Done {
+                pages: vec!["p1".into()],
+                body: json!({"status":"OK","data":{"id":"watcher","window_start":1000,"window_end":2000,"reported_total":3,"match_observed":true,"completeness":"unverified","minimum_hits":2,"threshold_met":true}}),
+            });
+        let answer = result(
+            preview(
+                &fake,
+                &test_scope(),
+                json!({"site_id":id,"kind":"ath","id":"watcher","start":1000,"end":2000}),
+                bounds(),
+            )
+            .await,
+        );
+        assert_eq!(answer["status"], "OK");
+        assert_eq!(answer["site_id"], id);
+        assert_eq!(answer["page_id"], "p1");
+        let world = fake.world.lock().unwrap();
+        assert_eq!(world.page_calls.len(), 1);
+        assert_eq!(world.page_calls[0].0, "native_read");
+        assert_eq!(world.page_calls[0].1, "p1");
+        assert_eq!(
+            world.page_calls[0].2,
+            json!({"operation":"ath.query.preview","parameters":{"id":"watcher","start":1000,"end":2000}})
+        );
+    }
+
+    #[tokio::test]
+    async fn public_preview_rejects_substituted_projection_and_strips_failed_data() {
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let args =
+            json!({"site_id":dp.site_id,"kind":"ath","id":"watcher","start":1000,"end":2000});
+        let valid = json!({"status":"OK","data":{"id":"watcher","window_start":1000,"window_end":2000,"reported_total":3,"match_observed":true,"completeness":"unverified","minimum_hits":2,"threshold_met":true}});
+        let mut variants = Vec::new();
+        for (key, value) in [
+            ("id", json!("other")),
+            ("window_end", json!(2001)),
+            ("match_observed", json!(false)),
+            ("threshold_met", json!(false)),
+            ("minimum_hits", json!(0)),
+            ("reported_total", json!(9007199254740992u64)),
+            ("tenant_id", json!("foreign")),
+        ] {
+            let mut invalid = valid.clone();
+            invalid["data"][key] = value;
+            variants.push((invalid, "UPSTREAM_ERROR"));
+        }
+        variants.push((
+            json!({"status":"FORBIDDEN","data":{"tenant_id":"foreign"}}),
+            "FORBIDDEN",
+        ));
+        for (body, expected) in variants {
+            let fake = Fake::new(vec![dp.clone()])
+                .with_live(true, false, &dp)
+                .with_pages(&["p1"])
+                .then(PageOutcome::Done {
+                    pages: vec!["p1".into()],
+                    body,
+                });
+            let result = result(preview(&fake, &test_scope(), args.clone(), bounds()).await);
+            assert_eq!(result, json!({"status":expected}));
+        }
+    }
+
+    #[tokio::test]
+    async fn generic_public_unknown_page_and_unreviewed_input_never_dispatch() {
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let web = site("Web", "https://web.example", Kind::Generic, None);
+        let fake = Fake::new(vec![dp.clone(), web.clone()])
+            .with_live(true, false, &dp)
+            .with_pages(&["p1"])
+            .with_public(&["w1"]);
+        let args =
+            json!({"site_id":dp.site_id,"kind":"saved_query","id":"query","start":1000,"end":2000});
+        for patch in [
+            json!({"site_id":web.site_id}),
+            json!({"site_id":PUBLIC}),
+            json!({"page_id":"w1"}),
+            json!({"kind":"run_now"}),
+            json!({"account":"different"}),
+            json!({"end":3_602_000}),
+        ] {
+            let mut input = args.clone();
+            for (key, value) in patch.as_object().unwrap() {
+                input[key] = value.clone();
+            }
+            let answer = result(preview(&fake, &test_scope(), input, bounds()).await);
+            assert_ne!(answer["status"], "OK");
+        }
+        assert!(fake.world.lock().unwrap().page_calls.is_empty());
+    }
+}

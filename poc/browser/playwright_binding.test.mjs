@@ -1,7 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import https from "node:https";
-import {readdir,readFile} from "node:fs/promises";
+import {mkdtemp,readdir,readFile,rm} from "node:fs/promises";
+import {createRegisteredNativeReads} from "./registered_native_reads.mjs";
 import {ownerMarker,processStart} from "./browser_runtime_cleanup.mjs";
 import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
@@ -301,5 +302,221 @@ test("D2 universal binding disposal after Chromium SIGKILL is clean and idempote
    await assert.rejects(fetch(main.relay,{signal:AbortSignal.timeout(1000)}),error=>error?.cause?.code==="ECONNREFUSED");
  }finally{
    try{await binding?.dispose();}finally{await new Promise(resolve=>server.close(resolve));}
+ }
+});
+
+
+test("G04 registered Browser and Native preview share one real Chromium sign-in",{timeout:45000},async()=>{
+ const {key,cert,pin}=await createRelayCertificate();
+ const build="synthetic-registered-carrier-build",digest=createHash("sha256").update(build).digest("hex");
+ const end=Math.floor(Date.now()/1000)*1000,start=end-60000;
+ const identity={name:"fixture",user_id:"fixture-user",user_role:"tenant",cust_id:"tenant-fixture",org_id:"org-fixture"};
+ const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
+   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
+ ]}]};
+ const definition=minutes=>{
+   const interval=minutes+"m",scheduled="{{ctx.trigger.scheduled_time}}";
+   return {input:{search:{indices:["aella-ser-*"],reference:"query-1",aggs:{},
+     time_range:{range:{write_time:{gte:scheduled+"||-"+interval,lte:scheduled}}}}},
+     trigger:{schedule:{interval}},condition:{compare:{"ctx.payload.hits.total.value":{gte:2}}},
+     actions:{},metadata:{name:"Fixture ATH",query_id:"query-1",interval:{type:"m",value:minutes},actions:{}}};
+ };
+ let fixtureMinutes=5;
+ let logins=0,queries=0,foreign=false,mutations=0;
+ const created=new Map(); let createPosts=0,readbackForeign=false;
+ const server=https.createServer({key,cert},async(req,res)=>{
+   const json=(data,status=200)=>res.writeHead(status,{"content-type":"application/json"}).end(JSON.stringify(data));
+   const authenticated=/(?:^|;\s*)fixture_session=valid(?:;|$)/u.test(req.headers.cookie??"");
+   if(req.url==="/"&&req.method==="GET")
+     return res.writeHead(200,{"content-type":"text/html"}).end("<main>Registered DP fixture</main>");
+   if(req.url==="/fixture-login"&&req.method==="POST"){
+     logins++;
+     return res.writeHead(204,{"set-cookie":"fixture_session=valid; Secure; HttpOnly; SameSite=Strict; Path=/"}).end();
+   }
+   if(req.url==="/auth/is_authenticated")return json({isAuthenticated:authenticated});
+   if(req.url==="/auth/build_hash")return json({data:build});
+   if(!authenticated)return json({},401);
+   if(req.url==="/auth/getcurrentuser")return json({data:foreign?{...identity,user_id:"other-user"}:identity});
+   for(const resource of ["queries","alert_watchers"]){
+     const base="/api/"+resource;
+     if(req.url===base+"?cust_id="+identity.cust_id&&req.method==="GET")
+       return json({data:[...created.values()].filter(v=>v.resource===resource).map(v=>v.data)});
+     if(req.url===base&&req.method==="POST"){
+       createPosts++;
+       if(req.headers["x-isoc-native-effect"]!==undefined)return json({},400);
+       const chunks=[];for await(const chunk of req)chunks.push(chunk);
+       const body=JSON.parse(Buffer.concat(chunks));
+       const id=resource==="queries"?"created-query":"created-watcher";
+       if(created.has(id))return json({},409);
+       created.set(id,{resource,data:{...body,id,org_id:identity.org_id,...(resource==="queries"?{type:"query"}:{})}});
+       return json({data:{id}},201);
+     }
+     if(req.url.startsWith(base+"/created-")&&req.method==="GET"){
+       const row=created.get(req.url.slice(base.length+1));
+       if(!row||row.resource!==resource)return json({},404);
+       return json({data:readbackForeign?{...row.data,cust_id:"wrong-tenant"}:row.data});
+     }
+   }
+   if(req.url==="/api/queries/query-1"&&req.method==="GET")
+     return json({data:{id:"query-1",name:"Fixture query",type:"query",cust_id:identity.cust_id,org_id:identity.org_id,conditions}});
+   if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="GET")
+     return json({data:{id:"watcher-1",name:"Fixture ATH",cust_id:identity.cust_id,org_id:identity.org_id,
+       tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false,conf:JSON.stringify(definition(fixtureMinutes))}});
+   if(req.url==="/api/alert_watchers/watcher-1"&&req.method==="PUT"){
+     mutations++;
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     const expected={name:"Fixture ATH",conf:JSON.stringify(definition(9)),cust_id:identity.cust_id,
+       tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:false};
+     if(req.headers["x-isoc-native-effect"]!==undefined||Buffer.concat(chunks).toString()!==JSON.stringify(expected))
+       return json({},400);
+     fixtureMinutes=9;
+     return json({data:{id:"watcher-1"}});
+   }
+   if(req.url==="/api/queries/_test"&&req.method==="POST"){
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     let received;try{received=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
+     const expected={type:"query",cust_id:identity.cust_id,data_source:["aella-ser-*"],
+       time_range:{type:"absolute",from:start/1000,to:end/1000},conditions,limit:1};
+     try{assert.deepEqual(received,expected);}catch{return json({},400);}
+     queries++;
+     return json({data:{total:3,results:[{_source:{tenantid:identity.cust_id,event_type:"fixture-event",timestamp:start,private:"discard"}}]}});
+   }
+   if(!["GET","HEAD"].includes(req.method))mutations++;
+   return json({},404);
+ });
+ const directory=await mkdtemp("/dev/shm/isoc-native-read-fixture-"),previous=process.env.TMPDIR;
+ process.env.TMPDIR=directory;
+ let binding,human;
+ try{
+   await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+   const origin="https://127.0.0.1:"+server.address().port;
+   binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,connectAddress:"127.0.0.1",
+     generic:true,registeredSite:true,workerOwned:true,registeredNativeAccount:"fixture",
+     createRegisteredReads:createRegisteredNativeReads,loginTtlMs:30000,sessionTtlMs:30000,
+     attachHuman:async info=>{
+       human=info;
+       // Synthetic build substitution only at this fixture's Playwright call.
+       // Production registry, carrier and proof never accept a caller build.
+       const evaluate=info.page.evaluate.bind(info.page);
+       info.page.evaluate=(fn,input)=>evaluate(fn,fn===browserRead?{...input,buildDigest:digest}:input);
+       await info.page.waitForLoadState("domcontentloaded");
+       return {revoke:async()=>true,close:async()=>{}};
+     }});
+   const saved={operation:"query.saved.test",parameters:{id:"query-1",start,end}};
+   const ath={operation:"ath.query.preview",parameters:{id:"watcher-1",start,end}};
+   assert.equal((await binding.executeRegisteredNativeRead("unavailable",saved)).status,"AUTH_REQUIRED");
+   assert.equal(await human.page.evaluate(()=>fetch("/fixture-login",{method:"POST"}).then(r=>r.status)),204);
+   assert.equal(await human.returnControl(human.page),true);
+   const [page]=binding.listPages();
+   assert.ok(page?.id);
+   assert.equal(typeof page.ui.observe,"function");
+   assert.equal((await page.ui.observe({view:"content"})).status,"OK");
+   const tested=await binding.executeRegisteredNativeRead(page.id,saved);
+   assert.deepEqual(tested,{status:"OK",data:{id:"query-1",window_start:start,window_end:end,
+     reported_total:3,match_observed:true,completeness:"unverified"}});
+   const preview=await binding.executeRegisteredNativeRead(page.id,ath);
+   assert.deepEqual(preview,{status:"OK",data:{id:"watcher-1",window_start:start,window_end:end,
+     reported_total:3,match_observed:true,completeness:"unverified",minimum_hits:2,threshold_met:true}});
+   const parameters={id:"watcher-1",name:"Fixture ATH",query_id:"query-1",expected_minutes:5,interval_minutes:8,minimum_hits:2};
+   const plan=await binding.executeRegisteredNativeRead(page.id,{operation:"internal.ath.schedule.plan",parameters});
+   assert.equal(plan.status,"NATIVE_PLAN");
+   assert.match(plan.data.query_revision,/^[a-f0-9]{64}$/);
+   assert.match(plan.data.identity_binding,/^[a-f0-9]{64}$/);
+   assert.equal(plan.data.build_revision,digest);
+   assert.equal(plan.data.tenant_id,identity.cust_id);
+   assert.equal(plan.data.organization_id,identity.org_id);
+   assert.equal(plan.data.body.conf,JSON.stringify(definition(8)));
+   assert.equal(plan.data.body_json,JSON.stringify(plan.data.body));
+   const recover={operation:"internal.ath.schedule.reconcile",parameters:{...parameters,query_revision:plan.data.query_revision}};
+   assert.equal((await binding.executeRegisteredNativeRead(page.id,recover)).status,"NOT_OBSERVED");
+   // Simulate an already committed effect at the fixture server; no request
+   // from this carrier may change it.
+   fixtureMinutes=8;
+   const witness=await binding.executeRegisteredNativeRead(page.id,recover);
+   assert.equal(witness.status,"OK");
+   assert.equal(witness.data.identity_binding,plan.data.identity_binding);
+   assert.equal(witness.data.registry_revision,plan.data.registry_revision);
+   assert.equal(witness.data.query_revision,plan.data.query_revision);
+   assert.equal(witness.data.build_revision,plan.data.build_revision);
+   assert.equal(witness.data.tenant_id,plan.data.tenant_id);
+   assert.equal(witness.data.organization_id,plan.data.organization_id);
+   assert.equal(witness.data.interval_minutes,8);
+   assert.equal((await binding.executeRegisteredNativeRead(page.id,{operation:"ath.definition.schedule",parameters})).status,"UNVERIFIED_OPERATION");
+   assert.equal((await binding.executeRegisteredNativeRead(page.id,{...ath,operation:"ath.run.manual"})).status,"UNVERIFIED_OPERATION");
+   assert.deepEqual([logins,queries,mutations],[1,2,0]);
+   // The private effect path is separate from native_read and uses only the
+   // exact cached plan from this allocation. The fixture server checks the
+   // original wire body, existing session cookie and absence of the marker.
+   const next={...parameters,expected_minutes:8,interval_minutes:9};
+   const planned=await binding.executeRegisteredNativeRead(page.id,{operation:"internal.ath.schedule.plan",parameters:next});
+   assert.equal(planned.status,"NATIVE_PLAN");
+   const effect={operation:"ath.definition.schedule",parameters:next,plan:planned.data};
+   assert.equal((await binding.executeRegisteredNativeEffect(page.id,{...effect,plan:{...planned.data,body_json:"{}"}})).status,"CONFLICT");
+   const evaluate=human.page.evaluate.bind(human.page);
+   human.page.evaluate=async(fn,input)=>{
+     if(fn!==browserRead||!input?.nativeEffect)return evaluate(fn,input);
+     const attempt=(body)=>evaluate(async({marker,body})=>{
+       try{await fetch("/api/alert_watchers/watcher-1",{method:"PUT",headers:{"Content-Type":"application/json","X-ISOC-Native-Effect":marker},body});return true;}
+       catch{return false;}
+     },{marker:input.nativeEffect,body});
+     assert.equal(await attempt("{}"),false,"wrong body must not be sent");
+     const result=await evaluate(fn,input);
+     assert.equal(await attempt(planned.data.body_json),false,"duplicate exact request must not be sent");
+     return result;
+   };
+   const executed=await binding.executeRegisteredNativeEffect(page.id,effect);
+   assert.deepEqual(executed,{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"OK"}});
+   assert.equal((await binding.executeRegisteredNativeEffect(page.id,effect)).status,"CONFLICT");
+   const verified=await binding.executeRegisteredNativeRead(page.id,{operation:"internal.ath.schedule.reconcile",
+     parameters:{...next,query_revision:planned.data.query_revision}});
+   assert.equal(verified.status,"OK");
+   assert.equal(verified.data.interval_minutes,9);
+   human.page.evaluate=evaluate;
+   for(const [operation,planOperation,reconcileOperation,parameters,id] of [
+     ["query.saved.create","internal.query.create.plan","internal.query.create.reconcile",{name:"New query",event_type:"dns"},"created-query"],
+     ["ath.definition.create","internal.ath.create.plan","internal.ath.create.reconcile",{name:"New ATH",query_id:"query-1",interval_minutes:5,minimum_hits:2},"created-watcher"]
+   ]){
+     const p=await binding.executeRegisteredNativeRead(page.id,{operation:planOperation,parameters});
+     assert.equal(p.status,"NATIVE_PLAN");
+     const effect={operation,parameters,plan:p.data};
+     assert.equal((await binding.executeRegisteredNativeRead(page.id,{operation,parameters})).status,"UNVERIFIED_OPERATION");
+     assert.equal((await binding.executeRegisteredNativeEffect(page.id,{...effect,plan:{...p.data,body_json:"{}"}})).status,"CONFLICT");
+     const base=operation==="query.saved.create"?"/api/queries":"/api/alert_watchers";
+     human.page.evaluate=async(fn,input)=>{
+       if(fn!==browserRead||!input?.nativeEffect)return evaluate(fn,input);
+       const attempt=(body)=>evaluate(async({marker,body,base})=>{
+         try{await fetch(base,{method:"POST",headers:{"Content-Type":"application/json","X-ISOC-Native-Effect":marker},body});return true;}
+         catch{return false;}
+       },{marker:input.nativeEffect,body,base});
+       assert.equal(await attempt("{}"),false);
+       const result=await evaluate(fn,input);
+       assert.equal(await attempt(p.data.body_json),false);
+       return result;
+     };
+     const result=await binding.executeRegisteredNativeEffect(page.id,effect);
+     assert.deepEqual(result,{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"NATIVE_CREATION_RECEIPT",assigned_id:id}});
+     assert.equal((await binding.executeRegisteredNativeEffect(page.id,effect)).status,"CONFLICT");
+     human.page.evaluate=evaluate;
+     const {body,body_json,...scope}=p.data;
+     const reconciliation={operation:reconcileOperation,parameters:{...parameters,...scope,assigned_id:id}};
+     readbackForeign=true;
+     assert.equal((await binding.executeRegisteredNativeRead(page.id,reconciliation)).status,"NOT_OBSERVED");
+     readbackForeign=false;
+     const witness=await binding.executeRegisteredNativeRead(page.id,reconciliation);
+     assert.deepEqual(witness,{status:"OK",data:{id,...scope}});
+     assert.equal((await binding.executeRegisteredNativeRead(page.id,{...reconciliation,parameters:{...reconciliation.parameters,assigned_id:"unknown"}})).status,"NOT_OBSERVED");
+   }
+   assert.equal(createPosts,2);
+   foreign=true;
+   assert.equal((await binding.executeRegisteredNativeRead(page.id,recover)).status,"AUTH_REQUIRED");
+   assert.equal((await binding.executeRegisteredNativeRead(page.id,ath)).status,"AUTH_REQUIRED");
+   assert.deepEqual([logins,queries,mutations],[1,2,1]);
+ }finally{
+   try{await binding?.dispose();}finally{
+     server.closeAllConnections();
+     if(server.listening)await new Promise(resolve=>server.close(resolve));
+     if(previous===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=previous;
+     await rm(directory,{recursive:true,force:true});
+   }
  }
 });

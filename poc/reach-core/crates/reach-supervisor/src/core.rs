@@ -193,6 +193,10 @@ pub trait ProcessControl: Send + Sync + 'static {
     fn kill(&self);
     /// Block until the worker has exited and been reaped.
     fn wait(&self);
+    /// Positive OS child-wait evidence, not a virtual process or PID lookup.
+    fn reaped_child(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone)]
@@ -295,6 +299,7 @@ pub struct Core {
     queued_bytes: Arc<AtomicUsize>,
     process: Arc<dyn ProcessControl>,
     owner_start: Option<String>,
+    native_reap: std::sync::atomic::AtomicBool,
     events: Mutex<Events>,
     events_cv: Condvar,
 }
@@ -415,6 +420,7 @@ impl Core {
             queued_bytes: Arc::clone(&queued_bytes),
             process,
             owner_start,
+            native_reap: std::sync::atomic::AtomicBool::new(false),
             events: Mutex::new(Events {
                 queue: VecDeque::new(),
                 dropped: 0,
@@ -513,6 +519,10 @@ impl Core {
         } else {
             None
         }
+    }
+
+    pub fn native_reap_confirmed(&self) -> bool {
+        self.native_reap.load(std::sync::atomic::Ordering::Acquire)
     }
 
     // ---- ordered events -------------------------------------------------------------
@@ -692,8 +702,12 @@ impl Core {
 
     fn exited(self: &Arc<Self>) {
         self.lose(false);
-        let profile = lock(&self.st).profile.clone();
+        let (profile, profile_ok) = {
+            let st = lock(&self.st);
+            (st.profile.clone(), st.profile_ok)
+        };
         let mut clean = true;
+        let mut verified_sweep = false;
         match &self.owner_start {
             Some(start) => {
                 let identity = OwnerIdentity {
@@ -709,11 +723,21 @@ impl Core {
                     reap: &reap,
                     strict: true,
                 };
-                if reap::sweep_worker_profiles(&sweep).is_err() {
-                    clean = false;
+                match reap::sweep_worker_profiles(&sweep) {
+                    Ok(removed) => {
+                        verified_sweep = profile_ok
+                            && profile
+                                .as_ref()
+                                .and_then(|p| p.file_name())
+                                .and_then(|n| n.to_str())
+                                .is_some_and(|name| removed.iter().any(|r| r == name));
+                    }
+                    Err(_) => clean = false,
                 }
                 if let Some(profile) = &profile {
-                    if std::fs::symlink_metadata(profile).is_ok() {
+                    if !std::fs::symlink_metadata(profile)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                    {
                         clean = false;
                     }
                 }
@@ -724,6 +748,12 @@ impl Core {
                 }
             }
         }
+        // Native recovery is stricter than ordinary scheduler cleanup:
+        // only a real reaped child and an explicitly swept verified profile.
+        self.native_reap.store(
+            clean && verified_sweep && self.process.reaped_child(),
+            std::sync::atomic::Ordering::Release,
+        );
         {
             let mut st = lock(&self.st);
             st.ended = Some(clean);

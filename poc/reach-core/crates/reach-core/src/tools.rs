@@ -121,6 +121,14 @@ pub(crate) trait Plane: Send + Sync {
     fn link(&self, id: &str) -> String;
     /// The pages the member's open browser for the site has now; `None` when that site is not open.
     fn pages<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, Option<Vec<String>>>;
+    fn native_page_call<'a>(
+        &'a self,
+        scope: &'a reach_lease::work::Scope,
+        id: &'a str,
+        call: PageCall,
+    ) -> BoxFuture<'a, PageOutcome> {
+        self.page_call(&scope.member, id, call)
+    }
     /// Runs one page operation in the member's open browser for the site.
     fn page_call<'a>(
         &'a self,
@@ -1067,6 +1075,17 @@ impl Plane for CorePlane {
         Box::pin(self.workers.close_public(member, &self.work))
     }
 
+    fn native_page_call<'a>(
+        &'a self,
+        scope: &'a reach_lease::work::Scope,
+        id: &'a str,
+        call: PageCall,
+    ) -> BoxFuture<'a, PageOutcome> {
+        if scope.work != self.work {
+            return Box::pin(async { PageOutcome::Gone });
+        }
+        Box::pin(self.workers.native_page_read(scope, id, call))
+    }
     fn page_call<'a>(
         &'a self,
         member: &'a str,

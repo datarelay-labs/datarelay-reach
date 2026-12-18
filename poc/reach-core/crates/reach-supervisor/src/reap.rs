@@ -230,9 +230,15 @@ pub fn sweep_worker_profiles(sweep: &Sweep) -> io::Result<Vec<String>> {
     let mut removed = Vec::new();
     let entries = match fs::read_dir(sweep.root) {
         Ok(entries) => entries,
+        Err(e) if sweep.strict => return Err(e),
         Err(_) => return Ok(removed),
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) if sweep.strict => return Err(e),
+            Err(_) => continue,
+        };
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if !is_worker_profile_name(name) {
@@ -385,6 +391,15 @@ mod tests {
         assert!(kept.exists());
         // The browser tree is reaped while the directory still exists.
         assert_eq!(order.borrow().as_slice(), [(dead, true)]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn missing_profile_root_is_not_confirmed_in_strict_sweep() {
+        let root = temp("missing-root");
+        let absent = root.join("absent");
+        let reap = |_: &Path| panic!("no profile root to reap");
+        assert!(sweep_worker_profiles(&sweep(&absent, None, &reap)).is_err());
         fs::remove_dir_all(&root).unwrap();
     }
 

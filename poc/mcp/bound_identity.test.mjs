@@ -78,6 +78,29 @@ test("tenant candidate requires existing native identity and denies stale result
  assert.equal((await createReadGateway(b).invoke("execute_operation",{operation_id:"tenant.list",parameters:{}})).status,"UNVERIFIED_OPERATION");
 });
 
+test("selected tenant candidate rejects substituted scope and never grants operation authority",async()=>{
+ let mode="ok",calls=0,identity="a".repeat(64);
+ const b=bindNativeIdentity({status:async()=>({authenticated:true}),
+  identityBinding:async(expected,binding)=>({authenticated:true,current_user_read:true,
+   identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),
+  inspectTenants:async(expected,binding,p)=>{
+   calls++;assert.equal(expected,"fixture");assert.equal(binding,"a".repeat(64));assert.ok(Object.isFrozen(p));
+   if(mode==="missing")return {status:"NOT_OBSERVED"};
+   if(mode==="lost")identity="b".repeat(64);
+   return {status:"OK",data:{selected_tenant_id:mode==="foreign"?"other":p.selected_tenant_id,
+     role:"root",source:"native_roster",authorization:mode==="grant"?"granted":"unverified"}};
+  }},"fixture");
+ for(const p of [{selected_tenant_id:"all-tenants"},{selected_tenant_id:"tenant-a",role:"root"},{},[]])
+  assert.deepEqual(await b.inspectTenantCandidate(p),{status:"INVALID_INPUT"});
+ assert.equal(calls,0);
+ const p={selected_tenant_id:"tenant-a"};
+ assert.deepEqual(await b.inspectTenantCandidate(p),{status:"OK",data:{...p,role:"root",source:"native_roster",authorization:"unverified"}});
+ for(const [m,status] of [["foreign","UPSTREAM_ERROR"],["grant","UPSTREAM_ERROR"],["missing","NOT_OBSERVED"],["lost","AUTH_REQUIRED"]]){
+  mode=m;assert.deepEqual(await b.inspectTenantCandidate(p),{status});
+ }
+ assert.equal((await createReadGateway(b).invoke("execute_operation",{operation_id:"tenant.list",parameters:p})).status,"INVALID_INPUT");
+});
+
 test("inventory reads are trusted-only and preserve native identity and strict projections",async()=>{
  let active=false,identity="a".repeat(64),mode="ok",calls=0;
  const p=bindNativeIdentity({status:async()=>({authenticated:active}),identityBinding:async(expected,binding)=>({authenticated:active,current_user_read:active,identity_match:expected==="fixture"&&(binding===null||binding===identity),...(binding===null?{binding:identity}:{})}),inspectInventory:async(id,expected,binding)=>{
@@ -472,4 +495,89 @@ test("private text chart creation validates input and emits only verified metada
  assert.equal(calls,0);
  assert.deepEqual(await p.createTextChartCandidate(input),{status:"OK",data:{id,title:input.title}});
  assert.deepEqual(await p.createTextChartCandidate(input),{status:"OUTCOME_UNKNOWN"});
+});
+
+test("selected case relation is exact and does not widen the bound proof",async()=>{
+ const binding="a".repeat(64),tenant="tenant-a",ref={id:"alert-1",index:"aella-ser-fixture"};
+ let mode="normal",calls=0;
+ const p=bindNativeIdentity({status:async()=>({authenticated:true}),
+  identityBinding:async(expected,pin)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(pin===null||pin===binding),...(pin===null?{binding}:{})}),
+  inspectInventory:async(op,account,pin,args)=>{
+   calls++;assert.equal(op,"case.detail");assert.equal(account,"fixture");assert.equal(pin,binding);
+   assert.equal(args.selected_tenant_id,tenant);assert.equal(args.id,"case-1");
+   const related=mode==="wrong"?{...ref,id:"other"}:ref;
+   return {status:"OK",data:{id:"case-1",cust_id:mode==="foreign"?"tenant-b":tenant,status:"New",severity:"Low",
+      alert_count:mode==="empty"?0:1,selected_tenant_id:tenant,organization_evidence:"not_returned",execution_authority:"unverified",
+      ...(args.alert&&mode!=="missing"?{related_alert:related}:{})}};
+  }},"fixture");
+ const input={selected_tenant_id:tenant,id:"case-1",alert:ref};
+ const run=()=>p.inspectInventoryCandidate("case.detail",input);
+ const good=await run();assert.equal(good.status,"OK");assert.deepEqual(good.data.related_alert,ref);
+ for(const m of ["wrong","foreign","empty","missing"]){mode=m;assert.deepEqual(await run(),{status:"UPSTREAM_ERROR"});}
+ mode="normal";
+ assert.equal((await p.inspectInventoryCandidate("case.detail",{...input,alert:{...ref,index:"../other"}})).status,"INVALID_INPUT");
+ assert.equal((await p.inspectInventoryCandidate("case.detail",{...input,selected_tenant_id:"all-tenants"})).status,"INVALID_INPUT");
+ assert.equal(calls,5);
+ const summary=await p.inspectInventoryCandidate("case.detail",{selected_tenant_id:tenant,id:"case-1"});
+ assert.equal(summary.status,"OK");assert.equal(Object.hasOwn(summary.data,"related_alert"),false);
+});
+test("bound selected case alerts preserves pinned pages and rejects forged coverage",async()=>{
+ const binding="a".repeat(64),tenant="tenant-a",revision="b".repeat(64);
+ let mode="normal",calls=0;
+ const proof={status:async()=>({authenticated:true}),
+  identityBinding:async(expected,pin)=>({authenticated:true,current_user_read:true,identity_match:expected==="fixture"&&(pin===null||pin===binding),...(pin===null?{binding}:{})}),
+  inspectInventory:async(op,account,pin,args)=>{
+   calls++;assert.equal(op,"case.detail");assert.equal(account,"fixture");assert.equal(pin,binding);
+   assert.deepEqual(args,{id:"case-1",selected_tenant_id:tenant,include_alerts:true,offset:20,expected_revision:revision});
+   if(mode==="drift")return {status:"REVISION_CHANGED"};
+   return {status:"OK",data:{id:"case-1",cust_id:tenant,status:"New",severity:"High",alert_count:21,
+     selected_tenant_id:tenant,organization_evidence:"matched",execution_authority:"unverified",
+     associated_alerts:[{id:"a20",index:"aella-ser-fixture",timestamp:1000,selected_tenant_id:tenant,tenantid:mode==="foreign"?"other":tenant,execution_authority:"unverified"}],
+     observed_association_count:21,association_coverage:mode==="coverage"?"count_matched":"partial",
+     offset:20,relation_revision:mode==="wrong-revision"?binding:revision,next_offset:null,snapshot:"non_atomic",completeness:"unverified"}};
+  }};
+ const p=bindNativeIdentity(proof,"fixture");
+ const input={id:"case-1",selected_tenant_id:tenant,include_alerts:true,offset:20,expected_revision:revision};
+ assert.equal((await p.inspectInventoryCandidate("case.detail",input)).status,"OK");
+ for(const m of ["foreign","coverage","wrong-revision"]){mode=m;assert.deepEqual(await p.inspectInventoryCandidate("case.detail",input),{status:"UPSTREAM_ERROR"});}
+ mode="drift";assert.deepEqual(await p.inspectInventoryCandidate("case.detail",input),{status:"REVISION_CHANGED"});
+ const before=calls;
+ assert.deepEqual(await p.inspectInventoryCandidate("case.detail",{...input,offset:0}),{status:"INVALID_INPUT"});
+ assert.deepEqual(await p.inspectInventoryCandidate("case.detail",{...input,include_alerts:false}),{status:"INVALID_INPUT"});
+ assert.equal(calls,before);
+});
+
+test("selected SOC bound proof preserves exact composite SER identity and explicitly requested source",async()=>{
+ const fingerprint="a".repeat(64),tenant="tenant-a",revision="b".repeat(64),index="aella-ser-fixture";
+ const ref={id:"12345678-1234-1234-1234-123456789abc1700000000000-"+btoa(index),index};
+ const source={tenantid:tenant,timestamp:1000,score:90,message:"fixture"};
+ const base={...ref,selected_tenant_id:tenant,tenantid:tenant,timestamp:1000,score:90,execution_authority:"unverified"};
+ let mode="normal",calls=0;
+ const proof=bindNativeIdentity({status:async()=>({authenticated:true}),
+   identityBinding:async(_account,pin)=>({authenticated:true,current_user_read:true,identity_match:true,...(pin===null?{binding:fingerprint}:{})}),
+   inspectInventory:async(op,_account,_pin,args)=>{
+     calls++;
+     const row={...base,...(args.include_source||mode==="unsolicited"?{source:{...source,...(mode==="foreign"?{tenantid:"other"}:{})},source_fidelity:"native_json"}:{})};
+     if(op==="alert.detail")return {status:"OK",data:row};
+     if(op==="event.search")return {status:"OK",data:{items:[{timestamp:1000,tenantid:tenant,alert:ref}],window_start:args.start,window_end:args.end,offset:args.offset,limit:args.limit,pagination:"unstable_snapshot",completeness:"unverified",selected_tenant_id:tenant,execution_authority:"unverified"}};
+     assert.equal(op,"case.detail");
+     return {status:"OK",data:{id:"case-1",cust_id:tenant,status:"New",severity:"High",alert_count:1,selected_tenant_id:tenant,organization_evidence:"matched",execution_authority:"unverified",...(args.include_alerts?{associated_alerts:[row],observed_association_count:1,association_coverage:"count_matched",offset:0,relation_revision:revision,next_offset:null,snapshot:"non_atomic",completeness:"unverified"}:{related_alert:ref})}};
+   }},"fixture");
+ const selected={...ref,selected_tenant_id:tenant};
+ assert.deepEqual(await proof.inspectInventoryCandidate("alert.detail",{...selected,include_source:true}),{status:"OK",data:{...base,source,source_fidelity:"native_json"}});
+ assert.deepEqual(await proof.inspectInventoryCandidate("alert.detail",selected),{status:"OK",data:base});
+ mode="unsolicited";assert.equal((await proof.inspectInventoryCandidate("alert.detail",selected)).status,"UPSTREAM_ERROR");
+ mode="foreign";assert.equal((await proof.inspectInventoryCandidate("alert.detail",{...selected,include_source:true})).status,"UPSTREAM_ERROR");
+ mode="normal";
+ const before=calls;
+ for(const args of [{...selected,index:"aella-ser-other"},{...selected,include_source:false},{...ref,include_source:true}])
+   assert.equal((await proof.inspectInventoryCandidate("alert.detail",args)).status,"INVALID_INPUT");
+ assert.equal(calls,before);
+ assert.equal((await proof.inspectInventoryCandidate("case.detail",{id:"case-1",selected_tenant_id:tenant,alert:ref})).status,"OK");
+ const page={id:"case-1",selected_tenant_id:tenant,include_alerts:true,include_source:true,offset:0,expected_revision:revision};
+ assert.equal((await proof.inspectInventoryCandidate("case.detail",page)).status,"OK");
+ mode="foreign";assert.equal((await proof.inspectInventoryCandidate("case.detail",page)).status,"UPSTREAM_ERROR");
+ mode="normal";
+ assert.equal((await proof.inspectInventoryCandidate("case.detail",{...page,include_source:false})).status,"INVALID_INPUT");
+ assert.equal((await proof.inspectInventoryCandidate("event.search",{selected_tenant_id:tenant,start:0,end:2000,limit:10,offset:0})).status,"OK");
 });

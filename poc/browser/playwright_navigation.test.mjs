@@ -1192,28 +1192,35 @@ test("complex ref actions refuse stale or protected endpoints and do not replay 
  assert.equal(pressed,false);
 });
 
-test("universal interactive pages deliver all 400 controls through noninteractive wrappers",async()=>{
+test("universal interactive pages deliver all 400 controls through noninteractive wrappers within final byte budget",async()=>{
  const tree=Array.from({length:400},(_,i)=>({role:"group",children:[{
    role:"button",name:"Control "+i,ref:"e"+(i+1),box:{x:1,y:i,width:20,height:20}
  }]}));
- const page={url:()=>adaptiveOrigin+"/home",locator:()=>({count:async()=>0}),evaluate:async()=>805,
-   ariaSnapshotJSON:async()=>tree};
- const ui=adaptiveUi(page,{resolveMode:"snapshot"});
- const names=[];
- let cursor,revision;
- do{
-   const result=await ui.observe({view:"interactive",...(cursor?{cursor}:{})});
-   assert.equal(result.status,"OK");
-   const data=result.data;
-   revision??=data.revision;
-   assert.equal(data.revision,revision);
-   assert.ok(data.items.length>0&&data.items.length<=160);
-   assert.ok(Buffer.byteLength(JSON.stringify(data))<=16384);
-   assert.equal(data.truncated,Boolean(data.next_cursor));
-   names.push(...data.items.map(item=>item.name));
-   cursor=data.next_cursor;
- }while(cursor);
- assert.deepEqual(names,tree.map(node=>node.children[0].name));
+ for(const busy of [false,true]){
+   const images=[{kind:"modal",alt:"증거".repeat(90),title:"画像".repeat(90),width:1280,height:720}];
+   const page={url:()=>adaptiveOrigin+"/home",locator:selector=>({count:async()=>busy&&selector==='[aria-busy="true"]:visible'?1:0}),
+     evaluate:async fn=>fn.name==="enlargedImages"?images:805,ariaSnapshotJSON:async()=>tree};
+   const ui=adaptiveUi(page,{resolveMode:"snapshot"});
+   const names=[];
+   let cursor,revision;
+   do{
+     const result=await ui.observe({view:"interactive",...(cursor?{cursor}:{})});
+     assert.equal(result.status,"OK");
+     const data=result.data;
+     revision??=data.revision;
+     assert.equal(data.revision,revision);
+     assert.ok(data.items.length>0&&data.items.length<=160);
+     assert.ok(Buffer.byteLength(JSON.stringify(data))<=16384);
+     assert.equal(data.render.state,busy?"LOADING":"READY");
+     assert.ok(Array.isArray(data.render.basis));
+     if(busy)assert.ok(data.render.signals.includes("busy_region"));
+     assert.equal(data.truncated,Boolean(data.next_cursor));
+     if(!cursor)assert.equal(data.images.length,1);
+     names.push(...data.items.filter(item=>item.role==="button").map(item=>item.name));
+     cursor=data.next_cursor;
+   }while(cursor);
+   assert.deepEqual(names,tree.map(node=>node.children[0].name));
+ }
 });
 
 test("late frames are rescanned and an unreadable frame is left out instead of refusing the page",async()=>{

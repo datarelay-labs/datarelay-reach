@@ -393,7 +393,9 @@ impl GrantStore {
 }
 
 mod provider;
-pub use provider::{Approval, Enrollment, EnrollmentConfig, EnrollmentRuntime, GrantEnd};
+pub use provider::{
+    Approval, Enrollment, EnrollmentConfig, EnrollmentRuntime, GrantAuthorizer, GrantEnd,
+};
 
 impl GrantStore {
     fn save(&self, snapshot: GrantSnapshot) -> io::Result<()> {
