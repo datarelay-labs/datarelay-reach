@@ -7,11 +7,12 @@ pub(crate) use config_review::{ConfigKind, ConfigReview, ConfigTarget};
 mod soc;
 pub(crate) use intent::{validate_inspection, NativeScheduleTransport, ScheduleExecution};
 pub(crate) use soc::{
-    load_alert_comment_observation, load_alert_comment_observations, load_alert_comment_plans,
-    load_analysis_review, load_case_comment_plan, load_case_evidence_prefix,
-    load_original_reference_projection, load_source_followup, package_from_receipts,
-    valid_ser_source_batch, valid_source_bundle, AlertCommentObservation, AnalysisSource,
-    NativeSourceWitness, SocRead, SourceFollowup, MAX_SER_SOURCE_BATCH,
+    load_alert_comment_observation, load_alert_comment_observation_page,
+    load_alert_comment_observations, load_alert_comment_plans, load_analysis_review,
+    load_case_comment_plan, load_case_evidence_prefix, load_original_reference_projection,
+    load_source_followup, package_from_receipts, valid_ser_source_batch, valid_source_bundle,
+    AlertCommentObservation, AnalysisSource, NativeSourceWitness, SocRead, SourceFollowup,
+    MAX_SER_SOURCE_BATCH,
 };
 
 use crate::{

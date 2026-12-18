@@ -2,11 +2,17 @@
 //! source receipts. No DP write permit or public MCP registration.
 use super::*;
 use crate::native::{
-    load_alert_comment_observation, load_alert_comment_observations, load_alert_comment_plans,
-    load_analysis_review, load_case_comment_plan, package_from_receipts, AlertCommentObservation,
-    AnalysisSource, NativeScheduleTransport, NativeSourceWitness, SocRead,
+    load_alert_comment_observation, load_alert_comment_observation_page,
+    load_alert_comment_observations, load_alert_comment_plans, load_analysis_review,
+    load_case_comment_plan, package_from_receipts, AlertCommentObservation, AnalysisSource,
+    NativeScheduleTransport, NativeSourceWitness, SocRead,
 };
 use sha2::{Digest, Sha256};
+
+enum AlertReadbackSelection<'a> {
+    Explicit(&'a [(&'a str, &'a str)]),
+    PreparedPage { offset: usize, limit: usize },
+}
 
 pub(super) fn allocation_digest(
     scope: &reach_lease::work::Scope,
@@ -612,6 +618,54 @@ impl Workers {
         refs: &[(&str, &str)],
         bounds: crate::pages::Bounds,
     ) -> Value {
+        self.native_soc_alert_comments_readback(
+            scope,
+            site,
+            page,
+            tenant,
+            manifest,
+            AlertReadbackSelection::Explicit(refs),
+            bounds,
+        )
+        .await
+    }
+
+    /// Read a page of PREPARED comments directly from the bound manifest.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_alert_comments_review_page(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        manifest: &AnalysisSource<'_>,
+        offset: usize,
+        limit: usize,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        self.native_soc_alert_comments_readback(
+            scope,
+            site,
+            page,
+            tenant,
+            manifest,
+            AlertReadbackSelection::PreparedPage { offset, limit },
+            bounds,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn native_soc_alert_comments_readback(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        manifest: &AnalysisSource<'_>,
+        selection: AlertReadbackSelection<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
         let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
@@ -625,17 +679,35 @@ impl Workers {
             return crate::tools::status("DEADLINE_REACHED");
         }
         let plans = tokio::task::block_in_place(|| {
-            load_alert_comment_observations(
-                &mut artifacts.lock().unwrap(),
-                manifest,
-                tenant,
-                site,
-                page,
-                &allocation_digest(scope, &transport.lease, &transport.record),
-                refs,
-            )
+            let mut store = artifacts.lock().unwrap();
+            let allocation = allocation_digest(scope, &transport.lease, &transport.record);
+            match selection {
+                AlertReadbackSelection::Explicit(refs) => load_alert_comment_observations(
+                    &mut store,
+                    manifest,
+                    tenant,
+                    site,
+                    page,
+                    &allocation,
+                    refs,
+                )
+                .map(|plans| (plans, None)),
+                AlertReadbackSelection::PreparedPage { offset, limit } => {
+                    load_alert_comment_observation_page(
+                        &mut store,
+                        manifest,
+                        tenant,
+                        site,
+                        page,
+                        &allocation,
+                        offset,
+                        limit,
+                    )
+                    .map(|(plans, progress)| (plans, Some(progress)))
+                }
+            }
         });
-        let plans = match plans {
+        let (plans, progress) = match plans {
             Ok(v) => v,
             Err(code) => return crate::tools::status(code),
         };
@@ -664,11 +736,17 @@ impl Workers {
         if !transport.tenant_current(page, tenant) || !transport.current().await {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         }
-        self.finish_native_artifact(scope,crate::pages::annotate(json!({"status":"OK","data":{
-            "selected_tenant_id":tenant,"manifest_sha256":manifest.sha256,"requested_count":plans.len(),
-            "observed_exact_once_count":exact,"read_error_count":failed,"items":items,
-            "completeness":"unverified","execution_authority":"unverified","wire_contract":"unverified","effect":"none"
-        }}),site,Some(page)))
+        let mut data = json!({"selected_tenant_id":tenant,"manifest_sha256":manifest.sha256,
+            "requested_count":plans.len(),"observed_exact_once_count":exact,"read_error_count":failed,
+            "items":items,"completeness":"unverified","execution_authority":"unverified",
+            "wire_contract":"unverified","effect":"none"});
+        if let Some(progress) = progress {
+            data["manifest_page"] = progress;
+        }
+        self.finish_native_artifact(
+            scope,
+            crate::pages::annotate(json!({"status":"OK","data":data}), site, Some(page)),
+        )
     }
 
     async fn observe_alert_comment_pinned(

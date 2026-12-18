@@ -2358,16 +2358,13 @@ impl AlertCommentObservation {
             "execution_authority":"unverified","wire_contract":"unverified","effect":"none"}))
     }
 }
-#[allow(clippy::too_many_arguments)]
-fn alert_comment_observation(
+fn check_alert_comment_manifest(
     manifest: &Value,
     tenant: &str,
     site: &str,
     page: &str,
     allocation: &str,
-    id: &str,
-    index: &str,
-) -> Result<AlertCommentObservation, &'static str> {
+) -> Result<(), &'static str> {
     if manifest["format"] != "reach-native-soc-alert-comment-plans-v1"
         || manifest["selected_tenant_id"] != tenant
         || manifest["site_id"] != site
@@ -2382,6 +2379,20 @@ fn alert_comment_observation(
     {
         return Err("ARTIFACT_UNAVAILABLE");
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn alert_comment_observation(
+    manifest: &Value,
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    id: &str,
+    index: &str,
+) -> Result<AlertCommentObservation, &'static str> {
+    check_alert_comment_manifest(manifest, tenant, site, page, allocation)?;
     let reference = json!({"id":id,"index":index});
     if !super::reference(&reference) {
         return Err("INVALID_INPUT");
@@ -2449,6 +2460,71 @@ pub(crate) fn load_alert_comment_observations<E: reach_artifact::Env>(
             alert_comment_observation(&manifest, tenant, site, page, allocation, id, index)
         })
         .collect()
+}
+
+/// Page through exact prepared subjects from one immutable manifest. The
+/// offset addresses that document's prepared rows only; it asserts no
+/// previous observation, success, mutation, or authority.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_alert_comment_observation_page<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    source: &AnalysisSource<'_>,
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<(Vec<AlertCommentObservation>, Value), &'static str> {
+    if !(1..=MAX_SER_SOURCE_BATCH).contains(&limit) || offset > 1000 {
+        return Err("INVALID_INPUT");
+    }
+    let manifest = read_admitted_analysis(store, source)?;
+    check_alert_comment_manifest(&manifest, tenant, site, page, allocation)?;
+    let rows = manifest["items"]
+        .as_array()
+        .filter(|v| v.len() <= 1000)
+        .ok_or("INVALID_INPUT")?;
+    let mut refs = HashSet::new();
+    let mut prepared = Vec::new();
+    let (mut unclassified, mut oversized) = (0, 0);
+    for row in rows {
+        if !super::reference(&row["alert"]) || row["effect"] != "none" {
+            return Err("INVALID_INPUT");
+        }
+        let index = row["alert"]["index"].as_str().ok_or("INVALID_INPUT")?;
+        let id = row["alert"]["id"].as_str().ok_or("INVALID_INPUT")?;
+        if !refs.insert((index, id)) {
+            return Err("INVALID_INPUT");
+        }
+        match row["status"].as_str() {
+            Some("PREPARED") => prepared.push((index, id)),
+            Some("UNCLASSIFIED") if row.get("comment").is_none() => unclassified += 1,
+            Some("COMMENT_TOO_LARGE") if row.get("comment").is_none() => oversized += 1,
+            _ => return Err("INVALID_INPUT"),
+        }
+    }
+    if manifest["prepared_count"] != json!(prepared.len())
+        || manifest["unclassified_count"] != json!(unclassified)
+        || manifest["oversize_count"] != json!(oversized)
+        || (offset != 0 && offset >= prepared.len())
+    {
+        return Err("INVALID_INPUT");
+    }
+    let end = (offset + limit).min(prepared.len());
+    let plans = prepared[offset..end]
+        .iter()
+        .map(|(index, id)| {
+            alert_comment_observation(&manifest, tenant, site, page, allocation, id, index)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((
+        plans,
+        json!({"prepared_count":prepared.len(),"unclassified_count":unclassified,
+        "oversize_count":oversized,"prepared_offset":offset,
+        "next_prepared_offset":(end < prepared.len()).then_some(end),
+        "prior_pages_observed":"unverified","snapshot":"non_atomic"}),
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]

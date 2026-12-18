@@ -3277,7 +3277,18 @@ async fn run_fixture(mode: Fault) {
             let mut multi = manifest.clone();
             multi["items"].as_array_mut().unwrap().push(json!({"alert":{"id":second_id,"index":second_index},"status":"PREPARED","comment":second_comment,"effect":"none"}));
             multi["prepared_count"] = json!(2);
-            multi["reported_count"] = json!(2);
+            multi["items"].as_array_mut().unwrap().insert(
+                1,
+                json!({
+                "alert":{"id":"unclassified-fixture","index":observed_index},
+                "status":"UNCLASSIFIED","effect":"none"}),
+            );
+            multi["items"].as_array_mut().unwrap().push(json!({
+                "alert":{"id":"oversize-fixture","index":observed_index},
+                "status":"COMMENT_TOO_LARGE","effect":"none"}));
+            multi["unclassified_count"] = json!(1);
+            multi["oversize_count"] = json!(1);
+            multi["reported_count"] = json!(4);
             let transport = workers.pin_native(&scope, &id).await.unwrap();
             let store = transport.artifacts().await.unwrap();
             let stored = store
@@ -3314,6 +3325,64 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(v["data"]["items"][0]["data"]["alert"], reference);
             assert_eq!(v["data"]["items"][1]["data"]["alert"]["id"], second_id);
             assert!(!v.to_string().contains("Fixture second note"));
+            let review = workers
+                .native_soc_alert_comments_review_page(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &plan_receipt,
+                    0,
+                    16,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(review["status"], "OK", "{review}");
+            assert_eq!(review["data"]["requested_count"], 1);
+            assert_eq!(review["data"]["observed_exact_once_count"], 1);
+            assert!(review["data"]["manifest_page"]["next_prepared_offset"].is_null());
+            for (offset, next, key) in [(0, json!(1), observed_id), (1, Value::Null, second_id)] {
+                let v = workers
+                    .native_soc_alert_comments_review_page(
+                        &scope,
+                        &id,
+                        &page,
+                        "tenant-a",
+                        &receipt,
+                        offset,
+                        1,
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(v["status"], "OK", "{v}");
+                assert_eq!(
+                    v["data"]["manifest_page"],
+                    json!({
+                        "prepared_count":2,"unclassified_count":1,"oversize_count":1,
+                        "prepared_offset":offset,"next_prepared_offset":next,
+                        "prior_pages_observed":"unverified","snapshot":"non_atomic"
+                    })
+                );
+                assert_eq!(v["data"]["requested_count"], 1);
+                assert_eq!(v["data"]["observed_exact_once_count"], 1);
+                assert_eq!(v["data"]["items"][0]["data"]["alert"]["id"], key);
+                assert!(!v.to_string().contains("Fixture second note"));
+            }
+            for (offset, limit) in [(2, 1), (0, 0), (0, 17), (1001, 1)] {
+                let v = workers
+                    .native_soc_alert_comments_review_page(
+                        &scope,
+                        &id,
+                        &page,
+                        "tenant-a",
+                        &receipt,
+                        offset,
+                        limit,
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(v, json!({"status":"INVALID_INPUT"}));
+            }
             // Distinguish a local failure from loss of the authenticated
             // allocation. Do not attribute a successful first observation
             // to the second object, or return it after a global denial.
@@ -3904,13 +3973,14 @@ async fn run_fixture(mode: Fault) {
                 json!({"mode":"batch-comment-auth"})
             );
             let v = workers
-                .native_soc_alert_comments_observe(
+                .native_soc_alert_comments_review_page(
                     &scope,
                     &id,
                     &page,
                     "tenant-a",
                     &receipt,
-                    &refs,
+                    0,
+                    16,
                     bounds(),
                 )
                 .await;
