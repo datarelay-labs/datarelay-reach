@@ -228,6 +228,25 @@ function browsers() {
   return mains.map(pid => ({ pid, tree: treeOf(pid), ticks: treeOf(pid).reduce((sum, member) => sum + (table.get(member)?.ticks ?? 0), 0) }));
 }
 
+// RSS counts shared pages once per process. Keep PSS separate for capacity comparisons.
+function reportWorking(live, count) {
+  reportCore(`working_${count}`);
+  let rss = 0;
+  let fds = 0;
+  for (const pid of live.flatMap(entry => entry.tree)) {
+    try {
+      const status = fs.readFileSync(`/proc/${pid}/status`, "utf8");
+      rss += Number(/^VmRSS:\s+(\d+) kB/mu.exec(status)?.[1] ?? 0);
+      fds += fs.readdirSync(`/proc/${pid}/fd`).length;
+    } catch {
+      log("Browser process disappeared or was unreadable during sampling, omitting RSS and FD totals");
+      return;
+    }
+  }
+  metric(`browser_rss_mb_${count}`, rss / 1024);
+  metric(`browser_fds_${count}`, fds);
+}
+
 function pssKb(pids) {
   let total = 0;
   for (const pid of pids) {
@@ -242,7 +261,7 @@ function coreFacts() {
   const out = {};
   try {
     const rollup = fs.readFileSync(`/proc/${CORE}/smaps_rollup`, "utf8");
-    for (const [key, name] of [["Pss", "pss"], ["Pss_Anon", "anon"], ["Pss_File", "file"], ["Pss_Shmem", "shmem"]]) {
+    for (const [key, name] of [["Rss", "rss"], ["Pss", "pss"], ["Pss_Anon", "anon"], ["Pss_File", "file"], ["Pss_Shmem", "shmem"]]) {
       out[name] = Number(new RegExp(`^${key}:\\s+(\\d+) kB`, "mu").exec(rollup)?.[1] ?? 0) / 1024;
     }
     out.threads = Number(/Threads:\s+(\d+)/u.exec(fs.readFileSync(`/proc/${CORE}/status`, "utf8"))?.[1] ?? 0);
@@ -440,6 +459,7 @@ async function concurrency() {
   metric(`open_wall_ms_${count}`, wall);
   metric(`open_p50_ms_${count}`, percentile(opened.map(entry => entry.ms), 0.5));
   metric(`open_p95_ms_${count}`, percentile(opened.map(entry => entry.ms), 0.95));
+  metric(`open_p99_ms_${count}`, percentile(opened.map(entry => entry.ms), 0.99));
   metric(`open_overlap_${count}`, sum / wall);
   check(`${count} browsers are open`, browsers().length === count, `${browsers().length}`);
   // Each picks its own tenant at once, and every one finds its own.
@@ -450,16 +470,20 @@ async function concurrency() {
   check(`each of the ${count} works holds its own tenant and no other`, clean === count, `${clean}/${count}`);
   metric(`op_p50_ms_${count}`, percentile(timings, 0.5));
   metric(`op_p95_ms_${count}`, percentile(timings, 0.95));
+  metric(`op_p99_ms_${count}`, percentile(timings, 0.99));
   const live = browsers();
   metric(`browsers_${count}`, live.length);
   metric(`pss_mb_${count}`, pssKb(live.flatMap(entry => entry.tree)) / 1024);
   metric(`core_pss_mb_${count}`, pssKb([CORE]) / 1024);
-  reportCore(`working_${count}`);
+  reportWorking(live, count);
   metric(`cpu_seconds_${count}`, live.reduce((sum, entry) => sum + entry.ticks, 0) / 100);
+  const closing = Date.now();
   // Closing every one gives every browser back.
   for (const work of works) await tool(chat, "work_close", { work_session: work });
   const reclaimed = await eventually(() => browsers().length === 0, 40);
   check(`closing all ${count} gives every browser back`, reclaimed, `${browsers().length} left`);
+  metric(`close_wall_ms_${count}`, Date.now() - closing);
+  reportCore(`closed_${count}`);
   metric(`pss_mb_after_close_${count}`, pssKb(browsers().flatMap(entry => entry.tree)) / 1024);
 }
 
@@ -534,6 +558,7 @@ async function members() {
   metric(`open_wall_ms_${count}`, wall);
   metric(`open_p50_ms_${count}`, percentile(opened.map(entry => entry.ms), 0.5));
   metric(`open_p95_ms_${count}`, percentile(opened.map(entry => entry.ms), 0.95));
+  metric(`open_p99_ms_${count}`, percentile(opened.map(entry => entry.ms), 0.99));
   metric(`open_overlap_${count}`, sum / wall);
   check(`${count} browsers are open`, browsers().length === count, `${browsers().length}`);
   const timings = [];
@@ -543,13 +568,18 @@ async function members() {
   check(`each of the ${count} members holds their own tenant`, clean === count, `${clean}/${count}`);
   metric(`op_p50_ms_${count}`, percentile(timings, 0.5));
   metric(`op_p95_ms_${count}`, percentile(timings, 0.95));
+  metric(`op_p99_ms_${count}`, percentile(timings, 0.99));
   const live = browsers();
   metric(`browsers_${count}`, live.length);
   metric(`pss_mb_${count}`, pssKb(live.flatMap(entry => entry.tree)) / 1024);
   metric(`core_pss_mb_${count}`, pssKb([CORE]) / 1024);
+  reportWorking(live, count);
   metric(`cpu_seconds_${count}`, live.reduce((sum, entry) => sum + entry.ticks, 0) / 100);
+  const closing = Date.now();
   const closeAll = async () => { for (const [index, chat] of chats.entries()) await tool(chat, "site_close", { site_id: roster[index].site }); return eventually(() => browsers().length === 0, 40); };
   check(`closing all ${count} gives every browser back`, await closeAll(), `${browsers().length} left`);
+  metric(`close_wall_ms_${count}`, Date.now() - closing);
+  reportCore(`closed_${count}`);
   // The same N browsers again, each now restored from its member's saved sign-in: the same condition as N work sessions
   // of one member opening from the one saved sign-in.
   const again = Date.now();
@@ -559,6 +589,7 @@ async function members() {
   metric(`reopen_wall_ms_${count}`, reopenWall);
   metric(`reopen_p50_ms_${count}`, percentile(reopened.map(entry => entry.ms), 0.5));
   metric(`reopen_p95_ms_${count}`, percentile(reopened.map(entry => entry.ms), 0.95));
+  metric(`reopen_p99_ms_${count}`, percentile(reopened.map(entry => entry.ms), 0.99));
   check(`closing the ${count} reopened browsers gives every one back`, await closeAll(), `${browsers().length} left`);
 }
 
