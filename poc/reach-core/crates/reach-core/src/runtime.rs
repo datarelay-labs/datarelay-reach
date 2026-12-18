@@ -14,7 +14,10 @@ use reach_gateway::{
     catalog,
     mcp::{BindingCapabilities, BindingReply, BindingRuntime, Identity, ToolCall},
     member::MemberAuth,
-    oauth::{Approval, ClientMetadata, Enrollment, EnrollmentRuntime, GrantEnd, StoredGrant},
+    oauth::{
+        Approval, ClientMetadata, Enrollment, EnrollmentRuntime, GrantAuthorizer, GrantEnd,
+        StoredGrant,
+    },
 };
 use reach_lease::work::WorkRegistry;
 use serde_json::{json, Value};
@@ -32,9 +35,10 @@ pub(crate) struct CoreRuntime {
     auth: MemberAuth,
     /// Connections approved since the start, by connection id; a grant restored after a restart carries its own record.
     approved: Mutex<HashMap<Uuid, String>>,
-    enrollment: OnceLock<Enrollment>,
+    enrollment: OnceLock<GrantAuthorizer>,
     /// What the member's tools act on; without it no tool is served.
     plane: Option<Arc<dyn Plane>>,
+    native_reads: bool,
     /// The member's desktops, when the deployment serves any.
     desktop: Option<desktop::Desktop>,
     /// The whole resource reads under way, by member.
@@ -72,6 +76,7 @@ impl CoreRuntime {
             approved: Mutex::new(HashMap::new()),
             enrollment: OnceLock::new(),
             plane: None,
+            native_reads: false,
             desktop: None,
             whole_reads: artifacts::WholeReads::default(),
             works: None,
@@ -140,6 +145,11 @@ impl CoreRuntime {
         self
     }
 
+    pub(crate) fn with_native_reads(mut self, enabled: bool) -> Self {
+        self.native_reads = enabled;
+        self
+    }
+
     /// Binds the tools to the Core's sites and workers.
     pub(crate) fn with_plane(mut self, plane: Arc<dyn Plane>) -> Self {
         self.plane = Some(plane);
@@ -147,8 +157,8 @@ impl CoreRuntime {
     }
 
     /// The enrollment whose tokens this runtime authorizes (it is built with this runtime, so it is set afterwards).
-    pub(crate) fn serve(&self, enrollment: Enrollment) {
-        let _ = self.enrollment.set(enrollment);
+    pub(crate) fn serve(&self, enrollment: &Enrollment) {
+        let _ = self.enrollment.set(enrollment.grant_authorizer());
     }
 
     /// The member a record names, while that member and invitation still exist.
@@ -230,20 +240,26 @@ impl BindingRuntime for CoreRuntime {
     }
 
     fn capabilities(&self, identity: &Identity) -> Option<BindingCapabilities> {
-        self.auth
-            .member_fingerprint(&identity.member)
-            .map(|_| BindingCapabilities {
-                profile: if self
-                    .desktop
-                    .as_ref()
-                    .is_some_and(|desktop| desktop.has_targets(&identity.member))
-                {
-                    "desktop"
-                } else {
-                    PROFILE
-                },
-                file_staging: false,
-            })
+        self.auth.member_fingerprint(&identity.member)?;
+        let desktop = self
+            .desktop
+            .as_ref()
+            .is_some_and(|desktop| desktop.has_targets(&identity.member));
+        let native = self.native_reads
+            && self.plane.as_ref().is_some_and(|plane| {
+                plane
+                    .sites(&identity.member)
+                    .is_ok_and(|sites| sites.iter().any(crate::native::eligible))
+            });
+        Some(BindingCapabilities {
+            profile: match (desktop, native) {
+                (true, true) => "desktop_with_native_preview",
+                (false, true) => "registered_workspace_with_native_preview",
+                (true, false) => "desktop",
+                (false, false) => PROFILE,
+            },
+            file_staging: false,
+        })
     }
 
     fn tool<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
@@ -407,7 +423,10 @@ impl CoreRuntime {
             }
             let member = &call.identity.member;
             let plane = scoped.as_ref().or(self.plane.as_ref());
-            let desktop_reply = if let Some(service) = &self.desktop {
+            let native_tool = matches!(call.name, "native_preview_query" | "execute_operation");
+            let desktop_reply = if native_tool {
+                None
+            } else if let Some(service) = &self.desktop {
                 let desktop = service.scoped(bound.as_ref().map(reach_lease::work::Scope::from));
                 if desktop::is_desktop_tool(call.name) {
                     Some(BindingReply::Status(
@@ -426,7 +445,24 @@ impl CoreRuntime {
             } else {
                 None
             };
-            let reply = if desktop_reply.is_some() {
+            let reply = if native_tool {
+                match (self.native_reads, bound.as_ref(), scoped.as_ref()) {
+                    (true, Some(record), Some(native_plane)) => Some(
+                        crate::native::public_read(
+                            call.name,
+                            native_plane.as_ref(),
+                            &reach_lease::work::Scope::from(record),
+                            call.arguments,
+                            pages::Bounds {
+                                deadline: call.deadline,
+                                cancellation: call.cancellation,
+                            },
+                        )
+                        .await,
+                    ),
+                    _ => Some(BindingReply::Status(tools::status("ROUTE_UNAVAILABLE"))),
+                }
+            } else if desktop_reply.is_some() {
                 desktop_reply
             } else if let Some(plane) = plane {
                 if tools::is_site_tool(call.name) {
@@ -458,10 +494,7 @@ impl CoreRuntime {
             // The work session may have been closed, expired or renewed while the call ran: what it answers is then
             // about browsers that are gone, and a caller that acted on it would act on nothing.
             if !works.current(&reach_lease::work::Scope::from(&record)) {
-                return BindingReply::Status(json!({
-                    "status": "OUTCOME_UNKNOWN",
-                    "data": {"effect": "unknown", "reason": "work_session_ended", "work_session": record.id},
-                }));
+                return BindingReply::Status(work::ended(&record.id));
             }
             work::stamp(reply, &record.id)
         })
@@ -633,6 +666,35 @@ mod tests {
             connection: known.connection.clone(),
         };
         assert!(runtime.capabilities(&stranger).is_none());
+    }
+
+    #[test]
+    fn native_preview_is_listed_only_for_opted_in_dp_members() {
+        use crate::tools::tests::{site, Fake};
+        use reach_gateway::sites::Kind;
+
+        let known = identity("alice");
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let web = site("Web", "https://web.example", Kind::Generic, None);
+        let runtime = |sites, enabled| {
+            CoreRuntime::new(auth(INVITATION))
+                .with_plane(Arc::new(Fake::new(sites)))
+                .with_native_reads(enabled)
+        };
+        for (sites, enabled, expected) in [
+            (vec![dp.clone()], false, PROFILE),
+            (vec![web], true, PROFILE),
+            (vec![], true, PROFILE),
+            (vec![dp], true, "registered_workspace_with_native_preview"),
+        ] {
+            assert_eq!(
+                runtime(sites, enabled)
+                    .capabilities(&known)
+                    .unwrap()
+                    .profile,
+                expected
+            );
+        }
     }
 
     struct NoWorker;
@@ -1096,6 +1158,8 @@ mod tests {
             "browser_observe",
             "artifact_list",
             "site_login",
+            "native_preview_query",
+            "execute_operation",
         ] {
             let answer = run(&runtime, &alice, name, json!({"site_id": "Docs"})).await;
             assert_eq!(

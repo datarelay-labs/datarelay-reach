@@ -80,3 +80,8 @@ Integration checklist for every additional native operation:
 Authority and isolation are different things here (`WORK_SESSION_CONTRACT.md`, section 4b). A chat on one connection may name any work session that connection opened. Only a connection per independent job keeps a wrong id from acting in the other job's context.
 
 Until all five are done on the exact PR #98 candidate, WS4 stays open.
+
+
+## 7. Native development integration update (2026-12-17)
+
+Owner-approved PR #92 (ace0597) incorporation into PR #98 now connects the shared registry, Native Scope routing, exact work lease/ledger transactions, temporary artifact provenance and the existing opt-in native_preview_query to work_scoped. Private effect methods and the historical execute_operation catalog are not promoted to the public Core tool surface. The required-mode native omission test is included in the runtime suite. No production change. The strict inherited-tenant/verified-tenant binding and real two-work approved DP acceptance remain outstanding. The earlier section records the platform lane's historical pre-integration state. WS4 and WS5 remain open.

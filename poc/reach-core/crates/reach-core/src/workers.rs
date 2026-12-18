@@ -3,7 +3,12 @@ use crate::{
     now,
     tools::{ArtifactAnswer, ArtifactOp, PageCall, PageOutcome},
 };
+#[cfg(test)]
+mod native_fixture;
+mod native_worker;
+use native_worker::PinnedNative;
 mod public;
+mod soc_analysis;
 use crate::evidence::{digest, Durable, EvidenceVault};
 use axum::http::HeaderMap;
 use futures_util::future::BoxFuture;
@@ -31,7 +36,7 @@ use std::{
     fs, io,
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -91,6 +96,7 @@ pub(crate) struct Settings {
     pub evidence_root: PathBuf,
     pub idle: Duration,
     pub headless: bool,
+    pub native_reads: bool,
     /// Saved sign-ins older than this are dropped (the Node `sessionState.maxAgeMs`).
     pub session_max_age_ms: u64,
     /// An open, signed-in session is saved this often while it runs (the Node `sessionState.periodicMs`).
@@ -334,6 +340,7 @@ pub(crate) struct Workers {
 
 mod allocation;
 struct Live {
+    work: String,
     lease: Lease,
     site: Site,
     /// The worker's proxy. The Core owns it for exactly as long as the worker: it is closed with the worker.
@@ -391,7 +398,6 @@ impl Env for ArtifactSession {
 }
 
 struct Control {
-    native_epoch: std::sync::atomic::AtomicU64,
     ready: AtomicBool,
     /// The session was restored from saved state and the person has not signed in since: the application's
     /// acceptance of it is not confirmed.
@@ -419,12 +425,14 @@ struct Control {
     saving: AtomicBool,
     /// Page operations running in the browser now. A browser with one is never closed to make room for another.
     running: AtomicUsize,
+    native_tenant: Mutex<Option<native_worker::NativeTenantBinding>>,
+    native_scope_gate: tokio::sync::Mutex<()>,
+    native_epoch: AtomicU64,
 }
 
 impl Control {
     fn new(ready: bool) -> Self {
         Self {
-            native_epoch: std::sync::atomic::AtomicU64::new(0),
             ready: AtomicBool::new(ready),
             restored: AtomicBool::new(ready),
             closed: AtomicBool::new(false),
@@ -440,6 +448,9 @@ impl Control {
             last_save: Mutex::new(Instant::now()),
             saving: AtomicBool::new(false),
             running: AtomicUsize::new(0),
+            native_tenant: Mutex::new(None),
+            native_scope_gate: tokio::sync::Mutex::new(()),
+            native_epoch: AtomicU64::new(0),
         }
     }
 
@@ -890,7 +901,7 @@ impl Workers {
             let _ = settings.leases.close_session(&session);
             return SiteActivation::SiteBusy;
         };
-        match self.launch(lease.clone(), site, target).await {
+        match self.launch(lease.clone(), work, site, target).await {
             Ok(entry) => {
                 let mut live = self.live.lock().await;
                 if !current() {
@@ -1108,6 +1119,7 @@ impl Workers {
     async fn launch(
         &self,
         lease: Lease,
+        work: &str,
         site: Site,
         target: reach_netproxy::Target,
     ) -> Result<Live, SiteActivation> {
@@ -1123,6 +1135,12 @@ impl Workers {
         )
         .map_err(|_| SiteActivation::OutcomeUnknown)?;
         let headless = settings.headless;
+        let native_account = if settings.native_reads && site.kind == reach_gateway::sites::Kind::Dp
+        {
+            site.account.clone()
+        } else {
+            None
+        };
         let offered = saved.is_some();
         // The browser reaches the network only through this proxy: it decides every address, pins the site's
         // certificate and relays every byte. It exists before the worker and ends with it.
@@ -1171,6 +1189,9 @@ impl Workers {
                 "headless":headless, "loginTtlMs":LOGIN_TTL.as_millis() as u64, "sessionTtlMs":86_400_000, "idleTtlMs":null,
                 "proxy":proxy_arguments
             });
+            if let Some(account) = native_account {
+                args["registeredNativeAccount"] = json!(account);
+            }
             if let Some(saved) = saved {
                 let allocated = request(&worker, "allocate", json!({}), 10_000);
                 if !allocated.is_ok() {
@@ -1281,6 +1302,7 @@ impl Workers {
         ));
         self.events(worker.clone(), control.clone(), lease.clone(), site.clone());
         Ok(Live {
+            work: work.to_owned(),
             lease,
             site,
             proxy,
@@ -1467,6 +1489,9 @@ impl Workers {
         site: &str,
         call: PageCall,
     ) -> PageOutcome {
+        if matches!(call.operation.as_str(), "native_effect" | "native_read") {
+            return PageOutcome::Gone;
+        }
         let Some((worker, control)) = self.route(member, work, site).await else {
             return PageOutcome::Gone;
         };
@@ -1498,6 +1523,34 @@ impl Workers {
             None
         };
         let in_flight = pin.clone();
+        let outcome = Self::call_on_worker(
+            worker,
+            control.clone(),
+            call,
+            operation_guard,
+            in_flight,
+        )
+        .await;
+        if let Some(pin) = pin {
+            if !pin.current(self).await {
+                return PageOutcome::Bare(
+                    json!({"status":"OUTCOME_UNKNOWN","data":{"effect":"unknown","reason":"allocation_ended"}}),
+                );
+            }
+        }
+        control.touch();
+        outcome
+    }
+
+    /// One page operation on an already routed worker. The caller keeps the operation accounted (a guard for an
+    /// unpinned call, the in-flight allocation for a pinned one) until the worker has answered.
+    async fn call_on_worker(
+        worker: Arc<WorkerHandle>,
+        control: Arc<Control>,
+        call: PageCall,
+        operation_guard: Option<Operation>,
+        in_flight: Option<Arc<allocation::Allocation>>,
+    ) -> PageOutcome {
         control.touch();
         let cancel = reach_supervisor::CancelToken::new();
         let forward = {
@@ -1539,13 +1592,6 @@ impl Workers {
         .await
         .unwrap_or(PageOutcome::Gone);
         forward.abort();
-        if let Some(pin) = pin {
-            if !pin.current(self).await {
-                return PageOutcome::Bare(
-                    json!({"status":"OUTCOME_UNKNOWN","data":{"effect":"unknown","reason":"allocation_ended"}}),
-                );
-            }
-        }
         control.touch();
         outcome
     }
@@ -1847,6 +1893,7 @@ impl Workers {
         let key = self.settings.state_key.clone();
         let registry = self.settings.registry.clone();
         let manager = self.settings.leases.clone();
+        let native = self.settings.native_reads && crate::native::eligible(&entry.site);
         tokio::task::spawn_blocking(move || {
             let eligible = save && entry.control.ready.load(Ordering::Acquire);
             let saved = if eligible {
@@ -1881,7 +1928,16 @@ impl Workers {
             // Dispose has acknowledged the explicit preserve verdict. Finish the
             // supervisor's process/profile cleanup without issuing a second snapshot.
             let clean = entry.worker.close(CloseMode::Immediate);
-            entry.proxy.close();
+            // A normal cleanup result is not enough for native recovery.
+            // Require the exact verified profile to have been reaped by the
+            // supervisor, plus an actually drained per-allocation proxy.
+            let reaped = native && clean && entry.worker.native_reap_confirmed();
+            let drained = if reaped {
+                entry.proxy.close_confirmed(Duration::from_secs(2))
+            } else {
+                entry.proxy.close();
+                false
+            };
             entry.artifacts.lock().unwrap().close();
             let spool_clean = fs::remove_dir_all(entry.spool).is_ok();
             let released = clean
@@ -1889,6 +1945,30 @@ impl Workers {
                     || manager.snapshot().is_ok_and(|snapshot| {
                         snapshot.session_state(&entry.lease.session).is_none()
                     }));
+            if released && drained {
+                let native_key = reach_state::native_intent::NativeIntentKey::from_state_key(&key);
+                let result = if reach_lease::work::valid_id(&entry.work) {
+                    manager.retire_work_native_allocation(&native_key, &entry.lease, &entry.work)
+                } else {
+                    manager.retire_native_allocation(&native_key, &entry.lease)
+                };
+                // A failed publication leaves every ambiguous row pending.
+                // Do not break ordinary browser cleanup or log request data.
+                crate::observe::event(
+                    "native_allocation_retired",
+                    &[
+                        ("site", &entry.site.site_id),
+                        (
+                            "result",
+                            &match result {
+                                Ok(0) => "none",
+                                Ok(_) => "recorded",
+                                Err(_) => "unconfirmed",
+                            },
+                        ),
+                    ],
+                );
+            }
             (
                 released
                     && spool_clean

@@ -1,0 +1,81 @@
+[
+  {
+    "revision": "e9ef1c3d39ee3f56778f5f21d2ae50d1ebff653ab60167253907c171c4b18570",
+    "profile": {
+      "build": "8151fb35a236d61301a4135c64783ceaec8f3a87bc03cbe8417d973063d5103b",
+      "evidenceRevision": "synthetic-compound-query-fixture-v1",
+      "fields": [
+        {
+          "name": "event_type",
+          "kind": "string",
+          "nativeType": "string",
+          "operators": [
+            {
+              "id": "eq",
+              "native": "==",
+              "min": 1,
+              "max": 1
+            }
+          ]
+        },
+        {
+          "name": "score",
+          "kind": "number",
+          "nativeType": "number",
+          "operators": [
+            {
+              "id": "gte",
+              "native": ">=",
+              "min": 1,
+              "max": 1
+            }
+          ]
+        }
+      ],
+      "limits": {
+        "branches": 8,
+        "leaves": 16
+      }
+    }
+  },
+  {
+    "revision": "95d2b062f1eb2c55ee6ee9c5d2b6616da523986b7672c9107d702d59311e420c",
+    "profile": {
+      "build": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "evidenceRevision": "synthetic-explicit-case-sensitive-v1",
+      "fields": [
+        {
+          "name": "event_type",
+          "kind": "string",
+          "nativeType": "string",
+          "operators": [
+            {
+              "id": "eq",
+              "native": "==",
+              "min": 1,
+              "max": 1
+            }
+          ],
+          "caseSensitive": false
+        },
+        {
+          "name": "score",
+          "kind": "number",
+          "nativeType": "number",
+          "operators": [
+            {
+              "id": "gte",
+              "native": ">=",
+              "min": 1,
+              "max": 1
+            }
+          ]
+        }
+      ],
+      "limits": {
+        "branches": 8,
+        "leaves": 16
+      }
+    }
+  }
+]

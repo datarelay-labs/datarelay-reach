@@ -83,7 +83,12 @@ pub fn check_config(config: &Config) -> io::Result<CheckReport> {
     if secret_bytes(&config.state_key_file, 32)?.len() != 32 {
         return Err(invalid("state key must contain 32 bytes"));
     }
-    state_directory(&config.state_dir)?;
+    if config.state_startup == crate::config::StateStartup::ExistingNative {
+        crate::config::require_private_dir(&config.state_dir)?;
+        crate::config::require_private_dir(&config.state_dir.join("metadata"))?;
+    } else {
+        state_directory(&config.state_dir)?;
+    }
     Ok(CheckReport {
         members: roster.members.len(),
         desktop_targets: roster.desktop.is_some(),

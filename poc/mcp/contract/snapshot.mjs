@@ -88,6 +88,7 @@ export async function listToolProfiles() {
   };
 }
 
+import {workOperation} from "../dp_mcp_tools.mjs";
 export async function buildSnapshot() {
   const profiles = await listToolProfiles();
   const tools = new Map();
@@ -114,6 +115,7 @@ export async function buildSnapshot() {
       ["<member-hash>" + siteRegistryFileSuffix]: {},
       [ownerMarker]: {}
     },
+    work_operation: workOperation,
     native_catalog_sha256: sha256(JSON.stringify(publicNativeOperations))
   };
 }

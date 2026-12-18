@@ -87,7 +87,8 @@ test("a public worker has no artifacts to hand over or take: export, import and 
  const hello=Promise.withResolvers(),replies=Promise.withResolvers();
  const decoder=new FrameDecoder(),terminals=new Map(),operations=[["artifact_export",{id:"00000000-0000-4000-8000-000000000000"}],
    ["artifact_drop",{id:"00000000-0000-4000-8000-000000000000"}],["artifact_export",{id:7}],["artifact_drop",{}],
-   ["artifact_import",{description:{},import:{}}]];
+   ["artifact_import",{description:{},import:{}}],["native_read",{pageId:"public",input:{operation:"ath.query.preview",parameters:{id:"watcher",start:1,end:2}}}],
+   ["native_effect",{pageId:"public",input:{operation:"ath.definition.schedule"}}]];
  child.stdout.on("data",bytes=>decoder.feed(bytes,frame=>{
    if(frame.kind===Kind.HELLO_ACK)hello.resolve(frame.payload);
    if(frame.kind===Kind.RESPONSE){

@@ -62,11 +62,26 @@ recover() {
   log "FAILED during the switch: $reason; restoring the previous service" >&2
   "$SYSTEMCTL" stop "$CORE_UNIT" >/dev/null 2>&1
   "$SYSTEMCTL" reset-failed "$CORE_UNIT" >/dev/null 2>&1
-  wait_stopped "$CORE_UNIT" || log "the Core did not stop cleanly; continuing" >&2
+  wait_stopped "$CORE_UNIT" || die "the Core did not stop cleanly; refusing fallback" 5
   mkdir -p "$BACKUPS" 2>/dev/null
   if [[ $MODE == upgrade && -n $PREVIOUS_RELEASE && -x $PREVIOUS_RELEASE ]]; then
+    # Check the previous release with its own worker pin before changing the
+    # release link or config. An incompatible fallback must not become the
+    # next restart target.
+    local previous_config="$CONFIG_DIR/core.json"
+    [[ ! -e $CONFIG_DIR/core.json.pre-$SHA ]] || previous_config="$CONFIG_DIR/core.json.pre-$SHA"
+    local current_mode previous_mode
+    current_mode=$(state_startup_mode "$CONFIG_DIR/core.json") ||
+      die "unknown current startup mode; refusing fallback" 6
+    previous_mode=$(state_startup_mode "$previous_config") ||
+      die "unknown previous startup mode; refusing fallback" 6
+    if [[ $current_mode == existing_native && $previous_mode != existing_native ]]; then
+      die "previous configuration removes the initialized Native fence; refusing fallback" 6
+    fi
+    if native_history_present && ! as_aella "$PREVIOUS_RELEASE" check-native-history "$previous_config"; then
+      die "previous release cannot authenticate/read native intent history; refusing downgrade and Node fallback" 6
+    fi
     ln -sfn "$PREVIOUS_RELEASE" "$RELEASE_DIR/reach-core"
-    # The previous release runs with the previous worker pin.
     [[ ! -e $CONFIG_DIR/core.json.pre-$SHA ]] || mv -f "$CONFIG_DIR/core.json.pre-$SHA" "$CONFIG_DIR/core.json"
     "$SYSTEMCTL" start "$CORE_UNIT"
     if wait_ready "$CORE_UNIT" core_ready; then
@@ -75,7 +90,10 @@ recover() {
     fi
     log "the previous Core release did not come back ($READY_WHY); falling back to the Node gateway" >&2
     "$SYSTEMCTL" stop "$CORE_UNIT" >/dev/null 2>&1
-    wait_stopped "$CORE_UNIT"
+    wait_stopped "$CORE_UNIT" || die "the previous Core did not stop cleanly; refusing fallback" 5
+  fi
+  if native_history_present; then
+    die "refusing Node fallback: native intent history exists or cannot be excluded" 6
   fi
   if [[ -s $RELEASE_DIR/legacy.manifest ]] && [[ -d $LEGACY ]]; then
     if [[ $(manifest "$LEGACY") != "$(cat "$RELEASE_DIR/legacy.manifest")" ]]; then
@@ -221,6 +239,11 @@ if [[ -n $RDP_WORKER ]]; then
   log "RDP worker $RDP_WORKER pinned (${digest:0:12})"
 fi
 as_aella "$BIN" check-config "$CONFIG_DIR/core.json"
+if native_history_present; then
+  [[ $MODE == upgrade ]] || die "refusing legacy adoption over existing native intent history" 6
+  as_aella "$BIN" check-native-history "$CONFIG_DIR/core.json" ||
+    die "candidate cannot authenticate/read native intent history" 6
+fi
 node_bin=$(jq -er '.node' "$CONFIG_DIR/core.json")
 worker_script=$(jq -er '.worker_script' "$CONFIG_DIR/core.json")
 "$node_bin" --check "$worker_script" || die "the browser worker script does not parse" 6
@@ -271,6 +294,10 @@ else
   }
   # The Core is stopped, so this copy is quiet; it is what a failed upgrade or a later rollback keeps.
   backup_verified "$CORE_STATE" "$BACKUP"
+  if native_history_present; then
+    as_aella "$BIN" check-native-history "$CONFIG_DIR/core.json" ||
+      recover "candidate cannot authenticate/read the stopped native intent history"
+  fi
   # The same state in the form `reach-core restore-state` reads, so a failed upgrade can put it back.
   as_aella "$BIN" backup-state "$CONFIG_DIR/core.json" "$BACKUP-native"
   ln -sfn "$BIN" "$RELEASE_DIR/reach-core"

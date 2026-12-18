@@ -28,7 +28,9 @@ pub struct Launch {
 pub struct ChildProcess {
     pid: u32,
     child: Mutex<Option<Child>>,
+    signal_lock: Mutex<()>,
     reaped: AtomicBool,
+    confirmed: AtomicBool,
 }
 
 impl ChildProcess {
@@ -53,7 +55,9 @@ impl ChildProcess {
             Arc::new(Self {
                 pid,
                 child: Mutex::new(Some(child)),
+                signal_lock: Mutex::new(()),
                 reaped: AtomicBool::new(false),
+                confirmed: AtomicBool::new(false),
             }),
             stdout,
             stdin,
@@ -67,6 +71,7 @@ impl ProcessControl for ChildProcess {
     }
 
     fn kill(&self) {
+        let _signal = self.signal_lock.lock().expect("signal lock");
         if self.reaped.load(Ordering::SeqCst) {
             return;
         }
@@ -80,6 +85,10 @@ impl ProcessControl for ChildProcess {
         }
     }
 
+    fn reaped_child(&self) -> bool {
+        self.confirmed.load(Ordering::SeqCst)
+    }
+
     fn wait(&self) {
         let child = self.child.lock().expect("child lock").take();
         if let Some(mut child) = child {
@@ -88,17 +97,33 @@ impl ProcessControl for ChildProcess {
             // SAFETY: `info` is a valid, writable siginfo_t for the call.
             unsafe {
                 let mut info: libc::siginfo_t = std::mem::zeroed();
-                libc::waitid(
-                    libc::P_PID,
-                    self.pid as libc::id_t,
-                    &mut info,
-                    libc::WEXITED | libc::WNOWAIT,
-                );
-                // Anything the worker left in its group dies with it.
-                libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL);
+                let observed = loop {
+                    if libc::waitid(
+                        libc::P_PID,
+                        self.pid as libc::id_t,
+                        &mut info,
+                        libc::WEXITED | libc::WNOWAIT,
+                    ) == 0
+                    {
+                        break true;
+                    }
+                    if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                        break false;
+                    }
+                };
+                let _signal = self.signal_lock.lock().expect("signal lock");
+                // Signal the original group only while its child identity is
+                // still pinned by waitid(WNOWAIT), not after an ambiguous wait.
+                let group_closed = observed
+                    && (libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL) == 0
+                        || io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH));
+                let waited = child.wait().is_ok();
+                self.confirmed
+                    .store(group_closed && waited, Ordering::SeqCst);
+                // Serialize reaping and all signal delivery to prevent a
+                // concurrent close from signalling a recycled numerical PID.
+                self.reaped.store(true, Ordering::SeqCst);
             }
-            let _ = child.wait();
-            self.reaped.store(true, Ordering::SeqCst);
         }
     }
 }

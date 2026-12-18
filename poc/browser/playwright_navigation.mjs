@@ -244,7 +244,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   });
   const mainStatus=()=>mainDocumentStatus;
   const semantics=createSemanticObserver(page,!!transfer,
-    {snapshotBudgetMs,compactBudgetMs,denseNodeThreshold,resolveMode,loginDominanceK,readConcurrency,mainStatus,textResponse:()=>textResponse});
+    {snapshotBudgetMs,compactBudgetMs,denseNodeThreshold,resolveMode,loginDominanceK,readConcurrency,mainStatus,textResponse:()=>textResponse,readRender:()=>renderState()});
   page.on?.("framenavigated",frame=>{
     if(frame!==page.mainFrame?.()||typeof frame?.url!=="function")return;
     // A same-document navigation (History API) has no new response: keep what the current document has.
@@ -1584,6 +1584,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       try{
         const result=await measurePhase("dom_read",()=>semantics.observe(input,scope,tracker?.begin));
         if(result.status!=="OK"||!result.data||typeof result.data!=="object")return result;
+        // Paged projections measure the actual render metadata before selecting
+        // items; do not append another field after the byte budget is applied.
+        if(Object.hasOwn(result.data,"render"))return result;
         const render=await measurePhase("dom_read",renderState);
         return measurePhase("observe_build",()=>({...result,data:{...result.data,render}}));
       }catch{

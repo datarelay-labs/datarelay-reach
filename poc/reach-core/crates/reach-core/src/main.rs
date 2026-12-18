@@ -1,4 +1,6 @@
-use reach_core::{backup_state, check_config, migrate_state, restore_state, run, Config};
+use reach_core::{
+    backup_state, check_config, check_native_history, migrate_state, restore_state, run, Config,
+};
 use std::{io, path::Path, process::ExitCode};
 use tokio::signal::unix::{signal, SignalKind};
 
@@ -89,6 +91,20 @@ async fn serve() -> io::Result<()> {
     if arguments.first().is_some_and(|name| name == "check-config") {
         return check(&arguments[1..]);
     }
+    if arguments
+        .first()
+        .is_some_and(|name| name == "check-native-history")
+    {
+        let [config] = &arguments[1..] else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "usage: reach-core check-native-history CONFIG",
+            ));
+        };
+        check_native_history(&Config::load(Path::new(config))?)?;
+        println!("Native intent history compatible and authenticated");
+        return Ok(());
+    }
     let mut arguments = arguments.into_iter();
     let config = match (arguments.next(), arguments.next()) {
         (Some(path), None) => Config::load(Path::new(&path))?,
@@ -126,6 +142,7 @@ async fn main() -> ExitCode {
                     || name == "restore-state"
                     || name == "backup-state"
                     || name == "check-config"
+                    || name == "check-native-history"
             }) {
                 eprintln!("State command refused: {error}");
             } else {

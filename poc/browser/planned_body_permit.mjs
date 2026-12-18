@@ -32,7 +32,7 @@ export function createPlannedBodyPermit(gate,generation,{method,path,accept,tena
   if(generation()!==epoch)return {status:"AUTH_REQUIRED"};
   const nativeEffect=randomUUID();
   const revoke=gate.grant({method,path,...(tenantQuery?{search:"?cust_id="+tenant}:{}),body:wire,nativeEffect});
-  try{return await run(nativeEffect,false);}
+  try{return await run(nativeEffect,false,plan.data);}
   finally{revoke();}
  };
 }
@@ -185,7 +185,7 @@ export function logSourceCreateBody(body,parameters){
   body.addresses.length===parameters.addresses.length&&body.addresses.every((item,index)=>item===parameters.addresses[index]);
 }
 
-// Rebuild the inactive watcher definition. Arbitrary queries, actions and tenant fan-out have no permit.
+// Rebuild the actionless watcher definition. Active-state changes are private, explicit and pinned; creation remains inactive.
 export function inactiveAthBody(body,parameters,owner){
  const {name,query_id,interval_minutes,minimum_hits}=parameters;
  const {cust_id}=body;
@@ -197,7 +197,12 @@ export function inactiveAthBody(body,parameters,owner){
   trigger:{schedule:{interval}},condition:{compare:{"ctx.payload.hits.total.value":{gte:minimum_hits}}},
   actions:{},metadata:{name,query_id,interval:{type:"m",value:interval_minutes},actions:{}}
  };
- const expected={name,conf:JSON.stringify(conf),cust_id,tenants:[cust_id],tenant_grps:[],per_tenant:false,active:false,
+ const activation=parameters.expected_definition?.activation;
+ if(activation!==undefined&&(owner!==undefined||typeof activation.expected_active!=="boolean"||
+    typeof activation.desired_active!=="boolean"||parameters.expected_definition.name!==name||
+    parameters.expected_definition.minimum_hits!==minimum_hits||parameters.expected_definition.query_id!==query_id||
+    parameters.expected_minutes!==interval_minutes))return false;
+ const expected={name,conf:JSON.stringify(conf),cust_id,tenants:[cust_id],tenant_grps:[],per_tenant:false,active:activation?.desired_active??false,
   ...(owner===undefined?{}:{created_user:owner})};
  return JSON.stringify(body)===JSON.stringify(expected);
 }

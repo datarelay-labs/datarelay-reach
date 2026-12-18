@@ -38,9 +38,10 @@ function jsonSafe(result){
  return copy;
 }
 function registeredArguments(args){
- const {origin,pin,connectAddress,nativeCertificateException,headless,loginTtlMs,sessionTtlMs,restore,locale,timezoneId}=args;
+ const {origin,pin,connectAddress,nativeCertificateException,headless,loginTtlMs,sessionTtlMs,restore,locale,timezoneId,registeredNativeAccount}=args;
  return text(origin,2048)&&text(pin,128)&&(connectAddress===undefined||connectAddress===null||typeof connectAddress==="string"&&isIP(connectAddress)!==0)&&
    typeof nativeCertificateException==="boolean"&&typeof headless==="boolean"&&duration(loginTtlMs)&&(sessionTtlMs===null||duration(sessionTtlMs))&&
+   (registeredNativeAccount===undefined||text(registeredNativeAccount,256)&&!/[\s/\x00-\x1f\x7f]/u.test(registeredNativeAccount))&&
    (restore===undefined||object(restore))&&(locale===undefined||text(locale,64))&&(timezoneId===undefined||text(timezoneId,64));
 }
 // The viewer for one lease: the first sign-in, or the hand-over of a signed-in session (`reauthenticate`). The socket of the
@@ -157,9 +158,11 @@ async function operation(name,args,signal){
        registered=true;
        let restoreState;
        if(args.restore!==undefined)restoreState=await readResult(directory,args.restore,workerGeneration,false);
-       binding=await openBrowserBinding({workerOwned:true,generic:true,registeredSite:true,...(externalProxy?{externalProxy}:{}),
+       const nativeReads=args.registeredNativeAccount===undefined?undefined:
+         (await import("../browser/registered_native_reads.mjs")).createRegisteredNativeReads;
+       binding=await openBrowserBinding({workerOwned:true,generic:true,registeredSite:true,createRegisteredReads:nativeReads,...(externalProxy?{externalProxy}:{}),
          origin:args.origin,pin:args.pin,connectAddress:args.connectAddress??undefined,nativeCertificateException:args.nativeCertificateException,
-         headless:args.headless,locale:args.locale,timezoneId:args.timezoneId,
+         headless:args.headless,locale:args.locale,timezoneId:args.timezoneId,registeredNativeAccount:args.registeredNativeAccount,
          loginTtlMs:args.loginTtlMs,sessionTtlMs:args.sessionTtlMs,idleTtlMs:null,signal,allowRequest:()=>true,
          resolveDestination:hostname=>decisions.park("site_destination",{hostname},decisionContext()),
          ...(restoreState===undefined?{}:{restoreState,onRestoreResult:result=>{restoreResult=result;}}),
@@ -269,6 +272,14 @@ async function operation(name,args,signal){
    const {id}=args;
    if(typeof id!=="string")return {status:"INVALID_INPUT"};
    return {body:{status:(await binding.dropArtifact(id)).status}};
+ }
+ if(name==="native_read"||name==="native_effect"){
+   if(!registered)return {status:"ROUTE_UNAVAILABLE"};
+   const execute=name==="native_read"?binding?.executeRegisteredNativeRead:binding?.executeRegisteredNativeEffect;
+   if(!binding||retired||typeof execute!=="function")return {status:"AUTH_REQUIRED"};
+   if(!text(args.pageId,128)||!object(args.input)||Object.keys(args).length!==2)return {status:"INVALID_INPUT"};
+   const outcome=await execute(args.pageId,args.input,signal);
+   return {body:jsonSafe(outcome),pageIds:binding.listPages().map(({id})=>id)};
  }
  if(registered&&siteOperations.has(name)){
    if(!binding||retired)return {status:"AUTH_REQUIRED"};
@@ -384,7 +395,7 @@ function receive(frame,release){
  }
  const controller=new AbortController();
  const item={controller,deadline,timer:null,release,allocation:payload.operation==="open",
-   browserCall:pageOperations.has(payload.operation)};
+   browserCall:pageOperations.has(payload.operation)||["native_read","native_effect"].includes(payload.operation)};
  operations.set(id,item);
  function armDeadline(){
    item.timer=setTimeout(()=>{

@@ -11,6 +11,17 @@ paths:
     domains:
       - "core"
 
+  "poc/reach-core/**":
+    domains: [native-integration]
+  "poc/browser/**":
+    domains: [native-integration]
+  "poc/mcp/**":
+    domains: [native-integration]
+  "poc/worker-host/**":
+    domains: [native-integration]
+  ".engineering/tests.yaml":
+    domains: [native-integration]
+
 scenarios:
   - id: ADOPTED-STATIC-001
     cost: cheap
@@ -399,8 +410,8 @@ scenarios:
 
   - id: POC-REACH-CORE-001
     cost: medium
-    estimated_seconds: 45
-    timeout_seconds: 360
+    estimated_seconds: 110
+    timeout_seconds: 480
     agent_default: true
     scope: unit
     name: Rust Reach Core kernel and gateway conformance
@@ -416,6 +427,17 @@ scenarios:
     invariants:
       - Legacy file bytes and encryption envelopes round trip, and corrupt state fails closed
       - Concurrent transactions serialize, a killed commit leaves the prior tree, and rollback verifies every backup file
+      - "Existing-only maintenance refuses missing canonical state even after lock wait; authenticated Core backup/restore checks the same locked snapshot, refuses wrong key/invalid native MAC or empty namespace, and preserves exact history during unrelated state repair"
+      - "Explicit initialized Native startup requires existing authenticated history before runtime effects; legacy adoption refuses any Native namespace under publication lock; Core instance lock follows store clones/transactions/Router lifetime and rejects competing restart until retirement"
+      - "OAuth grant lookup uses the same token and expiry checks through a weak authorizer; live/revoked/rotated/restored vectors and restart with retained Router preserve authorization and instance fence"
+      - Single-pass authenticated Native read projection refuses invalid signed JSON, unmatched archive inventory, malformed other state and insecure mode before exposing a snapshot; generic StateStore checks remain intact
+      - Test-only monotonic head witness denies stale or divergent whole-state snapshots, conflicting CAS, missing successor and unavailable witness; six fault cases and four actual client process kills preserve native admission and dispatch boundaries; no production provider claim
+      - "Native v9 retained archive preserves all parent/child IDs and terminal receipts beyond v8 lifetime limits, fails closed on missing/extra/altered buckets, and refuses history rewind or mutation"
+      - "Complete workflow admission reserves both child slots, maximum recovery material and preview/receipt headroom; unrelated admissions cannot consume promised capacity; terminal transitions release active capacity"
+      - "Legacy v8 overcommitted parents remain recoverable and consume existing reservation debt only within committed headroom; current binary authenticates v9 without rewriting"
+      - "Work-owned Native Ledger uses exact lease/session/member and a same-transaction generation guard; legacy dispatch cannot consume scoped permits; owner isolation preserves global target exclusion and pending no-replay"
+      - "Actual shared WorkRegistry scope fences stale generation, forged member, foreign principal/lease, and dispatch after work close; global target exclusion and private ledger recovery remain distinct"
+      - "Existing verified SER receipt projection distinguishes simple logical locator and documentation-only bounded correlation candidates; rejects mixed, foreign, malformed and duplicate correlation entries, does not expose embedded payload or claim original-event coverage"
       - Session eviction is idle-only and least recently used, and all busy sessions cause session_capacity with retry guidance
       - Site ownership survives restart, release is idempotent, revoke clears the member, and expiry preserves busy sessions
       - Scheduler refuses in Node order with all-or-nothing usage and holds grants until cleanup is confirmed
@@ -424,6 +446,389 @@ scenarios:
       - MCP admission preserves pending work and acknowledged cancellation, and tool schemas match frozen hashes
       - OAuth callback, PKCE, rotation, replay, revoke, expiry and migrated grant files follow the Node fixtures
       - Member Console, registered sites, trusted consent, operation confirmation and CIMD replay Node browser vectors
+    release_gate: false
+
+  - id: POC-STATE-RETAINED-BOUNDARY-001
+    cost: medium
+    estimated_seconds: 180
+    timeout_seconds: 600
+    agent_default: false
+    scope: unit
+    name: Exact retained Native Ledger byte and workflow boundaries
+    level: unit
+    domains:
+      - core
+    triggers:
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/reach-core && cargo test --locked --release -p reach-state --lib exact_capacity_and_continuity -- --ignored --test-threads=1 --nocapture"
+    invariants:
+      - Exact 64 MiB serialized cap reads, plus one byte denies, conservative reserved budget prevents new admission without altering retained history
+      - Exactly 32768 terminal workflow parents recover, next new admission returns StorageFull and signed over-cap history fails closed
+      - Independent raw row and namespace file hashes match across reopen and denied admissions; no claim of external anti-rollback authority
+    release_gate: false
+
+  - id: POC-STATE-SQLITE-001
+    cost: medium
+    estimated_seconds: 60
+    timeout_seconds: 300
+    agent_default: false
+    scope: unit
+    name: Isolated SQLite StateStore candidate conformance
+    level: unit
+    domains:
+      - core
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/reach-core && cargo test --locked -p reach-state --features sqlite-candidate --lib sqlite_candidate"
+    invariants:
+      - Candidate is test-only and default StateStore refuses the database format
+      - Native Workflow and authenticated archive contracts run against the unchanged StateStore transaction interface
+      - Changed-key publication preserves unchanged bytes and modes, verified backup, cross-namespace atomicity and pre/post-commit process-death recovery
+      - Unknown schema, corrupt logical tree and history rewind fail closed; no live migration or production selection
+      - Offline format conversion and latest-state rollback preserve authenticated dispatch history through process death in both directions
+      - "Candidate conversion and reverse share the existing Core instance admission; six cutover kills deny competing instance before death; runtime transaction child death releases lock, latest history survives reverse, no retired payload fallback"
+      - SQLite page-quota FULL fails atomically, checkpoint recycles and clears WAL before format exchange; actual power loss and filesystem ENOSPC remain separate qualification
+    release_gate: false
+
+  - id: POC-NATIVE-PROCESS-001
+    cost: medium
+    estimated_seconds: 120
+    timeout_seconds: 300
+    agent_default: false
+    scope: integration
+    name: Private Native API Core to Chromium durable execution
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_schedule_runs_through_real_worker_and_durable_ledger -- --ignored --test-threads=1"
+    invariants:
+      - "Loopback-only synthetic DP and isolated fixture catalog; production build and TLS verification unchanged"
+      - "Real Rust Core, state transaction, lease, Node Worker IPC and Chromium restored HttpOnly session execute one exact ATH schedule change"
+      - "Private typed ATH inventory (query/watcher list/detail and manual/scheduled run witness) on the same registered session emits zero PUT requests before schedule execution"
+      - "Private saved condition-tree and exact actionless ATH definition readback preserves all supported fixture predicates, refuses unsupported expressions/actions, verifies stable and changed revisions, and never promotes compound execution"
+      - "Private ATH and saved-query preflight verifies exact bodies and scope, rejects duplicate names, and emits zero creation POSTs. Happy-path creation uses the same durable executor, independently counts exactly two valid POSTs, verifies assigned IDs and refuses request-ID replay; no public write promotion"
+      - "Both creation kinds: post-commit POST 503 without assigned ID stays PENDING even after trusted retirement and Core restart; 503 on exact-ID GET after successful POST retains encrypted ID and permits read-only settlement after restart; independently count exactly one POST per case"
+      - "Exact readback settles the authenticated ledger; repeated request sends no second PUT and the Worker is closed"
+      - "Private inactive ATH definition edit binds the observed whole-object revision and original name/threshold, keeps the query and inactive actionless scope, refuses stale revisions and duplicate requests, and verifies exactly one PUT plus the new name and threshold"
+      - "Post-commit 503 and failed readback stay pending; after Core reassembly and a replacement Worker lease, owner discovery and exact read-only reconciliation settle with one total PUT"
+      - "After post-commit 503 and restart, eight observed nonmatching action, assignment, scope and definition readbacks remain PENDING with no terminal receipt; only restored exact witness settles, one total PUT"
+      - "Forced loss of the original Worker after upstream commit and before its reply remains pending until actual child/profile reap and closed drained proxy are confirmed; a new Worker reconciles without a second PUT"
+      - "Actual caller cancellation after upstream commit leaves the dispatched row pending without quiescence until confirmed allocation retirement; replacement readback settles with one total PUT"
+      - "Explicit named Work close after committed PUT returns work_session_ended; another same-member fixed-account Work remains readable, cannot recover foreign intent, and cannot dispatch the still-reserved target; one total PUT"
+      - "A pre-handoff pinned Native execution stays invalid after the Core control transition; fresh execution can read; real Native Preview runtime refuses omitted Work, foreign Work and foreign page before one exact authorized upstream read"
+      - "Fixed-account preview refuses a foreign saved-query before POST, refuses a foreign result without returning data, and refuses same-account tenant identity drift before POST; no additional mutation; Core independently validates the public result shape and request identity"
+      - "Hard Core subprocess loss after committed PUT but before closure evidence keeps original intent PENDING and new same-target change TARGET_BUSY even after a replacement Worker opens; one total PUT; isolated fixture cleanup is not a recovery receipt"
+      - "Actual Core/Worker deadline expires with held post-commit response without caller cancellation; no local completion is inferred; confirmed retirement and readback settle with one total PUT"
+    release_gate: false
+
+  - id: POC-NATIVE-CREATION-INTERRUPT-001
+    cost: medium
+    estimated_seconds: 220
+    timeout_seconds: 300
+    agent_default: false
+    scope: integration
+    name: Private Native creation interruption recovery and concurrent admission
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_creation_ -- --ignored --test-threads=1"
+    invariants:
+      - "Both private creation kinds use an isolated HTTPS loopback fixture and independently witness exactly one valid POST before interrupting the effect"
+      - "Actual Worker loss, caller cancellation and deadline before assigned-ID receipt stay PENDING, even after trusted retirement and Core reassembly; no successful settlement or replay"
+      - "Hard Core subprocess loss keeps original creation PENDING without quiescence or assigned ID; isolated fixture cleanup never proves application recovery"
+      - "Replacement session retains authenticated original intent, rejects repeated creation and does not emit a second POST; no public write promotion"
+      - "Separate Reach members and distinct authenticated DP accounts in the same tenant receive the same preflight snapshot before concurrent creation; one durable admission, one POST, competing TARGET_BUSY, and foreign recovery denied for both creation kinds"
+      - "Fixture-only build-pinned compound query compiles nested AND/OR into exact native POST; independent Core checks original typed parameters, profile revision and body; semantic readback permits only Boolean ordering changes; no duplicate POST or production capability promotion"
+      - "Revision-pinned inactive actionless ATH clone rejects stale source or divergent threshold, independently reads new ID and unchanged source, records one POST and zero PUTs, and refuses replay or duplicate destination name"
+      - "Inactive ATH query replacement validates old query reference and whole-object revision, pins destination query revision, reads exact new reference without changing other fields, and refuses wrong baseline and replay with exactly one PUT"
+      - "Private manual ATH run inspection pins original definition and query revisions, builds exact candidate body, rejects stale revision, and emits zero POST/PUT requests; no effect grant or causal history settlement"
+      - "Private durable manual run uses exact one-shot POST; normal acknowledgement persists unverified, lost response with advanced history remains pending, no replay or competing watcher effect; mixed creation/manual ledger records remain recoverable"
+      - "Native history rollback boundary: pre-ack backup refused after v7 acknowledgement; identical-history restore allowed; exact binary authenticates without provisioning; mocked deployment refuses incompatible downgrade or Node fallback without discarding ledger"
+      - "Private revision-pinned historical test/ATH preview verifies exact original query and watcher revisions, rejects stale inputs before querying and drift during testing, and independently counts read-only test requests separately from all mutations"
+      - "Compound historical query and ATH preview reuse build-bound profile decoder, reject missing/wrong profile and nonmatching samples, and count only exact read-only query bodies before any creation effect"
+      - "Saved-query name-only durable PUT binds original and desired complete definition revisions; exact one effect; normal settlement, response-loss recovery, extra predicate drift remains pending, and linked watcher unchanged"
+      - "Private query dependency analysis classifies known references, other observed references and unresolved definitions; original query and watcher revisions rechecked; no completeness assertion or effect"
+    release_gate: false
+
+  - id: POC-NATIVE-WORK-TENANT-001
+    cost: medium
+    estimated_seconds: 60
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Native Work Session explicit tenant verification and browser replacement
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_work_tenant_binding -- --ignored --test-threads=1"
+    invariants:
+      - "Two restored browsers visibly inherit tenant-a UI storage, neither may execute a selected request until its own exact roster proof"
+      - "Independent concurrent A/B native reads, no implicit-account fallback inside bound allocation, wrong tenant and rebind refused, no upstream effect"
+      - "Closing and reopening the browser requires fresh proof, closed work refuses, the other work remains independently usable"
+    release_gate: false
+
+  - id: POC-NATIVE-SELECTED-QUERY-001
+    cost: medium
+    estimated_seconds: 40
+    timeout_seconds: 180
+    agent_default: false
+    scope: integration
+    name: Private root selected ATH and SOC evidence workflow
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_selected_query_inventory -- --ignored --test-threads=1 && cargo test --locked -p reach-core --lib private_native_ath_observation_baseline -- --ignored --test-threads=1 && cargo test --locked -p reach-core --lib private_native_historical_preview_batch -- --ignored --test-threads=1"
+    invariants:
+      - "Root same-login registered Core/Worker with distinct Work allocations and prior explicit roster proof; two tenants, no global tenant switch"
+      - "Selected and same-organization shared definitions classified separately; foreign rows, absent/sentinel selection refused; exact request sequence and zero native effects"
+      - "Independent Core validates returned selection and unique row identities, completeness and execution_authority remain unverified; no new public operation"
+      - "Exact selected query detail requires a witnessed matching scoped inventory row; case list projects selected cust_id from the root-wide first page without global total, case detail refuses other tenant; absent org_id explicitly marked not_returned, mismatching org_id refused"
+      - "Independent Core validates selected case summary row scope and refuses inferred organization evidence; no association inferred from summary alone or shared effect authority"
+      - "Selected watcher list projects only exact owner/simple assignment, reports missing organization evidence; storage handle resolves through fresh list to encoded logical ID, exact readback or drift refusal; group/foreign handles excluded and zero effects"
+      - "Private selected event/alert candidate uses exact existing fixed SER read POST, selected tenant predicate and row tenantid match, exact alert reference, two tenant requests independently validated, foreign responses refused and read POSTs counted separately from effects; no real DP qualification claim"
+      - "Selected collector deduplicates exact SER references across pages, preserves tenantid, derives minute counts only from retained rows; selected multi-window report independently validates every row and statistic, stores validated JSON via existing artifact engine and rejects a late foreign page without an artifact"
+      - "Selected lifecycle preflight binds desired active flag and optional expected revision, exact recognized actionless or unrecognized definition, declared selected/shared query revisions or not_observed references; stale definition, foreign handle and query drift refused; no wire contract or execution grant"
+      - "Selected history GET uses exact roster selection, explicit shared/selected outer owner and organization, exact logical watcher and bounded unique run/config token digests; foreign history refused, missing row explicit, no causal attribution or tenant-specific execution inferred"
+    release_gate: false
+
+  - id: POC-NATIVE-SELECTED-QUERY-REVIEW-001
+    cost: medium
+    estimated_seconds: 80
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Private selected Saved Query definition and ATH dependency review
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_selected_query_review -- --ignored --test-threads=1"
+    invariants:
+      - "Two explicitly selected tenants use compound native conditions and bounded declared watcher impact; shared definitions preserve observed optional caseSensitive and are never promoted to execution"
+      - "Repeated exact definition, inventory and watcher checks deny drift and foreign scope; unresolved declarations remain explicit; Rust independently validates profile, reference partitions and Preview reasons"
+      - "Eight fault and extended-definition cases count zero upstream POST or effect; even a matching fixture profile cannot qualify selected historical wire; production profile registry remains empty"
+    release_gate: false
+
+  - id: POC-NATIVE-SELECTED-INVESTIGATION-001
+    cost: medium
+    estimated_seconds: 55
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Private selected Root case-alert investigation and evidence artifact
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_selected_investigation_artifact -- --ignored --test-threads=1"
+    invariants:
+      - "Two selected tenants retain exact case and SER relation plus scoped collector evidence; no cross-tenant or root-wide inference, no effect"
+      - "Bound identity, common Native read registry and independent Rust verifier check each nested scope and association; re-read case and alert, no atomic or causal assertion"
+      - "Immutable private Alert comment-plan receipt and exact selected SER readback distinguish omitted, unmatched, exact once, duplicate and malformed comments; bad receipt, wrong tenant and absent object denied; no unrelated comment text, native effect or public promotion"
+      - "Bounded ordered two-index Alert comment observation under one immutable manifest; exact-once aggregate and per-item result, duplicate/unplanned refs refused before reads, late foreign response refuses package; no write"
+      - "Mixed observation: missing/malformed/oversized second source preserves first exact observation and reports one local error; terminal HTTP 401 refuses entire package and invalidates authentication; no new Alert effect"
+      - "Seven missing/duplicate/foreign/drift fault cases deny the artifact; original generated JSON and SHA-256 range readback preserved; no real DP qualification claim"
+      - "Same member, same site, two work sessions use different Chromium pages and explicit tenant reads; foreign page and temporary Artifact refused; closing one preserves the other; source envelope carries work generation and exact request hash"
+      - "Receipt-driven Case source pagination derives revision/offset from exact original and prior bundle; exact retained search rows drive multi-index source batch, reject invalid hash/tenant/unobserved refs and changed rows, reuse analysis/one-shot comment pipeline"
+      - "V3 analysis retains individual original JSON digests; exact cited supporting and associated source-only drift rejects preparation and Case dispatch without artifact/effect; restored source permits existing verified one-shot comment; no upstream atomicity claim"
+      - "Exact two-index SER source batch retains one SHA-bound artifact and per-document provenance; rejects duplicate references and late foreign second source without publishing a partial artifact; admitted search precedes contextual source receipts and separate target-source coverage is preserved"
+      - "Standalone Alert and Case assessment receipts produce per-alert read-only manifests with exact digest, source fidelity, classification and tenant; invalid hash, foreign tenant and changed association produce no artifact or effect"
+      - "Isolated loopback Case without org_id, with exact tenant-detail org ownership: admitted analysis, read-only Worker plan, exactly one Artifact-bound Root comment POST, assigned-ID durable receipt and positive readback; duplicate request and same artifact replay denied; original analyst note unchanged"
+    release_gate: false
+
+  - id: POC-NATIVE-INGESTION-CONFIG-REVIEW-001
+    cost: medium
+    estimated_seconds: 70
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Private bounded ingestion configuration readback
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_ingestion_configuration_review -- --ignored --test-threads=1"
+    invariants:
+      - "Fixed-account Sensor Profile, Connector and Log Source review and separate explicit selected-tenant Receiver review reuse one pinned allocation and existing verified inspectors; exact match, drift and absent object distinguished"
+      - "Foreign organization/tenant, duplicate/mixed scope and changed expected build denied; no partial data on denial, all-missing cannot claim observed scope; no upstream mutation, propagation or ingestion claim"
+      - "Fixed-account installation review: existing stored configuration revision before/after, exact sensor assignment before/after, two bounded Syslog queries (normalization and error field), no query after initial config mismatch; distinguish empty sample, parser error and stable assignment mismatch; discard drift/foreign/terminal-auth failures; no causality or propagation claim"
+    release_gate: false
+
+  - id: POC-NATIVE-CASE-EVIDENCE-001
+    cost: medium
+    estimated_seconds: 90
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Private single-call Case evidence collection
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_case_evidence_workflow -- --ignored --test-threads=1"
+    invariants:
+      - "One pinned allocation, exact Case association receipt and existing bounded raw SER source bundle; five documents across two pages and two indexes, Work-qualified compatible receipts, no arbitrary cursor"
+      - "Ten observed associations across three source pages; SER record family distinct from unverified originating-event coverage in V4 collection, analysis and writeback; historical V2/V3 projection retained"
+      - "Force existing 4MiB limit with 36 x 120000-byte raw source payloads; automatically collect 32+4 into two SHA-verified files with no duplicate reference or effect; no quota increase"
+      - "Derive original-event locator state from the exact verified SER receipt; missing references remain explicit, wrong SHA and foreign Work rejected; original coverage and wire remain unverified"
+      - "Reported/observed/source counts stay separate; partial and empty/missing relations remain explicit; late foreign source and changed relation refuse the package without effect"
+      - "Read-only collection feeds existing analysis and Case comment pipeline in selected investigation fixture; no unsupported endpoint or public capability promotion"
+    release_gate: false
+
+  - id: POC-NATIVE-SELECTED-ATH-LEAVES-001
+    cost: medium
+    estimated_seconds: 60
+    timeout_seconds: 180
+    agent_default: false
+    scope: integration
+    name: Private Selected ATH definition and reference evidence
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_selected_ath_leaves -- --ignored --test-threads=1"
+    invariants:
+      - "Private typed Selected query-definition and ATH-reference leaves use the original Work/tenant/page and independent Core projection validator, with shared definition distinguished from owned definition"
+      - "Actual Chromium Worker reads synthetic selected Custom Alert structural evidence, discards script content, refuses changed revision and foreign Work/tenant/definition; zero upstream POST or effect; no executable or public capability promotion"
+    release_gate: false
+
+  - id: POC-NATIVE-RECEIPT-EPOCH-001
+    cost: medium
+    estimated_seconds: 60
+    timeout_seconds: 180
+    agent_default: false
+    scope: integration
+    name: Receipt-derived Native source continuation across control epochs
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_receipt_epoch_continuity -- --ignored --test-threads=1"
+    invariants:
+      - "The source receipt and derived read plan use a single pinned allocation and control epoch; same-tenant reproof does not revive the old continuation"
+      - "A fresh receipt-derived two-index read succeeds; foreign Work receipt is unavailable; no stale artifact or upstream effect"
+      - "Generated Native artifact replies reuse the platform work-qualified URI and return the original Work identifier"
+    release_gate: false
+
+  - id: POC-NATIVE-ATH-LIFECYCLE-001
+    cost: medium
+    estimated_seconds: 75
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Private ATH lifecycle evidence
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_ath_lifecycle -- --ignored --test-threads=1"
+    invariants:
+      - "Actionless ATH active state and exact definition plus saved query revisions verified before and after separate observed history reads"
+      - "Manual and scheduled history distinct; missing is not_observed, forbidden or changed scope/revision refuses evidence; no causal attribution or atomic snapshot claim"
+      - "Synthetic upstream inactive to active transition with old revision refusal; no Native mutation or run request"
+      - "Seven legacy fixed-account ATH leaf projections independently checked in Rust Core and exercised through the actual Chromium Worker; foreign query/watcher tenant and organization and foreign run history refused without data; original lifecycle remains read-only"
+    release_gate: false
+
+  - id: POC-NATIVE-SOC-001
+    cost: medium
+    estimated_seconds: 150
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Private Native SOC case alert investigation
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_soc_investigation -- --ignored --test-threads=1"
+    invariants:
+      - "Private typed case list/detail, exact SER alert reference, bounded event search and per-minute counts share the same registered member/site/page/lease and native login"
+      - "Case list rows require tenant/organization scope, aggregate total not projected; exact case-alert membership and alert read verified, both re-read after event collection"
+      - "No inferred relationship or complete/atomic snapshot claim; invalid/foreign reference denied; fixture independently checks tenant filter, time/score, limits and zero mutation effects"
+      - "Existing Collector composes up to 10 native 50-row pages with exact SER deduplication, retains unkeyed rows, independently validates coverage counters and collects separate minute counts; contradictory/moving pages or denied/failed leaves return no accumulated evidence"
+      - "Private report partitions minute-aligned half-open ranges into up to four disjoint inclusive native windows; up to 2000 retained rows and 40 pages, reject cross-window SER reuse and later denial, recompute observed type ranking and exact independent histogram sum from underlying evidence"
+      - "Explicit private SOC report artifact request pins the original native allocation, revalidates scope and caller deadline before file commit; generated JSON uses existing file Spool, SHA-256, range reads, quota and session cleanup; no artifact on denial or deadline, cross-member read refused"
+    release_gate: false
+
+  - id: POC-NATIVE-CONDITION-WORKFLOW-001
+    cost: medium
+    estimated_seconds: 300
+    timeout_seconds: 480
+    agent_default: false
+    scope: integration
+    name: Private Native condition workflow resume
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_condition_workflow_resume -- --ignored --test-threads=1"
+    invariants:
+      - "Single and reviewed compound query workflows retain immutable owner-bound parent and child IDs after an interrupted preview and a replacement browser allocation"
+      - "Reordered Boolean branches and predicates are semantically equivalent; operand order, multiplicity, unknown fields and exact preview revision remain fenced"
+      - "Exactly one create POST and one replacement PUT, no manual-run POST, unchanged original shared query, changed-input refusal and terminal replay without extra effects"
+      - "Isolated Core subprocess loss at a committed create POST, in-flight read-only preview and committed replacement PUT: unknown effects stay pending without replay, a verified creation followed by interrupted preview resumes across a fresh Core, original child IDs preserved"
+      - "Parent checkpoint, child receipts and v8 history survive reopening; older backups cannot erase or rewind them, admission limit preserves original checkpoints"
     release_gate: false
 
   - id: POC-WORKER-BENCH-001
@@ -503,4 +908,68 @@ scenarios:
       - "1, 5 and 10 distinct members operate both engines concurrently with no foreign Work or artifact exposure"
       - "Saturated admission rejects and confirmed cleanup releases a reusable slot"
       - "No acceptance without complete duration, resource trends and abnormal-end evidence"
+    release_gate: false
+
+  - id: POC-NATIVE-INTEGRATED-AFFECTED-001
+    cost: medium
+    estimated_seconds: 900
+    timeout_seconds: 1200
+    agent_default: false
+    scope: integration
+    name: Native API integrated synthetic DP qualification on the existing CI runner
+    level: integration
+    domains: [native-integration]
+    triggers: [affected]
+    platforms: [linux]
+    command: |
+      set -euo pipefail
+      cd poc/mcp
+      npm ci --ignore-scripts --no-audit --no-fund
+      cd ../browser
+      npm ci --ignore-scripts --no-audit --no-fund
+      npx --no-install playwright install chromium
+      command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools
+      cd ../reach-core
+      tests=$(cargo test --locked -p reach-core --lib -- --ignored --list)
+      groups=(
+        private_native_schedule_runs_through_real_worker_and_durable_ledger:10
+        private_native_creation_:7
+        private_native_manual_:2
+        private_native_query_:2
+        private_native_work_tenant_binding:1
+        private_native_selected_query_:2
+        private_native_selected_ath_leaves:1
+        private_native_ath_lifecycle:1
+        private_native_ath_observation_baseline:1
+        private_native_historical_preview_batch:1
+        private_native_condition_workflow_resume:3
+        private_native_selected_investigation_artifact:1
+        private_native_case_evidence_workflow:1
+        private_native_soc_investigation:1
+        private_native_receipt_epoch_continuity:1
+        private_native_ingestion_configuration_review:2
+      )
+      total=0
+      for entry in "${groups[@]}"
+      do
+        filter=${entry%:*}
+        expected=${entry##*:}
+        count=$(grep -c "::$filter.*: test$" <<< "$tests" || true)
+        printf '%s: listed=%s expected=%s\n' "$filter" "$count" "$expected"
+        test "$count" -eq "$expected"
+        total=$((total+count))
+      done
+      listed=$(grep -c "::private_native_.*: test$" <<< "$tests" || true)
+      test "$total" -ge 35
+      test "$total" -eq "$listed"
+      for entry in "${groups[@]}"
+      do
+        filter=${entry%:*}
+        cargo test --locked -p reach-core --lib "$filter" -- --ignored --test-threads=1
+      done
+    invariants:
+      - "Reuse existing loopback-only DP fixtures and the native GitHub-hosted runner; no live credentials, shared development host, container, deployment or new permission"
+      - "Work/tenant isolation, ATH creation/clone/edit/manual execution and condition-workflow recovery, exact one-shot effect and independent readback, selected query inventory/review, scoped SOC evidence and Artifact provenance, control epoch and ingestion review"
+      - "All 16 disjoint filters must match their registered counts and cover all 37 existing private Native fixture tests; no zero-test success or silent omission; stop on first failed group"
+      - "Affected integration evidence only; does not replace real DP, full user E2E, operational soak or exact-candidate acceptance"
     release_gate: false

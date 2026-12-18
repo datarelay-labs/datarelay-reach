@@ -1,5 +1,8 @@
 # DataRelay Reach — Current findings and closure — Rev20
 
+## O-17 — Native API structural findings
+Source audit at 0e662ae and refreshed base 5b788116: 66-operation catalog (23 read, 43 write), five helpers, 32 private candidates documented; read_catalog.mjs is a 5,074-line evaluator at audited revision. Native auth uses in-page same-origin session; current connected MCP lacked native tools, so real API execution unverified. Root causes: monolithic product execution, duplicated contract/dispatch rules, incomplete worker integration, uncertain effect/collection semantics. Close via N1–N6 in ROADMAP O-17, not per-endpoint patches. No findings are marked closed by this plan.
+
 Authority: the open-finding register. It is not a roadmap; findings are closed inside ROADMAP stages. Basis: source at 2d4bafb (code unchanged through fb8f189), the defects reported from actual ChatGPT and Claude runs, and the bounded experiments in DESIGN ("Feasibility evidence"). VERIFIED means read in source. MEASURED means observed on a synthetic fixture with the pinned Playwright and Chromium; it proves a mechanism, not the DP behavior. HYPOTHESIS means a plausible cause not yet reproduced on the real target. Record the exact candidate, reproduction, affected test, real result, CI and remaining limitation when closing; do not repeat verified work.
 
 ## Reported defects

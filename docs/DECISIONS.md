@@ -1,5 +1,14 @@
 # DataRelay Reach — Current decisions — Rev20
 
+## O-21 — Restore P0 workflow priority (2026-12-17)
+Owner selected the revised roadmap after review found configuration implementation had overtaken ATH/SOC. Adopt ROADMAP O-21 five large delivery groups; preserve existing configuration code and 66+5 compatibility; defer nonessential expansion, retain platform independence and O-20 feature-first discipline. No authorization or acceptance changes.
+
+## O-18 — ATH mandatory; selective configuration coverage (2026-12-15)
+Owner requires ATH automation and broad setting automation, recognizing low-frequency settings are covered by Browser MCP. Adopt P0 ATH/data/query/Alert/Case before P1 repeatable configuration and P2 selective management (NATIVE_API_SCOPE.md). The priority subdivision is engineering interpretation of this instruction, not a claim that every external action or version is supported. Existing authorization and acceptance unchanged.
+
+## O-17 — Owner directive 2026-12-15
+Start independent Stellar Native API development immediately; ChatGPT owns it, Claude retains Browser/RDP/Rust Core. Replace patchwork milestones with root-cause architecture and complete workflow slices. Supersedes older no-parallel-API and post-platform-start language. Standalone platform acceptance remains independent and final integration waits for compatible Core/worker contracts; no auth/permission changes, production deployment or release authorized. Keep one MCP, existing Native Login, no separate API worker, 66-operation contract and five helper contracts. See NATIVE_API_ARCHITECTURE.md.
+
 Authority: [PROJECT_CHARTER](PROJECT_CHARTER.md) holds the ten owner-confirmed decisions R20-D01–D10. This register records their engineering consequences, the engineering decisions already taken from evidence, the dependencies that genuinely remain, and the decisions still to settle from evidence. It is not a second product scope and authorizes no implementation or release.
 
 ## O-12 — Owner-confirmed direct Native RDP replacement

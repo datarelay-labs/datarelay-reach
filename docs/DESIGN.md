@@ -1,5 +1,11 @@
 # DataRelay Reach — System design — Rev20
 
+## O-18 — Domain slice priority and Browser/API boundary
+NATIVE_API_SCOPE.md defines workflow-level support. Data discovery and query capability are shared services consumed by ATH and Alert/Case, not duplicated endpoint handlers. ATH must distinguish non-effecting preview from action-executing Run Now and preserve tenant scope, native schema/semantic readback, effect reconciliation and supported action types. Low-frequency configuration stays Browser-first unless repeated/structured/verification needs justify native implementation. Never use Browser fallback to evade native denial.
+
+## O-17 — Native API structural replacement
+NATIVE_API_ARCHITECTURE.md is the normative API component design. Replace the monolithic evaluator and duplicated dispatch/validation by a single immutable descriptor registry, one authenticated execution engine, declarative request/result/collection contracts and domain modules. Each identity/session/intent has a single owner; Core owns durable lease/state and worker executes only inside its authorized browser context. No standalone HTTP fallback, independent API process, duplicate auth, permission weakening or public arbitrary endpoint execution. Migrate by complete workflow slices with parity and removal of the replaced path; final candidate must not retain competing execution engines. Shared Rust/IPC changes require interface log and coordinated contract tests; Claude's lane is not edited here.
+
 Authority: architecture and technical rationale. Requirements are in PRODUCT_SPEC; owner decisions in PROJECT_CHARTER; order, units and exit conditions in ROADMAP; per-stage implementation units in CODEX_IMPLEMENTATION; verification in TEST_PLAN; findings in AUDIT_REMEDIATION. Evidence classes: VERIFIED (read in source at 2d4bafb; code is unchanged through fb8f189) and MEASURED (bounded experiments in "Feasibility evidence", Playwright 1.63.0, bundled Chromium, synthetic fixture pages on the development host, 2026-12-06). HYPOTHESIS and EXPERIMENT are not facts until measured on the real target. A MEASURED fact on a fixture is a mechanism, not a statement about Stellar Cyber DP or Docs.
 
 ## Final target architecture — O-12 (owner-confirmed 2026-12-12)

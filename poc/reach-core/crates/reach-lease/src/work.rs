@@ -27,7 +27,7 @@
 //! contexts for the work are known to be gone (a Core restart), so a result produced for an older generation is never
 //! delivered as the work's own.
 
-use reach_state::StateStore;
+use reach_state::{StateStore, Txn};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -424,6 +424,20 @@ impl WorkRegistry {
                     && record.generation == scope.generation
             })
         })
+    }
+    /// Check the admitted scope under the caller's existing StateStore transaction.
+    pub fn check_current_in(&self, txn: &Txn, scope: &Scope) -> io::Result<()> {
+        let book = Self::decode(txn.get(NAMESPACE, KEY)?).map_err(io::Error::other)?;
+        if book.works.get(&scope.work).is_some_and(|r| {
+            r.member == scope.member && r.state == State::Open && r.generation == scope.generation
+        }) {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "work session ended",
+            ))
+        }
     }
 
     /// Whether `id` is still open at `generation`: what a call that was admitted earlier checks before it delivers.

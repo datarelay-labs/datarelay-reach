@@ -122,7 +122,7 @@ export async function readOriginalDownload(context,frame,{url,kind},timeout,auth
   }
 }
 
-export function bindPlaywrightSession({page,origin,account,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,checkRegisteredOrigin,workerOwned=false,publicNavigation=()=>null,settleDenials=async()=>{},revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
+export function bindPlaywrightSession({page,origin,account,registeredNativeAccount,createRegisteredReads,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,checkRegisteredOrigin,workerOwned=false,publicNavigation=()=>null,settleDenials=async()=>{},revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
   beforeIdleClose,preserveOnDispose=()=>false,browserSettings,restoredExpiresAt,restoredUpstreamExpiresAt=null,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],onDiagnostic=null,effectGate=null,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,context=null,tabs=null,siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
   if(!publicContext)origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
@@ -132,6 +132,11 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
      !duration(loginTtlMs)||(sessionTtlMs===null?(!registeredSite&&!workerOwned&&!duration(idleTtlMs)):!duration(sessionTtlMs))||
      (idleTtlMs!==null&&!duration(idleTtlMs)))throw Error("Invalid trusted Playwright binding");
 
+  if((registeredNativeAccount!==undefined)!==(typeof createRegisteredReads==="function"))throw Error("Incomplete registered native configuration");
+  if(registeredNativeAccount!==undefined&&(!workerOwned||!registeredSite||!generic||publicContext||
+     typeof registeredNativeAccount!=="string"||!registeredNativeAccount||registeredNativeAccount.length>256||
+     /[\s/\x00-\x1f\x7f]/u.test(registeredNativeAccount)))throw Error("Invalid registered native account");
+  let registeredReads=null;
   let phase=publicContext?"AI":"HUMAN",timer,handBack,fingerprint=null,humanFingerprint=null,logoutResult,absoluteEnd=0;
   let preserve=false,loginBaseline=null,upstreamExpiresAt=restoredUpstreamExpiresAt;
   let upstreamTimer,upstreamKeys=null;
@@ -245,6 +250,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   }});
   function endBrowserScope(){
     phase="CLOSED";
+    registeredReads?.clear();
     transfer?.clear();
     artifacts.close();
     clearTimeout(timer);
@@ -488,6 +494,16 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
           fingerprint=result.binding;
           humanFingerprint=null;
         }
+        // Optional DP read proof on this exact returned page. Failure must
+        // not make a generic browser sign-in fail or grant native authority.
+        if(generic&&registeredNativeAccount!==undefined){
+          try{
+            registeredReads??=createRegisteredReads({origin,account:registeredNativeAccount,
+              phase:()=>phase,epoch:()=>clientEpoch,isPage:onApprovedSite});
+            await registeredReads.attach(candidate);
+          }catch{registeredReads?.clear();}
+          if(phase!=="VERIFYING")return decline("phase_changed");
+        }
         thrownAs="handback_error";
         if(Number.isFinite(restoredExpiresAt)&&restoredExpiresAt<=Date.now())return decline("expired");
         if(!restoring&&loginBaseline){
@@ -615,6 +631,7 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
   function clearClientState(){
     if(phase!=="AI")return false;
     clientEpoch++;
+    registeredReads?.clear();
     effectGate?.clearGrants();
     clearBrowserOutput();
     transfer?.clear();
@@ -655,7 +672,19 @@ export function bindPlaywrightSession({page,origin,account,generic=false,registe
     if(idleTtlMs===null)deadline(sessionTtlMs??Infinity);
     else touch();
   }else if(!publicContext)deadline(loginTtlMs);
-  return Object.freeze({surface:generic?"browser":"native_api",proof:guarded,ui,browserSettings,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation}:{}),readArtifact:markActivity(artifacts.read),exportArtifact:markActivity(artifacts.exportEntry),importArtifact:markActivity(artifacts.importEntry),dropArtifact:artifacts.dropEntry,humanReady,
+  const executeRegisteredNativeRead=markActivity(async(pageId,input)=>{
+    if(!registeredReads||phase!=="AI")return {status:"AUTH_REQUIRED"};
+    const candidate=tabs?.app().find(entry=>entry.id===pageId)?.page;
+    if(!candidate)return {status:"AUTH_REQUIRED"};
+    return tabGate.exclusive(()=>registeredReads.execute(candidate,input));
+  });
+  const executeRegisteredNativeEffect=markActivity(async(pageId,input,signal)=>{
+    if(!registeredReads||phase!=="AI"||signal?.aborted)return {status:"AUTH_REQUIRED"};
+    const candidate=tabs?.app().find(entry=>entry.id===pageId)?.page;
+    if(!candidate)return {status:"AUTH_REQUIRED"};
+    return tabGate.exclusive(()=>registeredReads.executeEffect(candidate,input,signal));
+  });
+  return Object.freeze({surface:generic?"browser":"native_api",...(registeredNativeAccount!==undefined?{executeRegisteredNativeRead,executeRegisteredNativeEffect}:{}),proof:guarded,ui,browserSettings,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation}:{}),readArtifact:markActivity(artifacts.read),exportArtifact:markActivity(artifacts.exportEntry),importArtifact:markActivity(artifacts.importEntry),dropArtifact:artifacts.dropEntry,humanReady,
     clearClientState,beginReauthentication,
     cancelHuman:()=>{
       if(phase!=="HUMAN")return Promise.resolve();

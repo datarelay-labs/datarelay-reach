@@ -6,6 +6,7 @@ mod config;
 mod desktop;
 mod evidence;
 mod migrate;
+mod native;
 mod observe;
 mod owner_projection;
 mod pages;
@@ -28,6 +29,16 @@ pub use config::Config;
 use config::{invalid, private_dir, secret_bytes, secret_text};
 use futures_util::future::BoxFuture;
 pub use migrate::{backup_state, migrate_state, restore_state};
+
+/// Offline compatibility check for the exact binary and existing native history.
+/// Never provisions, rewrites or restores an intent namespace.
+pub fn check_native_history(config: &Config) -> std::io::Result<()> {
+    let metadata = config.state_dir.join("metadata");
+    let store = reach_state::StateStore::open_existing(&metadata)?;
+    let native = migrate::maintenance_key(config)?;
+    let txn = store.begin_read()?;
+    native.verify(&txn)
+}
 use reach_compose::CoreDecisions;
 use reach_gateway::{
     client_metadata::{CurlFetch, Fetch, MetadataResolver},
@@ -156,7 +167,7 @@ struct Application {
     viewer: Viewer,
     leases: Arc<LeaseManager>,
     state_dir: std::path::PathBuf,
-    _instance: File,
+    _instance: StateStore,
 }
 
 /// How the Core reaches a client's metadata document: the name lookup and the fetch. A deployment gets the system
@@ -254,13 +265,31 @@ fn assemble_with(
     }
     state_key.copy_from_slice(&key);
 
-    private_dir(&config.state_dir)?;
-    let _instance = config::lock_state(&config.state_dir)?;
+    let initialized = config.state_startup == config::StateStartup::ExistingNative;
+    if initialized {
+        config::require_private_dir(&config.state_dir)?;
+    } else {
+        private_dir(&config.state_dir)?;
+    }
+    let instance = config::lock_state(&config.state_dir)?;
     let metadata_dir = config.state_dir.join("metadata");
     let artifact_root = config.state_dir.join("artifacts");
-    // What members asked to keep is not in the artifact root: that is swept at every start, and this is taken back.
+    if initialized {
+        config::require_private_dir(&metadata_dir)?;
+    } else {
+        private_dir(&metadata_dir)?;
+    }
+    let store = instance.open_metadata(!initialized)?;
+    // Initialized Native serving must authenticate existing history before
+    // artifact sweeping, lease recovery, worker allocation or readiness.
+    {
+        let native = reach_state::native_intent::NativeIntentKey::from_state_key(&state_key);
+        let txn = store.begin_read()?;
+        migrate::verify_startup_history(&config.state_startup, &native, &txn)?;
+    }
+    let _instance = store.clone();
+    // Retained member evidence is separate from the swept artifact spool.
     let evidence_root = config.state_dir.join("evidence");
-    private_dir(&metadata_dir)?;
     private_dir(&artifact_root)?;
     private_dir(&evidence_root)?;
     // The lock above says no other Core runs on this state, and this one has not opened a session: whatever is
@@ -272,7 +301,6 @@ fn assemble_with(
             json!({"event":"artifact_spool_swept","count":leftovers})
         );
     }
-    let store = StateStore::open(&metadata_dir)?;
     // The desktop service keeps its failed-attempt record in the state store, so it is built once the store is open.
     let desktop_service = match (&roster.desktop, &config.rdp) {
         (Some(raw), Some(runtime)) => {
@@ -383,6 +411,7 @@ fn assemble_with(
             evidence_root,
             idle: Duration::from_millis(config.idle_ms),
             headless: !config.headed,
+            native_reads: config.native_reads,
             session_max_age_ms: config.session_state.max_age_ms,
             session_periodic_ms: config.session_state.periodic_ms,
             // A site needs a browser of its own, so no more sites than the member may hold browsers.
@@ -400,7 +429,8 @@ fn assemble_with(
             registry: registry.clone(),
             workers: workers.clone(),
             work: String::new(),
-        }));
+        }))
+        .with_native_reads(config.native_reads);
     if let Some(service) = &desktop_service {
         service
             .targets
@@ -464,7 +494,7 @@ fn assemble_with(
     if let Some(resolver) = metadata {
         enrollment = enrollment.with_client_metadata(resolver);
     }
-    runtime.serve(enrollment.clone());
+    runtime.serve(&enrollment);
     let health_workers = workers.clone();
     let health_desktops = desktop_manager.clone();
     let mut authorization = Router::new().route(
@@ -809,6 +839,55 @@ async fn shutdown_in_order<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn compatibility_check_authenticates_history_without_provisioning_or_rewriting() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let metadata = state.join("metadata");
+        fs::create_dir_all(&metadata).unwrap();
+        fs::set_permissions(&metadata, fs::Permissions::from_mode(0o700)).unwrap();
+        let key_path = root.path().join("key");
+        fs::write(&key_path, [42u8; 32]).unwrap();
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let config_path = root.path().join("core.json");
+        fs::write(&config_path,serde_json::json!({
+            "listen":"127.0.0.1:0","origin":"https://reach.example","state_dir":state,
+            "state_key_file":key_path,"members_file":root.path().join("members"),"node":"/bin/sh",
+            "openssl":"/bin/sh","worker_script":"/bin/sh"
+        }).to_string()).unwrap();
+        let config = super::Config::load(&config_path).unwrap();
+        assert!(super::check_native_history(&config).is_err());
+        assert!(!metadata.join("native-intents").exists());
+        let store = reach_state::StateStore::open(&metadata).unwrap();
+        let key = reach_state::native_intent::NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        super::check_native_history(&config).unwrap();
+        key.bind_workflow(
+            &store,
+            uuid::Uuid::new_v4(),
+            ("fixture-member", "fixture-site"),
+            &serde_json::json!({"name":"v9 compatibility"}),
+            |_| Ok(()),
+        )
+        .unwrap();
+        let before = fs::read(metadata.join("native-intents/ledger.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&before).unwrap()["version"],
+            9
+        );
+        super::check_native_history(&config).unwrap();
+        assert_eq!(
+            fs::read(metadata.join("native-intents/ledger.json")).unwrap(),
+            before
+        );
+        fs::write(&key_path, [43u8; 32]).unwrap();
+        assert!(super::check_native_history(&config).is_err());
+        assert_eq!(
+            fs::read(metadata.join("native-intents/ledger.json")).unwrap(),
+            before
+        );
+    }
     use super::*;
     use std::cell::RefCell;
 
@@ -1405,6 +1484,14 @@ mod tests {
         // The Core restarts on the same state: the client's refresh token still works and nobody is asked again.
         let refresh = tokens.json()["refresh_token"].as_str().unwrap().to_owned();
         drop(application);
+        // A retained router can still serve the old runtime. It must keep
+        // admission fenced even after the top-level Application is dropped.
+        assert!(assemble(
+            Config::load(&config).unwrap(),
+            "127.0.0.1:4000".parse().unwrap()
+        )
+        .is_err());
+        drop(app);
         let restarted = assemble(
             Config::load(&config).unwrap(),
             "127.0.0.1:4000".parse().unwrap(),

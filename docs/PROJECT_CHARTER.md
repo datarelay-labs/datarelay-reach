@@ -1,5 +1,14 @@
 # DataRelay Reach — Product charter — Rev20
 
+## O-21 — Owner-selected delivery priorities (2026-12-17)
+ATH and independent on-premises AI SOC are the two P0 Native API outcomes, ahead of further selective repeatable configuration. The Universal Browser and IronRDP platform remain independently mandatory; external AI owns reasoning and report authoring. Preserve prior implementation and all existing acceptance gates; no blanket internal API coverage requirement. See ROADMAP O-21 for the five current delivery groups.
+
+## O-18 — Owner scope: ATH first, broad configuration selectively
+ATH and its data/query/correlation/alert verification chain are mandatory product completion criteria. Native APIs handle repeated, bulk and deterministic work; the universal Browser remains the preferred path for infrequent administration and UI-only tasks. Broad configuration automation is included without a blanket endpoint-coverage requirement. Existing contracts, authentication/authorization and platform gates remain unchanged. See NATIVE_API_SCOPE.md for priorities and ROADMAP O-18 for order.
+
+## O-17 — Owner direction, 2026-12-15: independent fundamental Native API development
+ChatGPT implements the Stellar Cyber Native API lane now, independently of Claude's Web/IronRDP/Rust Core work. This supersedes O-13/O-14/O-16 sequencing restrictions on starting API development, not the standalone platform gate, existing authorization, or actual-client acceptance. The optional plugin remains in the same repository and same MCP, executes inside the authenticated Browser Worker, requires no API key or parallel authentication stack, and adds no API worker. The target is complete authorized workflows, not a growing list of one-off endpoints. Fundamental replacement of duplicated native execution architecture takes precedence over preserving its internals. See NATIVE_API_ARCHITECTURE.md and ROADMAP O-17. No production/release, permission change or credential export authorized.
+
 Status: owner-confirmed requirements, 2026-12-06; O-12 amendment 2026-12-12. Implementation and acceptance are separately measured.
 
 ## Product identity

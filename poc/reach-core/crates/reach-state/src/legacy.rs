@@ -51,7 +51,7 @@ pub fn open_envelope(key: &[u8; 32], aad: &[u8], bytes: &[u8]) -> io::Result<Val
     Ok(value)
 }
 
-fn decrypt(key: &[u8; 32], aad: &[u8], bytes: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn decrypt(key: &[u8; 32], aad: &[u8], bytes: &[u8]) -> io::Result<Vec<u8>> {
     check_envelope(bytes)?;
     let nonce: [u8; 12] = bytes[1..13].try_into().expect("checked envelope length");
     Aes256Gcm::new(key.into())
@@ -71,9 +71,16 @@ pub fn seal_envelope(key: &[u8; 32], aad: &[u8], value: &Value) -> io::Result<Ve
     if plaintext.len() > LIMIT {
         return Err(invalid("encrypted state too large"));
     }
+    seal_bytes(key, aad, &plaintext)
+}
+
+pub(crate) fn seal_bytes(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> io::Result<Vec<u8>> {
+    if plaintext.len() > LIMIT {
+        return Err(invalid("encrypted state too large"));
+    }
     let mut nonce = [0; 12];
     File::open("/dev/urandom")?.read_exact(&mut nonce)?;
-    encrypt(key, aad, nonce, &plaintext)
+    encrypt(key, aad, nonce, plaintext)
 }
 
 fn encrypt(key: &[u8; 32], aad: &[u8], nonce: [u8; 12], plaintext: &[u8]) -> io::Result<Vec<u8>> {
@@ -199,7 +206,8 @@ pub(crate) fn assert_node_ciphertext(key: &[u8; 32], aad: &[u8], bytes: &[u8]) {
 }
 
 pub(crate) fn private_file(path: &Path) -> bool {
-    path.starts_with("registered-sites")
+    path.starts_with("native-intents")
+        || path.starts_with("registered-sites")
         || path.starts_with("session-state")
         || path
             .file_name()
@@ -209,7 +217,7 @@ pub(crate) fn private_file(path: &Path) -> bool {
             })
 }
 
-pub(crate) fn validate_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn validate_file(path: &Path, bytes: &[u8]) -> io::Result<Option<Value>> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -248,6 +256,7 @@ pub(crate) fn validate_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         {
             return Err(invalid("invalid member roster shape"));
         }
+        return Ok(Some(value));
     }
-    Ok(())
+    Ok(None)
 }

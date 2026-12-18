@@ -5,7 +5,7 @@ pub mod legacy;
 
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::CString,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, Write},
@@ -13,14 +13,64 @@ use std::{
         fd::AsRawFd,
         unix::{
             ffi::OsStrExt,
-            fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         },
     },
     path::{Component, Path, PathBuf},
 };
 use uuid::Uuid;
 
+// Opt-in sizing instrumentation; compiled out of the production Core.
+#[cfg(test)]
+mod sizing_profile {
+    use std::{cell::RefCell, collections::BTreeMap, time::Instant};
+    thread_local! {
+        static PHASES: RefCell<Option<BTreeMap<&'static str, f64>>> = const { RefCell::new(None) };
+    }
+    pub fn start() {
+        PHASES.with(|p| *p.borrow_mut() = Some(BTreeMap::new()));
+    }
+    pub fn measure<T>(phase: &'static str, f: impl FnOnce() -> T) -> T {
+        if !PHASES.with(|p| p.borrow().is_some()) {
+            return f();
+        }
+        let now = Instant::now();
+        let result = f();
+        PHASES.with(|p| {
+            if let Some(phases) = p.borrow_mut().as_mut() {
+                *phases.entry(phase).or_default() += now.elapsed().as_secs_f64() * 1000.0;
+            }
+        });
+        result
+    }
+    pub fn finish() -> BTreeMap<&'static str, f64> {
+        PHASES.with(|p| p.borrow_mut().take().unwrap_or_default())
+    }
+}
+macro_rules! sizing_phase {
+    ($name:literal, $expr:expr) => {{
+        #[cfg(test)]
+        let result = crate::sizing_profile::measure($name, || $expr);
+        #[cfg(not(test))]
+        let result = $expr;
+        result
+    }};
+}
+
+#[cfg(test)]
+mod head_witness_candidate;
+pub mod native_intent;
+#[cfg(all(test, feature = "sqlite-candidate"))]
+mod sqlite_candidate;
+
 const MANIFEST: &str = ".reach-backup.json";
+const CONTINUITY_NAMESPACE: &str = "continuity-candidate";
+
+fn has_continuity_marker(tree: &Tree) -> bool {
+    tree.keys()
+        .any(|path| path.starts_with(CONTINUITY_NAMESPACE))
+}
+
 type Tree = BTreeMap<PathBuf, Entry>;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -29,17 +79,133 @@ struct Entry {
     bytes: Option<Vec<u8>>,
 }
 
+/// The existing Core instance lock, owned for the entire lifetime of an
+/// instance-bound store (including cloned handles and outstanding transactions).
+/// This is a cooperating-process fence, not an external anti-rollback witness.
+pub struct StateInstance {
+    root: PathBuf,
+    _lock: File,
+    owner_pid: u32,
+}
+
+impl Drop for StateInstance {
+    fn drop(&mut self) {
+        // The final Arc owner has completed all serving/maintenance work.
+        // A concurrent fork/exec can transiently inherit this open-file
+        // description before CLOEXEC closes its copy. Closing ours alone
+        // would then leave a spurious admission lock. Explicitly release
+        // only our own description at the owner's lifetime boundary.
+        // A fork child must not unlock the parent's admission.
+        if self.owner_pid == std::process::id() {
+            loop {
+                // SAFETY: _lock still owns this descriptor.
+                if unsafe { libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN) } == 0 {
+                    break;
+                }
+                if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    // Closing the descriptor remains the fail-closed fallback.
+                    break;
+                }
+            }
+        }
+    }
+}
+
+impl StateInstance {
+    pub fn acquire(root: impl AsRef<Path>) -> io::Result<Self> {
+        let root = root.as_ref();
+        let metadata = fs::symlink_metadata(root)?;
+        // SAFETY: geteuid has no arguments or memory preconditions.
+        let uid = unsafe { libc::geteuid() };
+        if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o7777 != 0o700 {
+            return Err(invalid("state directory must be owner-only"));
+        }
+        let root = root.canonicalize()?;
+        let path = root.join("core.lock");
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || meta.uid() != uid
+            || meta.mode() & 0o7777 != 0o600
+            || meta.nlink() != 1
+        {
+            return Err(invalid("invalid state ownership lock"));
+        }
+        // SAFETY: file owns an open descriptor. Nonblocking acquisition must
+        // fail closed if a serving instance or maintenance operation owns it.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(io::Error::other("state directory is in use"));
+        }
+        let current = fs::symlink_metadata(&path)?;
+        if current.dev() != meta.dev() || current.ino() != meta.ino() || current.nlink() != 1 {
+            return Err(invalid("state ownership lock changed"));
+        }
+        Ok(Self {
+            root,
+            _lock: file,
+            owner_pid: std::process::id(),
+        })
+    }
+
+    /// Consume the unique instance admission; it cannot also be used for
+    /// a concurrent maintenance/cutover operation.
+    pub fn open_metadata(self, create: bool) -> io::Result<StateStore> {
+        let mut store = StateStore::open_directory(&self.root.join("metadata"), create)?;
+        store._instance = Some(std::sync::Arc::new(self));
+        Ok(store)
+    }
+}
+
 #[derive(Clone)]
 pub struct StateStore {
     root: PathBuf,
     lock: PathBuf,
+    _instance: Option<std::sync::Arc<StateInstance>>,
+    #[cfg(test)]
+    head_witness: Option<std::sync::Arc<head_witness_candidate::Guard>>,
+    #[cfg(all(test, feature = "sqlite-candidate"))]
+    sqlite_candidate: bool,
 }
 
 pub struct Txn {
     store: StateStore,
     _lock: File,
     tree: Tree,
-    dirty: bool,
+    // Ordinary transactions validate the complete tree under their lock.
+    // Native projection privately defers history JSON until authenticated scan.
+    // Only put/delete can change entries; no mutable bytes escape the Txn.
+    changed: BTreeSet<PathBuf>,
+    // Only opted-in native transactions retain the exact parsed JSON from
+    // begin validation. Values are consumed on demand, never shared between
+    // transactions, and invalidated on every mutation of their source.
+    native_json: std::sync::Mutex<BTreeMap<PathBuf, serde_json::Value>>,
+}
+
+/// A validated immutable snapshot under a shared file lock. It only exposes
+/// an immutable transaction reference to existing authorization readers;
+/// there is no conversion to an owned or mutable Txn, or lock upgrade.
+pub struct ReadTxn(Txn);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativeJsonMode {
+    Discard,
+    Retain,
+    // Only read_projected in native_intent may request this; it must complete
+    // authenticated history reconstruction before exposing the ReadTxn.
+    Deferred,
+}
+
+impl std::ops::Deref for ReadTxn {
+    type Target = Txn;
+    fn deref(&self) -> &Txn {
+        &self.0
+    }
 }
 
 /// The directories of the Node gateway's state that the Core takes over. Anything else under the legacy root
@@ -154,6 +320,13 @@ fn exchange(left: &Path, right: &Path) -> io::Result<()> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BackupPoint {
+    Created,
+    Synced,
+    Renamed,
+}
+
 struct Stage(PathBuf);
 impl Drop for Stage {
     fn drop(&mut self) {
@@ -192,7 +365,17 @@ fn verified_backup(path: &Path) -> io::Result<Tree> {
 
 impl StateStore {
     pub fn open(root: impl AsRef<Path>) -> io::Result<Self> {
-        let root = root.as_ref();
+        Self::open_directory(root.as_ref(), true)
+    }
+
+    /// Maintenance and recovery must never manufacture a new authority at
+    /// a missing canonical state path. Recheck after admission; a vanished
+    /// root is an error, not permission to provision.
+    pub fn open_existing(root: impl AsRef<Path>) -> io::Result<Self> {
+        Self::open_directory(root.as_ref(), false)
+    }
+
+    fn open_directory(root: &Path, create: bool) -> io::Result<Self> {
         let name = root
             .file_name()
             .ok_or_else(|| invalid("state root needs a name"))?;
@@ -206,12 +389,22 @@ impl StateStore {
         let store = Self {
             root: parent.join(name),
             lock: parent.join(lock_name),
+            _instance: None,
+            #[cfg(test)]
+            head_witness: None,
+            #[cfg(all(test, feature = "sqlite-candidate"))]
+            sqlite_candidate: false,
         };
+        if !create && !fs::symlink_metadata(&store.root)?.is_dir() {
+            return Err(invalid("state root must be a directory"));
+        }
         let _lock = store.lock()?;
-        match private_dir(&store.root) {
-            Ok(()) => File::open(parent)?.sync_all()?,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(error) => return Err(error),
+        if create {
+            match private_dir(&store.root) {
+                Ok(()) => File::open(parent)?.sync_all()?,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                Err(error) => return Err(error),
+            }
         }
         if !fs::symlink_metadata(&store.root)?.is_dir() {
             return Err(invalid("state root must be a directory"));
@@ -220,6 +413,10 @@ impl StateStore {
     }
 
     fn lock(&self) -> io::Result<File> {
+        self.lock_mode(libc::LOCK_EX)
+    }
+
+    fn lock_mode(&self, mode: libc::c_int) -> io::Result<File> {
         let file = OpenOptions::new()
             .write(true)
             .create(true)
@@ -227,10 +424,38 @@ impl StateStore {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW)
             .open(&self.lock)?;
+        // An OFD byte-range lock on the existing lock inode serializes
+        // admission, independently of the whole-file flock on Linux local
+        // filesystems. Once a writer owns this gate, new readers cannot
+        // acquire flock ahead of it. Existing readers keep their snapshots.
+        // Both locks are descriptor-owned and released on process death.
+        Self::admission_lock(&file, libc::F_WRLCK as _)?;
         loop {
             // SAFETY: The descriptor is open and owned by this File until the lock is dropped.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
-                return Ok(file);
+            if unsafe { libc::flock(file.as_raw_fd(), mode) } == 0 {
+                break;
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        // Release only admission, not the transaction's flock. If release
+        // fails, dropping the descriptor releases both locks and fails closed.
+        Self::admission_lock(&file, libc::F_UNLCK as _)?;
+        Ok(file)
+    }
+
+    fn admission_lock(file: &File, kind: libc::c_short) -> io::Result<()> {
+        // SAFETY: flock contains only integer fields. OFD locks require pid 0.
+        let mut range: libc::flock = unsafe { std::mem::zeroed() };
+        range.l_type = kind;
+        range.l_whence = libc::SEEK_SET as _;
+        range.l_len = 1;
+        loop {
+            // SAFETY: Live descriptor and initialized byte-range descriptor.
+            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLKW, &range) } == 0 {
+                return Ok(());
             }
             let error = io::Error::last_os_error();
             if error.kind() != io::ErrorKind::Interrupted {
@@ -240,32 +465,89 @@ impl StateStore {
     }
 
     pub fn begin(&self) -> io::Result<Txn> {
-        let lock = self.lock()?;
-        let tree = read_tree(&self.root)?;
-        validate(&tree)?;
-        Ok(Txn {
+        self.begin_locked(libc::LOCK_EX, NativeJsonMode::Discard)
+    }
+
+    /// Concurrent readers see a complete committed snapshot. Writers and
+    /// restoration remain exclusive, and cannot run while this view exists.
+    ///
+    /// ```compile_fail
+    /// # fn cannot_mutate(store: &reach_state::StateStore) -> std::io::Result<()> {
+    /// let mut snapshot = store.begin_read()?;
+    /// snapshot.put("lease", "state.json", b"{}".to_vec())?;
+    /// # Ok(()) }
+    /// ```
+    pub fn begin_read(&self) -> io::Result<ReadTxn> {
+        self.begin_locked(libc::LOCK_SH, NativeJsonMode::Discard)
+            .map(ReadTxn)
+    }
+
+    fn begin_native(&self) -> io::Result<Txn> {
+        self.begin_locked(libc::LOCK_EX, NativeJsonMode::Retain)
+    }
+
+    fn begin_locked(&self, mode: libc::c_int, json_mode: NativeJsonMode) -> io::Result<Txn> {
+        let lock = sizing_phase!("lock_wait", self.lock_mode(mode))?;
+        let tree = sizing_phase!("read_tree", self.read_snapshot())?;
+        let mut native_json = BTreeMap::new();
+        sizing_phase!(
+            "validate_read",
+            validate_contents_mode(
+                &tree,
+                None,
+                (json_mode == NativeJsonMode::Retain).then_some(&mut native_json),
+                json_mode == NativeJsonMode::Deferred
+            )
+        )?;
+        let txn = Txn {
             store: self.clone(),
             _lock: lock,
             tree,
-            dirty: false,
-        })
+            changed: BTreeSet::new(),
+            native_json: std::sync::Mutex::new(native_json),
+        };
+        #[cfg(test)]
+        head_witness_candidate::check_open(&txn)?;
+        // An unsupported continuity format is not legacy state. Production
+        // must refuse it until the independently qualified provider is enabled.
+        #[cfg(not(test))]
+        if has_continuity_marker(&txn.tree) {
+            return Err(invalid("continuity provider required"));
+        }
+        Ok(txn)
+    }
+
+    fn read_snapshot(&self) -> io::Result<Tree> {
+        #[cfg(all(test, feature = "sqlite-candidate"))]
+        if self.sqlite_candidate {
+            return sqlite_candidate::read(&self.root);
+        }
+        read_tree(&self.root)
     }
 
     fn publish(
         &self,
         tree: &Tree,
+        changed: Option<&BTreeSet<PathBuf>>,
         before_rename: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
-        validate(tree)?;
+        sizing_phase!("validate_publish", validate_contents(tree, changed, None))?;
+        #[cfg(all(test, feature = "sqlite-candidate"))]
+        if self.sqlite_candidate {
+            return sizing_phase!(
+                "sqlite_delta",
+                sqlite_candidate::publish(&self.root, tree, changed, before_rename)
+            );
+        }
         let parent = self.root.parent().expect("open resolves a parent");
         let dir = File::open(parent)?;
         let stage = Stage(parent.join(format!(".reach-stage-{}", Uuid::new_v4())));
         private_dir(&stage.0)?;
-        write_tree(&stage.0, tree)?;
-        dir.sync_all()?;
+        sizing_phase!("write_tree", write_tree(&stage.0, tree))?;
+        sizing_phase!("sync_before_exchange", dir.sync_all())?;
         before_rename()?;
-        exchange(&stage.0, &self.root)?;
-        if let Err(error) = dir.sync_all() {
+        sizing_phase!("exchange", exchange(&stage.0, &self.root))?;
+        if let Err(error) = sizing_phase!("sync_after_exchange", dir.sync_all()) {
             if exchange(&stage.0, &self.root)
                 .and_then(|()| dir.sync_all())
                 .is_err()
@@ -278,10 +560,34 @@ impl StateStore {
             }
             return Err(error);
         }
+        sizing_phase!("stage_cleanup", drop(stage));
         Ok(())
     }
 
     fn backup(&self, target: &Path, tree: &Tree) -> io::Result<()> {
+        self.backup_staged(
+            target,
+            tree,
+            &format!(".reach-backup-{}", Uuid::new_v4()),
+            |_| Ok(()),
+        )
+    }
+
+    // A caller with a recovery protocol may supply a verifiable staging
+    // identity. Ordinary backups retain the same random temporary names.
+    fn backup_staged(
+        &self,
+        target: &Path,
+        tree: &Tree,
+        stage_name: &str,
+        mut hook: impl FnMut(BackupPoint) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut components = Path::new(stage_name).components();
+        if !matches!(components.next(), Some(Component::Normal(name)) if name == stage_name)
+            || components.next().is_some()
+        {
+            return Err(invalid("invalid backup stage name"));
+        }
         let name = target
             .file_name()
             .ok_or_else(|| invalid("backup needs a name"))?;
@@ -297,8 +603,15 @@ impl StateStore {
         if target.exists() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
-        let stage = Stage(parent.join(format!(".reach-backup-{}", Uuid::new_v4())));
-        private_dir(&stage.0)?;
+        let path = parent.join(stage_name);
+        if path == target {
+            return Err(invalid("backup stage aliases target"));
+        }
+        // Own cleanup only after exclusive creation succeeds. Never remove
+        // a previously existing stage on create failure.
+        private_dir(&path)?;
+        let stage = Stage(path);
+        hook(BackupPoint::Created)?;
         private_dir(&stage.0.join("data"))?;
         write_tree(&stage.0.join("data"), tree)?;
         write_file(
@@ -307,6 +620,7 @@ impl StateStore {
             &serde_json::to_vec(&manifest(tree)?)?,
         )?;
         File::open(&stage.0)?.sync_all()?;
+        hook(BackupPoint::Synced)?;
         let old = CString::new(stage.0.as_os_str().as_bytes())?;
         let new = CString::new(target.as_os_str().as_bytes())?;
         // SAFETY: Both paths are live, terminated C strings. NOREPLACE prevents clobbering a backup.
@@ -322,6 +636,7 @@ impl StateStore {
         {
             return Err(io::Error::last_os_error());
         }
+        hook(BackupPoint::Renamed)?;
         File::open(parent)?.sync_all()?;
         verified_backup(&target)?;
         Ok(())
@@ -354,12 +669,33 @@ impl StateStore {
     }
 
     pub fn snapshot_backup(&self, dir: impl AsRef<Path>) -> io::Result<()> {
-        let txn = self.begin()?;
+        self.snapshot_backup_checked(dir, |_| Ok(()))
+    }
+
+    /// The caller's authentication check and backup publication observe
+    /// exactly the same immutable, locked snapshot.
+    pub fn snapshot_backup_checked(
+        &self,
+        dir: impl AsRef<Path>,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let txn = self.begin_read()?;
+        check(&txn)?;
         self.backup(dir.as_ref(), &txn.tree)
     }
 
     pub fn restore_backup(&self, dir: impl AsRef<Path>) -> io::Result<()> {
-        let _lock = self.lock()?;
+        self.restore_backup_checked(dir, |_| Ok(()))
+    }
+
+    /// Verify the exact authenticated recovery material under the existing
+    /// exclusive lock, without requiring unrelated damaged state to parse.
+    pub fn restore_backup_checked(
+        &self,
+        dir: impl AsRef<Path>,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let lock = self.lock()?;
         if !fs::symlink_metadata(dir.as_ref())?.is_dir() {
             return Err(invalid("backup root must be a directory"));
         }
@@ -367,7 +703,45 @@ impl StateStore {
         if backup.starts_with(&self.root) {
             return Err(invalid("backup must be outside the state root"));
         }
-        self.publish(&verified_backup(&backup)?, || Ok(()))
+        let restored = verified_backup(&backup)?;
+        let current = self.read_snapshot()?;
+        #[cfg(test)]
+        if self.head_witness.is_some() {
+            return Err(invalid(
+                "witness candidate requires its exact recovery protocol",
+            ));
+        }
+        if has_continuity_marker(&current) || has_continuity_marker(&restored) {
+            return Err(invalid(
+                "witness candidate requires its exact recovery protocol",
+            ));
+        }
+        // A valid backup can still predate an external native effect. Restoring
+        // its ledger would erase dispatch markers or request tombstones and
+        // allow an already dispatched intent to obtain a fresh permit.
+        // Ordinary rollback is allowed only with identical intent history.
+        // A missing or divergent ledger requires separate recovery; an old
+        // backup alone cannot prove that no later effect occurred.
+        let namespace = Path::new("native-intents");
+        if !current
+            .iter()
+            .filter(|(path, _)| path.starts_with(namespace))
+            .eq(restored
+                .iter()
+                .filter(|(path, _)| path.starts_with(namespace)))
+        {
+            return Err(invalid("backup would change native intent history"));
+        }
+        validate(&restored)?;
+        let snapshot = Txn {
+            store: self.clone(),
+            _lock: lock,
+            tree: restored,
+            changed: BTreeSet::new(),
+            native_json: std::sync::Mutex::new(BTreeMap::new()),
+        };
+        check(&snapshot)?;
+        self.publish(&snapshot.tree, None, || Ok(()))
     }
 
     /// Takes over the Node gateway's `oauth`, `registered-sites` and `session-state` directories from `source`
@@ -408,6 +782,14 @@ impl StateStore {
         }
         ignored.sort();
         let mut txn = self.begin()?;
+        // Even a present empty or invalid Native namespace is a fence.
+        // Direct CLI adoption must obey the same boundary as deploy scripts;
+        // check while holding the same exclusive lock as publication.
+        if native_intent::namespace_present(&txn) {
+            return Err(invalid(
+                "legacy adoption over native intent history is forbidden",
+            ));
+        }
         let before = txn.tree.clone();
         let (mut copied, mut identical) = (0, 0);
         for (path, entry) in &found {
@@ -462,6 +844,10 @@ impl StateStore {
     /// Version 1 is the shipped format. Adoption verifies a backup and retains
     /// the existing representation byte for byte. Unknown versions fail closed.
     pub fn migrate(&self, from_format: u32) -> io::Result<MigrationReport> {
+        #[cfg(all(test, feature = "sqlite-candidate"))]
+        if self.sqlite_candidate {
+            return Err(invalid("candidate format migration is not implemented"));
+        }
         if from_format != 1 {
             return Err(invalid("unsupported state format version"));
         }
@@ -510,6 +896,32 @@ impl Txn {
         }
     }
 
+    // The caller still authenticates the original bytes before using the
+    // parsed value. A second decode or non-native snapshot parses normally.
+    fn decode_native_json(&self, namespace: &str, key: &str) -> io::Result<serde_json::Value> {
+        let bytes = self
+            .get(namespace, key)?
+            .ok_or_else(|| invalid("native JSON file missing"))?;
+        let path = relative(namespace, key)?;
+        if let Some(value) = self
+            .native_json
+            .lock()
+            .map_err(|_| invalid("native JSON snapshot unavailable"))?
+            .remove(&path)
+        {
+            return Ok(value);
+        }
+        Ok(serde_json::from_slice(bytes)?)
+    }
+
+    fn invalidate_native_json(&mut self, path: &Path) -> io::Result<()> {
+        self.native_json
+            .get_mut()
+            .map_err(|_| invalid("native JSON snapshot unavailable"))?
+            .remove(path);
+        Ok(())
+    }
+
     /// The keys of the files under `namespace`, nested ones written with `/`, in order.
     pub fn keys(&self, namespace: &str) -> io::Result<Vec<String>> {
         let root = relative(namespace, "-")?
@@ -539,12 +951,19 @@ impl Txn {
         {
             return Err(invalid("state file conflicts with directory"));
         }
+        self.invalidate_native_json(&path)?;
         for parent in path.ancestors().skip(1) {
-            self.tree.entry(parent.to_owned()).or_insert(Entry {
-                mode: 0o700,
-                bytes: None,
-            });
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                self.tree.entry(parent.to_owned())
+            {
+                self.changed.insert(parent.to_owned());
+                entry.insert(Entry {
+                    mode: 0o700,
+                    bytes: None,
+                });
+            }
         }
+        self.changed.insert(path.clone());
         self.tree.insert(
             path,
             Entry {
@@ -552,7 +971,6 @@ impl Txn {
                 bytes: Some(bytes),
             },
         );
-        self.dirty = true;
         Ok(())
     }
 
@@ -565,7 +983,10 @@ impl Txn {
         {
             return Err(invalid("state key is a directory"));
         }
-        self.dirty |= self.tree.remove(&path).is_some();
+        self.invalidate_native_json(&path)?;
+        if self.tree.remove(&path).is_some() {
+            self.changed.insert(path);
+        }
         Ok(())
     }
 
@@ -574,17 +995,55 @@ impl Txn {
     }
 
     fn commit_with(self, before_rename: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-        if self.dirty {
-            self.store.publish(&self.tree, before_rename)?;
+        #[cfg(test)]
+        if let Some(guard) = self.store.head_witness.clone() {
+            return guard.commit(self, before_rename);
+        }
+        if has_continuity_marker(&self.tree) {
+            return Err(invalid("witness candidate requires its guard"));
+        }
+        if !self.changed.is_empty() {
+            self.store
+                .publish(&self.tree, Some(&self.changed), before_rename)?;
         }
         Ok(())
     }
 }
 
 fn validate(tree: &Tree) -> io::Result<()> {
+    validate_contents(tree, None, None)
+}
+
+fn validate_contents(
+    tree: &Tree,
+    changed: Option<&BTreeSet<PathBuf>>,
+    native_json: Option<&mut BTreeMap<PathBuf, serde_json::Value>>,
+) -> io::Result<()> {
+    validate_contents_mode(tree, changed, native_json, false)
+}
+
+fn validate_contents_mode(
+    tree: &Tree,
+    changed: Option<&BTreeSet<PathBuf>>,
+    mut native_json: Option<&mut BTreeMap<PathBuf, serde_json::Value>>,
+    defer_history: bool,
+) -> io::Result<()> {
     for (path, entry) in tree {
         if let Some(bytes) = &entry.bytes {
-            legacy::validate_file(path, bytes)?;
+            // File-local syntax/shape depends only on the path and exact bytes.
+            // Reuse validation only inside this locked transaction, never across
+            // transactions or for restored state. Cross-file and mode checks
+            // below still run for every entry, including unchanged ciphertext.
+            if changed.is_none_or(|paths| paths.contains(path))
+                && !(defer_history && native_intent::is_history_json(path))
+            {
+                let parsed = legacy::validate_file(path, bytes)?;
+                if let (Some(values), Some(value)) = (native_json.as_deref_mut(), parsed) {
+                    if native_intent::is_history_json(path) {
+                        values.insert(path.clone(), value);
+                    }
+                }
+            }
             if legacy::private_file(path)
                 && (entry.mode != 0o600
                     || path
@@ -672,6 +1131,165 @@ mod tests {
     }
 
     #[test]
+    fn instance_admission_lasts_through_store_clones_and_transactions() {
+        let dir = Directory::new();
+        let instance = StateInstance::acquire(&dir.0).unwrap();
+        let store = instance.open_metadata(true).unwrap();
+        put(&store, b"1");
+        let clone = store.clone();
+        let txn = clone.begin_read().unwrap();
+        drop(store);
+        drop(clone);
+        assert!(StateInstance::acquire(&dir.0).is_err());
+        assert_eq!(txn.get("", "one.json").unwrap(), Some(b"1".as_slice()));
+        drop(txn);
+        let reopened = StateInstance::acquire(&dir.0)
+            .unwrap()
+            .open_metadata(false)
+            .unwrap();
+        assert_eq!(
+            reopened.begin_read().unwrap().get("", "one.json").unwrap(),
+            Some(b"1".as_slice())
+        );
+    }
+
+    #[test]
+    fn instance_release_is_not_delayed_by_an_inherited_open_description() {
+        let dir = Directory::new();
+        let instance = StateInstance::acquire(&dir.0).unwrap();
+        // dup has the same open-file description as a descriptor transiently
+        // inherited by a concurrent fork/exec. CLOEXEC alone is not enough:
+        // another thread may release and reacquire before that exec happens.
+        let inherited = instance._lock.try_clone().unwrap();
+        let store = instance.open_metadata(true).unwrap();
+        let txn = store.begin_read().unwrap();
+        drop(store);
+        assert!(StateInstance::acquire(&dir.0).is_err());
+        drop(txn);
+        let successor = StateInstance::acquire(&dir.0).unwrap();
+        drop(inherited);
+        assert!(StateInstance::acquire(&dir.0).is_err());
+        drop(successor);
+        assert!(StateInstance::acquire(&dir.0).is_ok());
+    }
+
+    #[test]
+    fn backup_stage_collision_does_not_remove_existing_material() {
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"1");
+        let tree = store.read_snapshot().unwrap();
+        let target = dir.0.join("backup");
+        let stage = dir.0.join("known-stage");
+        private_dir(&stage).unwrap();
+        write_file(&stage.join("marker"), 0o600, b"retained").unwrap();
+        assert!(store
+            .backup_staged(&target, &tree, "known-stage", |_| Ok(()))
+            .is_err());
+        assert_eq!(fs::read(stage.join("marker")).unwrap(), b"retained");
+        assert!(!target.exists());
+        for name in ["../escape", ".", "backup", "/absolute", "nested/name"] {
+            assert!(store
+                .backup_staged(&target, &tree, name, |_| Ok(()))
+                .is_err());
+            assert!(!target.exists());
+        }
+        store
+            .backup_staged(&target, &tree, "new-stage", |_| Ok(()))
+            .unwrap();
+        assert!(verified_backup(&target).unwrap() == tree);
+    }
+
+    #[test]
+    fn existing_open_does_not_create_missing_state_or_follow_other_formats() {
+        let dir = Directory::new();
+        let root = dir.0.join("state");
+        assert_eq!(
+            StateStore::open_existing(&root).err().unwrap().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(!root.exists());
+        assert!(!dir.0.join("state.reach-lock").exists());
+        fs::write(&root, b"not a directory").unwrap();
+        assert!(StateStore::open_existing(&root).is_err());
+        assert_eq!(fs::read(&root).unwrap(), b"not a directory");
+        fs::remove_file(&root).unwrap();
+        let store = dir.store();
+        put(&store, b"1");
+        let alias = dir.0.join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        assert!(StateStore::open_existing(&alias).is_err());
+        let held = store.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = root.clone();
+        let reader =
+            thread::spawn(move || tx.send(StateStore::open_existing(path).is_err()).unwrap());
+        assert!(rx.recv_timeout(Duration::from_millis(80)).is_err());
+        let retired = dir.0.join("retired");
+        fs::rename(&root, &retired).unwrap();
+        drop(held);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        reader.join().unwrap();
+        assert!(!root.exists());
+        assert_eq!(fs::read(retired.join("one.json")).unwrap(), b"1");
+        fs::rename(&retired, &root).unwrap();
+        assert_eq!(
+            StateStore::open_existing(&root)
+                .unwrap()
+                .begin_read()
+                .unwrap()
+                .get("", "one.json")
+                .unwrap(),
+            Some(b"1".as_slice())
+        );
+    }
+
+    #[test]
+    fn checked_backup_and_restore_bind_validation_to_the_published_snapshot() {
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"1");
+        let backup = dir.0.join("backup");
+        let rejected = dir.0.join("rejected");
+        assert!(store
+            .snapshot_backup_checked(&rejected, |_| Err(invalid("fixture rejection")))
+            .is_err());
+        assert!(!rejected.exists());
+        let writer = store.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut task = None;
+        store
+            .snapshot_backup_checked(&backup, |snapshot| {
+                assert_eq!(snapshot.get("", "one.json")?, Some(b"1".as_slice()));
+                task = Some(thread::spawn(move || {
+                    put(&writer, b"2");
+                    tx.send(()).unwrap();
+                }));
+                assert!(rx.recv_timeout(Duration::from_millis(80)).is_err());
+                Ok(())
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        task.unwrap().join().unwrap();
+        assert_eq!(fs::read(backup.join("data/one.json")).unwrap(), b"1");
+        assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"2");
+        assert!(store
+            .restore_backup_checked(&backup, |snapshot| {
+                assert_eq!(snapshot.get("", "one.json")?, Some(b"1".as_slice()));
+                Err(invalid("fixture rejection"))
+            })
+            .is_err());
+        assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"2");
+        store
+            .restore_backup_checked(&backup, |snapshot| {
+                assert_eq!(snapshot.get("", "one.json")?, Some(b"1".as_slice()));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"1");
+    }
+
+    #[test]
     fn backup_verifies_and_rolls_back_and_rejects_tampering() {
         let dir = Directory::new();
         let store = dir.store();
@@ -702,6 +1320,61 @@ mod tests {
     }
 
     #[test]
+    fn backup_cannot_erase_or_rewind_native_dispatch_history() {
+        use native_intent::{Admission, NativeIntent, Settlement};
+
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"1");
+        let empty = dir.0.join("before-native");
+        store.snapshot_backup(&empty).unwrap();
+        let intent = NativeIntent::new(
+            Uuid::new_v4(),
+            &"a".repeat(64),
+            &"b".repeat(64),
+            &"c".repeat(64),
+        )
+        .unwrap();
+        let permit =
+            match native_intent::reserve_checked(&store, &intent, "lease", |_| Ok(())).unwrap() {
+                Admission::Reserved(permit) => permit,
+                other => panic!("expected reservation, got {other:?}"),
+            };
+        let reserved = dir.0.join("reserved");
+        store.snapshot_backup(&reserved).unwrap();
+        let started = native_intent::begin_dispatch_checked(&store, permit, "lease", |_| Ok(()));
+        assert!(started.unwrap());
+        let dispatched = dir.0.join("dispatched");
+        store.snapshot_backup(&dispatched).unwrap();
+
+        for backup in [&empty, &reserved] {
+            assert!(store.restore_backup(backup).is_err());
+            assert_eq!(
+                native_intent::reserve_checked(&store, &intent, "lease", |_| Ok(())).unwrap(),
+                Admission::Pending
+            );
+        }
+        // Ordinary rollback of unrelated state is still possible if the
+        // complete native history is identical.
+        put(&store, b"2");
+        store.restore_backup(&dispatched).unwrap();
+        assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"1");
+        assert_eq!(
+            native_intent::confirm_checked(&store, &intent, &"d".repeat(64), |_| Ok(())).unwrap(),
+            Settlement::Verified
+        );
+        assert!(store.restore_backup(&dispatched).is_err());
+        assert_eq!(
+            native_intent::reserve_checked(&store, &intent, "lease", |_| Ok(())).unwrap(),
+            Admission::Verified
+        );
+        // A fresh store cannot establish the absence of newer native effects
+        // solely from an older backup containing a ledger.
+        let fresh = StateStore::open(dir.0.join("fresh")).unwrap();
+        assert!(fresh.restore_backup(&dispatched).is_err());
+    }
+
+    #[test]
     fn failed_commit_preserves_both_files() {
         let dir = Directory::new();
         let store = dir.store();
@@ -714,6 +1387,47 @@ mod tests {
             .is_err());
         assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"1");
         assert_eq!(fs::read(store.root.join("two.json")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn incremental_publication_rejects_changed_content_and_cross_file_key_mismatch() {
+        let dir = Directory::new();
+        let store = dir.store();
+        let mut txn = store.begin().unwrap();
+        txn.put("native-intents", "archive-00.json", b"{}".to_vec())
+            .unwrap();
+        txn.put("oauth", "oauth-grants.key", vec![42; 32]).unwrap();
+        txn.put("oauth", "oauth-grants.enc", GRANTS.to_vec())
+            .unwrap();
+        txn.commit().unwrap();
+
+        let mut txn = store.begin().unwrap();
+        txn.put("native-intents", "archive-00.json", b"{".to_vec())
+            .unwrap();
+        assert!(txn.commit().is_err());
+
+        let mut txn = store.begin().unwrap();
+        txn.put("oauth", "oauth-grants.key", vec![43; 32]).unwrap();
+        assert!(
+            txn.commit().is_err(),
+            "unchanged grant ciphertext must authenticate with the new key"
+        );
+
+        let mut txn = store.begin().unwrap();
+        assert_eq!(
+            txn.get("native-intents", "archive-00.json").unwrap(),
+            Some(b"{}".as_slice())
+        );
+        assert_eq!(
+            txn.get("oauth", "oauth-grants.key").unwrap(),
+            Some([42; 32].as_slice())
+        );
+        txn.put("lease", "state.json", b"1".to_vec()).unwrap();
+        txn.commit().unwrap();
+
+        // The next transaction must still validate all current disk bytes.
+        fs::write(store.root.join("native-intents/archive-00.json"), b"{").unwrap();
+        assert!(store.begin().is_err());
     }
 
     #[test]
@@ -790,6 +1504,229 @@ mod tests {
         let txn = dir.store().begin().unwrap();
         assert_eq!(txn.get("", "one.json").unwrap(), Some(b"1".as_slice()));
         assert_eq!(txn.get("", "two.json").unwrap(), Some(b"1".as_slice()));
+    }
+
+    #[test]
+    fn parsed_native_snapshot_is_transaction_local_and_invalidated_by_mutation() {
+        let dir = Directory::new();
+        let store = dir.store();
+        let mut txn = store.begin().unwrap();
+        txn.put("native-intents", "ledger.json", b"1".to_vec())
+            .unwrap();
+        txn.put("native-intents", "archive-00.json", b"2".to_vec())
+            .unwrap();
+        txn.put("lease", "state.json", b"3".to_vec()).unwrap();
+        txn.commit().unwrap();
+        let mut txn = store.begin_native().unwrap();
+        assert_eq!(txn.native_json.lock().unwrap().len(), 2);
+        assert_eq!(
+            txn.decode_native_json("native-intents", "ledger.json")
+                .unwrap(),
+            serde_json::json!(1)
+        );
+        assert_eq!(txn.native_json.lock().unwrap().len(), 1);
+        txn.put("native-intents", "archive-00.json", b"4".to_vec())
+            .unwrap();
+        assert!(txn.native_json.lock().unwrap().is_empty());
+        assert_eq!(
+            txn.decode_native_json("native-intents", "archive-00.json")
+                .unwrap(),
+            serde_json::json!(4)
+        );
+        txn.put("native-intents", "ledger.json", b"{".to_vec())
+            .unwrap();
+        assert!(txn
+            .decode_native_json("native-intents", "ledger.json")
+            .is_err());
+        assert!(txn.commit().is_err());
+        let mut txn = store.begin_native().unwrap();
+        txn.delete("native-intents", "archive-00.json").unwrap();
+        assert!(txn
+            .decode_native_json("native-intents", "archive-00.json")
+            .is_err());
+        drop(txn);
+        let txn = store.begin_read().unwrap();
+        assert_eq!(
+            txn.decode_native_json("native-intents", "archive-00.json")
+                .unwrap(),
+            serde_json::json!(2)
+        );
+        assert_eq!(
+            txn.decode_native_json("native-intents", "archive-00.json")
+                .unwrap(),
+            serde_json::json!(2)
+        );
+        drop(txn);
+        fs::write(store.root.join("native-intents/archive-00.json"), b"{").unwrap();
+        assert!(store.begin_read().is_err());
+    }
+
+    #[test]
+    fn shared_snapshots_coexist_and_exclude_atomic_writer() {
+        use std::sync::mpsc;
+        let dir = Directory::new();
+        let store = dir.store();
+        let separate_reader = dir.store();
+        let separate_writer = dir.store();
+        put(&store, b"1");
+        let first = store.begin_read().unwrap();
+        thread::scope(|scope| {
+            let (reader_ready, reader_wait) = mpsc::channel();
+            let (release, reader_release) = mpsc::channel();
+            scope.spawn(move || {
+                let second = separate_reader.begin_read().unwrap();
+                reader_ready.send(()).unwrap();
+                reader_release.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert_eq!(second.get("", "one.json").unwrap(), Some(b"1".as_slice()));
+                assert_eq!(second.get("", "two.json").unwrap(), Some(b"1".as_slice()));
+            });
+            if reader_wait.recv_timeout(Duration::from_secs(5)).is_err() {
+                drop(first);
+                let _ = release.send(());
+                panic!("shared readers could not coexist");
+            }
+            let writer_probe = OpenOptions::new()
+                .write(true)
+                .open(&separate_writer.lock)
+                .unwrap();
+            // A separate open file description cannot acquire exclusive lock.
+            assert_eq!(
+                unsafe { libc::flock(writer_probe.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                -1
+            );
+            assert_eq!(io::Error::last_os_error().kind(), io::ErrorKind::WouldBlock);
+            let (written, wait_written) = mpsc::channel();
+            scope.spawn(move || {
+                put(&separate_writer, b"2");
+                written.send(()).unwrap();
+            });
+            assert_eq!(first.get("", "one.json").unwrap(), Some(b"1".as_slice()));
+            drop(first);
+            // The second reader still excludes writes.
+            assert_eq!(
+                unsafe { libc::flock(writer_probe.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                -1
+            );
+            assert_eq!(io::Error::last_os_error().kind(), io::ErrorKind::WouldBlock);
+            release.send(()).unwrap();
+            wait_written.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        let after = store.begin_read().unwrap();
+        assert_eq!(after.get("", "one.json").unwrap(), Some(b"2".as_slice()));
+        assert_eq!(after.get("", "two.json").unwrap(), Some(b"2".as_slice()));
+    }
+
+    #[test]
+    fn queued_writer_prevents_new_reader_bypass() {
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"1");
+        let first = store.begin_read().unwrap();
+        let probe = OpenOptions::new().write(true).open(&store.lock).unwrap();
+        let writer_store = store.clone();
+        thread::scope(|scope| {
+            let writer = scope.spawn(move || put(&writer_store, b"2"));
+            // The admission gate must be owned by the queued writer before
+            // later readers arrive, while the original reader still holds flock.
+            let until = Instant::now() + Duration::from_secs(3);
+            let gated = loop {
+                let mut range: libc::flock = unsafe { std::mem::zeroed() };
+                range.l_type = libc::F_WRLCK as _;
+                range.l_whence = libc::SEEK_SET as _;
+                range.l_len = 1;
+                // SAFETY: live fd and initialized OFD range.
+                if unsafe { libc::fcntl(probe.as_raw_fd(), libc::F_OFD_SETLK, &range) } != 0 {
+                    let error = io::Error::last_os_error();
+                    assert!(matches!(
+                        error.raw_os_error(),
+                        Some(libc::EACCES | libc::EAGAIN)
+                    ));
+                    break true;
+                }
+                range.l_type = libc::F_UNLCK as _;
+                assert_eq!(
+                    unsafe { libc::fcntl(probe.as_raw_fd(), libc::F_OFD_SETLK, &range) },
+                    0
+                );
+                if Instant::now() >= until {
+                    break false;
+                }
+                thread::sleep(Duration::from_millis(5));
+            };
+            if !gated {
+                drop(first);
+                writer.join().unwrap();
+                panic!("queued writer did not hold the admission gate");
+            }
+            let reader_store = store.clone();
+            let late = scope.spawn(move || {
+                let view = reader_store.begin_read().unwrap();
+                assert_eq!(view.get("", "one.json").unwrap(), Some(b"2".as_slice()));
+                assert_eq!(view.get("", "two.json").unwrap(), Some(b"2".as_slice()));
+            });
+            assert_eq!(first.get("", "one.json").unwrap(), Some(b"1".as_slice()));
+            drop(first);
+            writer.join().unwrap();
+            late.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn queued_writer_child() {
+        let Some(root) = std::env::var_os("REACH_TEST_QUEUED_WRITER_ROOT") else {
+            return;
+        };
+        let store = StateStore::open(PathBuf::from(root)).unwrap();
+        put(&store, b"9");
+    }
+
+    #[test]
+    fn killed_queued_writer_releases_admission_without_publishing() {
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"1");
+        let first = store.begin_read().unwrap();
+        let probe = OpenOptions::new().write(true).open(&store.lock).unwrap();
+        let gate_locked = || {
+            // SAFETY: the range contains only integer fields and the fd is live.
+            let mut range: libc::flock = unsafe { std::mem::zeroed() };
+            range.l_type = libc::F_WRLCK as _;
+            range.l_whence = libc::SEEK_SET as _;
+            range.l_len = 1;
+            assert_eq!(
+                unsafe { libc::fcntl(probe.as_raw_fd(), libc::F_OFD_GETLK, &mut range) },
+                0
+            );
+            range.l_type != libc::F_UNLCK as libc::c_short
+        };
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::queued_writer_child"])
+            .env("REACH_TEST_QUEUED_WRITER_ROOT", &store.root)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while !gate_locked() && start.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let was_queued = gate_locked();
+        // Always reap the child before asserting, including a failed setup.
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        assert!(
+            was_queued,
+            "child never acquired OFD admission while waiting for flock"
+        );
+        assert!(!gate_locked(), "process death left admission locked");
+        let second = store.begin_read().unwrap();
+        assert_eq!(second.get("", "one.json").unwrap(), Some(b"1".as_slice()));
+        assert_eq!(second.get("", "two.json").unwrap(), Some(b"1".as_slice()));
+        drop(second);
+        drop(first);
+        put(&store, b"2");
+        let after = store.begin_read().unwrap();
+        assert_eq!(after.get("", "one.json").unwrap(), Some(b"2".as_slice()));
+        assert_eq!(after.get("", "two.json").unwrap(), Some(b"2".as_slice()));
     }
 
     #[test]
@@ -906,6 +1843,31 @@ mod tests {
         std::os::unix::fs::symlink("/nonexistent", root.join("browser-profile/link")).unwrap();
         fs::write(root.join("notes.txt"), b"operator note").unwrap();
         root
+    }
+
+    #[test]
+    fn legacy_adoption_refuses_present_native_namespace_under_publication_lock() {
+        let dir = Directory::new();
+        let source = legacy_root(&dir);
+        let store = dir.store();
+        let ns = store.root.join("native-intents");
+        let backup = dir.0.join("backup");
+        // Empty and structurally invalid namespace are still a fence.
+        private_dir(&ns).unwrap();
+        assert!(store.adopt_legacy(&source, &backup).is_err());
+        assert!(!backup.exists());
+        assert!(!store.root.join("oauth").exists());
+        fs::remove_dir(&ns).unwrap();
+        fs::write(&ns, b"invalid namespace").unwrap();
+        assert!(store.adopt_legacy(&source, &backup).is_err());
+        assert!(!backup.exists());
+        fs::remove_file(&ns).unwrap();
+        let key = native_intent::NativeIntentKey::from_state_key(&[7; 32]);
+        key.provision_new(&store).unwrap();
+        let before = store.read_snapshot().unwrap();
+        assert!(store.adopt_legacy(&source, &backup).is_err());
+        assert!(!backup.exists());
+        assert!(store.read_snapshot().unwrap() == before);
     }
 
     #[test]

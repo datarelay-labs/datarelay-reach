@@ -35,6 +35,28 @@ die() {
   exit "${2:-1}"
 }
 
+# The explicit initialized-mode configuration is itself a fence even if
+# the entire Native namespace or canonical metadata path has disappeared.
+# Invalid/unknown mode or non-directory metadata is not permission to fall
+# back to a runtime that cannot share the state.
+state_startup_mode() {
+  jq -er 'if has("state_startup") then .state_startup | select(. == "legacy" or . == "existing_native") else "legacy" end' "$1" 2>/dev/null
+}
+native_history_present() {
+  local metadata="$CORE_STATE/state/metadata" state mode
+  [[ -e $metadata/native-intents || -L $metadata/native-intents ]] && return 0
+  if [[ -e $metadata || -L $metadata ]] && [[ ! -d $metadata || -L $metadata ]]; then return 0; fi
+  if [[ -e $CONFIG_DIR/core.json || -L $CONFIG_DIR/core.json ]]; then
+    state=$(jq -er '.state_dir | select(type=="string" and startswith("/"))' "$CONFIG_DIR/core.json" 2>/dev/null) || return 0
+    mode=$(state_startup_mode "$CONFIG_DIR/core.json") || return 0
+    [[ $mode == existing_native ]] && return 0
+    metadata="$state/metadata"
+    [[ -e $metadata/native-intents || -L $metadata/native-intents ]] && return 0
+    if [[ -e $metadata || -L $metadata ]] && [[ ! -d $metadata || -L $metadata ]]; then return 0; fi
+  fi
+  return 1
+}
+
 # ---- Readiness -----------------------------------------------------------------------------------------------------
 # `/health` alone proves nothing (the Core answers it unconditionally and the Node gateway has none), so a gateway
 # counts as ready only when the whole client path answers: OAuth discovery, the MCP endpoint refusing an anonymous call

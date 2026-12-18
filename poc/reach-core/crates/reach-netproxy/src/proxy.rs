@@ -241,6 +241,20 @@ impl Proxy {
         self.shared.live.load(Ordering::SeqCst)
     }
 
+    /// Close admission and every tracked socket, then wait for all relay
+    /// pumps and in-flight handlers to exit. Timeout is not evidence.
+    pub fn close_confirmed(&self, timeout: Duration) -> bool {
+        self.close();
+        let deadline = Instant::now() + timeout;
+        while self.live_sockets() != 0 {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
     pub fn close(&self) {
         self.shared.closed.store(true, Ordering::SeqCst);
         for (_, socket) in self.shared.sockets.lock().unwrap().drain() {
