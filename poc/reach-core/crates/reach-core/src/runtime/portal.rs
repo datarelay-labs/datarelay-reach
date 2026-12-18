@@ -55,7 +55,13 @@ pub(crate) fn access<E: Env>(
             if kept {
                 scope.site = item["site_id"].as_str().ok_or("UNAVAILABLE")?.to_owned()
             }
+            let origin = if kept {
+                item["work_session"].as_str().map(str::to_owned)
+            } else {
+                Some(s.work.clone())
+            };
             files.push(File {
+                origin,
                 scope,
                 kind: text("kind"),
                 sha: text("sha256"),
@@ -155,14 +161,18 @@ impl MemberPortal {
         self.current(a)?;
         let vault = self.workers.evidence();
         let result = match s.work.as_str() {
-            "member" if s.generation == 0 => {
+            "member" if s.generation == 0 && !s.desktop => {
                 let store = vault.peek(&a.member).ok_or("DENIED")?;
                 let mut store = store.lock().unwrap();
                 access(&mut store, &vault, a, s, op)?
             }
-            "desktop" if s.generation == 0 => {
+            _ if s.desktop => {
+                let record = self.owned(a, &s.work, s.generation)?;
                 let desktop = self.runtime.desktop.as_ref().ok_or("DENIED")?;
-                desktop.portal_file(&vault, a, s, op)?
+                let result = desktop.portal_file(&vault, a, s, op, &WorkScope::from(&record))?;
+                self.owned(a, &s.work, s.generation)
+                    .map_err(|_| "OUTCOME_UNKNOWN")?;
+                result
             }
             _ => {
                 self.owned(a, &s.work, s.generation)?;
@@ -178,6 +188,10 @@ impl MemberPortal {
 }
 
 impl Portal for MemberPortal {
+    fn native_state(&self, member: &str, site: uuid::Uuid) -> &'static str {
+        self.workers
+            .portal_native_state(member, &site.to_string())
+    }
     fn summary<'a>(&'a self, a: &'a Actor) -> BoxFuture<'a, ResultOf<Summary>> {
         Box::pin(async move {
             let registry = self.current(a)?;
@@ -186,11 +200,16 @@ impl Portal for MemberPortal {
                 grants: self.enrollment.portal_grants(|extra| owns(a, extra)),
                 ..Default::default()
             };
+            let mut open = Vec::new();
             for r in registry.open_of(&a.member).map_err(|_| "UNAVAILABLE")? {
-                let browsers = self.workers.portal_browsers(&a.member, &r.id).await;
+                let browsers = self
+                    .workers
+                    .portal_browsers(&a.member, &r.id, r.generation)
+                    .await;
                 if !registry.current(&WorkScope::from(&r)) {
                     continue;
                 }
+                open.push(r.clone());
                 data.works.push(Work {
                     id: r.id,
                     label: r.label,
@@ -201,19 +220,27 @@ impl Portal for MemberPortal {
                 });
             }
             if let Some(d) = &self.runtime.desktop {
-                for row in d.targets.for_member(&a.member) {
-                    let (state, _) = d.manager.state(&a.member, row);
-                    let control = d
-                        .manager
-                        .controller(&a.member, row)
-                        .map_or("none", |c| c.owner.name());
-                    data.desktops.push(Desktop {
-                        id: row.id.clone(),
-                        alias: row.alias.clone(),
-                        state: state.into(),
-                        login: d.login.progress(&a.member, &row.id),
-                        control: control.into(),
-                    });
+                // A desktop session belongs to the Work that opened it, so each Work sees its own rows only.
+                for r in &open {
+                    let scope = WorkScope::from(r);
+                    for row in d.targets.for_member(&a.member) {
+                        let bound = row.bind(Some(&scope));
+                        let (state, _) = d.manager.state(&a.member, &bound);
+                        let control = d
+                            .manager
+                            .controller(&a.member, &bound)
+                            .map_or("none", |c| c.owner.name());
+                        data.desktops.push(Desktop {
+                            id: row.id.clone(),
+                            alias: row.alias.clone(),
+                            work: r.id.clone(),
+                            work_label: r.label.clone(),
+                            generation: r.generation,
+                            state: state.into(),
+                            login: d.login.progress(&a.member, &bound.key()),
+                            control: control.into(),
+                        });
+                    }
                 }
             }
             self.current(a)?;
@@ -225,26 +252,33 @@ impl Portal for MemberPortal {
             let mut scopes = Vec::new();
             let registry = self.current(a)?;
             for r in registry.open_of(&a.member).map_err(|_| "UNAVAILABLE")? {
-                for browser in self.workers.portal_browsers(&a.member, &r.id).await {
+                for browser in self
+                    .workers
+                    .portal_browsers(&a.member, &r.id, r.generation)
+                    .await
+                {
                     if browser.ready {
                         scopes.push(Scope {
                             work: r.id.clone(),
                             generation: r.generation,
                             site: browser.site,
                             id: String::new(),
+                            desktop: false,
                         })
                     }
                 }
-            }
-            if let Some(d) = &self.runtime.desktop {
-                for row in d.targets.for_member(&a.member) {
-                    if d.manager.state(&a.member, row).0 == "active" {
-                        scopes.push(Scope {
-                            work: "desktop".into(),
-                            generation: 0,
-                            site: row.id.clone(),
-                            id: String::new(),
-                        })
+                if let Some(d) = &self.runtime.desktop {
+                    let scope = WorkScope::from(&r);
+                    for row in d.targets.for_member(&a.member) {
+                        if d.manager.state(&a.member, &row.bind(Some(&scope))).0 == "active" {
+                            scopes.push(Scope {
+                                work: r.id.clone(),
+                                generation: r.generation,
+                                site: row.id.clone(),
+                                id: String::new(),
+                                desktop: true,
+                            })
+                        }
                     }
                 }
             }
@@ -254,6 +288,7 @@ impl Portal for MemberPortal {
                     generation: 0,
                     site: String::new(),
                     id: String::new(),
+                    desktop: false,
                 })
             }
             let mut files = Vec::new();
@@ -268,22 +303,32 @@ impl Portal for MemberPortal {
             Ok(files)
         })
     }
-    fn desktop_login<'a>(&'a self, a: &'a Actor, id: &'a str) -> BoxFuture<'a, ResultOf<String>> {
+    fn desktop_login<'a>(
+        &'a self,
+        a: &'a Actor,
+        s: &'a Scope,
+    ) -> BoxFuture<'a, ResultOf<String>> {
         Box::pin(async move {
-            self.current(a)?;
+            if !s.desktop {
+                return Err("DENIED");
+            }
+            // The sign-in link opens a session of this Work's desktop, never one of another Work or of the member.
+            let record = self.owned(a, &s.work, s.generation)?;
             let d = self.runtime.desktop.as_ref().ok_or("DENIED")?;
             if !d
                 .targets
                 .for_member(&a.member)
                 .iter()
-                .any(|row| row.id == id)
+                .any(|row| row.id == s.id)
             {
                 return Err("DENIED");
             }
             let result = d
-                .tool(&a.member, "desktop_login", &json!({"target":id}))
+                .scoped(Some(WorkScope::from(&record)))
+                .tool(&a.member, "desktop_login", &json!({"target":s.id}))
                 .await;
-            self.current(a)?;
+            self.owned(a, &s.work, s.generation)
+                .map_err(|_| "OUTCOME_UNKNOWN")?;
             result["login_url"]
                 .as_str()
                 .map(str::to_owned)
@@ -321,17 +366,19 @@ impl Portal for MemberPortal {
                     }
                 }
                 Action::LoginDesktop(_) => return Err("DENIED"),
-                Action::EndDesktop(id) => {
+                Action::EndDesktop(s) => {
+                    let record = self.owned(a, &s.work, s.generation)?;
                     let d = self.runtime.desktop.as_ref().ok_or("DENIED")?;
                     if !d
                         .targets
                         .for_member(&a.member)
                         .iter()
-                        .any(|row| row.id == id)
+                        .any(|row| row.id == s.id)
                     {
                         return Err("DENIED");
                     }
-                    if d.tool(&a.member, "desktop_close", &json!({"target":id}))
+                    if d.scoped(Some(WorkScope::from(&record)))
+                        .tool(&a.member, "desktop_close", &json!({"target":s.id}))
                         .await["status"]
                         != "OK"
                     {

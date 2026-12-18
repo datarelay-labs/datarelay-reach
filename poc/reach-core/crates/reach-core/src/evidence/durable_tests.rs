@@ -774,6 +774,7 @@ fn portal_kept_scope_and_durable_delete() {
         site: "site-a".into(),
         id,
         generation: 1,
+        desktop: false,
     };
     assert!(matches!(
         access(&mut live, &vault, &a, &s, Operation::Retain),

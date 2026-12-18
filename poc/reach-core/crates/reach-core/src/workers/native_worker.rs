@@ -32,6 +32,16 @@ impl NativeTenantBinding {
             && self.page == page
             && self.tenant == tenant
     }
+    pub(super) fn work_generation(&self) -> u64 {
+        self.work_generation
+    }
+    /// A provider-confirmed tenant is recorded for this exact Work generation, worker and control epoch.
+    pub(super) fn current(&self, work_generation: u64, worker_generation: u64, epoch: u64) -> bool {
+        self.verified
+            && self.control_epoch == epoch
+            && self.work_generation == work_generation
+            && self.worker_generation == worker_generation
+    }
     fn matches(
         &self,
         work_generation: u64,
@@ -2846,6 +2856,20 @@ mod tenant_binding_tests {
             page: "p".into(),
             tenant: "tenant-a".into(),
         };
+        // What the member sees as "tenant verified" is the same record, never a different page or tenant.
+        assert!(proof.current(3, 7, 0));
+        assert!(!proof.current(4, 7, 0));
+        assert!(!proof.current(3, 8, 0));
+        assert!(!proof.current(3, 7, 1));
+        let unconfirmed = NativeTenantBinding {
+            work_generation: 3,
+            worker_generation: 7,
+            control_epoch: 0,
+            verified: false,
+            page: "p".into(),
+            tenant: "tenant-a".into(),
+        };
+        assert!(!unconfirmed.current(3, 7, 0));
         assert!(proof.matches(3, 7, 0, "p", "tenant-a"));
         assert!(!proof.matches(4, 7, 0, "p", "tenant-a"));
         assert!(!proof.matches(3, 8, 0, "p", "tenant-a"));

@@ -36,6 +36,14 @@ For rollback stop writes under the existing operator procedure, verify the snaps
 
 ## F04 integration
 
-F01 contract read at `ea60103aea214831aa225b97170ea1cd0c4c19cd`. Keep its member-aware WorkRegistry fence. Portal derives Scope from an owned Record, never from form values. Reconcile workers.rs, desktop.rs, evidence.rs, runtime.rs and lib.rs with #92. This branch has member-target desktop sessions and member-site retained evidence. Work-specific desktop routing, preserved provenance and provider-confirmed subjects require the corresponding authoritative contracts. F02 must supply the reviewed Native capability and verified account binding before enabling it. Until then Core-only Browser and configured desktop services run independently. No operator membership authority exists in MemberRecord.
+F01 contract read at `ea60103aea214831aa225b97170ea1cd0c4c19cd`. Keep its member-aware WorkRegistry fence. Portal derives Scope from an owned Record, never from form values. workers.rs, desktop.rs, evidence.rs, runtime.rs and lib.rs are reconciled with #92. No operator membership authority exists in MemberRecord.
+
+## F05 Work-specific desktop, evidence origin and Native state
+
+- Desktop (IronRDP). A desktop session belongs to the Work that opened it: the Portal builds one row per owned Work and target from the Work-bound `Row`, whose session key is `work:generation:id`. Login, End and file access name that bound row only, after the Work is re-read as owned by the member and current. The same target in another Work, or unbound, shows no session. The console form carries a hidden `surface=desktop` field so a Browser scope can never reach a desktop action. A session with no capture yet lists no files and is not refused. Read, Retain and Delete stay denied without a store.
+- Evidence origin. Retained evidence records the Work it came from as `work_session`. The Files screen shows that Work; legacy items without it show "Original Work not recorded" and are never given an origin.
+- Native state. The Sessions page shows `unavailable`, `off`, `candidate` or `tenant verified` per browser. `unavailable` means the site is not reviewed-eligible, `off` means `native_reads` is not deployed, `candidate` means eligible and enabled but no provider-confirmed proof, and `tenant verified` requires a provider-confirmed record for the exact Work generation, worker generation and control epoch. A contended lock reports `unavailable` rather than guessing.
+
+BLOCKED, not mocked: Foundation SDK production wiring (approved distribution and Control, Link, Grant acceptance first); provider-confirmed binding of the Native account to the registered DP account (needs live DP wire evidence); real DP evidence for Alert and Case writers, Summary, Verdict, Key Findings and Tags.
 
 Q1/Q2 still cover the integrated candidate, actual SDK, sign-in, mobile and keyboard behavior, stale generations, live provider equivalence, revocation races, restart and rollback, required user gates, regression and load.

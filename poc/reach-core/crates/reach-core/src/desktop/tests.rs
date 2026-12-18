@@ -5005,3 +5005,72 @@ fn desktop_tickets_are_work_and_generation_bound() {
     registry.renew_all().unwrap();
     assert!(targets.ticket_row("rick", &key(&b)).is_none());
 }
+
+#[tokio::test]
+async fn portal_desktop_files_belong_to_the_work_that_opened_the_session() {
+    use reach_gateway::member::console::portal::{Actor, Scope as PortalScope};
+    let h = harness(4, 4);
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(
+        reach_lease::work::WorkRegistry::new(
+            reach_state::StateStore::open(dir.path().join("state")).unwrap(),
+            4,
+            None,
+        )
+        .unwrap(),
+    );
+    assert!(h.targets.works.set(registry.clone()).is_ok());
+    let a = registry.open("rick", "one", "a").unwrap();
+    let b = registry.open("rick", "one", "b").unwrap();
+    let (scope_a, scope_b) = (
+        reach_lease::work::Scope::from(&a),
+        reach_lease::work::Scope::from(&b),
+    );
+    let lab = h.row("rick", "Lab");
+    let in_a = lab.bind(Some(&scope_a));
+    let in_b = lab.bind(Some(&scope_b));
+    assert_eq!(
+        h.manager.begin_login("rick", &in_a).await.status,
+        "AUTH_REQUIRED"
+    );
+    assert_eq!(
+        h.manager
+            .submit("rick", &in_a, credentials(b"alice", b"pw"))
+            .await
+            .status,
+        "ACTIVE"
+    );
+    // The session exists for Work a only: the same target in Work b, and the unbound target, have none.
+    assert_eq!(h.manager.state("rick", &in_a).0, "active");
+    assert_eq!(h.manager.state("rick", &in_b).0, "none");
+    assert_eq!(h.manager.state("rick", &lab).0, "none");
+    let actor = Actor {
+        member: "rick".into(),
+        fingerprint: "synthetic".into(),
+        cancelled: Default::default(),
+    };
+    let vault = crate::evidence::EvidenceVault::new(h.manager.artifact_usage(), None);
+    let listed = |scope: &PortalScope, work: &reach_lease::work::Scope| {
+        h.desktop.portal_file(
+            &vault,
+            &actor,
+            scope,
+            crate::runtime::portal::Operation::List,
+            work,
+        )
+    };
+    let wanted = |work: &reach_lease::work::Record| PortalScope {
+        work: work.id.clone(),
+        generation: work.generation,
+        site: lab.id.clone(),
+        id: String::new(),
+        desktop: true,
+    };
+    assert!(listed(&wanted(&a), &scope_a).is_ok());
+    assert_eq!(listed(&wanted(&b), &scope_b).err(), Some("DENIED"));
+    // A scope that names one Work cannot be read through another Work's allocation.
+    assert_eq!(listed(&wanted(&a), &scope_b).err(), Some("DENIED"));
+    let mut stale = wanted(&a);
+    stale.generation += 1;
+    assert_eq!(listed(&stale, &scope_a).err(), Some("DENIED"));
+}

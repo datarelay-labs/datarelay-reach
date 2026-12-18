@@ -30,10 +30,17 @@ pub struct Browser {
     pub site: String,
     pub ready: bool,
     pub control: &'static str,
+    /// What the Core itself holds about the Native capability of this browser: `unavailable`, `off`, `candidate` or
+    /// `tenant verified`. A DP label never raises it.
+    pub native: &'static str,
 }
+/// One desktop target as seen from one Work: the session, its sign-in and its control belong to that Work only.
 pub struct Desktop {
     pub id: String,
     pub alias: String,
+    pub work: String,
+    pub work_label: String,
+    pub generation: u64,
     pub state: String,
     pub login: Option<&'static str>,
     pub control: String,
@@ -45,8 +52,12 @@ pub struct Scope {
     pub generation: u64,
     pub site: String,
     pub id: String,
+    /// The file belongs to the Work's desktop session for target `site` (not to its browser for site `site`).
+    pub desktop: bool,
 }
 pub struct File {
+    /// The Work the file was made in, as recorded with it. `None` when the record carries none (never inferred).
+    pub origin: Option<String>,
     pub scope: Scope,
     pub kind: String,
     pub sha: String,
@@ -60,8 +71,8 @@ pub struct Chunk {
 pub enum Action {
     Revoke(String),
     End(String, u64),
-    EndDesktop(String),
-    LoginDesktop(String),
+    EndDesktop(Scope),
+    LoginDesktop(Scope),
     Delete(Scope),
     Retain(Scope),
 }
@@ -74,7 +85,7 @@ pub trait Portal: Send + Sync {
     fn desktop_login<'a>(
         &'a self,
         actor: &'a Actor,
-        id: &'a str,
+        scope: &'a Scope,
     ) -> BoxFuture<'a, ResultOf<String>>;
     fn acquire<'a>(
         &'a self,
@@ -83,8 +94,8 @@ pub trait Portal: Send + Sync {
         offset: u64,
     ) -> BoxFuture<'a, ResultOf<Chunk>>;
     // No native capability is inferred from a DP registration or saved state.
-    fn native_enabled(&self, _member: &str, _site: uuid::Uuid) -> bool {
-        false
+    fn native_state(&self, _member: &str, _site: uuid::Uuid) -> &'static str {
+        "unavailable"
     }
 }
 
@@ -207,13 +218,30 @@ fn controls(
     work: &str,
     site: &str,
 ) -> String {
+    controls_on(action, label, id, generation, work, site, false)
+}
+
+fn controls_on(
+    action: &str,
+    label: &str,
+    id: &str,
+    generation: u64,
+    work: &str,
+    site: &str,
+    desktop: bool,
+) -> String {
+    let surface = if desktop {
+        r#"<input type="hidden" name="surface" value="desktop">"#
+    } else {
+        ""
+    };
     let confirm = if matches!(action, "revoke" | "delete" | "end" | "desktop" | "login") {
         r#"<label><input required type="checkbox" name="confirm" value="yes">Confirm this item only</label>"#
     } else {
         ""
     };
     format!(
-        r#"<form method="post" action="{PREFIX}/portal"><input type="hidden" name="id" value="{}"><input type="hidden" name="generation" value="{generation}"><input type="hidden" name="work" value="{}"><input type="hidden" name="site" value="{}">{confirm}<button name="action" value="{action}">{label}</button></form>"#,
+        r#"<form method="post" action="{PREFIX}/portal"><input type="hidden" name="id" value="{}"><input type="hidden" name="generation" value="{generation}"><input type="hidden" name="work" value="{}"><input type="hidden" name="site" value="{}">{surface}{confirm}<button name="action" value="{action}">{label}</button></form>"#,
         escape(id),
         escape(work),
         escape(site)
@@ -227,7 +255,12 @@ fn files(rows: Vec<File>) -> String {
     }
     for file in rows {
         let s = file.scope;
-        out.push_str(&format!("<article><h2>{} · {}</h2><p>Application {} · Scope {} · {} bytes</p><p>SHA-256 {} · Expires {}</p>",escape(&file.kind),escape(&s.id),escape(&s.site),escape(&s.work),file.bytes,escape(&file.sha),escape(&file.expires)));
+        let origin = match file.origin.as_deref() {
+            Some(work) => format!("Original Work {}", escape(work)),
+            None => "Original Work not recorded".to_owned(),
+        };
+        let surface = if s.desktop { "Desktop target" } else { "Application" };
+        out.push_str(&format!("<article><h2>{} · {}</h2><p>{} {} · Scope {} · {} · {} bytes</p><p>SHA-256 {} · Expires {}</p>",escape(&file.kind),escape(&s.id),surface,escape(&s.site),escape(&s.work),origin,file.bytes,escape(&file.sha),escape(&file.expires)));
         for (op, label) in [
             ("acquire", "Download"),
             ("retain", "Keep as member evidence"),
@@ -236,7 +269,7 @@ fn files(rows: Vec<File>) -> String {
             if op == "retain" && (s.work == "member" || file.kind != "capture") {
                 continue;
             }
-            out.push_str(&controls(op, label, &s.id, s.generation, &s.work, &s.site));
+            out.push_str(&controls_on(op, label, &s.id, s.generation, &s.work, &s.site, s.desktop));
         }
         out.push_str("</article>");
     }
@@ -286,10 +319,10 @@ fn summary(c: &Console, a: &Actor, page: &str, data: Summary) -> ResultOf<String
                 out.push_str(&format!(r#"<article><h2>{}</h2><p>{} · {}</p><form method="post" action="{PREFIX}/sites"><input type="hidden" name="site_id" value="{id}"><button name="action" value="login">Open or reconnect</button></form></article>"#,escape(&site.alias),escape(&site.origin),escape(state)));
             }
             for d in data.desktops{
-                out.push_str(&format!("<article><h2>IronRDP · {}</h2><p>{} · Control {} · {}</p>",escape(&d.alias),escape(&d.state),escape(&d.control),escape(d.login.unwrap_or("No pending login"))));
+                out.push_str(&format!("<article><h2>IronRDP · {}</h2><p>Work {} ({}) · {} · Control {} · {}</p>",escape(&d.alias),escape(&d.work_label),escape(&d.work),escape(&d.state),escape(&d.control),escape(d.login.unwrap_or("No pending login"))));
                 if matches!(d.state.as_str(),"none"|"disconnected"){
-                    out.push_str("<p>One-use desktop sign-in replaces any earlier link for this target.</p>");
-                    out.push_str(&controls("login","Start desktop login",&d.id,0,"",""));
+                    out.push_str("<p>One-use desktop sign-in for this Work replaces any earlier link for this target in this Work.</p>");
+                    out.push_str(&controls_on("login","Start desktop login",&d.id,d.generation,&d.work,"",true));
                 }
                 out.push_str("</article>");
             }
@@ -311,14 +344,14 @@ fn summary(c: &Console, a: &Actor, page: &str, data: Summary) -> ResultOf<String
                 let elapsed=(c.auth.config.clock)().saturating_sub(w.created)/60000;
                 out.push_str(&format!("<article><h2>{}</h2><p>{} · Generation {} · Open {elapsed} min · Last used {}</p>",escape(&w.label),escape(&w.id),w.generation,crate::sites::iso_date(w.last_used)));
                 for browser in w.browsers{
-                    out.push_str(&format!("<p>Browser {} · {}</p>",escape(&browser.site),escape(browser.control)))
+                    out.push_str(&format!("<p>Browser {} · {} · Native API {}</p>",escape(&browser.site),escape(browser.control),escape(browser.native)))
                 }
                 out.push_str(&controls("end","End Work",&w.id,w.generation,"",""));
                 out.push_str("</article>");
             }
-            for d in data.desktops{
-                out.push_str(&format!("<article><h2>IronRDP · {}</h2><p>{} · Control {}</p>",escape(&d.alias),escape(&d.state),escape(&d.control)));
-                if !matches!(d.state.as_str(),"none"|"disconnected"){out.push_str(&controls("desktop","End desktop",&d.id,0,"",""))}
+            for d in data.desktops.iter().filter(|d| d.state != "none"){
+                out.push_str(&format!("<article><h2>IronRDP · {}</h2><p>Work {} ({}) · {} · Control {}</p>",escape(&d.alias),escape(&d.work_label),escape(&d.work),escape(&d.state),escape(&d.control)));
+                if d.state != "disconnected"{out.push_str(&controls_on("desktop","End desktop",&d.id,d.generation,&d.work,"",true))}
                 out.push_str("</article>");
             }
         }
@@ -346,6 +379,7 @@ fn parse(fields: &HashMap<String, String>) -> ResultOf<(Option<Action>, Scope, &
         generation: get("generation")?.parse().map_err(|_| "INVALID")?,
         site: get("site")?,
         id: get("id")?,
+        desktop: fields.get("surface").is_some_and(|v| v == "desktop"),
     };
     let confirmed = fields.get("confirm").is_some_and(|v| v == "yes");
     let (action, back) = match get("action")?.as_str() {
@@ -354,8 +388,8 @@ fn parse(fields: &HashMap<String, String>) -> ResultOf<(Option<Action>, Scope, &
             Some(Action::End(scope.id.clone(), scope.generation)),
             "sessions",
         ),
-        "login" if confirmed => (Some(Action::LoginDesktop(scope.id.clone())), "target"),
-        "desktop" if confirmed => (Some(Action::EndDesktop(scope.id.clone())), "sessions"),
+        "login" if confirmed && scope.desktop => (Some(Action::LoginDesktop(scope.clone())), "target"),
+        "desktop" if confirmed && scope.desktop => (Some(Action::EndDesktop(scope.clone())), "sessions"),
         "delete" if confirmed => (Some(Action::Delete(scope.clone())), "files"),
         "retain" => (Some(Action::Retain(scope.clone())), "files"),
         "acquire" => (None, "files"),
@@ -369,7 +403,7 @@ async fn action(State(c): State<Console>, request: Request) -> Response {
         return reply;
     }
     let headers = request.headers().clone();
-    let Some(fields) = form(request, 2048, 6).await else {
+    let Some(fields) = form(request, 2048, 7).await else {
         return failure("INVALID");
     };
     let Some((a, cookie)) = actor(&c, &headers) else {
@@ -382,8 +416,8 @@ async fn action(State(c): State<Console>, request: Request) -> Response {
         return failure("INVALID");
     };
     if let Some(op) = op {
-        if let Action::LoginDesktop(id) = op {
-            let url = match api.desktop_login(&a, &id).await {
+        if let Action::LoginDesktop(target) = op {
+            let url = match api.desktop_login(&a, &target).await {
                 Ok(url) => url,
                 Err(e) => return failure(e),
             };

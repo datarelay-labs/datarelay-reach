@@ -141,7 +141,7 @@ pub(crate) struct Row {
 }
 
 impl Row {
-    fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         match &self.binding {
             Some((_, scope)) => format!("{}:{}:{}", scope.work, scope.generation, self.id),
             None => self.id.clone(),
@@ -2212,21 +2212,34 @@ impl Desktop {
         a: &reach_gateway::member::console::portal::Actor,
         s: &reach_gateway::member::console::portal::Scope,
         op: crate::runtime::portal::Operation,
+        work: &reach_lease::work::Scope,
     ) -> Result<crate::runtime::portal::Answer, &'static str> {
+        // The session of a desktop belongs to the Work that opened it: only the Work's own bound row names it.
+        if work.member != a.member || work.work != s.work || work.generation != s.generation {
+            return Err("DENIED");
+        }
         let row = self
             .targets
             .for_member(&a.member)
             .iter()
             .find(|r| r.id == s.site)
-            .ok_or("DENIED")?;
+            .ok_or("DENIED")?
+            .bind(Some(work));
         let entry = self
             .manager
             .lock()
             .sessions
-            .get(&(a.member.clone(), row.id.clone()))
+            .get(&(a.member.clone(), row.key()))
             .cloned()
             .ok_or("DENIED")?;
         let mut guard = entry.store.lock().unwrap();
-        crate::runtime::portal::access(guard.as_mut().ok_or("DENIED")?, vault, a, s, op)
+        match guard.as_mut() {
+            Some(store) => crate::runtime::portal::access(store, vault, a, s, op),
+            // The store exists from the session's first capture: a session without one has no files yet, which is not a refusal.
+            None if matches!(op, crate::runtime::portal::Operation::List) => {
+                Ok(crate::runtime::portal::Answer::Files(Vec::new()))
+            }
+            None => Err("DENIED"),
+        }
     }
 }

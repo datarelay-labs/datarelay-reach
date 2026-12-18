@@ -722,15 +722,10 @@ fn render_sites(console: &Console, member: &str, sites: Vec<crate::sites::Site>)
                 escape(account)
             )
         });
-        let native = if console
+        let native = console
             .portal
             .as_ref()
-            .is_some_and(|p| p.native_enabled(member, site.site_id))
-        {
-            "enabled"
-        } else {
-            "unavailable"
-        };
+            .map_or("unavailable", |p| p.native_state(member, site.site_id));
         let actions = if console.portal.is_some() {
             r#"<button name="action" value="test">Test destination</button><button name="action" value="disconnect">Disconnect and forget saved sign-in</button>"#
         } else {
