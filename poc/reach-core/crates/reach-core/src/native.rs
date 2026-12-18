@@ -366,6 +366,18 @@ fn operation_input(args: &Value) -> Option<Value> {
         ("work.tenant.verify", 1) => {
             Some(json!({"operation":"internal.work.tenant.verify","parameters":p}))
         }
+        ("ath.lifecycle", n) if n == 3 + usize::from(p.get("expected_revision").is_some()) => {
+            AthRead::SelectedLifecycle {
+                tenant,
+                id: p["id"].as_str()?,
+                desired_active: p["desired_active"].as_bool()?,
+                expected_revision: match p.get("expected_revision") {
+                    Some(v) => Some(v.as_str()?),
+                    None => None,
+                },
+            }
+            .input()
+        }
         ("ath.inventory", 1) => AthRead::SelectedWatchers(tenant).input(),
         ("ath.detail", 2) => AthRead::SelectedWatcher {
             tenant,
@@ -504,13 +516,16 @@ pub(crate) async fn public_read(
         outcome
     };
     match outcome {
-        PageOutcome::Done { body, pages } if pages.contains(&page) => {
+        PageOutcome::Done { mut body, pages } if pages.contains(&page) => {
             if body["status"] == "OK" {
                 if preview.is_none()
                     && body["data"]["selected_tenant_id"]
                         != input["parameters"]["selected_tenant_id"]
                 {
                     return status("FORBIDDEN");
+                }
+                if input["operation"] == "internal.ath.selected_lifecycle" {
+                    body["data"]["assessment"] = ath_observation::assessment(&body["data"]);
                 }
                 if preview.is_some_and(|(operation, id, start, end)| {
                     !public_preview_result(&body, operation == "ath.query.preview", id, start, end)

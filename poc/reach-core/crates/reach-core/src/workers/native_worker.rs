@@ -2128,7 +2128,7 @@ impl Workers {
             parameters,
             bounds,
         }
-        .run(&transport)
+        .definition_step(&transport, false)
         .await;
         self.finish_native_scope(scope, answer)
     }
@@ -2744,7 +2744,7 @@ impl Workers {
         };
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        let answer = crate::native::ScheduleExecution {
+        let step = crate::native::ScheduleExecution {
             store: &self.settings.store,
             ledger: transport.ledger(),
             key: &key,
@@ -2754,9 +2754,12 @@ impl Workers {
             request,
             parameters,
             bounds,
-        }
-        .run_creation(&transport, operation)
-        .await;
+        };
+        let answer = if operation == "ath.definition.create" {
+            step.definition_step(&transport, true).await
+        } else {
+            step.run_creation(&transport, operation).await
+        };
         self.finish_native_scope(scope, answer)
     }
 

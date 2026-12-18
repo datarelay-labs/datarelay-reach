@@ -507,3 +507,58 @@ pub(crate) fn ath_threshold_study(
         "execution_authority":"unverified","effect":"none"}),
     )
 }
+
+/// Only validated selected lifecycle projections enter this classifier.
+/// Stage success and emitted event counts cannot identify a published alert.
+pub(super) fn assessment(d: &Value) -> Value {
+    let w = &d["definition"];
+    let state = if w["definition_kind"] != "single_query_threshold_actionless" {
+        "unsupported_definition"
+    } else if d["queries"]
+        .as_array()
+        .is_none_or(|rows| rows.len() != 1 || rows[0]["state"] != "observed")
+    {
+        "query_unresolved"
+    } else if d["change_required"] == true {
+        "change_required"
+    } else if w["active"] == true {
+        "active_observed"
+    } else {
+        "inactive_observed"
+    };
+    let runs: Vec<_> = d["history"]["runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|run| {
+            let stages = run["stages"].as_object();
+            let has = |v: &str| stages.is_some_and(|s| s.values().any(|x| x == v));
+            let outcome = if has("failure") {
+                "failed"
+            } else if has("partial") {
+                "partial"
+            } else if has("skipped") {
+                "skipped"
+            } else {
+                "stages_observed"
+            };
+            json!({"run_id_sha256":run["run_id_sha256"],"kind":run["kind"],"outcome":outcome})
+        })
+        .collect();
+    json!({"state":state,"runs":runs,"effect":"none","execution_attribution":"unverified",
+        "publication":"unverified","calculation_write":"unsupported","custom_alert_write":"unsupported",
+        "run_now":"unsupported","selected_definition_write":"unsupported"})
+}
+
+#[test]
+fn lifecycle_evidence_never_promotes_a_run_to_publication() {
+    let mut d = json!({"definition":{"definition_kind":"single_query_threshold_actionless","active":false},
+        "queries":[{"state":"observed"}],"change_required":false,
+        "history":{"runs":[{"stages":{"action":"success"},"outcome_evidence":{"emitted_events":1}}]}});
+    assert_eq!(assessment(&d)["state"], "inactive_observed");
+    assert_eq!(assessment(&d)["publication"], "unverified");
+    d["history"]["runs"][0]["stages"]["input"] = json!("failure");
+    assert_eq!(assessment(&d)["runs"][0]["outcome"], "failed");
+    d["queries"][0]["state"] = json!("not_observed");
+    assert_eq!(assessment(&d)["state"], "query_unresolved");
+}

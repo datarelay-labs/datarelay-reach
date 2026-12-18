@@ -118,3 +118,32 @@ Verification: final actual Chromium loopback ConfigReview + Installation Review 
 O-21 G1/G2 documented contract follow-up (2026-12-18 KST): the [7.1.x ATH guide](https://docs.stellarcyber.ai/7.1.xs/Using/Respond/Automation-Main.htm), document revision 6130accc2423d4f9be9e91ad2c27eaedd1a0ac70e388a2d200129e8be68fffe9, distinguishes query result limits from total hits, Top/Bottom/Metric and nested calculation semantics, Compare Value versus Compare List, single-tenant Create Alert with calculations, actual Run Now effects, and manual/scheduled/action status. The normal Playbook Export UI is an additional read-only definition witness to attempt on an approved lab object after login; an export does not establish the native save request or execution authority. The guide documents simple orig_id/orig_index versus Correlation Alert correlation_info entries (index, _id, original_event). The existing private verified-SER-receipt projection now distinguishes a bounded documented correlation candidate from a simple observed locator. Only the existing logical tenant-suffixed maltrace/ADR families are eligible; no foreign, physical or wildcard index substitution, mixed simple/correlation forms, duplicate pair or malformed/oversized array. Explicit contradictory entry/embedded tenant or logical-index evidence denies the entire affected alert projection; original_event bytes are not returned, interpreted or claimed independently retrieved. Per-alert 16 and per-receipt 128 candidate-reference caps; excess is explicit, and the count is of projected references, not unique original events. Receipt SHA, Work/page/tenant/allocation validation and existing original-event coverage=unverified remain unchanged; no upstream request, public registration, effect, native wire or real target-build qualification.
 
 Verification: three extracted exact Rust tests (existing simple reference regression and two correlation tests) compiled and executed with installed Rust 1.94.1 and compatible cached serde_json library, 3/3 PASS; new code rustfmt and diff checks PASS. This is focused source-level evidence, not pinned-workspace compilation, clippy, live Correlation Alert or exact-head integrated CI evidence. Prior CI 50092424726 on 179335c stopped at existing Browser policy fixture UB01 A01-A05 (69/70 PASS, no-op loading=true); later Rust/native scenarios did not run. Preserve the separate Platform lane, do not weaken the assertion, and reconcile the actual failure before integrated acceptance.
+
+### F02-B — ATH implementation boundary
+
+The private fixed-account `ath.definition.create` and schedule adapter now
+perform a separate watcher definition read after ledger settlement. For the
+supported actionless single-query form, save returns `saved_and_reread`.
+Use its ID, interval and revision with the existing expected definition on
+the next explicitly requested edit. A second matching read returns
+`modified_and_reverified`. The condition replacement workflow also re-reads
+the destination query tree, original revision and final watcher. Recovery
+never infers a new write from a failed observation. An unavailable post-write
+read is uncertain. A conflicting read is not permission to repeat a write.
+
+Core `execute_operation` exposes read-only `ath.lifecycle` after roster proof
+with selected_tenant_id, id, desired_active and optional expected_revision.
+Desired state is comparison input only. The returned assessment distinguishes
+unresolved queries, unsupported shapes, active/inactive observations and
+required changes. Stage failures, partial runs, skips and counts describe
+history only. Neither preview nor a successful action stage establishes firing.
+
+BLOCKED for selected writes, Calculation/Compare List, Custom Alert and
+Run Now. Owner evidence needed from a disposable approved lab tenant and
+matching build: redacted save and update request/response plus independent
+definition reload (including query references, nested operands, operators,
+tenant and action configuration), authorization and revision conflict
+semantics, Run Now acknowledgement and manual history correlation, and an
+independently fetched resulting alert linked to that run and tenant. Export
+alone cannot establish the write wire. Live login and effects need separate
+approval. Existing private candidates grant no public write capability.

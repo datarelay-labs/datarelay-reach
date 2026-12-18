@@ -1258,7 +1258,7 @@
   },
   "work_operation": {
     "name": "execute_operation",
-    "description": "Verify a tenant against the native roster, then read ATH assignments in the same Work and page. Verification grants no write authority.",
+    "description": "Verify a tenant against the native roster, then read ATH assignments in the same Work and page. Verification grants no write authority. ath.lifecycle reads definition and history. Optional expected_revision pins readback. Calculation writes, Custom Alert publication and Run Now are unsupported.",
     "annotations": {
       "readOnlyHint": true,
       "destructiveHint": false,
@@ -1377,6 +1377,58 @@
               "required": [
                 "selected_tenant_id",
                 "id"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "site_id",
+            "page_id",
+            "operation_id",
+            "parameters"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "site_id": {
+              "type": "string",
+              "maxLength": 36
+            },
+            "page_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "operation_id": {
+              "type": "string",
+              "enum": [
+                "ath.lifecycle"
+              ]
+            },
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "selected_tenant_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{24}$"
+                },
+                "desired_active": {
+                  "type": "boolean"
+                },
+                "expected_revision": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "required": [
+                "selected_tenant_id",
+                "id",
+                "desired_active"
               ],
               "additionalProperties": false
             }

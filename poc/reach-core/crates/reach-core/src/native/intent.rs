@@ -1487,7 +1487,41 @@ impl ScheduleExecution<'_> {
         if old["status"] != "OK" || old["data"]["definition_revision"] != p.query_revision {
             return status("REVISION_CHANGED");
         }
-        json!({"status":"VERIFIED","data":{"watcher_id":p.id,"query_id":id,"original_query_id":p.query_id,"preview":preview,
+        // Re-read both definitions, even when the child receipts predate a restart.
+        let query = self
+            .workflow_read(transport, AthRead::SavedDefinition(&id))
+            .await;
+        if query["status"] != "OK" {
+            return query;
+        }
+        let q = &query["data"];
+        if q["definition_revision"] != rev
+            || q["name"] != p.new_query["name"]
+            || !same_query_conditions(&conditions, &q["conditions"])
+        {
+            return status("REVISION_CHANGED");
+        }
+        let watcher = self
+            .workflow_read(transport, AthRead::WatcherDefinition(&p.id))
+            .await;
+        if watcher["status"] != "OK" {
+            return watcher;
+        }
+        let w = &watcher["data"];
+        if w["active"] != false
+            || w["name"] != p.name
+            || w["query_id"] != id
+            || w["interval_minutes"] != p.interval_minutes
+            || w["minimum_hits"] != p.minimum_hits
+            || w["definition_revision"] == p.definition_revision
+        {
+            return status("REVISION_CHANGED");
+        }
+        if !self.current(transport).await {
+            return status("OUTCOME_UNKNOWN");
+        }
+        json!({"status":"VERIFIED","data":{"definition_revision":w["definition_revision"],"query_revision":rev,
+            "lifecycle":"inactive_definition_reverified","execution":"unverified","publication":"unverified","watcher_id":p.id,"query_id":id,"original_query_id":p.query_id,"preview":preview,
             "dependency_completeness":"unverified"}})
     }
 
@@ -1496,6 +1530,44 @@ impl ScheduleExecution<'_> {
     /// method is internal only until the recovery and product gates pass.
     pub(crate) async fn run(self, transport: &dyn NativeScheduleTransport) -> Value {
         self.run_kind(transport, WriteKind::Schedule).await
+    }
+
+    /// The fixed-account adapter returns the revision for the next explicit
+    /// edit. A failed post-commit observation never starts another effect.
+    pub(crate) async fn definition_step(
+        self,
+        transport: &dyn NativeScheduleTransport,
+        create: bool,
+    ) -> Value {
+        let child = self.child(self.request, self.parameters.clone());
+        let reply = if create {
+            child.run_creation(transport, "ath.definition.create").await
+        } else {
+            child.run(transport).await
+        };
+        if reply["status"] != "VERIFIED" {
+            return reply;
+        }
+        let p = &self.parameters;
+        let Some(id) = (if create {
+            reply["data"]["id"].as_str()
+        } else {
+            p["id"].as_str()
+        }) else {
+            return tools::status("OUTCOME_UNKNOWN");
+        };
+        let observed = self
+            .workflow_read(transport, AthRead::WatcherDefinition(id))
+            .await;
+        if observed["status"] != "OK" || !self.current(transport).await {
+            return tools::status("OUTCOME_UNKNOWN");
+        }
+        let d = &observed["data"];
+        if !definition_matches(p, d, id) {
+            return tools::status("REVISION_CHANGED");
+        }
+        json!({"status":"VERIFIED","data":{"id":id,"definition":d,"state":if create {"saved_and_reread"} else {"modified_and_reverified"},
+            "execution":"unverified","publication":"unverified"}})
     }
 
     pub(crate) async fn run_creation(
@@ -1858,6 +1930,48 @@ impl ScheduleExecution<'_> {
             },
             _ => status("PENDING"),
         }
+    }
+}
+
+fn definition_matches(p: &Value, d: &Value, id: &str) -> bool {
+    let previous = &p["expected_definition"];
+    d["id"] == id
+        && d["definition_kind"] == "single_query_threshold_actionless"
+        && d["active"]
+            == previous["activation"]["desired_active"]
+                .as_bool()
+                .unwrap_or(false)
+        && d["definition_revision"].as_str().is_some_and(revision)
+        && d["definition_revision"] != previous["revision"]
+        && ["name", "query_id", "interval_minutes", "minimum_hits"]
+            .iter()
+            .all(|k| d[*k] == p[*k])
+}
+
+#[test]
+fn definition_round_trip_refuses_stale_or_substituted_fields() {
+    let mut p = json!({"name":"n","query_id":"q","interval_minutes":5,"minimum_hits":2});
+    let mut d = p.clone();
+    d["id"] = json!("w");
+    d["active"] = json!(false);
+    d["definition_kind"] = json!("single_query_threshold_actionless");
+    d["definition_revision"] = json!("a".repeat(64));
+    assert!(definition_matches(&p, &d, "w"));
+    p["expected_definition"] = json!({"revision":d["definition_revision"]});
+    assert!(!definition_matches(&p, &d, "w"));
+    d["definition_revision"] = json!("b".repeat(64));
+    assert!(definition_matches(&p, &d, "w"));
+    for key in [
+        "name",
+        "query_id",
+        "interval_minutes",
+        "minimum_hits",
+        "active",
+        "id",
+    ] {
+        let mut forged = d.clone();
+        forged[key] = Value::Null;
+        assert!(!definition_matches(&p, &forged, "w"));
     }
 }
 
