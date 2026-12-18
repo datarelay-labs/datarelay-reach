@@ -135,15 +135,14 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
             let input = call.input.clone();
             let page = call.page.clone();
             let cancellation = call.cancellation.clone();
-            let outcome =
-                Workers::call_on_worker(
-                    self.worker.clone(),
-                    self.control.clone(),
-                    call,
-                    Some(Operation::begin(&self.control)),
-                    None,
-                )
-                .await;
+            let outcome = Workers::call_on_worker(
+                self.worker.clone(),
+                self.control.clone(),
+                call,
+                Some(Operation::begin(&self.control)),
+                None,
+            )
+            .await;
             if !self.ready() {
                 return PageOutcome::Gone;
             }

@@ -109,7 +109,11 @@ pub(crate) fn access<E: Env>(
             }
         }
         Operation::Retain if !kept => {
-            if vault.keep_for(store, &a.member, &s.site, &s.work, &s.id).status != "OK" {
+            if vault
+                .keep_for(store, &a.member, &s.site, &s.work, &s.id)
+                .status
+                != "OK"
+            {
                 return Err("UNAVAILABLE");
             }
             Ok(Answer::Done)
@@ -189,8 +193,7 @@ impl MemberPortal {
 
 impl Portal for MemberPortal {
     fn native_state(&self, member: &str, site: uuid::Uuid) -> &'static str {
-        self.workers
-            .portal_native_state(member, &site.to_string())
+        self.workers.portal_native_state(member, &site.to_string())
     }
     fn summary<'a>(&'a self, a: &'a Actor) -> BoxFuture<'a, ResultOf<Summary>> {
         Box::pin(async move {
@@ -303,11 +306,7 @@ impl Portal for MemberPortal {
             Ok(files)
         })
     }
-    fn desktop_login<'a>(
-        &'a self,
-        a: &'a Actor,
-        s: &'a Scope,
-    ) -> BoxFuture<'a, ResultOf<String>> {
+    fn desktop_login<'a>(&'a self, a: &'a Actor, s: &'a Scope) -> BoxFuture<'a, ResultOf<String>> {
         Box::pin(async move {
             if !s.desktop {
                 return Err("DENIED");
@@ -353,7 +352,8 @@ impl Portal for MemberPortal {
             let registry = self.current(a)?;
             match action {
                 Action::Revoke(id) => {
-                    self.enrollment.portal_revoke(&id, |extra| owns(a, extra))
+                    self.enrollment
+                        .portal_revoke(&id, |extra| owns(a, extra))
                         .await?
                 }
                 Action::End(id, generation) => {

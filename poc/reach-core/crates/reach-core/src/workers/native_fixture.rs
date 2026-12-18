@@ -4275,8 +4275,14 @@ async fn run_fixture(mode: Fault) {
             let recovered = workers
                 .native_soc_comment_batch(&scope, &id, &page, "tenant-a", &used, true, bounds())
                 .await;
-            assert_ne!(recovered["data"]["items"][0]["status"], "VERIFIED", "{recovered}");
-            assert_eq!(recovered["data"]["items"][0]["replay"], false, "{recovered}");
+            assert_ne!(
+                recovered["data"]["items"][0]["status"], "VERIFIED",
+                "{recovered}"
+            );
+            assert_eq!(
+                recovered["data"]["items"][0]["replay"], false,
+                "{recovered}"
+            );
             assert_eq!(recovered["data"]["native_verdict"], false, "{recovered}");
             fixture
                 .0

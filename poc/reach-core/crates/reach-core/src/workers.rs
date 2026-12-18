@@ -1528,14 +1528,8 @@ impl Workers {
             None
         };
         let in_flight = pin.clone();
-        let outcome = Self::call_on_worker(
-            worker,
-            control.clone(),
-            call,
-            operation_guard,
-            in_flight,
-        )
-        .await;
+        let outcome =
+            Self::call_on_worker(worker, control.clone(), call, operation_guard, in_flight).await;
         if let Some(pin) = pin {
             if !pin.current(self).await {
                 return PageOutcome::Bare(

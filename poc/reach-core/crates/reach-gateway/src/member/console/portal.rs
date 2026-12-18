@@ -259,7 +259,11 @@ fn files(rows: Vec<File>) -> String {
             Some(work) => format!("Original Work {}", escape(work)),
             None => "Original Work not recorded".to_owned(),
         };
-        let surface = if s.desktop { "Desktop target" } else { "Application" };
+        let surface = if s.desktop {
+            "Desktop target"
+        } else {
+            "Application"
+        };
         out.push_str(&format!("<article><h2>{} · {}</h2><p>{} {} · Scope {} · {} · {} bytes</p><p>SHA-256 {} · Expires {}</p>",escape(&file.kind),escape(&s.id),surface,escape(&s.site),escape(&s.work),origin,file.bytes,escape(&file.sha),escape(&file.expires)));
         for (op, label) in [
             ("acquire", "Download"),
@@ -269,7 +273,15 @@ fn files(rows: Vec<File>) -> String {
             if op == "retain" && (s.work == "member" || file.kind != "capture") {
                 continue;
             }
-            out.push_str(&controls_on(op, label, &s.id, s.generation, &s.work, &s.site, s.desktop));
+            out.push_str(&controls_on(
+                op,
+                label,
+                &s.id,
+                s.generation,
+                &s.work,
+                &s.site,
+                s.desktop,
+            ));
         }
         out.push_str("</article>");
     }
@@ -388,8 +400,12 @@ fn parse(fields: &HashMap<String, String>) -> ResultOf<(Option<Action>, Scope, &
             Some(Action::End(scope.id.clone(), scope.generation)),
             "sessions",
         ),
-        "login" if confirmed && scope.desktop => (Some(Action::LoginDesktop(scope.clone())), "target"),
-        "desktop" if confirmed && scope.desktop => (Some(Action::EndDesktop(scope.clone())), "sessions"),
+        "login" if confirmed && scope.desktop => {
+            (Some(Action::LoginDesktop(scope.clone())), "target")
+        }
+        "desktop" if confirmed && scope.desktop => {
+            (Some(Action::EndDesktop(scope.clone())), "sessions")
+        }
         "delete" if confirmed => (Some(Action::Delete(scope.clone())), "files"),
         "retain" => (Some(Action::Retain(scope.clone())), "files"),
         "acquire" => (None, "files"),
