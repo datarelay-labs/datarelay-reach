@@ -112,6 +112,21 @@ on_exit() {
   fi
   cleanup
 }
+# Check twice. A missing counter or failed probe cannot establish that a restart is safe.
+check_session_risk() {
+  local reply at_risk
+  reply=$(probe_body "$BASE/health")
+  [[ ${reply%%$'\n'*} == 200 ]] || die "refusing: session health unavailable" 3
+  at_risk=$(jq -es '
+    select(length == 1) | .[0] | select(.status == "ok") | .sessions
+    | select(all(.with_person, .desktops, .signed_in, .saved; type == "number" and . >= 0 and . == floor))
+    | select(.saved <= .signed_in)
+    | .with_person + .desktops + (.signed_in - .saved)
+  ' <<<"${reply#*$'\n'}" 2>/dev/null) || die "refusing: invalid session counts" 3
+  [[ $at_risk == 0 || ${ALLOW_SESSION_LOSS:-} == 1 ]] ||
+    die "refusing: a restart would end $at_risk sign-in(s)" 3
+}
+
 trap on_exit EXIT
 trap 'on_error $LINENO' ERR
 trap on_signal INT TERM HUP
@@ -128,12 +143,7 @@ if "$SYSTEMCTL" is-active --quiet "$CORE_UNIT"; then
   core_ready || die "refusing: the running Core is not healthy ($READY_WHY); fix or roll back first" 5
   # A restart ends every browser a person is signing in to or holds, every signed-in browser whose sign-in is not
   # saved, and every desktop session (a Windows sign-in is never saved); asking first keeps a deploy from costing anyone a sign-in. ALLOW_SESSION_LOSS=1 accepts the loss knowingly.
-  health=$(probe_body "$BASE/health")
-  health=${health#*$'\n'}
-  at_risk=$(jq -r '(.sessions.with_person // 0) + (.sessions.desktops // 0) + ((.sessions.signed_in // 0) - (.sessions.saved // 0))' <<<"$health" 2>/dev/null || echo 0)
-  if [[ ${at_risk:-0} -gt 0 && -z ${ALLOW_SESSION_LOSS:-} ]]; then
-    die "refusing: a restart would end $at_risk sign-in(s) ($(jq -c .sessions <<<"$health")); wait, or ALLOW_SESSION_LOSS=1" 3
-  fi
+  check_session_risk
 else
   "$SYSTEMCTL" is-active --quiet "$NODE_UNIT" || die "refusing: neither gateway is running; start the Node gateway first" 5
   gateway_ready || die "refusing: the Node gateway is not ready ($READY_WHY)" 5
@@ -238,11 +248,8 @@ until [[ $(port_connections) -eq 0 && ! -e $E2E_MARKER ]]; do
   sleep 1
   quiet_waited=$((quiet_waited + 1))
 done
-if [[ $MODE == upgrade && -z ${ALLOW_SESSION_LOSS:-} ]]; then
-  health=$(probe_body "$BASE/health")
-  health=${health#*$'\n'}
-  at_risk=$(jq -r '(.sessions.with_person // 0) + (.sessions.desktops // 0) + ((.sessions.signed_in // 0) - (.sessions.saved // 0))' <<<"$health" 2>/dev/null || echo 0)
-  [[ ${at_risk:-0} -le 0 ]] || die "refusing: a sign-in began during preparation; a restart would end $at_risk ($(jq -c .sessions <<<"$health"))" 3
+if [[ $MODE == upgrade ]]; then
+  check_session_risk
 fi
 PHASE=switching
 if [[ $MODE == initial ]]; then

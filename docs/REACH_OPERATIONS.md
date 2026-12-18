@@ -41,6 +41,7 @@ A release is a git SHA. `deploy-core.sh SHA` builds it in a separate worktree an
 ## 4. Install and upgrade
 
 1. The development rules: no client connected on the Core port and no E2E marker; the script refuses otherwise (retry when a transient connection ends). A deploy ends every session; Browser sign-ins come back from the saved sign-in when the upstream application session is still valid, RDP desktops must be signed in again.
+   During upgrades the script checks HTTP 200 and valid session counters before preparation and again before switching. Missing or contradictory counts, an open or opening desktop, a human holding a browser or an unsaved sign-in block a normal upgrade. Investigate failed probes. For delegated dev work also confirm no active user task or login, including saved sessions, and never set `ALLOW_SESSION_LOSS`.
 2. `deploy-core.sh SHA` as root: builds, writes the configuration, runs `check-config`, makes a verified backup of the Core state (the first run adopts the Node gateway's state by copy and never writes to it), switches the service, waits for readiness and a stability window. A failure after the switch restores the previous release.
 3. Check `systemctl is-active reach-core-dev`, `/health` and the journal line `reach-core <sha> is serving`; after a restart the journal says `evidence_restored kept=N discarded=M`.
 4. Production is a separate approval; no Production deploy script has been run.

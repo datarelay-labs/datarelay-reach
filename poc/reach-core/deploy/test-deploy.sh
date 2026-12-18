@@ -100,7 +100,7 @@ case $path in
   /mcp) status=401; body='{"error":"authentication_required"}' ;;
   /native-login/member/) body='<html></html>' ;;
   /health) if [[ $who == core && ! -e $S/core_unhealthy ]]; then
-      if [[ -e $S/sessions ]]; then body="{\"status\":\"ok\",\"sessions\":$(cat "$S/sessions")}"; else body='{"status":"ok"}'; fi
+      if [[ -e $S/sessions ]]; then body="{\"status\":\"ok\",\"sessions\":$(cat "$S/sessions")}"; else body='{"status":"ok","sessions":{"with_person":0,"signed_in":0,"saved":0,"desktops":0}}'; fi
     else status=404; fi ;;
 esac
 if [[ $who == node && -e $S/node_unready && $path == /.well-known/oauth-protected-resource ]]; then status=503; fi
@@ -242,28 +242,35 @@ ok "when the Node gateway cannot come back either: exit 5 and the backup is name
 echo "== an upgrade does not cost anyone a sign-in unasked"
 setup
 run_deploy $SHA1
-echo '{"signed_in":2,"saved":1,"with_person":0}' >"$S/sessions"
+echo '{"desktops":0,"signed_in":2,"saved":1,"with_person":0}' >"$S/sessions"
 run_deploy $SHA2
 ok "a signed-in browser whose sign-in is not saved: exit 3" is "$RC" 3
 ok "the Core keeps serving the old release" bash -c "[[ \$(readlink '$T/rel/reach-core') == '$T/rel/reach-core.$SHA1' && -e $S/active.reach-core-dev.service ]]"
-echo '{"signed_in":1,"saved":1,"with_person":1}' >"$S/sessions"
+echo '{"desktops":0,"signed_in":1,"saved":1,"with_person":1}' >"$S/sessions"
 run_deploy $SHA2
 ok "a person in the middle of signing in: exit 3" is "$RC" 3
-echo '{"signed_in":1,"saved":1,"with_person":0,"login_wait":1,"authenticating":0}' >"$S/sessions"
+echo '{"desktops":0,"signed_in":1,"saved":1,"with_person":0,"login_wait":1,"authenticating":0}' >"$S/sessions"
 run_deploy $SHA2
 ok "a sign-in page nobody started (past its link's time) holds nothing: the upgrade goes ahead" is "$RC" 0
 setup
 run_deploy $SHA1
-echo '{"signed_in":1,"saved":1,"with_person":1,"login_wait":1,"authenticating":0}' >"$S/sessions"
+echo '{"desktops":0,"signed_in":1,"saved":1,"with_person":1,"login_wait":1,"authenticating":0}' >"$S/sessions"
 run_deploy $SHA2
 ok "a sign-in link handed out a moment ago is still a person's: exit 3" is "$RC" 3
-echo '{"signed_in":1,"saved":1,"with_person":1,"login_wait":0,"authenticating":1}' >"$S/sessions"
+echo '{"desktops":0,"signed_in":1,"saved":1,"with_person":1,"login_wait":0,"authenticating":1}' >"$S/sessions"
 run_deploy $SHA2
 ok "a person who started signing in is never let go: exit 3" is "$RC" 3
+for counts in 'null' '{"signed_in":0,"saved":0,"with_person":0}' \
+    '{"signed_in":0,"saved":1,"with_person":0,"desktops":1}' \
+    '{"signed_in":0,"saved":0,"with_person":0,"desktops":"unknown"}'; do
+  echo "$counts" >"$S/sessions"
+  run_deploy $SHA2
+  ok "incomplete or inconsistent session counts refuse upgrade: $counts" is "$RC" 3
+done
 echo '{"signed_in":1,"saved":1,"with_person":0,"desktops":1}' >"$S/sessions"
 run_deploy $SHA2
 ok "an open desktop session (a Windows sign-in is never saved): exit 3" is "$RC" 3
-echo '{"signed_in":3,"saved":3,"with_person":0,"desktops":0}' >"$S/sessions"
+echo '{"desktops":0,"signed_in":3,"saved":3,"with_person":0}' >"$S/sessions"
 run_deploy $SHA2
 ok "every sign-in saved and no desktop open: the upgrade goes ahead" is "$RC" 0
 rm -f "$S/sessions"
