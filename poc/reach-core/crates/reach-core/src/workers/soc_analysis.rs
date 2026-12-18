@@ -3,8 +3,8 @@
 use super::*;
 use crate::native::{
     load_alert_comment_observation, load_alert_comment_observations, load_alert_comment_plans,
-    load_case_comment_plan, package_from_receipts, AlertCommentObservation, AnalysisSource,
-    NativeScheduleTransport, NativeSourceWitness, SocRead,
+    load_analysis_review, load_case_comment_plan, package_from_receipts, AlertCommentObservation,
+    AnalysisSource, NativeScheduleTransport, NativeSourceWitness, SocRead,
 };
 use sha2::{Digest, Sha256};
 
@@ -379,48 +379,12 @@ impl Workers {
         {
             return crate::tools::status(code);
         }
-        let input = plan.input();
-        let remaining = bounds
-            .deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis() as u64;
-        if remaining <= 1100 {
-            return crate::tools::status("DEADLINE_REACHED");
-        }
-        let outcome = transport
-            .call(PageCall {
-                operation: "native_read".into(),
-                page: page.into(),
-                input: input.clone(),
-                deadline_ms: remaining - 1100,
-                cancellation: bounds.cancellation.clone(),
-            })
-            .await;
-        if !transport.current().await {
-            return crate::tools::status("ROUTE_UNAVAILABLE");
-        }
-        if let Err(code) = check() {
-            return crate::tools::status(code);
-        }
         let body =
-            match crate::native::validate_inspection(&transport.record, page, &input, outcome) {
-                PageOutcome::Done { body, pages }
-                    if pages.iter().any(|p| p == page) && body["status"] == "OK" =>
-                {
-                    body
-                }
-                PageOutcome::Done { body, .. } | PageOutcome::Bare(body)
-                    if body["status"] != "OK" =>
-                {
-                    return crate::tools::status(
-                        body["status"].as_str().unwrap_or("UPSTREAM_ERROR"),
-                    )
-                }
-                PageOutcome::Timeout | PageOutcome::Cancelled => {
-                    return crate::tools::status("DEADLINE_REACHED")
-                }
-                PageOutcome::Busy => return crate::tools::status("BROWSER_BUSY"),
-                _ => return crate::tools::status("ROUTE_UNAVAILABLE"),
+            match Self::read_soc_review_target(&transport, page, tenant, plan.input(), &bounds)
+                .await
+            {
+                Ok(body) => body,
+                Err(code) => return crate::tools::status(code),
             };
         let mut manifest = match plan.verify_current(&body) {
             Ok(v) => v,
@@ -446,6 +410,128 @@ impl Workers {
             _ => crate::tools::status(reply.status),
         };
         self.finish_native_artifact(scope, answer)
+    }
+
+    async fn read_soc_review_target(
+        transport: &PinnedNative<'_>,
+        page: &str,
+        tenant: &str,
+        input: Value,
+        bounds: &crate::pages::Bounds,
+    ) -> Result<Value, &'static str> {
+        if !transport.tenant_current(page, tenant) || !transport.current().await {
+            return Err("ROUTE_UNAVAILABLE");
+        }
+        if bounds.cancellation.is_cancelled() {
+            return Err("DEADLINE_REACHED");
+        }
+        let remaining = bounds
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        if remaining <= 1100 {
+            return Err("DEADLINE_REACHED");
+        }
+        let outcome = transport
+            .call(PageCall {
+                operation: "native_read".into(),
+                page: page.into(),
+                input: input.clone(),
+                deadline_ms: remaining - 1100,
+                cancellation: bounds.cancellation.clone(),
+            })
+            .await;
+        if !transport.current().await {
+            return Err("ROUTE_UNAVAILABLE");
+        }
+        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+            return Err("DEADLINE_REACHED");
+        }
+        match crate::native::validate_inspection(&transport.record, page, &input, outcome) {
+            PageOutcome::Done { body, pages }
+                if pages.iter().any(|p| p == page) && body["status"] == "OK" =>
+            {
+                Ok(body)
+            }
+            PageOutcome::Done { body, .. } | PageOutcome::Bare(body) if body["status"] != "OK" => {
+                Err(match body["status"].as_str() {
+                    Some("NOT_OBSERVED") => "NOT_OBSERVED",
+                    Some("LIMIT_EXCEEDED") => "LIMIT_EXCEEDED",
+                    Some("FORBIDDEN") => "FORBIDDEN",
+                    Some("AUTH_REQUIRED") => "AUTH_REQUIRED",
+                    Some("DEADLINE_REACHED") => "DEADLINE_REACHED",
+                    Some("BROWSER_BUSY") => "BROWSER_BUSY",
+                    Some("ROUTE_UNAVAILABLE") => "ROUTE_UNAVAILABLE",
+                    _ => "UPSTREAM_ERROR",
+                })
+            }
+            PageOutcome::Timeout | PageOutcome::Cancelled => Err("DEADLINE_REACHED"),
+            PageOutcome::Busy => Err("BROWSER_BUSY"),
+            _ => Err("ROUTE_UNAVAILABLE"),
+        }
+    }
+
+    /// Verify a stored analysis at review time without preparing any effect.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_analysis_review(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        source: &AnalysisSource<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(transport) = self.pin_native(scope, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
+        let Some(artifacts) = transport.artifacts().await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let outcome = async {
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                return Err("DEADLINE_REACHED");
+            }
+            let review = tokio::task::block_in_place(|| {
+                load_analysis_review(
+                    &mut artifacts.lock().unwrap(),
+                    source,
+                    tenant,
+                    site,
+                    page,
+                    &allocation_digest(scope, &transport.lease, &transport.record),
+                    now(),
+                )
+            })?;
+            let result =
+                Self::read_soc_review_target(&transport, page, tenant, review.input(), &bounds)
+                    .await
+                    .map_err(|code| {
+                        if code == "NOT_OBSERVED" {
+                            "REVISION_CHANGED"
+                        } else {
+                            code
+                        }
+                    })?;
+            review.verify_target(&result)?;
+            Self::recheck_soc_sources(&transport, tenant, page, &review.witnesses, &bounds).await?;
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                return Err("DEADLINE_REACHED");
+            }
+            if !transport.tenant_current(page, tenant) || !transport.current().await {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            Ok(crate::pages::annotate(
+                json!({"status":"OK","data":review.reviewed()}),
+                site,
+                Some(page),
+            ))
+        }
+        .await;
+        self.finish_native_scope(scope, outcome.unwrap_or_else(crate::tools::status))
     }
 
     /// Exact read-only observation from an immutable, previously generated

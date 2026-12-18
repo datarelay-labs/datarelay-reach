@@ -1039,6 +1039,8 @@ G2 exact selected Alert source: opt-in native JSON source on existing exact SER 
 
 G2 Case source pages: verify pinned original relation revision even at offset zero, fixed four-source bound, exact source order and selected tenant, page continuity, unchanged minimal inventory, independently matched original Case membership/metadata, cross-receipt duplicate denial and explicit native-source coverage distinct from classification. No actual lab qualification inferred from synthetic results.
 
+G2 retained analysis review: use the actual loopback Core, Worker and Chromium selected investigation entry point to observe matching standalone target plus cited SER, summary-only support not counted exact, matching Case target, source-only drift, wrong Artifact digest and wrong tenant. Verify review itself produces no effects and preserves prior isolated comment workflow checks.
+
 G2 retained evidence in analysis: persist/read the actual analysis Artifact from the 36-record Case fixture with the first bundle alone and both bundles. Check the chain distinguishes 32 with a next offset from all 36 retained with none, maintains the original-event boundary, and refuses last-only, reordered, repeated, and incorrect-SHA receipts without new upstream access. Re-run selected investigation to confirm historical ordinary receipts and the existing Case comment projection remain compatible.
 
 G2 retained evidence recovery: the existing 36-source Chromium fixture reopens the first and both retained bundles from the Artifact Store, verifies a 32-record resumable prefix and 36-record terminal observed set, rejects detached last bundle, repeated receipt and SHA substitution, and sees no new upstream reads, relation calls, or effects during recovery.

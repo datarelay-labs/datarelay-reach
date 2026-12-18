@@ -2208,6 +2208,89 @@ pub(crate) fn load_alert_comment_plans<E: reach_artifact::Env>(
     alert_comment_projection(&v, source, tenant, site, page, allocation, now_ms)
 }
 
+/// Read-only review of retained target and assessment references. The
+/// underlying comment projection is never rendered, persisted, or executed.
+pub(crate) struct AnalysisReview {
+    target: AlertCommentPlans,
+    pub(crate) witnesses: Vec<NativeSourceWitness>,
+    cited_count: usize,
+    target_reference_checked: bool,
+}
+
+impl AnalysisReview {
+    pub(crate) fn input(&self) -> Value {
+        self.target.input()
+    }
+
+    pub(crate) fn verify_target(&self, result: &Value) -> Result<(), &'static str> {
+        if !valid_result(self.target.operation, &self.target.parameters, result)
+            || digest(result).as_deref() != Some(&self.target.expected_result)
+        {
+            return Err("REVISION_CHANGED");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reviewed(&self) -> Value {
+        let checked = self.witnesses.len() + usize::from(self.target_reference_checked);
+        json!({"analysis_artifact":{"id":self.target.source_id,"sha256":self.target.source_sha256},
+            "target":self.target.analysis.target,"target_result":"matched",
+            "cited_or_classified_reference_count":self.cited_count,
+            "exact_ser_rechecked_count":checked,
+            "references_without_exact_ser_count":self.cited_count-checked,
+            "source_record_family":"ser","original_event_coverage":"unverified",
+            "snapshot":"non_atomic","completeness":"unverified",
+            "execution_authority":"unverified","effect":"none"})
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_analysis_review<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    source: &AnalysisSource<'_>,
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now_ms: u64,
+) -> Result<AnalysisReview, &'static str> {
+    let v = read_admitted_analysis(store, source)?;
+    if v["writeback_projection"] != "evidence_summary_v4" {
+        return Err("INVALID_INPUT");
+    }
+    let mut target = alert_comment_projection(&v, source, tenant, site, page, allocation, now_ms)?;
+    let mut cited = BTreeSet::new();
+    cited_refs(&target.analysis.assessment, &mut cited);
+    for item in &target.analysis.alerts {
+        cited.insert(item.alert.clone());
+        cited_refs(&item.assessment, &mut cited);
+    }
+    let mut standalone = false;
+    let mut target_reference_checked = false;
+    if let Target::Alert { alert } = &target.analysis.target {
+        standalone = true;
+        cited.insert(alert.clone());
+        target_reference_checked = target.parameters["include_source"] == true;
+    }
+    let cited_count = cited.len();
+    if let Target::Alert { alert } = &target.analysis.target {
+        cited.remove(alert);
+    }
+    let witnesses = source_witnesses(&v, &cited)?;
+    // Refuse an oversized review before any request rather than suggesting
+    // that a sampled subset proves the same evidence remained current.
+    if witnesses.len() + usize::from(standalone && target_reference_checked) > 16 {
+        return Err("LIMIT_EXCEEDED");
+    }
+    target.source_witnesses.clear();
+    Ok(AnalysisReview {
+        target,
+        witnesses,
+        cited_count,
+        target_reference_checked,
+    })
+}
+
 /// Readback is independent of the pre-write source digest: a successful
 /// comment changes that digest. Admit the already generated immutable plan,
 /// not a new caller-authored comment, and check only the exact current SER.
