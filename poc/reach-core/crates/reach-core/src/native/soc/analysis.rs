@@ -2566,6 +2566,133 @@ pub(crate) fn load_analysis_review<E: reach_artifact::Env>(
     })
 }
 
+/// Rebuild a human handoff from two independently admitted Core receipts.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_soc_handoff<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    source: &AnalysisSource<'_>,
+    receipt: &AnalysisSource<'_>,
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now: u64,
+) -> Result<Value, &'static str> {
+    let review = load_analysis_review(
+        store,
+        source,
+        tenant,
+        site,
+        page,
+        allocation,
+        now,
+        DURABLE_ANALYSIS_REVIEW_LIMIT,
+    )?;
+    let verification =
+        review.verify_receipt(store, receipt, site, page, tenant, allocation, now)?;
+    let analysis = &review.target.analysis;
+    let reviewed = verification["observed_at_ms"]
+        .as_u64()
+        .ok_or("ARTIFACT_UNAVAILABLE")?;
+    if reviewed < analysis.analysis_timestamp_ms {
+        return Err("ARTIFACT_UNAVAILABLE");
+    }
+    let mut exact = BTreeSet::new();
+    for witness in &review.witnesses {
+        exact.insert(witness.reference.clone());
+    }
+    if let Target::Alert { alert } = &analysis.target {
+        if review.target_reference_checked {
+            exact.insert(alert.clone());
+        }
+    }
+    // A document without an exact witness does not inherit another
+    // document's fidelity or a Case relationship.
+    let reference = |r: &EvidenceRef| {
+        json!({"reference":r,"review_state":
+        if exact.contains(r) {"exact_ser_rechecked"} else {"no_exact_ser_review"}})
+    };
+    let assessment = |a: &Assessment| {
+        json!({
+            "summary":a.summary,"external_verdict":a.verdict,"external_confidence":a.confidence,
+            "impact_assessment":a.impact_assessment,"recommended_actions":a.recommended_actions,
+            "supporting_evidence":a.supporting_evidence.iter().map(&reference).collect::<Vec<_>>(),
+            "findings":a.key_findings.iter().map(|f|json!({"text":f.text,
+                "evidence":f.evidence.iter().map(&reference).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+            "timeline":a.timeline.iter().map(|entry|json!({"timestamp_ms":entry.timestamp_ms,
+                "description":entry.description,
+                "evidence":entry.evidence.iter().map(&reference).collect::<Vec<_>>() })).collect::<Vec<_>>()
+        })
+    };
+    let subjects = analysis
+        .alerts
+        .iter()
+        .map(|item| {
+            json!({"alert":reference(&item.alert),
+        "assessment":assessment(&item.assessment)})
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"format":"reach-native-soc-reviewed-handoff-v1",
+        "selected_tenant_id":tenant,"target":analysis.target,"analysis_artifact":verification["analysis_artifact"],
+        "review_receipt":verification["review_receipt"],"reviewed_at_ms":reviewed,"prepared_at_ms":now,
+        "analysis_timestamp_ms":analysis.analysis_timestamp_ms,"assessment_origin":"external_agent",
+        "model":analysis.model,"model_version":analysis.model_version,
+        "case_or_alert_assessment":assessment(&analysis.assessment),"alert_assessments":subjects,
+        "cited_or_classified_reference_count":review.cited_count,"exact_ser_rechecked_count":exact.len(),
+        "references_without_exact_ser_count":review.cited_count-exact.len(),
+        "source_record_family":"ser","original_event_coverage":"unverified","completeness":"unverified",
+        "freshness":"retained_observation_only","upstream_rechecked":false,
+        "native_ai_field":false,"execution_authority":"unverified","effect":"none",
+        "site_id":site,"page_id":page,"allocation_sha256":allocation}))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn verify_soc_handoff<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    handoff: &AnalysisSource<'_>,
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now: u64,
+) -> Result<Value, &'static str> {
+    let body = read_admitted_analysis(store, handoff)?;
+    if body["format"] != "reach-native-soc-reviewed-handoff-v1"
+        || body["selected_tenant_id"] != tenant
+        || body["site_id"] != site
+        || body["page_id"] != page
+        || body["allocation_sha256"] != allocation
+    {
+        return Err("ARTIFACT_UNAVAILABLE");
+    }
+    let prepared = body["prepared_at_ms"]
+        .as_u64()
+        .filter(|t| (1..=now).contains(t))
+        .ok_or("ARTIFACT_UNAVAILABLE")?;
+    let read_source = |key| -> Result<AnalysisSource<'_>, &'static str> {
+        let r = &body[key];
+        Ok(AnalysisSource {
+            id: r["id"].as_str().ok_or("ARTIFACT_UNAVAILABLE")?,
+            sha256: r["sha256"].as_str().ok_or("ARTIFACT_UNAVAILABLE")?,
+        })
+    };
+    let source = read_source("analysis_artifact")?;
+    let review = read_source("review_receipt")?;
+    let reconstructed = load_soc_handoff(
+        store, &source, &review, tenant, site, page, allocation, prepared,
+    )?;
+    if reconstructed != body {
+        return Err("ARTIFACT_UNAVAILABLE");
+    }
+    Ok(
+        json!({"handoff_receipt":{"id":handoff.id,"sha256":handoff.sha256},
+        "target":body["target"],"reviewed_at_ms":body["reviewed_at_ms"],
+        "exact_ser_rechecked_count":body["exact_ser_rechecked_count"],
+        "references_without_exact_ser_count":body["references_without_exact_ser_count"],
+        "verification":"retained_handoff_matched","upstream_rechecked":false,"effect":"none"}),
+    )
+}
+
 /// Readback is independent of the pre-write source digest: a successful
 /// comment changes that digest. Admit the already generated immutable plan,
 /// not a new caller-authored comment, and check only the exact current SER.

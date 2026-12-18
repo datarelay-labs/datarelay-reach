@@ -3168,11 +3168,132 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(reviewed["status"], "OK", "{reviewed}");
             assert_eq!(reviewed["data"]["exact_ser_rechecked_count"], 1);
             assert_eq!(reviewed["data"]["references_without_exact_ser_count"], 1);
+            let sealed = workers
+                .native_soc_analysis_review_artifact(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &summary_receipt,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(sealed["status"], "OK", "{sealed}");
+            let sealed_receipt = crate::native::AnalysisSource {
+                id: sealed["data"]["id"].as_str().unwrap(),
+                sha256: sealed["data"]["sha256"].as_str().unwrap(),
+            };
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "investigation-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let handoff_before: Value = serde_json::from_str(&line).unwrap();
+            let mismatched = workers
+                .native_soc_reviewed_handoff(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &alert_review_receipt,
+                    &sealed_receipt,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(mismatched, json!({"status":"ARTIFACT_UNAVAILABLE"}));
+            let artifact = workers
+                .native_soc_reviewed_handoff(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &summary_receipt,
+                    &sealed_receipt,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(artifact["status"], "OK", "{artifact}");
+            let handoff = crate::native::AnalysisSource {
+                id: artifact["data"]["id"].as_str().unwrap(),
+                sha256: artifact["data"]["sha256"].as_str().unwrap(),
+            };
+            let Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Data { bytes, .. })) =
+                workers
+                    .artifact(
+                        member,
+                        &scope.work,
+                        &id,
+                        ArtifactOp::Read {
+                            id: handoff.id.to_owned(),
+                            options: reach_artifact::ReadOptions::default(),
+                        },
+                    )
+                    .await
+            else {
+                panic!("reviewer briefing missing")
+            };
+            assert_eq!(handoff.sha256, format!("{:x}", Sha256::digest(&bytes)));
+            let report: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(report["assessment_origin"], "external_agent");
+            assert_eq!(
+                report["case_or_alert_assessment"]["external_verdict"],
+                "unknown_inconclusive"
+            );
+            assert_eq!(
+                report["case_or_alert_assessment"]["supporting_evidence"][0]["review_state"],
+                "exact_ser_rechecked"
+            );
+            assert_eq!(
+                report["case_or_alert_assessment"]["supporting_evidence"][1]["review_state"],
+                "no_exact_ser_review"
+            );
+            assert_eq!(report["freshness"], "retained_observation_only");
+            assert_eq!(report["native_ai_field"], false);
+            assert_eq!(report["original_event_coverage"], "unverified");
+            assert!(!report.to_string().contains("investigation_reasoning"));
+            assert!(!report.to_string().contains("fixture_source"));
+            let reopen = workers
+                .native_soc_reviewed_handoff_readback(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &handoff,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(reopen["status"], "OK", "{reopen}");
+            assert_eq!(reopen["data"]["verification"], "retained_handoff_matched");
+            assert_eq!(reopen["data"]["exact_ser_rechecked_count"], 1);
+            assert_eq!(reopen["data"]["references_without_exact_ser_count"], 1);
+            let wrong_handoff = crate::native::AnalysisSource {
+                id: handoff.id,
+                sha256: sealed_receipt.sha256,
+            };
+            assert_eq!(
+                workers
+                    .native_soc_reviewed_handoff_readback(
+                        &scope,
+                        &id,
+                        &page,
+                        "tenant-a",
+                        &wrong_handoff,
+                        bounds()
+                    )
+                    .await,
+                json!({"status":"ARTIFACT_UNAVAILABLE"})
+            );
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "investigation-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let handoff_after: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(handoff_before, handoff_after);
+            assert_eq!(handoff_after["effects"], 0);
             // Keep the preceding fixture's exact artifact-count assertions:
-            // remove only the extra summary-only input generated by this test.
+            // release this fixture's additional handoff chain after verifying it.
             let review_transport = workers.pin_native(&scope, &id).await.unwrap();
             let review_store = review_transport.artifacts().await.unwrap();
-            review_store.lock().unwrap().discard(summary_receipt.id);
+            for artifact in [&handoff, &sealed_receipt, &summary_receipt] {
+                review_store.lock().unwrap().discard(artifact.id);
+            }
             let Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Data { bytes, .. })) =
                 workers
                     .artifact(

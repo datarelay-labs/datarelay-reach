@@ -10,6 +10,14 @@ use crate::native::{
 };
 use sha2::{Digest, Sha256};
 
+enum SocHandoff<'a> {
+    Create {
+        source: &'a AnalysisSource<'a>,
+        review: &'a AnalysisSource<'a>,
+    },
+    Readback(&'a AnalysisSource<'a>),
+}
+
 enum ReviewDelivery<'a> {
     Inline,
     Store,
@@ -612,6 +620,136 @@ impl Workers {
             if !transport.current().await {
                 return Err("ROUTE_UNAVAILABLE");
             }
+            Ok(crate::pages::annotate(
+                json!({"status":"OK","data":data}),
+                site,
+                Some(page),
+            ))
+        }
+        .await;
+        self.finish_native_artifact(scope, outcome.unwrap_or_else(crate::tools::status))
+    }
+
+    /// Prepare a scoped reviewer briefing from retained analysis and review
+    /// receipts, or verify an existing briefing without any upstream call.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_reviewed_handoff(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        source: &AnalysisSource<'_>,
+        review: &AnalysisSource<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        self.native_soc_reviewed_handoff_inner(
+            scope,
+            site,
+            page,
+            tenant,
+            SocHandoff::Create { source, review },
+            bounds,
+        )
+        .await
+    }
+
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_reviewed_handoff_readback(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        receipt: &AnalysisSource<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        self.native_soc_reviewed_handoff_inner(
+            scope,
+            site,
+            page,
+            tenant,
+            SocHandoff::Readback(receipt),
+            bounds,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn native_soc_reviewed_handoff_inner(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        request: SocHandoff<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(transport) = self.pin_native(scope, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
+        let Some(artifacts) = transport.artifacts().await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let check = || {
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                return Err("DEADLINE_REACHED");
+            }
+            if !transport.tenant_current(page, tenant) {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            Ok(())
+        };
+        let allocation = allocation_digest(scope, &transport.lease, &transport.record);
+        let readback = matches!(request, SocHandoff::Readback(_));
+        let loaded = tokio::task::block_in_place(|| {
+            check()?;
+            let mut store = artifacts.lock().unwrap();
+            match request {
+                SocHandoff::Create { source, review } => crate::native::load_soc_handoff(
+                    &mut store,
+                    source,
+                    review,
+                    tenant,
+                    site,
+                    page,
+                    &allocation,
+                    now(),
+                ),
+                SocHandoff::Readback(receipt) => crate::native::verify_soc_handoff(
+                    &mut store,
+                    receipt,
+                    tenant,
+                    site,
+                    page,
+                    &allocation,
+                    now(),
+                ),
+            }
+        });
+        let outcome = async {
+            let value = loaded?;
+            check()?;
+            if !transport.current().await {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            let data = if readback {
+                value
+            } else {
+                let reply = tokio::task::block_in_place(|| {
+                    artifacts
+                        .lock()
+                        .unwrap()
+                        .store_generated_json(&value, check)
+                });
+                reply
+                    .data
+                    .filter(|_| reply.status == "OK")
+                    .ok_or(reply.status)?
+            };
             Ok(crate::pages::annotate(
                 json!({"status":"OK","data":data}),
                 site,
