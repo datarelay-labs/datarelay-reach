@@ -894,7 +894,7 @@ scenarios:
 
   - id: POC-NATIVE-INTEGRATED-AFFECTED-001
     cost: medium
-    estimated_seconds: 600
+    estimated_seconds: 900
     timeout_seconds: 1200
     agent_default: false
     scope: integration
@@ -913,24 +913,43 @@ scenarios:
       command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools
       cd ../reach-core
       tests=$(cargo test --locked -p reach-core --lib -- --ignored --list)
-      for entry in \
-        private_native_schedule_runs_through_real_worker_and_durable_ledger:10 \
-        private_native_work_tenant_binding:1 \
-        private_native_selected_ath_leaves:1 \
-        private_native_selected_investigation_artifact:1 \
-        private_native_case_evidence_workflow:1 \
-        private_native_receipt_epoch_continuity:1 \
+      groups=(
+        private_native_schedule_runs_through_real_worker_and_durable_ledger:10
+        private_native_creation_:7
+        private_native_manual_:2
+        private_native_query_:2
+        private_native_work_tenant_binding:1
+        private_native_selected_query_:2
+        private_native_selected_ath_leaves:1
+        private_native_ath_lifecycle:1
+        private_native_condition_workflow_resume:3
+        private_native_selected_investigation_artifact:1
+        private_native_case_evidence_workflow:1
+        private_native_soc_investigation:1
+        private_native_receipt_epoch_continuity:1
         private_native_ingestion_configuration_review:2
+      )
+      total=0
+      for entry in "${groups[@]}"
       do
         filter=${entry%:*}
-        minimum=${entry##*:}
+        expected=${entry##*:}
         count=$(grep -c "::$filter.*: test$" <<< "$tests" || true)
-        test "$count" -ge "$minimum"
+        printf '%s: listed=%s expected=%s\n' "$filter" "$count" "$expected"
+        test "$count" -eq "$expected"
+        total=$((total+count))
+      done
+      listed=$(grep -c "::private_native_.*: test$" <<< "$tests" || true)
+      test "$total" -ge 35
+      test "$total" -eq "$listed"
+      for entry in "${groups[@]}"
+      do
+        filter=${entry%:*}
         cargo test --locked -p reach-core --lib "$filter" -- --ignored --test-threads=1
       done
     invariants:
       - "Reuse existing loopback-only DP fixtures and the native GitHub-hosted runner; no live credentials, shared development host, container, deployment or new permission"
-      - "Work/tenant isolation, ATH structural evidence and ledger fault recovery, exact one-shot effect and independent readback, scoped SOC evidence and Artifact provenance, control epoch and ingestion review"
-      - "All seven existing test filters must match at least their registered test counts; no zero-test success, no ignored-test omission; stop on first failure"
+      - "Work/tenant isolation, ATH creation/clone/edit/manual execution and condition-workflow recovery, exact one-shot effect and independent readback, selected query inventory/review, scoped SOC evidence and Artifact provenance, control epoch and ingestion review"
+      - "All 14 disjoint filters must match their registered counts and cover all 35 existing private Native fixture tests; no zero-test success or silent omission; stop on first failed group"
       - "Affected integration evidence only; does not replace real DP, full user E2E, operational soak or exact-candidate acceptance"
     release_gate: false
