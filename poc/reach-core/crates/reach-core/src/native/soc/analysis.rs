@@ -2342,6 +2342,98 @@ mod tests {
         );
     }
     #[test]
+    fn case_source_followup_preserves_twenty_four_associations_across_two_inventories() {
+        let (p, mut r, _) = fixture();
+        let page = r["data"]["pages"][0].clone();
+        let prototype = &page["associated_alerts"][0];
+        let rows = (0..24)
+            .map(|i| {
+                let mut row = prototype.clone();
+                row["id"] = json!(format!("alert-{i:02}"));
+                row
+            })
+            .collect::<Vec<_>>();
+        let inventory = rows
+            .chunks(20)
+            .enumerate()
+            .map(|(chunk, slice)| {
+                let mut page = page.clone();
+                let offset = chunk * 20;
+                page["associated_alerts"] = json!(slice);
+                page["alert_count"] = json!(24);
+                page["observed_association_count"] = json!(24);
+                page["association_coverage"] = json!("partial");
+                page["offset"] = json!(offset);
+                page["next_offset"] = if offset + slice.len() < rows.len() {
+                    json!(offset + slice.len())
+                } else {
+                    Value::Null
+                };
+                page
+            })
+            .collect::<Vec<_>>();
+        r["data"]["pages"] = json!(inventory);
+        for field in [
+            "verified_alert_count",
+            "reported_alert_count",
+            "observed_association_count",
+        ] {
+            r["data"][field] = json!(24);
+        }
+        assert!(valid_result("internal.soc.selected_case_inventory", &p, &r));
+        let origin = json!({"format":"reach-native-soc-report-v1","operation":"internal.soc.selected_case_inventory","parameters":p,"result":r});
+        let plan = derive_source_followup("tenant-a", &origin, None, &[]).unwrap();
+        let mut seen = Vec::new();
+        for (chunk, slice) in rows.chunks(4).enumerate() {
+            let offset = chunk * 4;
+            let mut parameters = plan.inputs[0]["parameters"].clone();
+            parameters["offset"] = json!(offset);
+            let mut data = inventory[0].clone();
+            data["offset"] = json!(offset);
+            data["next_offset"] = if offset + slice.len() < rows.len() {
+                json!(offset + slice.len())
+            } else {
+                Value::Null
+            };
+            let native_rows = slice
+                .iter()
+                .cloned()
+                .map(|mut row| {
+                    row["source_fidelity"] = json!("native_json");
+                    row["source"] = json!({"tenantid":"tenant-a","timestamp":row["timestamp"]});
+                    row
+                })
+                .collect::<Vec<_>>();
+            for row in &native_rows {
+                seen.push(row["id"].clone());
+            }
+            data["associated_alerts"] = json!(native_rows);
+            let result = json!({"status":"OK","data":data});
+            assert!(valid_result(
+                "internal.soc.selected_case_alerts",
+                &parameters,
+                &result
+            ));
+            assert!(plan.matches(&parameters, &result));
+            if offset == 20 {
+                // The final page can be individually valid, with the same
+                // count and cursor, and still contain the wrong member.
+                let mut replaced = result.clone();
+                replaced["data"]["associated_alerts"][0]["id"] = json!("alert-19");
+                assert!(valid_result(
+                    "internal.soc.selected_case_alerts",
+                    &parameters,
+                    &replaced
+                ));
+                assert!(!plan.matches(&parameters, &replaced));
+            }
+        }
+        assert_eq!(
+            seen,
+            rows.iter().map(|row| row["id"].clone()).collect::<Vec<_>>()
+        );
+    }
+    #[test]
     fn alert_comment_plans_bind_exact_case_inventory_and_keep_per_alert_outcomes() {
         let (p, r, mut a) = fixture();
         a["alerts"].as_array_mut().unwrap().pop();
