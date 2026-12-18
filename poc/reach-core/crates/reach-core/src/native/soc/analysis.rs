@@ -284,10 +284,14 @@ fn package_iter(
     let mut asset_ids = HashSet::new();
     let mut asset_context = Vec::new();
     let mut alert_observations = Vec::new();
+    let mut original_references = AnalysisOriginalReferences::default();
     if target_operation == "internal.soc.selected_alert" && target_input["include_source"] == true {
+        let result_digest = digest(target_result)?;
+        let source_digest = digest(&data["source"])?;
+        original_references.record(data, tenant, &result_digest, &source_digest);
         alert_observations.push(json!({"alert":evidence_ref(data)?,"timestamp":data["timestamp"],
-            "operation":target_operation,"source_result_sha256":digest(target_result)?,
-            "source_fidelity":"native_json","native_source_sha256":digest(&data["source"])?,"relationship":"standalone","completeness":"unverified"}));
+            "operation":target_operation,"source_result_sha256":result_digest,
+            "source_fidelity":"native_json","native_source_sha256":source_digest,"relationship":"standalone","completeness":"unverified"}));
     }
     let mut alert_sources = HashSet::new();
     let mut full_alert_sources = BTreeSet::new();
@@ -391,8 +395,10 @@ fn package_iter(
                 {
                     return None;
                 }
+                let source_digest = digest(&row["source"])?;
+                original_references.record(row, tenant, &hash, &source_digest);
                 alert_observations.push(json!({"alert":reference,"timestamp":timestamp,
-                    "operation":op,"source_result_sha256":hash,"relationship":"observed","source_fidelity":"native_json","native_source_sha256":digest(&row["source"])?,"completeness":"unverified"}));
+                    "operation":op,"source_result_sha256":hash,"relationship":"observed","source_fidelity":"native_json","native_source_sha256":source_digest,"completeness":"unverified"}));
             }
             sources.push(json!({"operation":op,"parameters":input,"result_sha256":hash,"relationship":"observed","completeness":"unverified"}));
             continue;
@@ -467,7 +473,9 @@ fn package_iter(
                 "completeness":"unverified"});
             if input["include_source"] == true {
                 observation["source_fidelity"] = json!("native_json");
-                observation["native_source_sha256"] = json!(digest(&alert["source"])?);
+                let source_digest = digest(&alert["source"])?;
+                original_references.record(alert, tenant, &hash, &source_digest);
+                observation["native_source_sha256"] = json!(source_digest);
             }
             alert_observations.push(observation);
             if !investigation {
@@ -580,6 +588,7 @@ fn package_iter(
         "provenance":sources,"evidence_inventory":{"indexes":indexes,"unique_document_count":available.len(),
             "index_family":"aella-ser","completeness":"unverified",
             "asset_context":asset_context,"associated_alert_observations":alert_observations,
+            "original_references":original_references.finish(),
             "supporting_source_observations":context_observations,"supporting_source_count":context_sources.len(),"unqualified_domains":["interflow","user_activity","threat_intelligence_ioc"]},
         "execution_authority":"unverified"}),
     )
@@ -996,6 +1005,52 @@ fn original_locator(row: &Value, tenant: &str) -> Value {
         }
     }
     output
+}
+
+// Keep this independent of source-page and document coverage. At most
+// 128 SER observations and 128 candidate references survive admission into
+// one analysis Artifact; neither a locator nor an embedded candidate is
+// promoted to a Native original-source witness or a writeback permission.
+#[derive(Default)]
+struct AnalysisOriginalReferences {
+    seen: usize,
+    observed_locators: usize,
+    correlated_candidates: usize,
+    items: Vec<Value>,
+}
+
+impl AnalysisOriginalReferences {
+    fn record(&mut self, row: &Value, tenant: &str, result_sha256: &str, source_sha256: &str) {
+        self.seen += 1;
+        const MAX_ITEMS: usize = 128;
+        if self.items.len() >= MAX_ITEMS {
+            return;
+        }
+        let mut item = original_locator(row, tenant);
+        let observed = usize::from(item["reference_state"] == "observed_locator");
+        let correlated = item["correlation_candidates"]
+            .as_array()
+            .map_or(0, Vec::len);
+        if self.observed_locators + self.correlated_candidates + observed + correlated
+            > MAX_CORRELATION_REFS_PER_RECEIPT
+        {
+            return;
+        }
+        self.observed_locators += observed;
+        self.correlated_candidates += correlated;
+        item["source_result_sha256"] = json!(result_sha256);
+        item["native_source_sha256"] = json!(source_sha256);
+        self.items.push(item);
+    }
+
+    fn finish(self) -> Value {
+        json!({"items":self.items,"ser_source_count":self.seen,
+            "projected_alert_count":self.items.len(),
+            "omitted_alert_count":self.seen-self.items.len(),
+            "observed_locator_count":self.observed_locators,
+            "correlation_candidate_count":self.correlated_candidates,
+            "original_event_coverage":"unverified","wire_contract":"unverified","effect":"none"})
+    }
 }
 
 /// Project locators from exactly the source JSON files already collected.
@@ -2755,6 +2810,24 @@ mod tests {
             good["observed_bucket"],
             json!({"start":1000,"end_exclusive":2000})
         );
+        let mut index = AnalysisOriginalReferences::default();
+        for _ in 0..129 {
+            index.record(&row, tenant, "result-digest", "source-digest");
+        }
+        let projected = index.finish();
+        assert_eq!(projected["observed_locator_count"], 128);
+        assert_eq!(projected["ser_source_count"], 129);
+        assert_eq!(projected["omitted_alert_count"], 1);
+        assert_eq!(projected["original_event_coverage"], "unverified");
+        assert_eq!(
+            projected["items"][0]["source_result_sha256"],
+            "result-digest"
+        );
+        assert_eq!(
+            projected["items"][0]["native_source_sha256"],
+            "source-digest"
+        );
+        assert!(projected["items"][0].get("source").is_none());
         for (path, value, state) in [
             (
                 "/source/orig_index",
@@ -3183,6 +3256,16 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(count, 250);
+        let origin_index = &out["evidence_inventory"]["original_references"];
+        assert_eq!(origin_index["ser_source_count"], 1000);
+        assert_eq!(origin_index["projected_alert_count"], 128);
+        assert_eq!(origin_index["omitted_alert_count"], 872);
+        assert_eq!(origin_index["observed_locator_count"], 0);
+        assert_eq!(origin_index["items"][0]["reference_state"], "not_returned");
+        assert_eq!(
+            origin_index["items"][0]["native_source_sha256"],
+            out["evidence_inventory"]["associated_alert_observations"][0]["native_source_sha256"]
+        );
         assert_eq!(out["coverage"]["native_source_alert_count"], 1000);
         assert_eq!(out["coverage"]["native_source_coverage"], "count_matched");
         assert_eq!(out["coverage"]["assessment_coverage"], "partial");

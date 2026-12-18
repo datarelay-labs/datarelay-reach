@@ -2805,6 +2805,20 @@ async fn run_fixture(mode: Fault) {
                 2
             );
             assert_eq!(admitted["evidence_inventory"]["supporting_source_count"], 2);
+            let references = &admitted["evidence_inventory"]["original_references"];
+            assert_eq!(references["ser_source_count"], 1);
+            assert_eq!(references["projected_alert_count"], 1);
+            assert_eq!(references["original_event_coverage"], "unverified");
+            let observation = &admitted["evidence_inventory"]["associated_alert_observations"][0];
+            assert_eq!(references["items"][0]["alert"], observation["alert"]);
+            assert_eq!(
+                references["items"][0]["source_result_sha256"],
+                observation["source_result_sha256"]
+            );
+            assert_eq!(
+                references["items"][0]["native_source_sha256"],
+                observation["native_source_sha256"]
+            );
             assert_eq!(admitted["coverage"]["native_source_alert_count"], 1);
             assert_eq!(
                 admitted["evidence_inventory"]["indexes"]
