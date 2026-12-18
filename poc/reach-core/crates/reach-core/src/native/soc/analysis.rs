@@ -1367,6 +1367,109 @@ fn load_followup_receipt<E: reach_artifact::Env>(
     receipt_value(source, &metadata, &bytes, site, page, allocation, now_ms)
         .ok_or("ARTIFACT_UNAVAILABLE")
 }
+/// Compose adjacent, exact selected-tenant report receipts into a bounded
+/// period view. Each receipt is independently reconstructed from stored
+/// bytes; only keys and aggregate projections survive between receipts.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_selected_report_period<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    inputs: &[AnalysisSource<'_>],
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now_ms: u64,
+    check: impl Fn() -> Result<(), &'static str>,
+) -> Result<Value, &'static str> {
+    if !(2..=4).contains(&inputs.len()) {
+        return Err("INVALID_INPUT");
+    }
+    let mut receipts = HashSet::new();
+    let mut keys = BTreeSet::new();
+    let mut types = BTreeMap::<String, u64>::new();
+    let mut totals = BTreeMap::from_iter(
+        [
+            "rows_received",
+            "rows_retained",
+            "duplicates",
+            "unkeyed",
+            "pages",
+            "limited_windows",
+            "scored",
+            "untyped",
+        ]
+        .map(|k| (k, 0u64)),
+    );
+    let mut segments = Vec::with_capacity(inputs.len());
+    let mut first = None;
+    let mut end = None;
+    let mut score = Value::Null;
+    for source in inputs {
+        check()?;
+        if !receipts.insert(source.id) {
+            return Err("INVALID_INPUT");
+        }
+        let artifact = load_followup_receipt(store, source, site, page, allocation, now_ms)?;
+        if artifact["format"] != "reach-native-soc-report-v1"
+            || artifact["operation"] != "internal.soc.selected_report"
+            || artifact["parameters"]["selected_tenant_id"] != tenant
+        {
+            return Err("INVALID_INPUT");
+        }
+        let data = &artifact["result"]["data"];
+        let start = data["start"].as_u64().ok_or("INVALID_INPUT")?;
+        if end.is_some_and(|e| e != start) {
+            return Err("INVALID_INPUT");
+        }
+        if first.is_none() {
+            first = Some(start);
+            score = data["min_score"].clone();
+        } else if score.as_f64() != data["min_score"].as_f64() {
+            return Err("INVALID_INPUT");
+        }
+        end = data["end_exclusive"].as_u64();
+        let summary = &data["summary"];
+        for (key, total) in &mut totals {
+            *total += summary[*key].as_u64().ok_or("INVALID_INPUT")?;
+        }
+        for window in data["windows"].as_array().ok_or("INVALID_INPUT")? {
+            check()?;
+            for row in window["items"].as_array().ok_or("INVALID_INPUT")? {
+                if let Some(reference) = row.get("alert") {
+                    if !keys.insert(evidence_ref(reference).ok_or("INVALID_INPUT")?) {
+                        return Err("REVISION_CHANGED");
+                    }
+                }
+                if let Some(event_type) = row["event_type"].as_str() {
+                    *types.entry(event_type.to_owned()).or_default() += 1;
+                }
+            }
+        }
+        segments.push(json!({"start":start,"end_exclusive":end,
+            "observed_at_ms":artifact["observed_at_ms"],"coverage":data["coverage"],
+            "receipt":{"id":source.id,"sha256":source.sha256},"summary":summary}));
+    }
+    check()?;
+    let mut ranked = types.into_iter().collect::<Vec<_>>();
+    ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut summary = json!(totals);
+    summary["distinct_keyed_records"] = json!(keys.len());
+    summary["event_types"] = json!(ranked
+        .iter()
+        .take(10)
+        .map(|(name, count)| json!({"event_type":name,"count":count}))
+        .collect::<Vec<_>>());
+    summary["other_typed"] = json!(ranked.iter().skip(10).map(|(_, count)| count).sum::<u64>());
+    Ok(
+        json!({"format":"reach-native-soc-report-period-v1","selected_tenant_id":tenant,
+        "start":first,"end_exclusive":end,"min_score":score,"segments":segments,
+        "summary":summary,"coverage":if totals["limited_windows"]>0 {"partial"} else {"unverified"},
+        "counts_basis":"retained_rows","source_record_family":"ser","original_event_coverage":"unverified",
+        "snapshot":"non_atomic","completeness":"unverified","execution_authority":"unverified","effect":"none",
+        "site_id":site,"page_id":page,"allocation_sha256":allocation,"composed_at_ms":now_ms}),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn load_source_followup<E: reach_artifact::Env>(
     store: &mut reach_artifact::ArtifactStore<E>,

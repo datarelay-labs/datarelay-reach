@@ -255,6 +255,7 @@ async fn private_native_work_tenant_binding() {
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_selected_query_inventory() {
     run_fixture(Fault::SelectedQueries).await;
+    run_fixture(Fault::SelectedReportPeriod).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -521,6 +522,7 @@ enum Fault {
     SocRead,
     AthLifecycle,
     SelectedQueries,
+    SelectedReportPeriod,
     SelectedAthObservation,
     HistoricalPreviewBatch,
     HistoricalComparison,
@@ -563,7 +565,9 @@ async fn run_fixture(mode: Fault) {
     let review = mode == Fault::SelectedQueryReview || selected_leaves;
     let work_tenant = mode == Fault::WorkTenantBinding;
     let ath_observation = mode == Fault::SelectedAthObservation;
+    let report_period = mode == Fault::SelectedReportPeriod;
     let selected = mode == Fault::SelectedQueries
+        || report_period
         || ath_observation
         || investigation
         || review
@@ -638,6 +642,7 @@ async fn run_fixture(mode: Fault) {
             .args(review.then_some("--selected-query-review"))
             .args(investigation.then_some("--selected-soc-composite"))
             .args(case_evidence.then_some("--case-evidence"))
+            .args(report_period.then_some("--report-period"))
             .args(config_review.then_some("--config-review"))
             .args(workflow_loss.map(|stage| match stage {
                 0 => "--workflow-hold-create",
@@ -4275,6 +4280,145 @@ async fn run_fixture(mode: Fault) {
             let counts: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(counts["historyReads"], json!(vec!["tenant-a"; 4]));
             assert_eq!(counts["effects"], 0);
+            return;
+        }
+        if report_period {
+            let collection = |start, end, score| {
+                workers.native_soc_selected_report_artifact(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    start,
+                    end,
+                    Some(score),
+                    bounds(),
+                )
+            };
+            let first = collection(0, 3600000, 70.0).await;
+            let second = collection(3600000, 7200000, 70.0).await;
+            let gap = collection(7200000, 10800000, 70.0).await;
+            let scored = collection(3600000, 7200000, 71.0).await;
+            let over = collection(0, 7200000, 70.0).await;
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "report-period-repeat").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let repeated = collection(3600000, 7200000, 70.0).await;
+            for r in [&first, &second, &gap, &scored, &over, &repeated] {
+                assert_eq!(r["status"], "OK", "{r}");
+            }
+            fn receipt(v: &Value) -> crate::native::AnalysisSource<'_> {
+                crate::native::AnalysisSource {
+                    id: v["data"]["id"].as_str().unwrap(),
+                    sha256: v["data"]["sha256"].as_str().unwrap(),
+                }
+            }
+            let (first, second) = (receipt(&first), receipt(&second));
+            let wrong = crate::native::AnalysisSource {
+                id: first.id,
+                sha256: second.sha256,
+            };
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "selected-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let upstream_before: Value = serde_json::from_str(&line).unwrap();
+            for (bad, error) in [
+                (vec![first.clone()], "INVALID_INPUT"),
+                (vec![first.clone(), first.clone()], "INVALID_INPUT"),
+                (vec![second.clone(), first.clone()], "INVALID_INPUT"),
+                (vec![first.clone(), receipt(&gap)], "INVALID_INPUT"),
+                (vec![receipt(&over), second.clone()], "INVALID_INPUT"),
+                (vec![first.clone(), receipt(&scored)], "INVALID_INPUT"),
+                (vec![first.clone(), receipt(&repeated)], "REVISION_CHANGED"),
+                (vec![wrong, second.clone()], "ARTIFACT_UNAVAILABLE"),
+            ] {
+                assert_eq!(
+                    workers
+                        .native_soc_selected_report_period(
+                            &scope,
+                            &id,
+                            &page,
+                            "tenant-a",
+                            &bad,
+                            bounds()
+                        )
+                        .await,
+                    json!({"status":error})
+                );
+            }
+            let (peer, peer_page) = selected_peer.as_ref().unwrap();
+            assert_eq!(
+                workers
+                    .native_soc_selected_report_period(
+                        peer,
+                        &id,
+                        peer_page,
+                        "tenant-b",
+                        &[first.clone(), second.clone()],
+                        bounds()
+                    )
+                    .await,
+                json!({"status":"ARTIFACT_UNAVAILABLE"})
+            );
+            let result = workers
+                .native_soc_selected_report_period(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &[first.clone(), second.clone()],
+                    bounds(),
+                )
+                .await;
+            assert_eq!(result["status"], "OK", "{result}");
+            let Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Data { bytes, .. })) =
+                workers
+                    .artifact(
+                        member,
+                        &scope.work,
+                        &id,
+                        ArtifactOp::Read {
+                            id: result["data"]["id"].as_str().unwrap().into(),
+                            options: reach_artifact::ReadOptions::default(),
+                        },
+                    )
+                    .await
+            else {
+                panic!("period report missing")
+            };
+            use sha2::{Digest, Sha256};
+            assert_eq!(
+                result["data"]["sha256"],
+                format!("{:x}", Sha256::digest(&bytes))
+            );
+            let v: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(v["start"], 0);
+            assert_eq!(v["end_exclusive"], 7200000);
+            assert_eq!(v["summary"]["rows_retained"], 104);
+            assert_eq!(v["summary"]["distinct_keyed_records"], 102);
+            assert_eq!(v["summary"]["unkeyed"], 2);
+            assert_eq!(v["summary"]["duplicates"], 2);
+            assert_eq!(
+                v["summary"]["event_types"],
+                json!([{"event_type":"fixture-event","count":104}])
+            );
+            assert_eq!(v["segments"][1]["receipt"]["sha256"], second.sha256);
+            assert_eq!(v["coverage"], "unverified");
+            assert_eq!(v["effect"], "none");
+            assert!(!v.to_string().contains("report-tenant-a"));
+            let Some(ArtifactAnswer::Reply(list)) = workers
+                .artifact(member, &scope.work, &id, ArtifactOp::List)
+                .await
+            else {
+                panic!("period list missing")
+            };
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 7);
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "selected-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let upstream_after: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(upstream_before, upstream_after);
+            assert_eq!(upstream_after["effects"], 0);
             return;
         }
         if selected {

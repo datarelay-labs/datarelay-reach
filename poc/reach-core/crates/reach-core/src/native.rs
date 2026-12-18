@@ -14,9 +14,10 @@ pub(crate) use soc::{
     load_alert_comment_observation, load_alert_comment_observation_page,
     load_alert_comment_observations, load_alert_comment_plans, load_analysis_review,
     load_case_comment_plan, load_case_evidence_prefix, load_original_reference_projection,
-    load_source_followup, package_from_receipts, valid_ser_source_batch, valid_source_bundle,
-    AlertCommentObservation, AnalysisSource, NativeSourceWitness, SocRead, SourceFollowup,
-    DURABLE_ANALYSIS_REVIEW_LIMIT, INLINE_ANALYSIS_REVIEW_LIMIT, MAX_SER_SOURCE_BATCH,
+    load_selected_report_period, load_source_followup, package_from_receipts,
+    valid_ser_source_batch, valid_source_bundle, AlertCommentObservation, AnalysisSource,
+    NativeSourceWitness, SocRead, SourceFollowup, DURABLE_ANALYSIS_REVIEW_LIMIT,
+    INLINE_ANALYSIS_REVIEW_LIMIT, MAX_SER_SOURCE_BATCH,
 };
 
 use crate::{

@@ -29,6 +29,8 @@ const sharedConditions={modifier:"or",conditions:[{modifier:"and",conditions:[
  {field:"mode",type:"string",op:"==",value:["device"],caseSensitive:false}]}]};
 
 let investigationMode="normal",investigationCaseReads=0,investigationRelationReads=0,investigationAlertReads=0;
+const reportPeriodMode=process.argv.includes("--report-period");
+let periodRepeatedKeys=false;
 const caseEvidenceMode=process.argv.includes("--case-evidence");
 let caseEvidenceFault="normal",caseEvidenceReads=0,caseEvidenceRelations=0,reviewDriftAt=null;
 const evidenceRefs=tenant=>Array.from({length:caseEvidenceFault==="empty"||caseEvidenceFault==="missing"?0:caseEvidenceFault==="ten-alerts"?10:caseEvidenceFault.startsWith("large-")?36:5},(_,i)=>
@@ -182,12 +184,13 @@ const server=https.createServer({key,cert},async(req,res)=>{
      const isPage=q.size===5&&q.from===0&&isDeepStrictEqual(q.sort,[{timestamp:{order:"desc"}}])&&
        isDeepStrictEqual(must,[{range:{timestamp:{gte:1000,lte:2000}}},{range:{score:{gte:70}}},{term:{"tenantid.keyword":tenant}}]);
      const start=must?.[0]?.range?.timestamp?.gte;
-     const isReport=q.size===50&&[0,50].includes(q.from)&&[0,3600000].includes(start)&&
+     const reportScore=reportPeriodMode&&must?.[1]?.range?.score?.gte===71?71:70;
+     const isReport=q.size===50&&[0,50].includes(q.from)&&(reportPeriodMode?[0,3600000,7200000]:[0,3600000]).includes(start)&&
        isDeepStrictEqual(q.sort,[{timestamp:{order:"desc"}}])&&
-       isDeepStrictEqual(must,[{range:{timestamp:{gte:start,lte:start+3599999}}},{range:{score:{gte:70}}},{term:{"tenantid.keyword":tenant}}]);
+       isDeepStrictEqual(must,[{range:{timestamp:{gte:start,lte:start+3599999}}},{range:{score:{gte:reportScore}}},{term:{"tenantid.keyword":tenant}}]);
      if(isReport){
        selectedReportRequests.push([tenant,start,q.from]);
-       const row=(i,timestamp,keyed=true)=>({...(keyed?{_id:"report-"+tenant+"-"+start+"-"+i,_index:compositeMode&&start===0?batchIndex(i):"aella-ser-fixture"}:{}),
+       const row=(i,timestamp,keyed=true)=>({...(keyed?{_id:"report-"+tenant+"-"+(periodRepeatedKeys?0:start)+"-"+i,_index:compositeMode&&start===0?batchIndex(i):"aella-ser-fixture"}:{}),
           _source:{tenantid:(selectedForeign||investigationMode==="late-foreign")&&q.from===50?"foreign":tenant,timestamp,score:80,event_type:"fixture-event"}});
        const items=q.from===0?Array.from({length:50},(_,i)=>row(i,start+120000)):
          [row(49,start+120000),row(50,start+60000),row(51,start+1000,false)];
@@ -599,6 +602,7 @@ commands.on("line",line=>{
    }
  }
  if(line==="review-count")process.stdout.write(JSON.stringify({queryReads:reviewQueryReads,watcherReads:reviewWatcherReads,inventoryReads:reviewInventoryReads,posts:reviewPosts,effects:selectedEffects})+"\n");
+ if(line==="report-period-repeat"){periodRepeatedKeys=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-count")process.stdout.write(JSON.stringify({requests:selectedRequests,effects:selectedEffects,details:selectedDetails,caseReads:selectedCaseReads,watcherPaths:selectedWatcherPaths,eventRequests:selectedEventRequests,reportRequests:selectedReportRequests,historyReads:selectedHistoryReads})+"\n");
  if(["soc-full","soc-foreign","soc-report","soc-report-foreign"].includes(line)){socMode=line.slice(4);socOffsets=[];process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="soc-offsets")process.stdout.write(JSON.stringify({offsets:socOffsets})+"\n");
