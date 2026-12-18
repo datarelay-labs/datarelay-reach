@@ -49,11 +49,11 @@ impl Workers {
         member: &str,
         work: &str,
     ) -> Result<String, &'static str> {
-        if !self.connection_current(member) {
+        if !self.connection_current(member) || !self.work_open(member, work) {
             return Err("AUTH_REQUIRED");
         }
         let mut public = self.public.lock().await;
-        if !self.connection_current(member) {
+        if !self.connection_current(member) || !self.work_open(member, work) {
             return Err("AUTH_REQUIRED");
         }
         let key = (member.to_owned(), work.to_owned());
@@ -73,7 +73,7 @@ impl Workers {
         };
         match self.launch_public(member, session.clone()).await {
             Ok(entry) => {
-                if !self.connection_current(member) {
+                if !self.connection_current(member) || !self.work_open(member, work) {
                     self.close_public_entry(entry).await;
                     return Err("AUTH_REQUIRED");
                 }

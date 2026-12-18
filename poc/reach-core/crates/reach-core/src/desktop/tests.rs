@@ -4970,3 +4970,38 @@ async fn the_corners_of_every_resolution_are_pointable_and_one_past_them_is_not(
         );
     }
 }
+
+#[test]
+fn desktop_tickets_are_work_and_generation_bound() {
+    let targets = Targets::new(
+        &roster(
+            &["10.0.0.0/8"],
+            vec![target("Lab", "10.0.0.6", &["rick", "tester2"])],
+        ),
+        &records(&["rick", "tester2"]),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(
+        reach_lease::work::WorkRegistry::new(
+            reach_state::StateStore::open(dir.path().join("state")).unwrap(),
+            4,
+            None,
+        )
+        .unwrap(),
+    );
+    assert!(targets.works.set(registry.clone()).is_ok());
+    let row = targets.resolve("rick", "Lab").unwrap();
+    let a = registry.open("rick", "one", "a").unwrap();
+    let b = registry.open("rick", "one", "b").unwrap();
+    let key = |r: &reach_lease::work::Record| row.bind(Some(&r.into())).key();
+    assert_ne!(key(&a), key(&b));
+    assert!(targets.ticket_row("rick", &row.id).is_none());
+    assert!(targets.ticket_row("rick", &key(&a)).is_some());
+    assert!(targets.ticket_row("tester2", &key(&a)).is_none());
+    registry.close("rick", "one", &a.id).unwrap();
+    assert!(targets.ticket_row("rick", &key(&a)).is_none());
+    assert!(targets.ticket_row("rick", &key(&b)).is_some());
+    registry.renew_all().unwrap();
+    assert!(targets.ticket_row("rick", &key(&b)).is_none());
+}

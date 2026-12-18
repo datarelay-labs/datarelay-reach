@@ -25,7 +25,7 @@ New tools (served wherever browser, page, artifact or site tools are served):
 | `work_close` | `work_session` | `{work_session, state:"closed", already_closed}`. Ends the work session's browsers, public context, pages and artifacts. Saved sign-ins and other work sessions are untouched. Closing a closed work session answers success. |
 | `work_list` | none | The connection's work sessions with `state`, `default`, `last_used_ms` and, for an open one, `sites` (site id, ready). |
 
-`work_session` is an optional argument of `browser_*`, `artifact_*`, `file_put`, `authenticate`, `auth_status`, `site_list`, `site_login`, `site_close` and `site_request_control`. It is removed from the arguments before the tool sees them. Not scoped: `logout` (the site's session, every work session), `site_add`, `site_update`, `site_remove`, the desktop tools and the native operation tools (see section 5).
+`work_session` is an optional argument of `desktop_*`, `browser_*`, `artifact_*`, `file_put`, `authenticate`, `auth_status`, `site_list`, `site_login`, `site_close` and `site_request_control`. It is removed from the arguments before the tool sees them. Not scoped: `logout` (the site's session, every work session), `site_add`, `site_update`, `site_remove`, the native operation tools (see section 5).
 
 Refusals reuse the frozen status contract (the snapshot is unchanged). The reason is in `data.reason`; every refusal carries `data.effect:"none"`.
 
@@ -138,3 +138,27 @@ label, state, generation and timestamps. Artifact rows carry Work, site, ID, SHA
 coverage when known and expiry. Recheck ownership and expiry on acquire, retain and
 delete. Omit credentials, storage paths, leases and raw worker handles. Member ownership
 of a projection does not grant another OAuth connection execution rights.
+
+### Portal adapter and restart
+
+POST JSON to `/native-login/member/work-artifacts` with the member cookie and exact
+Origin. Unknown fields are rejected. No member selector is accepted.
+
+* `{"action":"list"}` returns `works` and `artifacts` (owned live and retained items).
+  A null coverage field is unknown. An unbound legacy item has null Work.
+* `retain` takes `work_session`, canonical `site_id` and `id` of a live capture.
+  Wait for OK before reading the retained copy. A concurrent end can produce HTTP 409,
+  so reconcile against the list before taking any further action.
+* `acquire` takes those three fields and a nonnegative byte `offset`. It returns
+  `artifact`, `offset` and `base64`. Files are chunked, pictures are whole.
+* `delete` takes those three fields and removes retained evidence. Foreign or
+  unavailable items return HTTP 404. For owner-only legacy reads and deletion use
+  the empty Work string. A named Work can never inherit unbound evidence.
+
+Core validates and upgrades unversioned works.json to work_format 2 under the
+instance lock. The verified pre-upgrade metadata tree is a sibling named
+metadata.work-v1-<uuid>. Offline restore_state uses that tree. Restore only with
+the service stopped, after preserving newer data. The sealed evidence directory
+has its own lifecycle. Record version 2 carries Work in sealed metadata. Legacy
+records remain owner-only. Unknown newer records are left on disk and unserved.
+Worker sessions and desktop credentials are never restored or replayed.

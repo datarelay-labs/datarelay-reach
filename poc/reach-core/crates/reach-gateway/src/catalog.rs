@@ -44,9 +44,10 @@ const WORK_TOOLS: [&str; 3] = ["work_open", "work_close", "work_list"];
 
 /// Whether a call to the tool belongs to a work session: its browser, pages, references, artifacts and sign-in state
 /// are the work session's own. The sign-out (`logout`), the registry (`site_add`, `site_update`, `site_remove`), the
-/// desktops and the native operations are the member's or the site's, not one job's.
+/// native operations are the member's or the site's, not one job's.
 pub fn work_scoped(name: &str) -> bool {
-    name.starts_with("browser_")
+    name.starts_with("desktop_")
+        || name.starts_with("browser_")
         || name.starts_with("artifact_")
         || matches!(
             name,

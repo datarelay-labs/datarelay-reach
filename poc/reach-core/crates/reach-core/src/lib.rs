@@ -6,6 +6,7 @@ mod desktop;
 mod evidence;
 mod migrate;
 mod observe;
+mod owner_projection;
 mod pages;
 mod publicweb;
 mod runtime;
@@ -316,6 +317,7 @@ fn assemble_with(
         )
         .map_err(|_| invalid("work session state unavailable"))?,
     );
+    migrate::upgrade_works(&store)?;
     // Nothing a previous run's Core held (browsers, pages, references) exists any more: the work sessions keep their
     // identity and binding and move to a new generation.
     works
@@ -399,6 +401,11 @@ fn assemble_with(
             work: String::new(),
         }));
     if let Some(service) = &desktop_service {
+        service
+            .targets
+            .works
+            .set(works.clone())
+            .map_err(|_| invalid("desktop registry already bound"))?;
         core_runtime = core_runtime.with_desktop(service.clone());
     }
     let runtime = Arc::new(core_runtime);
@@ -422,7 +429,9 @@ fn assemble_with(
         |service| service.login.clone(),
     );
     let desktop_view = desktop_service.as_ref().map(|service| service.view.clone());
-    let desktop_manager = desktop_service.map(|service| service.manager);
+    let desktop_manager = desktop_service
+        .as_ref()
+        .map(|service| service.manager.clone());
     // One set of counters for every artifact store of the Core, so that a member's files count over browsers and
     // desktops together.
     let artifact_usage = workers.artifact_usage();
@@ -479,6 +488,12 @@ fn assemble_with(
         authorization = authorization.nest("/native-login", owner.router());
     }
     let authorization = authorization
+        .merge(owner_projection::router(
+            auth.clone(),
+            workers.clone(),
+            works.clone(),
+            desktop_service.clone(),
+        ))
         .merge(console.router())
         .merge(tickets.router())
         .merge(enrollment.router());

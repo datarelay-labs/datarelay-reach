@@ -202,11 +202,23 @@ impl EvidenceVault {
     /// The session's own copy is given up only once the vault holds it (on disk, sealed and committed, when the vault is
     /// durable), so a refusal loses nothing and is answered as a refusal: a kept artifact is never reported kept unless it
     /// outlives the session.
+    #[cfg(test)]
     pub(crate) fn keep<E: Env>(
         &self,
         live: &mut ArtifactStore<E>,
         member: &str,
         site: &str,
+        id: &str,
+    ) -> Reply {
+        self.keep_for(live, member, site, "", id)
+    }
+
+    fn keep_for<E: Env>(
+        &self,
+        live: &mut ArtifactStore<E>,
+        member: &str,
+        site: &str,
+        work: &str,
         id: &str,
     ) -> Reply {
         match live.preserve(id) {
@@ -220,7 +232,7 @@ impl EvidenceVault {
                 }
                 let store = self.store(member);
                 let mut vault = store.lock().unwrap();
-                let mut reply = vault.accept_evidence(picture, site);
+                let mut reply = vault.accept_work_evidence(picture, site, work);
                 if reply.status == "OK" {
                     if let Err(status) = self.commit(&vault, member, id) {
                         vault.discard(id);
@@ -266,6 +278,9 @@ impl EvidenceVault {
             for item in fs::read_dir(&path).into_iter().flatten().flatten() {
                 match self.restore_item(durable, &name, &item.path(), now_ms) {
                     Ok(()) => restored.kept += 1,
+                    Err("unsupported version") => {
+                        observe::event("evidence_unsupported", &[("member", &short)]);
+                    }
                     Err(reason) => {
                         remove_any(&item.path());
                         restored.discarded += 1;
@@ -308,6 +323,9 @@ impl EvidenceVault {
             .open_record(&item.join(RECORD), &record_aad(member_hex, id))
             .map_err(|_| "no record")?;
         let record: Value = serde_json::from_slice(&bytes).map_err(|_| "record unreadable")?;
+        if record.get("evidence_version").is_some_and(|v| v != 2) {
+            return Err("unsupported version");
+        }
         let member = record["member"].as_str().ok_or("record unreadable")?;
         let expires_at = record["expires_at"].as_i64().ok_or("record unreadable")?;
         if member_dir(member) != member_hex || record["id"] != id {
@@ -342,6 +360,7 @@ impl EvidenceVault {
     /// `None` when the site is not open (or none was named): then only what the member kept can be asked for, and a site
     /// that is not open answers for what was kept of it. `Err` gives back an operation that is not about evidence (a transfer
     /// into or out of a browser) for the session to carry out; `Ok(None)` is nothing there.
+    #[cfg(test)]
     pub(crate) fn serve<E: Env>(
         &self,
         live: Option<&mut ArtifactStore<E>>,
@@ -349,10 +368,69 @@ impl EvidenceVault {
         site: &str,
         operation: ArtifactOp,
     ) -> Result<Option<ArtifactAnswer>, ArtifactOp> {
+        self.serve_work(live, member, site, "", operation)
+    }
+
+    pub(crate) fn owner_items(&self, member: &str, site: &str, work: &str) -> Vec<Value> {
+        self.items(member, site)
+            .into_iter()
+            .filter(|item| item["work_session"].as_str().unwrap_or_default() == work)
+            .collect()
+    }
+
+    pub(crate) fn delete_owned(
+        &self,
+        member: &str,
+        work: &str,
+        site: &str,
+        id: &str,
+    ) -> std::io::Result<bool> {
+        let _guard = self.gate.lock().unwrap();
+        if !self
+            .owner_items(member, site, work)
+            .iter()
+            .any(|item| item["id"] == id)
+        {
+            return Ok(false);
+        }
+        let Some(store) = self.peek(member) else {
+            return Ok(false);
+        };
+        let mut store = store.lock().unwrap();
+        if let Some(directory) = self.directory(member) {
+            std::fs::remove_file(directory.join(id).join(RECORD))?;
+        }
+        store.discard(id);
+        Ok(true)
+    }
+
+    pub(crate) fn serve_work<E: Env>(
+        &self,
+        live: Option<&mut ArtifactStore<E>>,
+        member: &str,
+        site: &str,
+        work: &str,
+        operation: ArtifactOp,
+    ) -> Result<Option<ArtifactAnswer>, ArtifactOp> {
+        if let ArtifactOp::Read { id, .. } | ArtifactOp::Retain { id } = &operation {
+            if !live.as_ref().is_some_and(|s| s.holds(id))
+                && !self
+                    .owner_items(member, site, work)
+                    .iter()
+                    .any(|item| item["id"] == *id)
+            {
+                return Ok(match operation {
+                    ArtifactOp::Read { .. } => Some(ArtifactAnswer::Read(
+                        reach_artifact::ReadOutcome::Status("NOT_OBSERVED"),
+                    )),
+                    _ => None,
+                });
+            }
+        }
         match (operation, live) {
             (ArtifactOp::List, Some(live)) => {
                 let mut reply = live.list();
-                let kept = self.items(member, site);
+                let kept = self.owner_items(member, site, work);
                 if let Some(Value::Array(items)) = reply
                     .data
                     .as_mut()
@@ -365,7 +443,7 @@ impl EvidenceVault {
             (ArtifactOp::List, None) => Ok(self.peek(member).map(|_| {
                 ArtifactAnswer::Reply(Reply {
                     status: "OK",
-                    data: Some(json!({"artifacts": self.items(member, site)})),
+                    data: Some(json!({"artifacts": self.owner_items(member,site,work)})),
                 })
             })),
             (ArtifactOp::Read { id, options }, live) => {
@@ -398,7 +476,7 @@ impl EvidenceVault {
                 Ok(Some(ArtifactAnswer::Done))
             }
             (ArtifactOp::Retain { id }, Some(live)) => Ok(Some(ArtifactAnswer::Reply(
-                self.keep(live, member, site, &id),
+                self.keep_for(live, member, site, work, &id),
             ))),
             (ArtifactOp::Retain { id }, None) => Ok(self.peek(member).map(|kept| {
                 // Already kept (or nothing): the answer says where it is.
@@ -534,6 +612,45 @@ mod tests {
     fn take(store: &mut ArtifactStore<VaultEnv>, mark: u8) -> String {
         let reply = store.store_captures(&[picture(mark)], "page", None, None, None);
         reply.data.unwrap()["id"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn retained_evidence_cannot_cross_work_or_site() {
+        let usage = Arc::new(SharedUsage::default());
+        let vault = EvidenceVault::new(usage.clone(), None);
+        let mut live = session(&usage, "alice");
+        let id = take(&mut live, 1);
+        assert_eq!(
+            vault
+                .keep_for(&mut live, "alice", "site", "first", &id)
+                .status,
+            "OK"
+        );
+        for (member, site, work) in [
+            ("bob", "site", "first"),
+            ("alice", "other", "first"),
+            ("alice", "site", "second"),
+            ("alice", "site", ""),
+        ] {
+            assert!(vault.owner_items(member, site, work).is_empty());
+            assert!(matches!(
+                vault.serve_work::<VaultEnv>(
+                    None,
+                    member,
+                    site,
+                    work,
+                    ArtifactOp::Read {
+                        id: id.clone(),
+                        options: ReadOptions::default()
+                    }
+                ),
+                Ok(Some(ArtifactAnswer::Read(ReadOutcome::Status(
+                    "NOT_OBSERVED"
+                ))))
+            ));
+            assert!(!vault.delete_owned(member, work, site, &id).unwrap());
+        }
+        assert!(vault.delete_owned("alice", "first", "site", &id).unwrap());
     }
 
     #[test]

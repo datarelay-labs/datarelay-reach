@@ -327,6 +327,32 @@ impl StateStore {
         Ok(())
     }
 
+    /// Upgrade the Work document atomically, preserving all other namespaces and
+    /// keeping the exact pre-upgrade tree for offline restore_backup.
+    pub fn upgrade_work_document(&self) -> io::Result<Option<PathBuf>> {
+        let mut txn = self.begin()?;
+        let Some(bytes) = txn.get("reach-lease", "works.json")? else {
+            return Ok(None);
+        };
+        let mut doc: serde_json::Value = serde_json::from_slice(bytes)?;
+        if !doc["works"].is_object() {
+            return Err(invalid("invalid Work document"));
+        }
+        match doc.get("work_format") {
+            Some(v) if v == 2 => return Ok(None),
+            None => (),
+            _ => return Err(invalid("unsupported Work document version")),
+        }
+        let backup = self
+            .root
+            .with_extension(format!("work-v1-{}", Uuid::new_v4()));
+        self.backup(&backup, &txn.tree)?;
+        doc["work_format"] = serde_json::json!(2);
+        txn.put("reach-lease", "works.json", serde_json::to_vec(&doc)?)?;
+        txn.commit()?;
+        Ok(Some(backup))
+    }
+
     pub fn snapshot_backup(&self, dir: impl AsRef<Path>) -> io::Result<()> {
         let txn = self.begin()?;
         self.backup(dir.as_ref(), &txn.tree)
@@ -621,6 +647,28 @@ mod tests {
         txn.put("", "one.json", value.to_vec()).unwrap();
         txn.put("", "two.json", value.to_vec()).unwrap();
         txn.commit().unwrap();
+    }
+
+    #[test]
+    fn work_upgrade_is_idempotent_and_rolls_back_exactly() {
+        let dir = Directory::new();
+        let store = dir.store();
+        let before = br#"{"works":{}}"#;
+        let mut txn = store.begin().unwrap();
+        txn.put("reach-lease", "works.json", before.to_vec())
+            .unwrap();
+        txn.commit().unwrap();
+        let backup = store.upgrade_work_document().unwrap().unwrap();
+        assert!(store.upgrade_work_document().unwrap().is_none());
+        store.restore_backup(backup).unwrap();
+        assert_eq!(
+            store
+                .begin()
+                .unwrap()
+                .get("reach-lease", "works.json")
+                .unwrap(),
+            Some(before.as_slice())
+        );
     }
 
     #[test]

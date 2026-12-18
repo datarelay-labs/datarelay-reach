@@ -215,7 +215,7 @@ impl Manager {
         }
         self.lock()
             .sessions
-            .get(&(member.to_owned(), row.id.clone()))
+            .get(&(member.to_owned(), row.key()))
             .cloned()
     }
 
@@ -236,14 +236,22 @@ impl Manager {
         let entry = self
             .lock()
             .sessions
-            .get(&(member.to_owned(), row.id.clone()))
+            .get(&(member.to_owned(), row.key()))
             .cloned();
         let mut guard = entry.as_ref().map(|entry| entry.store.lock().unwrap());
         let live = guard.as_mut().and_then(|guard| guard.as_mut());
         match (vault, live) {
             // Files go into a desktop only with the file transfer of the native viewer: such an operation answers nothing.
             (Some(vault), live) => vault
-                .serve(live, member, site, operation)
+                .serve_work(
+                    live,
+                    member,
+                    site,
+                    row.binding
+                        .as_ref()
+                        .map_or("", |(_, scope)| scope.work.as_str()),
+                    operation,
+                )
                 .unwrap_or_default(),
             (None, None) => None,
             (None, Some(store)) => match operation {
@@ -366,7 +374,10 @@ impl Desktop {
         uri: &str,
         plane: Option<&dyn Plane>,
     ) -> Option<Option<Value>> {
-        let row = self.targets.resolve(member, site)?;
+        let row = self
+            .targets
+            .resolve(member, site)?
+            .bind(self.scope.as_ref());
         // A name that is a desktop and also a browser site would read from the wrong one.
         if let Some(plane) = plane {
             if plane
@@ -396,7 +407,10 @@ impl Desktop {
         }
         let map = arguments.as_object()?;
         let selector = map.get("site_id")?.as_str()?;
-        let row = self.targets.resolve(member, selector)?;
+        let row = self
+            .targets
+            .resolve(member, selector)?
+            .bind(self.scope.as_ref());
         // A name that is a desktop and also a browser site would send an input to the wrong one.
         if let Some(plane) = plane {
             if plane
@@ -455,9 +469,26 @@ impl Desktop {
                 if !rest.is_empty() {
                     return Some(status("INVALID_INPUT"));
                 }
-                self.login.clear(member, Some(&row.id));
-                self.view.clear(member, Some(&row.id));
-                let result = self.manager.close(member, &row).await;
+                let mut rows = vec![row.clone()];
+                if name == "logout" {
+                    if let Some(registry) = self.targets.works.get() {
+                        let Ok(open) = registry.open_of(member) else {
+                            return Some(status("ROUTE_UNAVAILABLE"));
+                        };
+                        rows = open
+                            .iter()
+                            .map(|record| row.bind(Some(&record.into())))
+                            .collect();
+                    }
+                }
+                let mut result = "OK";
+                for target in rows {
+                    self.login.clear(member, Some(&target.key()));
+                    self.view.clear(member, Some(&target.key()));
+                    if self.manager.close(member, &target).await != "OK" {
+                        result = "CLEANUP_FAILED";
+                    }
+                }
                 BindingReply::Status(json!({"status": result, "site_id": row.id}))
             }
             "site_request_control" => self.control_tool(member, &row, &rest).await,
@@ -472,7 +503,7 @@ impl Desktop {
             .manager
             .controller(member, row)
             .is_some_and(|controller| controller.owner == Actor::Human)
-            && !self.view.holds(member, &row.id);
+            && !self.view.holds(member, &row.key());
         if abandoned {
             let _ = self.manager.transfer(member, row, Actor::Ai).await;
         }
@@ -492,7 +523,7 @@ impl Desktop {
             return refused;
         }
         let target = reach_gateway::desktop_login::Target {
-            id: row.id.clone(),
+            id: row.key(),
             alias: row.alias.clone(),
             fingerprint_prefix: row.fingerprint_prefix().to_owned(),
         };
@@ -550,7 +581,7 @@ impl Desktop {
         }
         let again = rest.values().any(|value| value == &Value::Bool(true));
         if again {
-            self.login.clear(member, Some(&row.id));
+            self.login.clear(member, Some(&row.key()));
             self.manager.close(member, row).await;
         }
         let answer = self

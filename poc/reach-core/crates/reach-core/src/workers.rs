@@ -749,10 +749,7 @@ impl Workers {
         work: &str,
         id: &str,
     ) -> SiteActivation {
-        let current = || {
-            !self.stopping.load(Ordering::Acquire)
-                && self.settings.auth.member_fingerprint(member).is_some()
-        };
+        let current = || self.connection_current(member) && self.work_open(member, work);
         self.open_while(member, work, id, &current).await
     }
 
@@ -1554,6 +1551,15 @@ impl Workers {
     }
 
     /// A connector's member still exists and the Core is not stopping.
+    fn work_open(&self, member: &str, work: &str) -> bool {
+        work == CONSOLE_WORK
+            || self
+                .settings
+                .works
+                .open_of(member)
+                .is_ok_and(|rows| rows.iter().any(|r| r.id == work))
+    }
+
     pub(crate) fn connection_current(&self, member: &str) -> bool {
         !self.stopping.load(Ordering::Acquire)
             && self.settings.auth.member_fingerprint(member).is_some()
@@ -1910,6 +1916,9 @@ impl Workers {
         site: &str,
         operation: ArtifactOp,
     ) -> Option<ArtifactAnswer> {
+        if !matches!(&operation, ArtifactOp::Return { .. }) && !self.work_open(member, work) {
+            return None;
+        }
         // The map is only asked which session this is; the transfer holds that session's own store, so one member's download
         // (bounded by the worker's 60 s take deadline) never holds up another member's call or the health check.
         let session = {
@@ -1918,19 +1927,23 @@ impl Workers {
                 .filter(|entry| !entry.control.closed.load(Ordering::Acquire))
                 .map(|entry| {
                     entry.control.touch();
-                    (entry.worker.clone(), entry.artifacts.clone())
+                    (
+                        entry.worker.clone(),
+                        entry.artifacts.clone(),
+                        Operation::begin(&entry.control),
+                    )
                 })
         };
-        let Some((worker, artifacts)) = session else {
+        let Some((worker, artifacts, _running)) = session else {
             return self
                 .evidence
-                .serve::<ArtifactSession>(None, member, site, operation)
+                .serve_work::<ArtifactSession>(None, member, site, work, operation)
                 .unwrap_or(None);
         };
         let mut store = artifacts.lock().unwrap();
         match self
             .evidence
-            .serve(Some(&mut *store), member, site, operation)
+            .serve_work(Some(&mut *store), member, site, work, operation)
         {
             Ok(answer) => answer,
             // A transfer into or out of the browser is the session's own.
@@ -1959,6 +1972,28 @@ impl Workers {
 
     /// What the artifact stores hold, for the health check: counts and bytes by kind, never an artifact or a member's name.
     /// A store a transfer holds at the moment is reported as busy rather than waited for.
+    pub(crate) async fn owner_captures(&self, member: &str) -> Vec<Value> {
+        let stores: Vec<_> = self
+            .live
+            .lock()
+            .await
+            .iter()
+            .filter(|((m, _, _), entry)| {
+                m == member && !entry.control.closed.load(Ordering::Acquire)
+            })
+            .map(|((_, work, site), entry)| (work.clone(), site.clone(), entry.artifacts.clone()))
+            .collect();
+        let mut rows = Vec::new();
+        for (work, site, store) in stores {
+            if !reach_lease::work::valid_id(&work) || !self.work_open(member, &work) {
+                continue;
+            }
+            let reply = store.lock().unwrap().list();
+            rows.extend(crate::artifacts::live_items(reply.data, &work, &site));
+        }
+        rows
+    }
+
     pub(crate) async fn artifact_report(&self) -> Value {
         let usage = self.artifact_usage();
         let captures = usage.capture_bytes();

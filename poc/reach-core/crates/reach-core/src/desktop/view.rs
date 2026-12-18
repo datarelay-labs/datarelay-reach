@@ -17,11 +17,7 @@ impl ViewBackend {
     }
 
     fn row(&self, member: &str, target: &desktop_login::Target) -> Option<Arc<Row>> {
-        self.targets
-            .for_member(member)
-            .iter()
-            .find(|row| row.id == target.id)
-            .cloned()
+        self.targets.ticket_row(member, &target.id)
     }
 }
 

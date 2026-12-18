@@ -254,7 +254,7 @@ impl Manager {
         let entry = self
             .lock()
             .sessions
-            .get(&(member.to_owned(), row.id.clone()))
+            .get(&(member.to_owned(), row.key()))
             .cloned()?;
         let live = {
             let session = entry.session();

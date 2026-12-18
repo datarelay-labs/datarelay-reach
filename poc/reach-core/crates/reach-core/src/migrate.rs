@@ -5,6 +5,14 @@ use reach_state::{AdoptReport, StateStore};
 use std::{fs, io, path::Path};
 use zeroize::Zeroizing;
 
+/// Called with the Core instance lock held after the registry validated the original book.
+pub(crate) fn upgrade_works(store: &StateStore) -> io::Result<()> {
+    if store.upgrade_work_document()?.is_some() {
+        crate::observe::event("work_migrated", &[("format", &"2")]);
+    }
+    Ok(())
+}
+
 /// Copies the legacy state under `legacy` into the Core's state store, leaving the legacy files untouched.
 ///
 /// The Node gateway and the Core must both be stopped: the Core's own instance lock is taken here, and the Node

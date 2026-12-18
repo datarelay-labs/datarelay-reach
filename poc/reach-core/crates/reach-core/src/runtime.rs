@@ -268,6 +268,17 @@ impl BindingRuntime for CoreRuntime {
             let member = &identity.member;
             self.auth.member_fingerprint(member)?;
             let wanted = artifacts::parse_resource(uri)?;
+            if wanted.work.is_none() && self.binding == crate::config::WorkBinding::Required {
+                return None;
+            }
+            let scope = match &self.works {
+                Some(works) => Some(
+                    works
+                        .scope(member, &identity.connection, wanted.work.as_deref())
+                        .ok()?,
+                ),
+                None => None,
+            };
             // A whole read copies and encodes up to 8 MiB, so a member has only a few under way at once.
             let _place = if wanted.whole() {
                 match self.whole_reads.enter(member) {
@@ -277,30 +288,29 @@ impl BindingRuntime for CoreRuntime {
             } else {
                 None
             };
-            if let (Some(desktop), Some(site)) = (&self.desktop, wanted.site.as_deref()) {
-                if let Some(answer) = desktop
-                    .resource(member, site, &wanted, uri, self.plane.as_deref())
-                    .await
-                {
-                    return answer;
+            let scoped = scope
+                .as_ref()
+                .and_then(|scope| self.plane.as_ref()?.scoped(&scope.work));
+            let plane = scoped.as_deref().or(self.plane.as_deref());
+            let answer = async {
+                if let (Some(desktop), Some(site)) = (&self.desktop, wanted.site.as_deref()) {
+                    if let Some(answer) = desktop
+                        .scoped(scope.clone())
+                        .resource(member, site, &wanted, uri, plane)
+                        .await
+                    {
+                        return answer;
+                    }
+                }
+                artifacts::member_resource(plane?, member, &wanted, uri).await
+            }
+            .await;
+            if let (Some(works), Some(scope)) = (&self.works, scope) {
+                if !works.current(&scope) {
+                    return None;
                 }
             }
-            // The artifact is read inside the work session its URI names (else the connection's own): a URI of another
-            // work session, member or connection is not found.
-            if wanted.work.is_none() && self.binding == crate::config::WorkBinding::Required {
-                return None;
-            }
-            let scoped = match (&self.works, &self.plane) {
-                (Some(works), Some(plane)) => {
-                    let record =
-                        work::resolve(works, member, &identity.connection, wanted.work.as_deref())
-                            .ok()?;
-                    plane.scoped(&record.id)
-                }
-                _ => None,
-            };
-            let plane = scoped.as_deref().or(self.plane.as_deref())?;
-            artifacts::member_resource(plane, member, &wanted, uri).await
+            answer
         })
     }
 }
@@ -320,17 +330,21 @@ impl CoreRuntime {
                 let Some(works) = &self.works else {
                     return BindingReply::Status(json!({"status": "ROUTE_UNAVAILABLE"}));
                 };
-                return BindingReply::Status(
-                    work::tool(
-                        works,
-                        self.plane.as_deref(),
-                        &call.identity.member,
-                        &call.identity.connection,
-                        call.name,
-                        call.arguments,
-                    )
-                    .await,
-                );
+                let result = work::tool(
+                    works,
+                    self.plane.as_deref(),
+                    &call.identity.member,
+                    &call.identity.connection,
+                    call.name,
+                    call.arguments,
+                )
+                .await;
+                if call.name == "work_close" && result["status"] == "OK" {
+                    if let Some(desktop) = &self.desktop {
+                        desktop.manager.close_ended().await;
+                    }
+                }
+                return BindingReply::Status(result);
             }
             // The work session the call names is not an argument of anything below it.
             let named = if self.works.is_some() && catalog::work_scoped(call.name) {
@@ -346,34 +360,6 @@ impl CoreRuntime {
                 }
             } else {
                 None
-            };
-            if desktop::is_desktop_tool(call.name) {
-                if let Some(desktop) = &self.desktop {
-                    return BindingReply::Status(
-                        desktop
-                            .tool(&call.identity.member, call.name, &call.arguments)
-                            .await,
-                    );
-                }
-            }
-            // A tool that names one of the member's desktops drives that desktop; no other tool is a desktop's.
-            if let Some(desktop) = &self.desktop {
-                if let Some(reply) = desktop
-                    .route(
-                        &call.identity.member,
-                        call.name,
-                        &call.arguments,
-                        self.plane.as_deref(),
-                    )
-                    .await
-                {
-                    return reply;
-                }
-            }
-            // The tools bound so far manage the member's sites; the rest reach the member's worker as MS-6C binds
-            // them, and until then they are served by nothing and act on nothing.
-            let Some(base) = &self.plane else {
-                return BindingReply::Status(json!({"status": "ROUTE_UNAVAILABLE"}));
             };
             // The call's work session: the one it names, else the connection's own. Its plane has the work session's
             // browsers, pages, references and artifacts and nobody else's.
@@ -405,7 +391,7 @@ impl CoreRuntime {
                                 call.name,
                                 how,
                             );
-                            scoped = base.scoped(&record.id);
+                            scoped = self.plane.as_ref().and_then(|base| base.scoped(&record.id));
                             bound = Some(record);
                         }
                         Err(refused) => {
@@ -419,20 +405,47 @@ impl CoreRuntime {
                     }
                 }
             }
-            let plane = scoped.as_ref().unwrap_or(base);
             let member = &call.identity.member;
-            let reply = if tools::is_site_tool(call.name) {
-                tools::site_tool(plane.as_ref(), member, call.name, call.arguments)
-                    .await
-                    .map(BindingReply::Status)
-            } else if artifacts::is_artifact_tool(call.name) {
-                artifacts::artifact_tool(plane.as_ref(), member, call.name, call.arguments).await
-            } else if pages::is_page_tool(call.name) {
-                let bounds = pages::Bounds {
-                    deadline: call.deadline,
-                    cancellation: call.cancellation,
-                };
-                pages::page_tool(plane.as_ref(), member, call.name, call.arguments, bounds).await
+            let plane = scoped.as_ref().or(self.plane.as_ref());
+            let desktop_reply = if let Some(service) = &self.desktop {
+                let desktop = service.scoped(bound.as_ref().map(reach_lease::work::Scope::from));
+                if desktop::is_desktop_tool(call.name) {
+                    Some(BindingReply::Status(
+                        desktop.tool(member, call.name, &call.arguments).await,
+                    ))
+                } else {
+                    desktop
+                        .route(
+                            member,
+                            call.name,
+                            &call.arguments,
+                            plane.map(|p| p.as_ref()),
+                        )
+                        .await
+                }
+            } else {
+                None
+            };
+            let reply = if desktop_reply.is_some() {
+                desktop_reply
+            } else if let Some(plane) = plane {
+                if tools::is_site_tool(call.name) {
+                    tools::site_tool(plane.as_ref(), member, call.name, call.arguments)
+                        .await
+                        .map(BindingReply::Status)
+                } else if artifacts::is_artifact_tool(call.name) {
+                    artifacts::artifact_tool(plane.as_ref(), member, call.name, call.arguments)
+                        .await
+                } else if pages::is_page_tool(call.name) {
+                    let bounds = pages::Bounds {
+                        deadline: call.deadline,
+                        cancellation: call.cancellation,
+                    };
+                    pages::page_tool(plane.as_ref(), member, call.name, call.arguments, bounds)
+                        .await
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -444,7 +457,7 @@ impl CoreRuntime {
             };
             // The work session may have been closed, expired or renewed while the call ran: what it answers is then
             // about browsers that are gone, and a caller that acted on it would act on nothing.
-            if !works.is_current(&record.id, record.generation) {
+            if !works.current(&reach_lease::work::Scope::from(&record)) {
                 return BindingReply::Status(json!({
                     "status": "OUTCOME_UNKNOWN",
                     "data": {"effect": "unknown", "reason": "work_session_ended", "work_session": record.id},
@@ -1076,6 +1089,9 @@ mod tests {
         assert_eq!(bare["data"]["effect"], "none");
         assert!(bare["data"]["next"].as_str().unwrap().contains("work_open"));
         for name in [
+            "desktop_list",
+            "desktop_login",
+            "desktop_close",
             "browser_navigate",
             "browser_observe",
             "artifact_list",

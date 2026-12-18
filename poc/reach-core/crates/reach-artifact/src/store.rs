@@ -2095,6 +2095,10 @@ impl<E: Env> ArtifactStore<E> {
     /// Takes a kept picture into this store (the member's evidence store) from the session it was taken in. It lives for its
     /// own lifetime from now, whatever happens to that session. `site` says where it was taken.
     pub fn accept_evidence(&mut self, evidence: Evidence, site: &str) -> Reply {
+        self.accept_work_evidence(evidence, site, "")
+    }
+
+    pub fn accept_work_evidence(&mut self, evidence: Evidence, site: &str, work: &str) -> Reply {
         if !self.authorized() {
             return Reply::status("AUTH_REQUIRED");
         }
@@ -2140,6 +2144,10 @@ impl<E: Env> ArtifactStore<E> {
         if let Some(meta) = entry.metadata.as_mut() {
             meta.insert("retained".into(), Value::Bool(true));
             meta.insert("site_id".into(), Value::String(site.to_owned()));
+            meta.remove("work_session");
+            if !work.is_empty() {
+                meta.insert("work_session".into(), Value::String(work.to_owned()));
+            }
         }
         refresh(&mut entry, &self.limits, now);
         if entry.data.is_some() {
@@ -2265,6 +2273,7 @@ impl<E: Env> ArtifactStore<E> {
         Some(json!({
             "id": entry.id,
             "member": self.owner,
+            "evidence_version": 2,
             "site": metadata.get("site_id").cloned().unwrap_or(Value::Null),
             "leaf": entry.leaf,
             "size": entry.size,
@@ -2278,6 +2287,11 @@ impl<E: Env> ArtifactStore<E> {
     /// read: whether the bytes are still what was sealed is for the one who made the record to have checked. A record that
     /// is not this member's, or whose file is not there under its own name, is refused.
     pub fn adopt_sealed(&mut self, record: &Value, directory: &Path) -> Result<(), &'static str> {
+        match record.get("evidence_version") {
+            None if record["metadata"].get("work_session").is_none() => (),
+            Some(v) if v == 2 && record["site"] == record["metadata"]["site_id"] => (),
+            _ => return Err("INVALID_INPUT"),
+        }
         if !self.authorized() {
             return Err("AUTH_REQUIRED");
         }

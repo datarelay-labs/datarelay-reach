@@ -4,7 +4,7 @@
 //! `rdp_worker_supervisor.mjs`, `rdp_session.mjs` and `desktop_tools.mjs`:
 //!
 //! * `Targets` validates the roster's `rdp` block (address policy, pins, aliases, members).
-//! * `Spawner` starts one worker per (member, target): the executable is hashed before every start, the worker
+//! * `Spawner` starts one worker per (member, Work generation, target): the executable is hashed before every start, the worker
 //!   connects to a private socket in a 0700 directory beside a 0700 `frames` spool, with an empty environment.
 //! * `Manager` owns the session state machine, the retry limits, the one-use credential hand-over and cleanup.
 //! * `Desktop` serves `desktop_list`, `desktop_login` and `desktop_close`, and is the login backend.
@@ -130,7 +130,9 @@ fn outcome(status: &'static str) -> Outcome {
 // ---- targets ------------------------------------------------------------------------------------
 
 /// One desktop a member may open. The certificate pin and address never leave Core.
+#[derive(Clone)]
 pub(crate) struct Row {
+    binding: Option<(Arc<Row>, reach_lease::work::Scope)>,
     pub(crate) id: String,
     pub(crate) alias: String,
     host: String,
@@ -139,12 +141,29 @@ pub(crate) struct Row {
 }
 
 impl Row {
+    fn key(&self) -> String {
+        match &self.binding {
+            Some((_, scope)) => format!("{}:{}:{}", scope.work, scope.generation, self.id),
+            None => self.id.clone(),
+        }
+    }
+    pub(crate) fn bind(self: &Arc<Self>, scope: Option<&reach_lease::work::Scope>) -> Arc<Self> {
+        match scope {
+            None => self.clone(),
+            Some(scope) => Arc::new(Self {
+                binding: Some((self.clone(), scope.clone())),
+                ..(**self).clone()
+            }),
+        }
+    }
+
     pub(crate) fn fingerprint_prefix(&self) -> &str {
         &self.certificate_sha256[..12]
     }
 }
 
 pub(crate) struct Targets {
+    pub(crate) works: std::sync::OnceLock<Arc<reach_lease::work::WorkRegistry>>,
     allowed: Vec<Cidr>,
     forbidden: Vec<Cidr>,
     by_member: HashMap<String, Vec<Arc<Row>>>,
@@ -190,6 +209,7 @@ impl Targets {
         .map(|entry| Cidr::parse(entry).expect("static block"))
         .collect();
         let mut targets = Targets {
+            works: Default::default(),
             allowed,
             forbidden,
             by_member: HashMap::new(),
@@ -218,6 +238,7 @@ impl Targets {
                 return Err(bad());
             }
             let row = Arc::new(Row {
+                binding: None,
                 id: format!("{:x}", Sha256::digest(alias.to_lowercase())),
                 alias: alias.to_owned(),
                 host,
@@ -259,9 +280,43 @@ impl Targets {
     }
 
     fn allows(&self, member: &str, row: &Arc<Row>) -> bool {
+        let original = match &row.binding {
+            Some((original, scope))
+                if scope.member == member && self.works.get().is_some_and(|w| w.current(scope)) =>
+            {
+                original
+            }
+            None if self.works.get().is_none() => row,
+            _ => return false,
+        };
         self.for_member(member)
             .iter()
-            .any(|candidate| Arc::ptr_eq(candidate, row))
+            .any(|candidate| Arc::ptr_eq(candidate, original))
+    }
+
+    fn ticket_row(&self, member: &str, key: &str) -> Option<Arc<Row>> {
+        let row = self.key_row(member, key)?;
+        self.allows(member, &row).then_some(row)
+    }
+
+    fn key_row(&self, member: &str, key: &str) -> Option<Arc<Row>> {
+        let (id, scope) = if let Some((work, rest)) = key.split_once(':') {
+            let (generation, id) = rest.split_once(':')?;
+            (
+                id,
+                Some(reach_lease::work::Scope {
+                    member: member.into(),
+                    work: work.into(),
+                    generation: generation.parse().ok()?,
+                }),
+            )
+        } else {
+            (key, None)
+        };
+        self.for_member(member)
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.bind(scope.as_ref()))
     }
 
     /// A target by its ID, or by its alias without regard to case.
@@ -1048,7 +1103,7 @@ impl Manager {
     /// taken. A login link is issued on this answer, and the worker comes when the person submits the form
     /// (`begin_login`), so that a link nobody has opened costs nothing and cannot run out under a worker.
     pub(crate) fn check_login(&self, member: &str, row: &Arc<Row>) -> Outcome {
-        let key = (member.to_owned(), row.id.clone());
+        let key = (member.to_owned(), row.key());
         let inner = self.lock();
         if inner.shutdown || !self.targets.allows(member, row) {
             return outcome("CONNECT_FAILED");
@@ -1085,7 +1140,7 @@ impl Manager {
         let entry = self
             .lock()
             .sessions
-            .get(&(member.to_owned(), row.id.clone()))
+            .get(&(member.to_owned(), row.key()))
             .cloned();
         entry.map_or(("none", None), |entry| {
             let session = entry.session();
@@ -1337,7 +1392,7 @@ impl Manager {
     }
 
     pub(crate) async fn begin_login(self: &Arc<Self>, member: &str, row: &Arc<Row>) -> Outcome {
-        let key = (member.to_owned(), row.id.clone());
+        let key = (member.to_owned(), row.key());
         let (entry, previous) = {
             let mut inner = self.lock();
             if inner.shutdown || !self.targets.allows(member, row) {
@@ -1530,7 +1585,7 @@ impl Manager {
         row: &Arc<Row>,
         credentials: Credentials,
     ) -> Outcome {
-        let key = (member.to_owned(), row.id.clone());
+        let key = (member.to_owned(), row.key());
         let account = {
             let (username, _, domain) = credentials.fields();
             policy::account_key(&self.record_key, &row.id, domain, username)
@@ -1720,13 +1775,24 @@ impl Manager {
 
     /// `OK` when nothing is left behind, `CLEANUP_FAILED` otherwise.
     pub(crate) async fn close(self: &Arc<Self>, member: &str, row: &Arc<Row>) -> &'static str {
-        if !self.targets.allows(member, row) {
+        // Cleanup also applies to an ended Work. Still require the exact roster allocation.
+        let original = row.binding.as_ref().map_or(row, |(original, _)| original);
+        if !self
+            .targets
+            .for_member(member)
+            .iter()
+            .any(|r| Arc::ptr_eq(r, original))
+            || row
+                .binding
+                .as_ref()
+                .is_some_and(|(_, scope)| scope.member != member)
+        {
             return "CONNECT_FAILED";
         }
         let entry = self
             .lock()
             .sessions
-            .get(&(member.to_owned(), row.id.clone()))
+            .get(&(member.to_owned(), row.key()))
             .cloned();
         let Some(entry) = entry else {
             return "OK";
@@ -1746,7 +1812,13 @@ impl Manager {
 
     /// Closes every desktop the member has open. `false` when a cleanup could not be confirmed.
     pub(crate) async fn close_member(self: &Arc<Self>, member: &str) -> bool {
-        let rows = self.targets.for_member(member).to_vec();
+        let rows: Vec<_> = self
+            .lock()
+            .sessions
+            .keys()
+            .filter(|(m, _)| m == member)
+            .filter_map(|(_, key)| self.targets.key_row(member, key))
+            .collect();
         let mut clean = true;
         for row in rows {
             clean &= self.close(member, &row).await != "CLEANUP_FAILED";
@@ -1754,9 +1826,66 @@ impl Manager {
         clean
     }
 
+    pub(crate) fn owner_captures(&self, member: &str) -> Vec<Value> {
+        let entries: Vec<_> = self
+            .lock()
+            .sessions
+            .iter()
+            .filter(|((m, _), _)| m == member)
+            .map(|((_, key), entry)| (key.clone(), entry.clone()))
+            .collect();
+        let mut rows = Vec::new();
+        for (key, entry) in entries {
+            let Some(row) = self.targets.ticket_row(member, &key) else {
+                continue;
+            };
+            let Some((_, scope)) = &row.binding else {
+                continue;
+            };
+            let mut guard = entry.store.lock().unwrap();
+            if let Some(store) = guard.as_mut() {
+                rows.extend(crate::artifacts::live_items(
+                    store.list().data,
+                    &scope.work,
+                    &row.id,
+                ));
+            }
+        }
+        rows
+    }
+
+    pub(crate) async fn close_ended(self: &Arc<Self>) {
+        let Some(registry) = self.targets.works.get() else {
+            return;
+        };
+        let keys: Vec<_> = self.lock().sessions.keys().cloned().collect();
+        let mut by_member = HashMap::new();
+        let stale: Vec<_> = keys
+            .into_iter()
+            .filter_map(|(member, key)| {
+                let row = self.targets.key_row(&member, &key)?;
+                let (_, scope) = row.binding.as_ref()?;
+                let open = by_member
+                    .entry(member.clone())
+                    .or_insert_with(|| registry.open_of(&member).ok())
+                    .as_ref()?;
+                (!open
+                    .iter()
+                    .any(|r| r.id == scope.work && r.generation == scope.generation))
+                .then_some((member, row))
+            })
+            .collect();
+        for (member, row) in stale {
+            if self.close(&member, &row).await == "OK" {
+                self.lock().sessions.remove(&(member, row.key()));
+            }
+        }
+    }
+
     /// Closes sessions that sat idle or lived past their lifetime.
     pub(crate) async fn tick(self: &Arc<Self>) {
         let now = (self.clock)();
+        self.close_ended().await;
         let expired: Vec<Arc<Entry>> = self
             .lock()
             .sessions
@@ -1869,6 +1998,7 @@ pub(crate) fn is_desktop_tool(name: &str) -> bool {
 /// What the gateway's login page and the tools share: the targets, the session manager and the login tickets.
 #[derive(Clone)]
 pub(crate) struct Desktop {
+    scope: Option<reach_lease::work::Scope>,
     pub(crate) targets: Arc<Targets>,
     pub(crate) manager: Arc<Manager>,
     pub(crate) login: DesktopLogin,
@@ -1883,11 +2013,7 @@ struct Backend {
 
 impl Backend {
     fn row(&self, member: &str, target: &desktop_login::Target) -> Option<Arc<Row>> {
-        self.targets
-            .for_member(member)
-            .iter()
-            .find(|row| row.id == target.id)
-            .cloned()
+        self.targets.ticket_row(member, &target.id)
     }
 }
 
@@ -1949,6 +2075,13 @@ impl desktop_login::Backend for Backend {
 }
 
 impl Desktop {
+    pub(crate) fn scoped(&self, scope: Option<reach_lease::work::Scope>) -> Self {
+        Self {
+            scope,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn new(
         auth: reach_gateway::member::MemberAuth,
         targets: Arc<Targets>,
@@ -1965,6 +2098,7 @@ impl Desktop {
         Self {
             targets,
             manager,
+            scope: None,
             login: DesktopLogin::new(auth, backend),
             view,
         }
@@ -1982,7 +2116,8 @@ impl Desktop {
                 return invalid_input();
             }
             let mut rows: Vec<Value> = Vec::new();
-            for row in self.targets.for_member(member) {
+            for target in self.targets.for_member(member) {
+                let row = &target.bind(self.scope.as_ref());
                 self.reclaim(member, row).await;
                 let (state, last_result) = self.manager.state(member, row);
                 let control = self
@@ -1993,7 +2128,7 @@ impl Desktop {
                 // the person's progress is told here and the session's own state starts when they submit.
                 let mut entry = json!({"target_id": row.id, "alias": row.alias, "state": state,
                                  "last_result": last_result, "control": control});
-                if let Some(login) = self.login.progress(member, &row.id) {
+                if let Some(login) = self.login.progress(member, &row.key()) {
                     entry["login"] = json!(login);
                 }
                 rows.push(entry);
@@ -2012,8 +2147,9 @@ impl Desktop {
         let Some(row) = self.targets.resolve(member, selector) else {
             return json!({"status": "TARGET_UNAVAILABLE"});
         };
+        let row = row.bind(self.scope.as_ref());
         let target = desktop_login::Target {
-            id: row.id.clone(),
+            id: row.key(),
             alias: row.alias.clone(),
             fingerprint_prefix: row.fingerprint_prefix().to_owned(),
         };
@@ -2028,8 +2164,8 @@ impl Desktop {
                 },
             };
         }
-        self.login.clear(member, Some(&row.id));
-        self.view.clear(member, Some(&row.id));
+        self.login.clear(member, Some(&row.key()));
+        self.view.clear(member, Some(&row.key()));
         json!({"status": self.manager.close(member, &row).await})
     }
 }

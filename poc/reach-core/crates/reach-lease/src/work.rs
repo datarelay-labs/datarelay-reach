@@ -117,26 +117,30 @@ impl std::error::Error for Error {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 struct Book {
+    #[serde(default)]
+    work_format: Option<u32>,
     works: BTreeMap<WorkId, Record>,
 }
 
 impl Book {
     fn valid(&self) -> bool {
-        self.works.iter().all(|(id, record)| {
-            id == &record.id
-                && id.starts_with(PREFIX)
-                && !record.member.is_empty()
-                && !record.principal.is_empty()
-                && record.label.chars().count() <= LABEL_LIMIT
-                && (record.state == State::Open) == record.closed_ms.is_none()
-        }) && {
-            // At most one open default work session per member and principal.
-            let mut seen = std::collections::BTreeSet::new();
-            self.works
-                .values()
-                .filter(|record| record.kind == Kind::Default && record.state == State::Open)
-                .all(|record| seen.insert((&record.member, &record.principal)))
-        }
+        matches!(self.work_format, None | Some(2))
+            && self.works.iter().all(|(id, record)| {
+                id == &record.id
+                    && id.starts_with(PREFIX)
+                    && !record.member.is_empty()
+                    && !record.principal.is_empty()
+                    && record.label.chars().count() <= LABEL_LIMIT
+                    && (record.state == State::Open) == record.closed_ms.is_none()
+            })
+            && {
+                // At most one open default work session per member and principal.
+                let mut seen = std::collections::BTreeSet::new();
+                self.works
+                    .values()
+                    .filter(|record| record.kind == Kind::Default && record.state == State::Open)
+                    .all(|record| seen.insert((&record.member, &record.principal)))
+            }
     }
 
     fn open_count(&self, member: &str) -> usize {
@@ -268,6 +272,7 @@ impl WorkRegistry {
                 .closed_ms
                 .is_none_or(|closed| now.saturating_sub(closed) < TOMBSTONE_MS)
         });
+        book.work_format = Some(2);
         let bytes = serde_json::to_vec(&book).map_err(io::Error::from)?;
         if txn.get(NAMESPACE, KEY)? != Some(&bytes) {
             txn.put(NAMESPACE, KEY, bytes)?;
@@ -443,6 +448,22 @@ impl WorkRegistry {
             (b.state == State::Open, b.last_used_ms).cmp(&(a.state == State::Open, a.last_used_ms))
         });
         Ok(records)
+    }
+
+    /// Portal projection. Never expose the connection principal.
+    pub fn owner_projection(&self, member: &str) -> Result<Vec<serde_json::Value>, Error> {
+        Ok(self
+            .book()?
+            .works
+            .values()
+            .filter(|r| r.member == member)
+            .map(|r| {
+                serde_json::json!({
+                    "work_session":r.id,"generation":r.generation,"label":r.label,"state":r.state,
+                    "created_ms":r.created_ms,"last_used_ms":r.last_used_ms,"closed_ms":r.closed_ms
+                })
+            })
+            .collect())
     }
 
     /// Every open work session of the member, whoever opened it: what ending the member's access walks through.

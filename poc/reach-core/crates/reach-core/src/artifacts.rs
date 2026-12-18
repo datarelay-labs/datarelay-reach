@@ -910,6 +910,40 @@ pub(crate) async fn serve<S: ArtifactSource + ?Sized>(
     }))
 }
 
+/// Allowlist only display and retrieval metadata. Coverage is unknown unless independently supplied.
+pub(crate) fn owner_item(item: &Value) -> Value {
+    let mut row = Map::new();
+    for key in [
+        "id",
+        "work_session",
+        "site_id",
+        "kind",
+        "mime_type",
+        "bytes",
+        "sha256",
+        "retained",
+        "expires_at",
+        "coverage",
+    ] {
+        row.insert(key.into(), item[key].clone());
+    }
+    Value::Object(row)
+}
+
+pub(crate) fn live_items(data: Option<Value>, work: &str, site: &str) -> Vec<Value> {
+    data.and_then(|d| d["artifacts"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .map(|item| {
+            let mut row = owner_item(item);
+            row["work_session"] = json!(work);
+            row["site_id"] = json!(site);
+            row["retained"] = json!(false);
+            row
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
