@@ -332,6 +332,7 @@ pub(crate) struct Workers {
     evidence: Arc<EvidenceVault>,
 }
 
+mod allocation;
 struct Live {
     lease: Lease,
     site: Site,
@@ -390,6 +391,7 @@ impl Env for ArtifactSession {
 }
 
 struct Control {
+    native_epoch: std::sync::atomic::AtomicU64,
     ready: AtomicBool,
     /// The session was restored from saved state and the person has not signed in since: the application's
     /// acceptance of it is not confirmed.
@@ -422,6 +424,7 @@ struct Control {
 impl Control {
     fn new(ready: bool) -> Self {
         Self {
+            native_epoch: std::sync::atomic::AtomicU64::new(0),
             ready: AtomicBool::new(ready),
             restored: AtomicBool::new(ready),
             closed: AtomicBool::new(false),
@@ -488,6 +491,7 @@ impl Control {
             .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
             .is_ok();
         if claimed {
+            self.native_epoch.fetch_add(1, Ordering::AcqRel);
             self.handoff.store(true, Ordering::Release);
             self.engaged.store(true, Ordering::Release);
             self.touch();
@@ -1469,7 +1473,34 @@ impl Workers {
         let Some((worker, control)) = self.route(member, work, site).await else {
             return PageOutcome::Gone;
         };
-        let _operation = Operation::begin(&control);
+        let pin = if reach_lease::work::valid_id(work)
+            && self.route_public(member, work, site).await.is_none()
+        {
+            let Some(record) = self
+                .settings
+                .works
+                .open_of(member)
+                .ok()
+                .and_then(|rows| rows.into_iter().find(|r| r.id == work))
+            else {
+                return PageOutcome::Gone;
+            };
+            let Some(pin) = self.pin_allocation(&(&record).into(), site).await else {
+                return PageOutcome::Gone;
+            };
+            if !Arc::ptr_eq(&pin.worker, &worker) {
+                return PageOutcome::Gone;
+            }
+            Some(Arc::new(pin))
+        } else {
+            None
+        };
+        let operation_guard = if pin.is_none() {
+            Some(Operation::begin(&control))
+        } else {
+            None
+        };
+        let in_flight = pin.clone();
         control.touch();
         let cancel = reach_supervisor::CancelToken::new();
         let forward = {
@@ -1484,6 +1515,7 @@ impl Workers {
         let args = json!({"pageId": call.page, "input": call.input});
         let deadline_ms = call.deadline_ms;
         let outcome = tokio::task::spawn_blocking(move || {
+            let _running = (operation_guard, in_flight);
             let reply = request_with(&worker, &operation, args, deadline_ms, Some(cancel));
             match reply.status.as_str() {
                 "OK" => match worker.read_result(&reply) {
@@ -1510,6 +1542,13 @@ impl Workers {
         .await
         .unwrap_or(PageOutcome::Gone);
         forward.abort();
+        if let Some(pin) = pin {
+            if !pin.current(self).await {
+                return PageOutcome::Bare(
+                    json!({"status":"OUTCOME_UNKNOWN","data":{"effect":"unknown","reason":"allocation_ended"}}),
+                );
+            }
+        }
         control.touch();
         outcome
     }
@@ -1583,6 +1622,9 @@ impl Workers {
             else {
                 return Takeover::Required;
             };
+            if entry.control.running() {
+                return Takeover::Busy;
+            }
             // One hand-over at a time; a browser the person already has needs none.
             if !entry.control.claim_for_person() {
                 return Takeover::Taken;
@@ -3015,6 +3057,16 @@ mod tests {
             "{} gates kept",
             gates.lock().unwrap().len()
         );
+    }
+
+    #[test]
+    fn handback_does_not_restore_a_prior_control_epoch() {
+        let control = Control::new(true);
+        let original = control.native_epoch.load(Ordering::Acquire);
+        assert!(control.claim_for_person());
+        control.returned_to_ai();
+        assert_ne!(control.native_epoch.load(Ordering::Acquire), original);
+        assert!(control.restored.load(Ordering::Acquire));
     }
 
     #[test]

@@ -133,3 +133,11 @@ The Native Login form still supplies one credential record on the private worker
 Core creates a mode-0700 `frames` directory beside the per-worker socket. The worker writes mode-0600 temporary files and renames completed PNGs to their handle IDs. Each worker admits one encoder at a time and reserves up to 40 MiB for its next capture. It returns `BUSY` when the encoder is occupied, resident memory reaches 256 MiB, or spool reservation would exceed eight files or 80 MiB total. The trusted artifact consumer checks size and SHA-256 on the encoded file before use and releases it. The worker deletes its remaining files on GOODBYE or exit. Core waits for child exit before removing its directory, including partial files. A restarted Core sweeps private directories whose recorded parent process identity is no longer live. The Linux worker sets its parent-death signal before opening the control socket. Every replacement receives a fresh spool directory and rejects handles from older generations. Frame pixels stay inside the IronRDP process. The Node control path carries metadata and handles, and the artifact path delivers the verified encoded original.
 
 MS-5 keeps the C38 one-use credential lifetime. After authentication no Worker-owned credential buffer is available for reconnect. A lost active RDP transport ends the session with `DISCONNECTED_BY_SERVER` and a new connection uses fresh human Native Login.
+
+### Optional typed argument v1
+
+The v1 frame and legacy operations are unchanged. Only mutually supported operations may
+use a typed argument with exactly schema (agreed string), version (positive integer) and
+body (object). Validate with worker_protocol::typed_payload before operation-specific
+decoding. Unknown schema/version fails closed without fallback or replay. The outer
+frame limit still applies. The fixture schema confers no Native capability.

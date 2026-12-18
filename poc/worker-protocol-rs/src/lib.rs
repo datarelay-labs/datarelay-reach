@@ -441,3 +441,22 @@ impl RequestTracker {
         Ok(lost)
     }
 }
+
+/// Optional request argument. Call only after both peers advertise the named schema.
+pub fn typed_payload(bytes: &[u8], schema: &str, version: u64) -> Result<Value, ErrorCode> {
+    if bytes.len() > MAX_PAYLOAD {
+        return Err(ErrorCode::PAYLOAD_TOO_LARGE);
+    }
+    let mut object = parse_control(bytes)?;
+    if schema.is_empty()
+        || version == 0
+        || object["schema"] != schema
+        || object["version"].as_u64() != Some(version)
+    {
+        return Err(ErrorCode::VERSION_MISMATCH);
+    }
+    if object.as_object().unwrap().len() != 3 || !object["body"].is_object() {
+        return Err(ErrorCode::BAD_CONTROL);
+    }
+    Ok(object["body"].take())
+}

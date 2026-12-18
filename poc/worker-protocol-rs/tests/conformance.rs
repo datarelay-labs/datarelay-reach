@@ -295,3 +295,28 @@ fn request_tracker_caps_pending_state_and_admits_again_after_completion() {
     );
     assert_eq!(tracker.lost().len(), MAX_IN_FLIGHT);
 }
+
+#[test]
+fn typed_payload_vectors() {
+    use worker_protocol::typed_payload;
+    for (wire, expected) in [
+        (
+            r#"{"schema":"fixture","version":1,"body":{}}"#,
+            Ok(json!({})),
+        ),
+        (
+            r#"{"schema":"fixture","version":2,"body":{}}"#,
+            Err(ErrorCode::VERSION_MISMATCH),
+        ),
+        (
+            r#"{"schema":"other","version":1,"body":{}}"#,
+            Err(ErrorCode::VERSION_MISMATCH),
+        ),
+        (
+            r#"{"schema":"fixture","version":1,"body":[]}"#,
+            Err(ErrorCode::BAD_CONTROL),
+        ),
+    ] {
+        assert_eq!(typed_payload(wire.as_bytes(), "fixture", 1), expected);
+    }
+}
