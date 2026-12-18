@@ -412,7 +412,13 @@ impl WorkRegistry {
 
     /// Whether the scope's work session is still open at the generation the call was admitted at.
     pub fn current(&self, scope: &Scope) -> bool {
-        self.is_current(&scope.work, scope.generation)
+        self.book().ok().is_some_and(|book| {
+            book.works.get(&scope.work).is_some_and(|record| {
+                record.member == scope.member
+                    && record.state == State::Open
+                    && record.generation == scope.generation
+            })
+        })
     }
 
     /// Whether `id` is still open at `generation`: what a call that was admitted earlier checks before it delivers.
@@ -571,6 +577,22 @@ mod tests {
         let scope = registry.scope("alice", "c1", Some(&record.id)).unwrap();
         assert_eq!(scope, Scope::from(&record));
         assert!(registry.current(&scope));
+        for invalid in [
+            Scope {
+                member: "bob".into(),
+                ..scope.clone()
+            },
+            Scope {
+                work: String::new(),
+                ..scope.clone()
+            },
+            Scope {
+                generation: 0,
+                ..scope.clone()
+            },
+        ] {
+            assert!(!registry.current(&invalid));
+        }
         // Another member or connection never gets a scope of it; no identifier is the connection's own default.
         assert!(matches!(
             registry.scope("bob", "c1", Some(&record.id)),

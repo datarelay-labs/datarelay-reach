@@ -114,3 +114,27 @@ The platform resolves the scope once per call at the Gateway boundary (member an
 | N8 | An uncertain mutation (deadline, disconnect, restart after dispatch) is never replayed automatically. It answers `OUTCOME_UNKNOWN` and requires a fresh read. |
 
 PR #98 and its uncommitted work are not modified or duplicated by PR #92. The native tools gain the optional `work_session` argument only when PR #98 adopts this contract; until then they keep their current schemas and run in the connection's default work session.
+
+## F01 shared boundary (normative for integration)
+
+Resolve the authenticated member and OAuth connection once via WorkRegistry::scope.
+Required mode rejects omission before any routing, including desktop aliases and resource
+reads. Optional omission selects only the connection default. A foreign member sees unknown.
+The registry owns lifetime. Never construct Scope from caller fields. Check current(scope)
+at dispatch and before publishing results, bytes or evidence. The allocation key is
+(member, work, canonical site/target). Work generation changes on Core restart. A worker
+replacement within one generation invalidates its previous handle and original lease.
+A control transfer invalidates prior observations even after handback. Keep the running
+guard until the worker actually finishes, including after caller cancellation.
+
+For #98, bind fresh in-Work reads to that entire snapshot plus tenant, object and revision.
+Saved sign-in or inherited UI selection alone never establishes tenant. Refuse a stale
+pre-dispatch snapshot without sending. After possible dispatch suppress stale results,
+return OUTCOME_UNKNOWN with reason work_session_ended on Work loss, and never replay.
+Reconcile uncertain effects from the original intent in #98.
+
+Portal code derives member from authenticated identity. Project only owned Work ID,
+label, state, generation and timestamps. Artifact rows carry Work, site, ID, SHA,
+coverage when known and expiry. Recheck ownership and expiry on acquire, retain and
+delete. Omit credentials, storage paths, leases and raw worker handles. Member ownership
+of a projection does not grant another OAuth connection execution rights.
