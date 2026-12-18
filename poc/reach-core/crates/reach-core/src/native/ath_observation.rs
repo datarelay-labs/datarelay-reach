@@ -340,3 +340,96 @@ pub(crate) fn compare_historical_previews(
         "snapshot":"non_atomic","event_overlap":"unverified","completeness":"unverified",
         "attribution":"unverified","execution_authority":"unverified","effect":"none"}))
 }
+
+/// Review only named watcher subjects and their already-observed lifecycle
+/// projections. This is visibility, not a permission or readiness decision.
+pub(crate) struct AthReadiness {
+    pub inputs: Vec<Value>,
+    rows: Vec<Value>,
+}
+
+impl AthReadiness {
+    pub(crate) fn new(tenant: &str, ids: &[&str]) -> Option<Self> {
+        if !(1..=8).contains(&ids.len()) {
+            return None;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let inputs = ids
+            .iter()
+            .map(|&id| {
+                if !seen.insert(id) {
+                    return None;
+                }
+                super::AthRead::SelectedLifecycle {
+                    tenant,
+                    id,
+                    desired_active: false,
+                    expected_revision: None,
+                }
+                .input()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            inputs,
+            rows: Vec::new(),
+        })
+    }
+
+    pub(crate) fn admit(&mut self, observed: Option<&Value>) -> Result<(), &'static str> {
+        let input = self.inputs.get(self.rows.len()).ok_or("INVALID_INPUT")?;
+        let p = &input["parameters"];
+        let Some(result) = observed else {
+            self.rows
+                .push(json!({"watcher_id":p["id"],"state":"not_observed"}));
+            return Ok(());
+        };
+        if !valid_selected_lifecycle(p, result) {
+            return Err("INVALID_INPUT");
+        }
+        let d = &result["data"];
+        let w = &d["definition"];
+        let deps=d["queries"].as_array().ok_or("INVALID_INPUT")?.iter().map(|dependency|{
+            if dependency["state"]=="observed" {
+                json!({"id":dependency["id"],"state":dependency["state"],
+                    "scope":dependency["scope"],"definition_revision":dependency["definition_revision"]})
+            } else {
+                json!({"id":dependency["id"],"state":"not_observed"})
+            }
+        }).collect::<Vec<_>>();
+        let missing = deps.iter().filter(|q| q["state"] == "not_observed").count();
+        let h = &d["history"];
+        let runs = h["runs"].as_array().ok_or("INVALID_INPUT")?;
+        let visible = h["state"] == "observed";
+        self.rows.push(json!({
+            "watcher_id":p["id"],"state":"observed","scope":w["scope"],
+            "definition_revision":w["definition_revision"],"definition_kind":w["definition_kind"],
+            "active":w["active"],"dependencies":deps,"unobserved_dependency_count":missing,
+            "history_state":h["state"],
+            "visible_manual_rows":visible.then(||runs.iter().filter(|r|r["kind"]=="manual").count()),
+            "visible_scheduled_rows":visible.then(||runs.iter().filter(|r|r["kind"]=="scheduled").count()),
+            "attribution":"unverified"
+        }));
+        Ok(())
+    }
+
+    pub(crate) fn finish(self, tenant: &str) -> Result<Value, &'static str> {
+        if self.rows.len() != self.inputs.len() {
+            return Err("INVALID_INPUT");
+        }
+        let count = |key: &str, val: &str| self.rows.iter().filter(|r| r[key] == val).count();
+        let missing = self
+            .rows
+            .iter()
+            .filter_map(|r| r["unobserved_dependency_count"].as_u64())
+            .sum::<u64>();
+        Ok(
+            json!({"format":"reach-native-ath-readiness-observations-v1",
+            "selected_tenant_id":tenant,"watchers":self.rows,"requested_count":self.inputs.len(),
+            "observed_count":count("state","observed"),"not_observed_count":count("state","not_observed"),
+            "shared_count":count("scope","shared"),"selected_count":count("scope","selected"),
+            "unobserved_dependency_references":missing,
+            "snapshot":"non_atomic","completeness":"unverified","wire_contract":"unverified",
+            "execution_authority":"unverified","effect":"none"}),
+        )
+    }
+}

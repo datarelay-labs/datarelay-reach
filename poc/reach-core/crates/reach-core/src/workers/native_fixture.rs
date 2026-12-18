@@ -4429,6 +4429,110 @@ async fn run_fixture(mode: Fault) {
             let counts: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(counts["historyReads"], json!(vec!["tenant-a"; 6]));
             assert_eq!(counts["effects"], 0);
+            let missing = "ffffffffffffffffffffffff";
+            let owned = "bbbbbbbbbbbbbbbbbbbbbbbb";
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "selected-history-normal").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                workers
+                    .native_ath_readiness_observation(
+                        &scope,
+                        &id,
+                        &page,
+                        "tenant-a",
+                        &[watcher, watcher],
+                        bounds()
+                    )
+                    .await,
+                json!({"status":"INVALID_INPUT"})
+            );
+            let readiness = workers
+                .native_ath_readiness_observation(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &[watcher, owned, missing],
+                    bounds(),
+                )
+                .await;
+            assert_eq!(readiness["status"], "OK", "{readiness}");
+            let Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Data { bytes, .. })) =
+                workers
+                    .artifact(
+                        member,
+                        &scope.work,
+                        &id,
+                        ArtifactOp::Read {
+                            id: readiness["data"]["id"].as_str().unwrap().into(),
+                            options: reach_artifact::ReadOptions::default(),
+                        },
+                    )
+                    .await
+            else {
+                panic!("readiness handoff missing");
+            };
+            assert_eq!(
+                readiness["data"]["sha256"],
+                format!("{:x}", Sha256::digest(&bytes))
+            );
+            let v: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(v["requested_count"], 3);
+            assert_eq!(v["observed_count"], 2);
+            assert_eq!(v["not_observed_count"], 1);
+            assert_eq!(v["shared_count"], 1);
+            assert_eq!(v["selected_count"], 1);
+            assert_eq!(v["unobserved_dependency_references"], 1);
+            assert_eq!(v["watchers"][0]["visible_scheduled_rows"], 3);
+            assert_eq!(v["watchers"][1]["visible_scheduled_rows"], Value::Null);
+            assert_eq!(v["watchers"][2]["watcher_id"], missing);
+            assert_eq!(v["execution_authority"], "unverified");
+            assert_eq!(v["effect"], "none");
+            assert!(!v.to_string().contains("run_id"));
+            assert!(!v.to_string().contains("embedded_conditions"));
+            let Some(ArtifactAnswer::Reply(list)) = workers
+                .artifact(member, &scope.work, &id, ArtifactOp::List)
+                .await
+            else {
+                panic!("readiness list missing");
+            };
+            let saved_count = list.data.unwrap()["artifacts"].as_array().unwrap().len();
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "selected-history-foreign"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                workers
+                    .native_ath_readiness_observation(
+                        &scope,
+                        &id,
+                        &page,
+                        "tenant-a",
+                        &[owned, watcher],
+                        bounds()
+                    )
+                    .await,
+                json!({"status":"FORBIDDEN"})
+            );
+            let Some(ArtifactAnswer::Reply(list)) = workers
+                .artifact(member, &scope.work, &id, ArtifactOp::List)
+                .await
+            else {
+                panic!("readiness list missing after refusal");
+            };
+            assert_eq!(
+                list.data.unwrap()["artifacts"].as_array().unwrap().len(),
+                saved_count
+            );
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "selected-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let counts: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(counts["effects"], 0);
             return;
         }
         if report_period {

@@ -1043,6 +1043,8 @@ G1 fixed-account historical comparison: through the existing historical preview 
 
 G1 bounded historical preview: through the actual loopback fixed-account Core/Worker/Chromium path, verify Saved Query and ATH over exact positive/zero windows, persisted Artifact SHA, separate threshold count, malformed/overlapping window refusal, and a query change after the second read returning REVISION_CHANGED with no new Artifact. Assert exact query request counts and zero create/manual/other effects.
 
+G1 bounded watcher readiness observations: use the same real Chromium lifecycle fixture to inspect an exact shared watcher, one owned watcher with a missing declared dependency, and one unobserved watcher. Verify digest, redacted history/dependencies, an input duplicate rejection and whole-report refusal after late foreign history. No partial Artifact, write or newly registered test group.
+
 G1 retained watcher continuity: use the same real Chromium fixture to capture three actual scoped lifecycle Artifacts. Reopen them into a reviewer file with a stable and a changed boundary, manual/scheduled counts and SHA readback without further DP reads. Confirm reversed time, duplicate receipts, wrong SHA and foreign Work are denied; no run IDs or effects are emitted and no test group is added.
 
 G1 watcher lifecycle observations: on real loopback Core/Worker/Chromium, capture the baseline, read a stable comparison and a later definition/activation/query/history change, refuse wrong SHA, foreign Work and foreign history, and verify that results expose no raw run ID and cause no mutation. Preserve the existing selected inventory integration independently.

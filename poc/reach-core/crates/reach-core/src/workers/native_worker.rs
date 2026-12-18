@@ -713,6 +713,88 @@ impl Workers {
         self.finish_native_artifact(scope, response.unwrap_or_else(crate::tools::status))
     }
 
+    /// Inspect a bounded list of selected ATH watchers and publish a redacted
+    /// readiness handoff using only the existing lifecycle observation.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_ath_readiness_observation(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        ids: &[&str],
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(mut review) = crate::native::AthReadiness::new(tenant, ids) else {
+            return crate::tools::status("INVALID_INPUT");
+        };
+        let Some(transport) = self.pin_native(scope, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
+        let Some(artifacts) = transport.artifacts().await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let check = || {
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                return Err("DEADLINE_REACHED");
+            }
+            if !transport.tenant_current(page, tenant) {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            Ok(())
+        };
+        let outcome = async {
+            for input in review.inputs.clone() {
+                let result = Self::read_pinned_native_observation(
+                    &transport,
+                    page,
+                    Some(tenant),
+                    input,
+                    &bounds,
+                )
+                .await;
+                match result {
+                    Ok(value) => review.admit(Some(&value))?,
+                    Err("NOT_OBSERVED") => review.admit(None)?,
+                    Err(code) => return Err(code),
+                }
+            }
+            check()?;
+            if !transport.current().await {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            let mut report = review.finish(tenant)?;
+            report["site_id"] = json!(site);
+            report["page_id"] = json!(page);
+            report["allocation_sha256"] = json!(soc_analysis::allocation_digest(
+                scope,
+                &transport.lease,
+                &transport.record
+            ));
+            report["observed_at_ms"] = json!(now());
+            let reply = tokio::task::block_in_place(|| {
+                artifacts
+                    .lock()
+                    .unwrap()
+                    .store_generated_json(&report, check)
+            });
+            let data = reply
+                .data
+                .filter(|_| reply.status == "OK")
+                .ok_or(reply.status)?;
+            Ok(crate::pages::annotate(
+                json!({"status":"OK","data":data}),
+                site,
+                Some(page),
+            ))
+        }
+        .await;
+        self.finish_native_artifact(scope, outcome.unwrap_or_else(crate::tools::status))
+    }
+
     /// Compose recorded ATH lifecycle continuity without an upstream read.
     #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) async fn native_ath_lifecycle_continuity(
