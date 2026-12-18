@@ -806,6 +806,95 @@ impl Workers {
             id: receipt_id,
             sha256,
         };
+        self.native_soc_collect_case_receipts(
+            &transport, page, tenant, id, receipt, &origin, None, reported, observed, 0, bounds,
+        )
+        .await
+    }
+
+    /// Resume a bounded Case evidence segment using only the original inventory
+    /// and the last retained source-bundle receipt. No offset is caller-authoritative.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_resume_case_evidence(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        origin: &crate::native::AnalysisSource<'_>,
+        previous: &crate::native::AnalysisSource<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(transport) = self.pin_native(scope, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
+        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+            return self.finish_native_scope(scope, crate::tools::status("DEADLINE_REACHED"));
+        }
+        let Some(artifacts) = transport.artifacts().await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let allocation =
+            soc_analysis::allocation_digest(scope, &transport.lease, &transport.record);
+        let plan = tokio::task::block_in_place(|| {
+            crate::native::load_source_followup(
+                &mut artifacts.lock().unwrap(),
+                origin,
+                Some(previous),
+                tenant,
+                &[],
+                site,
+                page,
+                &allocation,
+                now(),
+            )
+        });
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(code) => return self.finish_native_scope(scope, crate::tools::status(code)),
+        };
+        let Some((id, reported, observed, start_offset)) = plan.case_resume_context() else {
+            return crate::tools::status("INVALID_INPUT");
+        };
+        // Only this invocation's newly verified segment is reported as
+        // collected. A starting cursor does not prove earlier bytes remain.
+        let receipt = json!({"id":origin.id,"sha256":origin.sha256,
+            "association_coverage":if reported == observed {"count_matched"} else {"partial"}});
+        self.native_soc_collect_case_receipts(
+            &transport,
+            page,
+            tenant,
+            id,
+            &receipt,
+            origin,
+            Some(previous),
+            reported,
+            observed,
+            start_offset,
+            bounds,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn native_soc_collect_case_receipts(
+        &self,
+        transport: &PinnedNative<'_>,
+        page: &str,
+        tenant: &str,
+        id: &str,
+        receipt: &Value,
+        origin: &crate::native::AnalysisSource<'_>,
+        previous: Option<&crate::native::AnalysisSource<'_>>,
+        reported: u64,
+        observed: u64,
+        start_offset: u64,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let scope = transport.scope;
         // A Case may exceed one file even though every individual source
         // fits. Chain existing SHA-bound receipts without changing the
         // allocation, byte ceiling, or any upstream request contract.
@@ -814,7 +903,7 @@ impl Workers {
         let mut source_count = 0u64;
         let mut next_offset = Value::Null;
         let mut last_bundle_ms = 0u64;
-        while source_count < observed && sources.len() < MAX_CASE_BUNDLES_PER_CALL {
+        while start_offset + source_count < observed && sources.len() < MAX_CASE_BUNDLES_PER_CALL {
             let remaining = bounds
                 .deadline
                 .saturating_duration_since(Instant::now())
@@ -837,15 +926,15 @@ impl Workers {
                     };
                     Some(crate::native::AnalysisSource { id, sha256 })
                 }
-                None => None,
+                None => previous.cloned(),
             };
             let started = Instant::now();
             let source = self
                 .native_soc_receipt_followup_pinned(
-                    &transport,
+                    transport,
                     page,
                     tenant,
-                    &origin,
+                    origin,
                     previous.as_ref(),
                     &[],
                     bounds.clone(),
@@ -864,11 +953,15 @@ impl Workers {
             let Some(total) = source_count.checked_add(count) else {
                 return crate::tools::status("UPSTREAM_ERROR");
             };
+            let Some(end_offset) = start_offset.checked_add(total) else {
+                return crate::tools::status("UPSTREAM_ERROR");
+            };
             let next = data["next_offset"].clone();
             if count == 0
-                || total > observed
-                || (next.is_null() && total != observed)
-                || (!next.is_null() && (next.as_u64() != Some(total) || total >= observed))
+                || end_offset > observed
+                || (next.is_null() && end_offset != observed)
+                || (!next.is_null()
+                    && (next.as_u64() != Some(end_offset) || end_offset >= observed))
             {
                 return crate::tools::status("REVISION_CHANGED");
             }
@@ -888,6 +981,8 @@ impl Workers {
         // Counts describe the observed set, never authoritative completeness.
         let collection_state = if observed == 0 {
             "no_observed_associations"
+        } else if next_offset.is_null() && start_offset != 0 {
+            "remaining_observed_set_collected"
         } else if next_offset.is_null() {
             "observed_set_collected"
         } else {
@@ -896,7 +991,7 @@ impl Workers {
         let answer = crate::pages::annotate(
             json!({"status":"OK","data":{
                 "case_id":id,"selected_tenant_id":tenant,"target_receipt":receipt,
-                "source_receipts":sources,"reported_alert_count":reported,
+                "source_receipts":sources,"source_start_offset":start_offset,"reported_alert_count":reported,
                 "observed_alert_count":observed,"source_document_count":source_count,
                 "association_coverage":receipt["association_coverage"],
                 "native_source_coverage":if source_count == 0 {"not_observed"} else if source_count == reported {"count_matched"} else {"partial"},
@@ -904,7 +999,7 @@ impl Workers {
                 "collection_state":collection_state,"next_offset":next_offset,
                 "completeness":"unverified","snapshot":"non_atomic","execution_authority":"unverified","effect":"none"
             }}),
-            site,
+            transport.site,
             Some(page),
         );
         self.finish_native_artifact(scope, answer)

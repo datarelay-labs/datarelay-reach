@@ -2101,6 +2101,80 @@ async fn run_fixture(mode: Fault) {
             }
             assert_eq!(seen.len(), 36);
             assert_eq!(offset, 36);
+            let as_source = |v: &Value| {
+                (
+                    v["id"].as_str().unwrap().to_owned(),
+                    v["sha256"].as_str().unwrap().to_owned(),
+                )
+            };
+            let (target_id, target_sha) = as_source(&d["target_receipt"]);
+            let target = AnalysisSource {
+                id: &target_id,
+                sha256: &target_sha,
+            };
+            let (first_id, first_sha) = as_source(&bundles[0]);
+            let first = AnalysisSource {
+                id: &first_id,
+                sha256: &first_sha,
+            };
+            let (last_id, last_sha) = as_source(&bundles[1]);
+            let last = AnalysisSource {
+                id: &last_id,
+                sha256: &last_sha,
+            };
+            let wrong = AnalysisSource {
+                id: &first_id,
+                sha256: &last_sha,
+            };
+            let refusal = workers
+                .native_soc_resume_case_evidence(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &target,
+                    &wrong,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(refusal, json!({"status":"ARTIFACT_UNAVAILABLE"}));
+            let done = workers
+                .native_soc_resume_case_evidence(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &target,
+                    &last,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(done, json!({"status":"NOT_OBSERVED"}));
+            let continued = workers
+                .native_soc_resume_case_evidence(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &target,
+                    &first,
+                    bounds(),
+                )
+                .await;
+            assert_eq!(continued["status"], "OK", "{continued}");
+            let segment = &continued["data"];
+            assert_eq!(segment["source_start_offset"], 32);
+            assert_eq!(segment["source_document_count"], 4);
+            assert_eq!(segment["native_source_coverage"], "partial");
+            assert_eq!(
+                segment["collection_state"],
+                "remaining_observed_set_collected"
+            );
+            assert_eq!(segment["original_event_coverage"], "unverified");
+            assert_eq!(segment["observed_alert_count"], 36);
+            assert_eq!(segment["target_receipt"]["sha256"], target_sha);
+            assert_eq!(segment["source_receipts"].as_array().unwrap().len(), 1);
+            assert!(segment["next_offset"].is_null());
             writeln!(fixture.0.stdin.as_mut().unwrap(), "case-evidence-count").unwrap();
             line.clear();
             output.read_line(&mut line).unwrap();

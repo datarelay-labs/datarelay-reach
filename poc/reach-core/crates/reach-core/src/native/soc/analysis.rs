@@ -1172,6 +1172,16 @@ impl SourceFollowup {
                 .iter()
                 .all(|k| prior.get(*k).is_none_or(|v| d["source"].get(*k) == Some(v)))
     }
+    /// Verified inventory counts and the next offset derived from its prior receipt.
+    pub(crate) fn case_resume_context(&self) -> Option<(&str, u64, u64, u64)> {
+        let case = self.case.as_ref()?;
+        Some((
+            case["id"].as_str()?,
+            case["alert_count"].as_u64()?,
+            self.rows.len().try_into().ok()?,
+            self.inputs.first()?["parameters"]["offset"].as_u64()?,
+        ))
+    }
     pub(crate) fn is_case(&self) -> bool {
         self.case.is_some()
     }
