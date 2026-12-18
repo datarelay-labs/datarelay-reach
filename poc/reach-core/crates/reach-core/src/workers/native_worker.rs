@@ -407,6 +407,138 @@ impl Workers {
             .await
     }
 
+    pub(super) async fn read_pinned_native_observation(
+        transport: &PinnedNative<'_>,
+        page: &str,
+        tenant: Option<&str>,
+        input: Value,
+        bounds: &crate::pages::Bounds,
+    ) -> Result<Value, &'static str> {
+        if tenant.is_some_and(|tenant| !transport.tenant_current(page, tenant))
+            || !transport.current().await
+        {
+            return Err("ROUTE_UNAVAILABLE");
+        }
+        if bounds.cancellation.is_cancelled() {
+            return Err("DEADLINE_REACHED");
+        }
+        let remaining = bounds
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        if remaining <= 1100 {
+            return Err("DEADLINE_REACHED");
+        }
+        let outcome = transport
+            .call(PageCall {
+                operation: "native_read".into(),
+                page: page.into(),
+                input: input.clone(),
+                deadline_ms: remaining - 1100,
+                cancellation: bounds.cancellation.clone(),
+            })
+            .await;
+        if !transport.current().await {
+            return Err("ROUTE_UNAVAILABLE");
+        }
+        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+            return Err("DEADLINE_REACHED");
+        }
+        match crate::native::validate_inspection(&transport.record, page, &input, outcome) {
+            PageOutcome::Done { body, pages }
+                if pages.iter().any(|p| p == page) && body["status"] == "OK" =>
+            {
+                Ok(body)
+            }
+            PageOutcome::Done { body, .. } | PageOutcome::Bare(body) if body["status"] != "OK" => {
+                Err(match body["status"].as_str() {
+                    Some("NOT_OBSERVED") => "NOT_OBSERVED",
+                    Some("REVISION_CHANGED") => "REVISION_CHANGED",
+                    Some("LIMIT_EXCEEDED") => "LIMIT_EXCEEDED",
+                    Some("FORBIDDEN") => "FORBIDDEN",
+                    Some("AUTH_REQUIRED") => "AUTH_REQUIRED",
+                    Some("DEADLINE_REACHED") => "DEADLINE_REACHED",
+                    Some("BROWSER_BUSY") => "BROWSER_BUSY",
+                    Some("ROUTE_UNAVAILABLE") => "ROUTE_UNAVAILABLE",
+                    _ => "UPSTREAM_ERROR",
+                })
+            }
+            PageOutcome::Timeout | PageOutcome::Cancelled => Err("DEADLINE_REACHED"),
+            PageOutcome::Busy => Err("BROWSER_BUSY"),
+            _ => Err("ROUTE_UNAVAILABLE"),
+        }
+    }
+
+    /// Batch the existing fixed-account non-effecting historical preview.
+    /// Every leaf is independently validated; no partial artifact on failure.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_ath_historical_preview(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        revision: crate::native::PreviewRevision<'_>,
+        windows: &[(u64, u64)],
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(mut plan) = crate::native::HistoricalPreview::new(revision, windows) else {
+            return crate::tools::status("INVALID_INPUT");
+        };
+        let Some(transport) = self.pin_native(scope, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let Some(artifacts) = transport.artifacts().await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let check = || {
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                return Err("DEADLINE_REACHED");
+            }
+            if !transport.ready() {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            Ok(())
+        };
+        let response = async {
+            for input in plan.inputs.clone() {
+                let body =
+                    Self::read_pinned_native_observation(&transport, page, None, input, &bounds)
+                        .await?;
+                plan.admit(body["data"].clone())?;
+            }
+            check()?;
+            if !transport.current().await {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            let mut evidence = plan.finish()?;
+            evidence["site_id"] = json!(site);
+            evidence["page_id"] = json!(page);
+            evidence["observed_at_ms"] = json!(now());
+            evidence["allocation_sha256"] = json!(soc_analysis::allocation_digest(
+                scope,
+                &transport.lease,
+                &transport.record
+            ));
+            let reply = tokio::task::block_in_place(|| {
+                artifacts
+                    .lock()
+                    .unwrap()
+                    .store_generated_json(&evidence, check)
+            });
+            let data = reply
+                .data
+                .filter(|_| reply.status == "OK")
+                .ok_or(reply.status)?;
+            Ok(crate::pages::annotate(
+                json!({"status":"OK","data":data}),
+                site,
+                Some(page),
+            ))
+        }
+        .await;
+        self.finish_native_artifact(scope, response.unwrap_or_else(crate::tools::status))
+    }
+
     /// Capture or compare a selected watcher's lifecycle observations using
     /// one exact work allocation and the existing validated read endpoint.
     #[allow(dead_code, clippy::too_many_arguments)]
@@ -472,7 +604,7 @@ impl Workers {
             let result = Self::read_pinned_native_observation(
                 &transport,
                 page,
-                tenant,
+                Some(tenant),
                 input.clone(),
                 &bounds,
             )

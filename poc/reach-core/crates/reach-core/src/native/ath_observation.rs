@@ -132,3 +132,84 @@ fn delta(before: &BTreeMap<&str, &Value>, after: &BTreeMap<&str, &Value>) -> Val
         "no_longer_in_observation_count":before.keys().filter(|k| !after.contains_key(*k)).count(),
         "changed_observation_count":after.iter().filter(|(k,v)| before.get(*k).is_some_and(|b| b!=*v)).count()})
 }
+
+/// One immutable revision set for a bounded exact historical review. Never
+/// renders a query or points the Worker at a new endpoint.
+pub(crate) struct PreviewRevision<'a> {
+    pub id: &'a str,
+    pub query: &'a str,
+    pub definition: Option<&'a str>,
+    pub profile: Option<&'a str>,
+}
+
+pub(crate) struct HistoricalPreview {
+    pub inputs: Vec<Value>,
+    context: Value,
+    rows: Vec<Value>,
+}
+
+impl HistoricalPreview {
+    pub(crate) fn new(revision: PreviewRevision<'_>, windows: &[(u64, u64)]) -> Option<Self> {
+        if !(2..=4).contains(&windows.len()) || windows.windows(2).any(|w| w[0].1 >= w[1].0) {
+            return None;
+        }
+        let inputs = windows
+            .iter()
+            .map(|&(start, end)| {
+                super::AthRead::PinnedPreview {
+                    id: revision.id,
+                    start,
+                    end,
+                    query_revision: revision.query,
+                    definition_revision: revision.definition,
+                    profile_revision: revision.profile,
+                }
+                .input()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let context = json!({"subject_id":revision.id,"query_revision":revision.query,
+            "definition_revision":revision.definition,"profile_revision":revision.profile,
+            "kind":if revision.definition.is_some() {"ath"} else {"saved_query"}});
+        Some(Self {
+            inputs,
+            context,
+            rows: Vec::new(),
+        })
+    }
+
+    pub(crate) fn admit(&mut self, data: Value) -> Result<(), &'static str> {
+        if let Some(first) = self.rows.first() {
+            for key in ["query_id", "minimum_hits"] {
+                if data.get(key) != first.get(key) {
+                    return Err("REVISION_CHANGED");
+                }
+            }
+        }
+        self.rows.push(data);
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> Result<Value, &'static str> {
+        if self.rows.len() != self.inputs.len() {
+            return Err("INVALID_INPUT");
+        }
+        let match_windows = self
+            .rows
+            .iter()
+            .filter(|r| r["match_observed"] == true)
+            .count();
+        let threshold_windows = (!self.context["definition_revision"].is_null()).then(|| {
+            self.rows
+                .iter()
+                .filter(|r| r["threshold_met"] == true)
+                .count()
+        });
+        Ok(
+            json!({"format":"reach-native-ath-historical-preview-v1","subject":self.context,
+            "window_count":self.rows.len(),"match_observed_window_count":match_windows,
+            "threshold_met_window_count":threshold_windows,"windows":self.rows,
+            "snapshot":"non_atomic","completeness":"unverified","attribution":"unverified",
+            "execution_authority":"unverified","effect":"none"}),
+        )
+    }
+}

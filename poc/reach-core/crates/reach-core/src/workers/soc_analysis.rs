@@ -388,7 +388,7 @@ impl Workers {
         let body = match Self::read_pinned_native_observation(
             &transport,
             page,
-            tenant,
+            Some(tenant),
             plan.input(),
             &bounds,
         )
@@ -421,65 +421,6 @@ impl Workers {
             _ => crate::tools::status(reply.status),
         };
         self.finish_native_artifact(scope, answer)
-    }
-
-    pub(super) async fn read_pinned_native_observation(
-        transport: &PinnedNative<'_>,
-        page: &str,
-        tenant: &str,
-        input: Value,
-        bounds: &crate::pages::Bounds,
-    ) -> Result<Value, &'static str> {
-        if !transport.tenant_current(page, tenant) || !transport.current().await {
-            return Err("ROUTE_UNAVAILABLE");
-        }
-        if bounds.cancellation.is_cancelled() {
-            return Err("DEADLINE_REACHED");
-        }
-        let remaining = bounds
-            .deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis() as u64;
-        if remaining <= 1100 {
-            return Err("DEADLINE_REACHED");
-        }
-        let outcome = transport
-            .call(PageCall {
-                operation: "native_read".into(),
-                page: page.into(),
-                input: input.clone(),
-                deadline_ms: remaining - 1100,
-                cancellation: bounds.cancellation.clone(),
-            })
-            .await;
-        if !transport.current().await {
-            return Err("ROUTE_UNAVAILABLE");
-        }
-        if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
-            return Err("DEADLINE_REACHED");
-        }
-        match crate::native::validate_inspection(&transport.record, page, &input, outcome) {
-            PageOutcome::Done { body, pages }
-                if pages.iter().any(|p| p == page) && body["status"] == "OK" =>
-            {
-                Ok(body)
-            }
-            PageOutcome::Done { body, .. } | PageOutcome::Bare(body) if body["status"] != "OK" => {
-                Err(match body["status"].as_str() {
-                    Some("NOT_OBSERVED") => "NOT_OBSERVED",
-                    Some("LIMIT_EXCEEDED") => "LIMIT_EXCEEDED",
-                    Some("FORBIDDEN") => "FORBIDDEN",
-                    Some("AUTH_REQUIRED") => "AUTH_REQUIRED",
-                    Some("DEADLINE_REACHED") => "DEADLINE_REACHED",
-                    Some("BROWSER_BUSY") => "BROWSER_BUSY",
-                    Some("ROUTE_UNAVAILABLE") => "ROUTE_UNAVAILABLE",
-                    _ => "UPSTREAM_ERROR",
-                })
-            }
-            PageOutcome::Timeout | PageOutcome::Cancelled => Err("DEADLINE_REACHED"),
-            PageOutcome::Busy => Err("BROWSER_BUSY"),
-            _ => Err("ROUTE_UNAVAILABLE"),
-        }
     }
 
     /// Verify a stored analysis at review time without preparing any effect.
@@ -520,7 +461,7 @@ impl Workers {
             let result = Self::read_pinned_native_observation(
                 &transport,
                 page,
-                tenant,
+                Some(tenant),
                 review.input(),
                 &bounds,
             )

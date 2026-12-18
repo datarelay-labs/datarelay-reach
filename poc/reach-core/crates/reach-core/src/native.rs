@@ -6,7 +6,7 @@ mod intent;
 #[allow(unused_imports)]
 pub(crate) use config_review::{ConfigKind, ConfigReview, ConfigTarget};
 mod soc;
-pub(crate) use ath_observation::AthObservation;
+pub(crate) use ath_observation::{AthObservation, HistoricalPreview, PreviewRevision};
 pub(crate) use intent::{validate_inspection, NativeScheduleTransport, ScheduleExecution};
 pub(crate) use soc::{
     load_alert_comment_observation, load_alert_comment_observation_page,

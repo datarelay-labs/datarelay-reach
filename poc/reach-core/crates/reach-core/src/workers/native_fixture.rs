@@ -265,6 +265,12 @@ async fn private_native_ath_observation_baseline() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_historical_preview_batch() {
+    run_fixture(Fault::HistoricalPreviewBatch).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_selected_investigation_artifact() {
     run_fixture(Fault::SelectedInvestigation).await;
 }
@@ -515,6 +521,7 @@ enum Fault {
     AthLifecycle,
     SelectedQueries,
     SelectedAthObservation,
+    HistoricalPreviewBatch,
     WorkTenantBinding,
     SelectedInvestigation,
     CaseEvidence,
@@ -543,6 +550,7 @@ async fn run_fixture(mode: Fault) {
     let manual = mode == Fault::ManualPlan || manual_dispatch;
     let soc = mode == Fault::SocRead;
     let lifecycle = mode == Fault::AthLifecycle;
+    let historical_batch = mode == Fault::HistoricalPreviewBatch;
     let receipt_epoch = mode == Fault::ReceiptEpoch;
     let case_evidence = mode == Fault::CaseEvidence;
     let config_review = matches!(mode, Fault::ConfigReview(_));
@@ -562,6 +570,7 @@ async fn run_fixture(mode: Fault) {
     let fault = mode != Fault::None
         && !soc
         && !lifecycle
+        && !historical_batch
         && !config_review
         && !selected
         && !compound
@@ -4625,6 +4634,121 @@ async fn run_fixture(mode: Fault) {
                 ])
             );
             assert_eq!(counts["effects"], 0);
+            return;
+        }
+        if historical_batch {
+            use crate::native::{AthRead, PreviewRevision};
+            let query = workers
+                .read_native_ath(
+                    &scope,
+                    &id,
+                    &page,
+                    AthRead::SavedDefinition("query-1"),
+                    bounds(),
+                )
+                .await;
+            let watcher = workers
+                .read_native_ath(
+                    &scope,
+                    &id,
+                    &page,
+                    AthRead::WatcherDefinition("watcher-1"),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(query["status"], "OK", "{query}");
+            assert_eq!(watcher["status"], "OK", "{watcher}");
+            let q = query["data"]["definition_revision"].as_str().unwrap();
+            let w = watcher["data"]["definition_revision"].as_str().unwrap();
+            let windows = [(1000, 2000), (3000, 4000)];
+            let run = |watcher, windows| {
+                workers.native_ath_historical_preview(
+                    &scope,
+                    &id,
+                    &page,
+                    PreviewRevision {
+                        id: if watcher { "watcher-1" } else { "query-1" },
+                        query: q,
+                        definition: watcher.then_some(w),
+                        profile: None,
+                    },
+                    windows,
+                    bounds(),
+                )
+            };
+            assert_eq!(
+                run(false, &[(1000, 2000), (2000, 3000)]).await,
+                json!({"status":"INVALID_INPUT"})
+            );
+            assert_eq!(
+                run(false, &[(1000, 2000)]).await,
+                json!({"status":"INVALID_INPUT"})
+            );
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "preview-batch-normal").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            for watcher in [false, true] {
+                let receipt = run(watcher, &windows).await;
+                assert_eq!(receipt["status"], "OK", "{receipt}");
+                let Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Data { bytes, .. })) =
+                    workers
+                        .artifact(
+                            member,
+                            &scope.work,
+                            &id,
+                            ArtifactOp::Read {
+                                id: receipt["data"]["id"].as_str().unwrap().to_owned(),
+                                options: reach_artifact::ReadOptions::default(),
+                            },
+                        )
+                        .await
+                else {
+                    panic!("missing preview artifact")
+                };
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                use sha2::{Digest, Sha256};
+                assert_eq!(
+                    receipt["data"]["sha256"],
+                    format!("{:x}", Sha256::digest(&bytes))
+                );
+                assert_eq!(body["window_count"], 2);
+                assert_eq!(body["match_observed_window_count"], 1);
+                assert_eq!(
+                    body["threshold_met_window_count"],
+                    if watcher { json!(1) } else { Value::Null }
+                );
+                assert_eq!(body["windows"][0]["reported_total"], 3);
+                assert_eq!(body["windows"][1]["reported_total"], 0);
+                assert_eq!(body["effect"], "none");
+                assert_eq!(body["snapshot"], "non_atomic");
+            }
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "preview-batch-late-drift"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                run(true, &windows).await,
+                json!({"status":"REVISION_CHANGED"})
+            );
+            let Some(ArtifactAnswer::Reply(list)) = workers
+                .artifact(member, &scope.work, &id, ArtifactOp::List)
+                .await
+            else {
+                panic!("missing list")
+            };
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 2);
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "preview-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({
+                    "previewRequests":6,"validPreviews":6,"manualWrites":0,"writes":0,"creationWrites":0
+                })
+            );
             return;
         }
         if lifecycle {

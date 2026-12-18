@@ -63,6 +63,7 @@ let lifecycleActive=false,lifecycleMissing=false,lifecycleDrift=false,lifecycleR
 let socMode="normal",socOffsets=[];
 let renameWrites=0,validRenames=0,queryName="Fixture query",renameFault=process.argv.includes("--rename-lost"),renameDrift=process.argv.includes("--rename-drift");
 let manualWrites=0,validManualWrites=0,previewRequests=0,validPreviews=0,previewDrift=false,queryDrift=false,previewWrongHit=false;
+let previewBatchMode="off";
 let fixedPreviewFault="normal",fixedLeafFault="normal";
 let watcherName="Fixture ATH",minimumHits=2,watcherQuery="query-1";
 let recoveryWitness="exact",recoveryWitnessReads=0;
@@ -451,6 +452,14 @@ const server=https.createServer({key,cert},async(req,res)=>{
    const expected={type:"query",cust_id:identity.cust_id,data_source:["aella-ser-*"],time_range:{type:"absolute",from:1,to:2},conditions,limit:1};
    if(workflowHoldPreview)return;
    if(workflowPreviewBlocked)return json({},503);
+   if(previewBatchMode!=="off"){
+     const second=isDeepStrictEqual(body,{...expected,time_range:{type:"absolute",from:3,to:4}});
+     if(!second&&!isDeepStrictEqual(body,expected))return json({},400);
+     validPreviews++;
+     if(second&&previewBatchMode==="late-drift")queryDrift=true;
+     return second?json({data:{total:0,results:[]}}):
+       json({data:{total:3,results:[{_source:{tenantid:identity.cust_id,event_type:"fixture-event",timestamp:1500}}]}});
+   }
    const workflowConditions=structuredClone(created.get("query-created")?.conditions);
    const workflowCompound=workflow&&created.get("query-created")?.name==="New fixture compound query";
    if(workflowCompound){workflowConditions.conditions.reverse();for(const b of workflowConditions.conditions)b.conditions.reverse();}
@@ -599,6 +608,7 @@ commands.on("line",line=>{
      fixedPreviewFault=next;process.stdout.write(JSON.stringify({fault:next})+"\n");
    }
  }
+ if(line==="preview-batch-normal"||line==="preview-batch-late-drift"){previewBatchMode=line.slice(14);process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="preview-count")process.stdout.write(JSON.stringify({previewRequests,validPreviews,manualWrites,writes,creationWrites})+"\n");
  if(line==="preview-wrong-hit"){previewWrongHit=true;process.stdout.write(JSON.stringify({wrongHit:true})+"\n");}
  if(line==="preview-drift"){previewDrift=true;process.stdout.write(JSON.stringify({drift:true})+"\n");}
