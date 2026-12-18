@@ -2190,6 +2190,84 @@ async fn run_fixture(mode: Fault) {
                     .await;
                 assert_eq!(rejected, json!({"status":error}));
             }
+            let analysis_raw = serde_json::to_vec(&json!({
+                "tenant_id":"tenant-a","target":{"kind":"case","id":"case-tenant-a"},
+                "analysis_timestamp_ms":crate::now(),"model":"fixture","model_version":"1",
+                "assessment":{"summary":"Retained Case sources","verdict":"unknown_inconclusive",
+                    "confidence":40,"key_findings":[],"supporting_evidence":[],"mitre_attack":[],
+                    "investigation_reasoning":"Fixture only","impact_assessment":"Unknown",
+                    "timeline":[],"related_entities":[],"recommended_actions":[]},"alerts":[]
+            }))
+            .unwrap();
+            for (receipts, expected, count, next) in [
+                (vec![first.clone()], "retained_prefix", 32, json!(32)),
+                (
+                    vec![first.clone(), last.clone()],
+                    "retained_observed_set",
+                    36,
+                    Value::Null,
+                ),
+            ] {
+                let reply = workers
+                    .native_soc_analysis_artifact(
+                        &scope,
+                        &id,
+                        &page,
+                        "tenant-a",
+                        &target,
+                        &receipts,
+                        &analysis_raw,
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(reply["status"], "OK", "{reply}");
+                let reach_artifact::ReadOutcome::Data { bytes, .. } = store.lock().unwrap().read(
+                    reply["data"]["id"].as_str().unwrap(),
+                    &reach_artifact::ReadOptions {
+                        offset: Some(0),
+                        limit: Some(4 * 1024 * 1024),
+                        defer_delivery: true,
+                    },
+                ) else {
+                    panic!("analysis was not retained")
+                };
+                let v: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    v["coverage"]["case_source_chain"],
+                    json!({
+                        "state":expected,"retained_source_document_count":count,
+                        "observed_alert_count":36,"next_offset":next,
+                        "snapshot":"non_atomic","completeness":"unverified"
+                    })
+                );
+                assert_eq!(v["coverage"]["native_source_alert_count"], count);
+                assert_eq!(v["coverage"]["original_event_coverage"], "unverified");
+                assert_eq!(
+                    v["source_artifacts"].as_array().unwrap().len(),
+                    receipts.len() + 1
+                );
+            }
+            for (receipts, error) in [
+                (vec![last.clone()], "REVISION_CHANGED"),
+                (vec![last.clone(), first.clone()], "REVISION_CHANGED"),
+                (vec![first.clone(), first.clone()], "INVALID_INPUT"),
+                (vec![first.clone(), wrong.clone()], "INVALID_INPUT"),
+                (vec![wrong.clone()], "ARTIFACT_UNAVAILABLE"),
+            ] {
+                let rejected = workers
+                    .native_soc_analysis_artifact(
+                        &scope,
+                        &id,
+                        &page,
+                        "tenant-a",
+                        &target,
+                        &receipts,
+                        &analysis_raw,
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(rejected, json!({"status":error}));
+            }
             writeln!(fixture.0.stdin.as_mut().unwrap(), "case-evidence-count").unwrap();
             line.clear();
             output.read_line(&mut line).unwrap();
