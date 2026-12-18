@@ -20,7 +20,8 @@ const dp = {origin:"https://app.example.test", source:"ca", pin:"sha256//" + Buf
 const security = ["cache-control", "referrer-policy", "x-content-type-options", "content-security-policy", "content-type", "location"];
 const cookieOf = (reply, name) => [reply.headers["set-cookie"] ?? []].flat().find(row => row.startsWith(name + "="))?.split(";")[0];
 const normalize = text => text.replace(/[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])/gu, "<opaque>")
-  .replace(/(name="site_id" value=")[0-9a-f-]{36}/gu, "$1<site>");
+  .replace(/(name="site_id" value=")[0-9a-f-]{36}/gu, "$1<site>")
+  .replace(/(id="site-)[0-9a-f-]{36}/gu, "$1<site>");
 
 function exchange(app, path, {cookie, form, from = origin} = {}) {
   const req = new IncomingMessage(new PassThrough());

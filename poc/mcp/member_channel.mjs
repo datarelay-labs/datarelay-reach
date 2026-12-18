@@ -161,13 +161,14 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
   const field=(name,value)=>'<input type="hidden" name="'+name+'" value="'+esc(value)+'">';
   const manager=registry?'<h2>Registered sites</h2><p>Settings and management. To sign in to a site, open the link your assistant gives you; you do not need this page.</p>'+registry.list(current.member).map(site=>{
    const auth=workingSites?.status(current.member,site.site_id)?.auth_state??"none";
-   return '<form method="post" action="'+PREFIX+'/sites">'+field("site_id",site.site_id)+
+   return '<h3 id="site-'+esc(site.site_id)+'">'+esc(site.alias)+'</h3><p>Registered \u00b7 Browser enabled \u00b7 Native API unavailable</p>'+
+    '<form method="post" action="'+PREFIX+'/sites">'+field("site_id",site.site_id)+
     '<label>Alias <input name="alias" maxlength="'+siteAliasLimit+'" value="'+esc(site.alias)+'"></label> '+
     '<label>HTTPS origin <input name="origin" value="'+esc(site.origin)+'"></label> '+
     (site.kind==="dp"?'DP account '+esc(site.account)+' ':"")+
     '<span data-auth="'+esc(auth)+'">'+esc(authLabel(auth))+'</span> <button name="action" value="update">Save changes</button> '+
     '<button name="action" value="login">Start or redo sign-in</button> '+
-    '<button name="action" value="close">End working session</button> '+
+    '<button name="action" value="close">End working session for this app across all Work</button> '+
     '<button name="action" value="remove">Delete</button></form>';
   }).join("")+
    '<form method="post" action="'+PREFIX+'/batch"><label>Web application HTTPS origins (one per line) <textarea name="origins"></textarea></label> '+
