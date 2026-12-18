@@ -328,14 +328,11 @@ fn read(transaction: &Txn, key: &str) -> Result<Vec<Site>, Status> {
     transaction
         .get(NAMESPACE, key)
         .map_err(|_| STORAGE)?
-        .map_or_else(
-            || Ok(Vec::new()),
-            |bytes| serde_json::from_slice(bytes).map_err(|_| STORAGE),
-        )
+        .map_or_else(|| Ok(Vec::new()), decode_registry)
 }
 
 fn save(mut transaction: Txn, key: &str, sites: &[Site]) -> Result<(), Status> {
-    let mut bytes = serde_json::to_vec(sites).map_err(|_| STORAGE)?;
+    let mut bytes = encode_registry(sites)?;
     bytes.push(b'\n');
     transaction
         .put(NAMESPACE, key, bytes)
@@ -381,4 +378,80 @@ pub(crate) fn iso_date(ms: u64) -> String {
         ms / 1000 % 60,
         ms % 1000
     )
+}
+
+// Keep the legacy array and all Site fields readable by the rollback binary.
+// A capability is a registration preference, never proof of a provider or sign-in.
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct ApplicationV1 {
+    version: u8,
+    browser: bool,
+    native_candidate: bool,
+}
+
+impl Site {
+    fn application(&self) -> ApplicationV1 {
+        ApplicationV1 {
+            version: 1,
+            browser: true,
+            native_candidate: self.kind == Kind::Dp,
+        }
+    }
+}
+
+fn decode_registry(bytes: &[u8]) -> Result<Vec<Site>, Status> {
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(bytes).map_err(|_| STORAGE)?;
+    let mut ids = HashSet::new();
+    rows.into_iter()
+        .map(|mut row| {
+            let capability = row.as_object_mut().ok_or(STORAGE)?.remove("application");
+            let site: Site = serde_json::from_value(row).map_err(|_| STORAGE)?;
+            if !ids.insert(site.site_id) {
+                return Err(STORAGE);
+            }
+            if let Some(v) = capability {
+                if serde_json::from_value::<ApplicationV1>(v).map_err(|_| STORAGE)?
+                    != site.application()
+                {
+                    return Err(STORAGE);
+                }
+            }
+            Ok(site)
+        })
+        .collect()
+}
+
+fn encode_registry(sites: &[Site]) -> Result<Vec<u8>, Status> {
+    let mut rows = serde_json::to_value(sites).map_err(|_| STORAGE)?;
+    for (row, site) in rows.as_array_mut().ok_or(STORAGE)?.iter_mut().zip(sites) {
+        row["application"] = serde_json::to_value(site.application()).map_err(|_| STORAGE)?;
+    }
+    serde_json::to_vec(&rows).map_err(|_| STORAGE)
+}
+
+#[test]
+fn portal_registry_rollback() {
+    let legacy=include_bytes!("../../../contract/state/registered-sites/49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264.json");
+    let mut sites = decode_registry(legacy).unwrap();
+    for account in ["one", "two"] {
+        let mut site = sites[0].clone();
+        site.kind = Kind::Dp;
+        site.account = Some(account.into());
+        site.site_id = Uuid::new_v4();
+        sites.push(site);
+    }
+    let v1 = encode_registry(&sites).unwrap();
+    assert!(decode_registry(&v1).unwrap() == sites);
+    let old: Vec<Site> = serde_json::from_slice(&v1).unwrap();
+    assert!(decode_registry(&serde_json::to_vec(&old).unwrap()).unwrap() == sites);
+    for bad in [
+        serde_json::json!(null),
+        serde_json::json!({"version":2,"browser":true,"native_candidate":false}),
+        serde_json::json!({"version":1,"browser":true,"native_candidate":false,"unknown":true}),
+    ] {
+        let mut rows: serde_json::Value = serde_json::from_slice(&v1).unwrap();
+        rows[0]["application"] = bad;
+        assert!(decode_registry(&serde_json::to_vec(&rows).unwrap()).is_err());
+    }
 }
