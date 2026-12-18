@@ -9,7 +9,7 @@
 | PH-FR-04 | Trusted Native Login in portal/task flow; distinguish registration/auth/runtime, expiry, reconnect, revoke, verified identity. |
 | PH-FR-05 | Admin member/status/role, health/capacity/audit through Foundation; no cross-member secrets or impersonation. |
 | PH-FR-06 | Preserve O-22/O-21; no permanent target passwords in P0; future providers separately gated. |
-[Full contract](PORTAL_AUTHENTICATION_CONTRACT.md).
+[Full contract](PORTAL_AUTHENTICATION_CONTRACT.md) · [Nine-screen design baseline](REACH_PORTAL_UI_BASELINE.md).
 
 Normative scope: PROJECT_CHARTER. The requirements below describe the Rev20 browser milestone; the broader DataRelay Reach product includes the standalone Web/Native RDP (IronRDP-only) platform gate and optional Native API Plugin described in ROADMAP. AI business decisions are outside the product.
 

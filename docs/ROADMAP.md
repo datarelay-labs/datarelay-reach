@@ -1,5 +1,9 @@
 # DataRelay Reach — Development roadmap — Rev20
 
+## Integrated delivery order — owner decision, 2026-12-18
+
+**Full approved implementation first; functional verification, comprehensive testing and tuning second.** #92 Browser/IronRDP, #98 Native API and #101 external portal advance in parallel with one owner per worktree. Finish coherent workflow blocks; during implementation retain only essential compile/contract/safety checks and automatic required CI, without routine manual full CI between small edits. Pin the integrated candidate after feature completion, then run functional and full/live tests, tune against measurements and finalize CI. Preserve existing acceptance criteria and approval boundaries. [Claude → Codex execution and limit-reset handoff](REACH_IMPLEMENTATION_HANDOFF.md) · [External UI screen baseline](REACH_PORTAL_UI_BASELINE.md).
+
 ## O-23 — Foundation-backed self-service portal and unified authentication (owner decision, 2026-12-17)
 
 **State: PH1 IN PROGRESS — source inventory recorded; no runtime implementation.** [PH1 inventory](PORTAL_FOUNDATION_INVENTORY.md) records existing member console, registry, OAuth, work authority, SDK dependency and remaining migration/conformance gates. [Portal/authentication contract](PORTAL_AUTHENTICATION_CONTRACT.md): PH1–PH5 P0 inventory/SDK, connection/auth model, user portal/MCP self-service, integrated admin/runtime, acceptance; PH6 P1 independent API credentials and external vault feasibility; persistent target passwords only after separate security design and owner approval. P2 enterprise authentication/optimization on demand. Preserve O-22, O-21 ATH/SOC, standalone Browser/IronRDP and release gates. Coordinate Foundation PF-5B/PF-8 upstream. No implementation/deploy/auth-policy change claimed.
