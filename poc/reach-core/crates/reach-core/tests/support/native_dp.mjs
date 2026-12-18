@@ -30,7 +30,7 @@ const sharedConditions={modifier:"or",conditions:[{modifier:"and",conditions:[
 
 let investigationMode="normal",investigationCaseReads=0,investigationRelationReads=0,investigationAlertReads=0;
 const reportPeriodMode=process.argv.includes("--report-period");
-let periodRepeatedKeys=false;
+let periodRepeatedKeys=false,periodSourceDrift=false,periodSourceReads=[];
 const caseEvidenceMode=process.argv.includes("--case-evidence");
 let caseEvidenceFault="normal",caseEvidenceReads=0,caseEvidenceRelations=0,reviewDriftAt=null;
 const evidenceRefs=tenant=>Array.from({length:caseEvidenceFault==="empty"||caseEvidenceFault==="missing"?0:caseEvidenceFault==="ten-alerts"?10:caseEvidenceFault.startsWith("large-")?36:5},(_,i)=>
@@ -180,6 +180,16 @@ const server=https.createServer({key,cert},async(req,res)=>{
          ...(batchId===1&&investigationMode==="batch-comment-malformed"?{comments:[{comment:"malformed"}]}:{}),
          ...(batchId===1&&investigationMode==="batch-comment-limit"?{fixture_padding:"x".repeat(140000)}:{})}};
        return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[row]}}});
+     }
+     if(reportPeriodMode&&q.size===1){
+       const index="aella-ser-fixture", id=must?.[2]?.ids?.values?.[0];
+       const starts=[0,3600000], start=starts.find(start=>id==="report-"+tenant+"-"+start+"-0");
+       if(start===undefined||!isDeepStrictEqual(must,[{term:{"tenantid.keyword":tenant}},{term:{_index:index}},{ids:{values:[id]}}]))return json({},400);
+       periodSourceReads.push(id);
+       return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[{
+         _id:id,_index:index,_source:{tenantid:tenant,timestamp:start+120000,
+         score:periodSourceDrift&&start===3600000?81:80,event_type:"fixture-event",fixture_exact:true}
+       }]}}});
      }
      const isPage=q.size===5&&q.from===0&&isDeepStrictEqual(q.sort,[{timestamp:{order:"desc"}}])&&
        isDeepStrictEqual(must,[{range:{timestamp:{gte:1000,lte:2000}}},{range:{score:{gte:70}}},{term:{"tenantid.keyword":tenant}}]);
@@ -602,6 +612,8 @@ commands.on("line",line=>{
    }
  }
  if(line==="review-count")process.stdout.write(JSON.stringify({queryReads:reviewQueryReads,watcherReads:reviewWatcherReads,inventoryReads:reviewInventoryReads,posts:reviewPosts,effects:selectedEffects})+"\n");
+ if(line==="report-period-source-drift"){periodSourceDrift=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
+ if(line==="report-period-source-count")process.stdout.write(JSON.stringify({reads:periodSourceReads,effects:selectedEffects})+"\n");
  if(line==="report-period-repeat"){periodRepeatedKeys=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-count")process.stdout.write(JSON.stringify({requests:selectedRequests,effects:selectedEffects,details:selectedDetails,caseReads:selectedCaseReads,watcherPaths:selectedWatcherPaths,eventRequests:selectedEventRequests,reportRequests:selectedReportRequests,historyReads:selectedHistoryReads})+"\n");
  if(["soc-full","soc-foreign","soc-report","soc-report-foreign"].includes(line)){socMode=line.slice(4);socOffsets=[];process.stdout.write(JSON.stringify({ready:true})+"\n");}

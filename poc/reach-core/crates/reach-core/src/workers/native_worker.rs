@@ -1050,6 +1050,72 @@ impl Workers {
         self.finish_native_artifact(scope, answer)
     }
 
+    /// Follow exact retained references across one verified period report.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_period_source_batch(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        period: &crate::native::AnalysisSource<'_>,
+        refs: &[(&str, &str)],
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(transport) = self.pin_native(scope, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
+        let Some(artifacts) = transport.artifacts().await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let check = || {
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                return Err("DEADLINE_REACHED");
+            }
+            if !transport.tenant_current(page, tenant) {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            Ok(())
+        };
+        let plan = tokio::task::block_in_place(|| {
+            crate::native::load_period_source_followup(
+                &mut artifacts.lock().unwrap(),
+                period,
+                tenant,
+                refs,
+                site,
+                page,
+                &soc_analysis::allocation_digest(scope, &transport.lease, &transport.record),
+                now(),
+                check,
+            )
+        });
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(code) => return self.finish_native_scope(scope, crate::tools::status(code)),
+        };
+        let mut answer = self
+            .native_soc_artifact_pinned(
+                &transport,
+                page,
+                plan.inputs[0].clone(),
+                bounds,
+                plan.inputs.len(),
+                Some(plan.inputs.clone()),
+                Some(&plan),
+            )
+            .await;
+        if answer["status"] == "OK" {
+            answer["data"]["period_receipt"] = json!({"id":period.id,"sha256":period.sha256});
+            answer["data"]["source_record_family"] = json!("ser");
+            answer["data"]["original_event_coverage"] = json!("unverified");
+        }
+        self.finish_native_artifact(scope, answer)
+    }
+
     /// Same admitted allocation for the entire receipt-driven workflow.
     #[allow(clippy::too_many_arguments)]
     async fn native_soc_receipt_followup_pinned(

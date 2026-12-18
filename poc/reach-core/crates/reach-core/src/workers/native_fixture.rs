@@ -4419,6 +4419,129 @@ async fn run_fixture(mode: Fault) {
             let upstream_after: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(upstream_before, upstream_after);
             assert_eq!(upstream_after["effects"], 0);
+            let period_receipt = receipt(&result);
+            let wrong = crate::native::AnalysisSource {
+                id: period_receipt.id,
+                sha256: first.sha256,
+            };
+            let idx = "aella-ser-fixture";
+            let one = ("report-tenant-a-0-0", idx);
+            let two = ("report-tenant-a-3600000-0", idx);
+            for (source, refs, expected) in [
+                (
+                    &period_receipt,
+                    vec![one, ("outside-observed-period", idx)],
+                    "NOT_OBSERVED",
+                ),
+                (&period_receipt, vec![one, one], "INVALID_INPUT"),
+                (&wrong, vec![one, two], "ARTIFACT_UNAVAILABLE"),
+            ] {
+                assert_eq!(
+                    workers
+                        .native_soc_period_source_batch(
+                            &scope,
+                            &id,
+                            &page,
+                            "tenant-a",
+                            source,
+                            &refs,
+                            bounds()
+                        )
+                        .await,
+                    json!({"status":expected})
+                );
+            }
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "report-period-source-count"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"reads":[],"effects":0})
+            );
+            let batch = workers
+                .native_soc_period_source_batch(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &period_receipt,
+                    &[one, two],
+                    bounds(),
+                )
+                .await;
+            assert_eq!(batch["status"], "OK", "{batch}");
+            assert_eq!(batch["data"]["source_document_count"], 2);
+            assert_eq!(
+                batch["data"]["period_receipt"]["sha256"],
+                period_receipt.sha256
+            );
+            assert_eq!(batch["data"]["original_event_coverage"], "unverified");
+            let Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Data { bytes, .. })) =
+                workers
+                    .artifact(
+                        member,
+                        &scope.work,
+                        &id,
+                        ArtifactOp::Read {
+                            id: batch["data"]["id"].as_str().unwrap().into(),
+                            options: reach_artifact::ReadOptions::default(),
+                        },
+                    )
+                    .await
+            else {
+                panic!("period source batch missing")
+            };
+            assert_eq!(
+                batch["data"]["sha256"],
+                format!("{:x}", Sha256::digest(&bytes))
+            );
+            let raw: Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(crate::native::valid_ser_source_batch(&raw));
+            assert_eq!(raw["pages"][0]["parameters"]["id"], one.0);
+            assert_eq!(raw["pages"][1]["parameters"]["id"], two.0);
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "report-period-source-drift"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                workers
+                    .native_soc_period_source_batch(
+                        &scope,
+                        &id,
+                        &page,
+                        "tenant-a",
+                        &period_receipt,
+                        &[one, two],
+                        bounds()
+                    )
+                    .await,
+                json!({"status":"REVISION_CHANGED"})
+            );
+            let Some(ArtifactAnswer::Reply(list)) = workers
+                .artifact(member, &scope.work, &id, ArtifactOp::List)
+                .await
+            else {
+                panic!("period source Artifact list missing")
+            };
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 8);
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "report-period-source-count"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"reads":[one.0,two.0,one.0,two.0],"effects":0})
+            );
             return;
         }
         if selected {

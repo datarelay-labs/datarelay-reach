@@ -1381,6 +1381,31 @@ pub(crate) fn load_selected_report_period<E: reach_artifact::Env>(
     now_ms: u64,
     check: impl Fn() -> Result<(), &'static str>,
 ) -> Result<Value, &'static str> {
+    compose_selected_report_period(
+        store,
+        inputs,
+        tenant,
+        site,
+        page,
+        allocation,
+        now_ms,
+        check,
+        |_, _| {},
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compose_selected_report_period<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    inputs: &[AnalysisSource<'_>],
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now_ms: u64,
+    check: impl Fn() -> Result<(), &'static str>,
+    mut observe_keyed: impl FnMut(&EvidenceRef, &Value),
+) -> Result<Value, &'static str> {
     if !(2..=4).contains(&inputs.len()) {
         return Err("INVALID_INPUT");
     }
@@ -1436,7 +1461,9 @@ pub(crate) fn load_selected_report_period<E: reach_artifact::Env>(
             check()?;
             for row in window["items"].as_array().ok_or("INVALID_INPUT")? {
                 if let Some(reference) = row.get("alert") {
-                    if !keys.insert(evidence_ref(reference).ok_or("INVALID_INPUT")?) {
+                    let key = evidence_ref(reference).ok_or("INVALID_INPUT")?;
+                    observe_keyed(&key, row);
+                    if !keys.insert(key) {
                         return Err("REVISION_CHANGED");
                     }
                 }
@@ -1468,6 +1495,99 @@ pub(crate) fn load_selected_report_period<E: reach_artifact::Env>(
         "snapshot":"non_atomic","completeness":"unverified","execution_authority":"unverified","effect":"none",
         "site_id":site,"page_id":page,"allocation_sha256":allocation,"composed_at_ms":now_ms}),
     )
+}
+
+/// Follow a retained period back to independently validated selected rows.
+/// Requests become one all-or-nothing exact SER batch only after every
+/// underlying child receipt is available and the original aggregate matches.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_period_source_followup<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    source: &AnalysisSource<'_>,
+    tenant: &str,
+    refs: &[(&str, &str)],
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now_ms: u64,
+    check: impl Fn() -> Result<(), &'static str>,
+) -> Result<SourceFollowup, &'static str> {
+    if !(1..=MAX_SER_SOURCE_BATCH).contains(&refs.len()) {
+        return Err("INVALID_INPUT");
+    }
+    let mut requested = BTreeMap::new();
+    for (i, &(id, index)) in refs.iter().enumerate() {
+        let reference = json!({"id":id,"index":index});
+        if !super::reference(&reference)
+            || requested
+                .insert(evidence_ref(&reference).ok_or("INVALID_INPUT")?, i)
+                .is_some()
+        {
+            return Err("INVALID_INPUT");
+        }
+    }
+    check()?;
+    let period = read_admitted_analysis(store, source)?;
+    if period["format"] != "reach-native-soc-report-period-v1"
+        || period["site_id"] != site
+        || period["page_id"] != page
+        || period["allocation_sha256"] != allocation
+        || period["selected_tenant_id"] != tenant
+    {
+        return Err("ARTIFACT_UNAVAILABLE");
+    }
+    let composed_time = period["composed_at_ms"]
+        .as_u64()
+        .filter(|t| (1..=now_ms).contains(t))
+        .ok_or("ARTIFACT_UNAVAILABLE")?;
+    let segments = period["segments"]
+        .as_array()
+        .filter(|s| (2..=4).contains(&s.len()))
+        .ok_or("ARTIFACT_UNAVAILABLE")?;
+    let receipts = segments
+        .iter()
+        .map(|segment| {
+            let r = &segment["receipt"];
+            Ok::<_, &'static str>(AnalysisSource {
+                id: r["id"].as_str().ok_or("ARTIFACT_UNAVAILABLE")?,
+                sha256: r["sha256"].as_str().ok_or("ARTIFACT_UNAVAILABLE")?,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut rows = vec![None; refs.len()];
+    let reconstructed = compose_selected_report_period(
+        store,
+        &receipts,
+        tenant,
+        site,
+        page,
+        allocation,
+        composed_time,
+        check,
+        |key, row| {
+            if let Some(&position) = requested.get(key) {
+                rows[position] = Some(row.clone());
+            }
+        },
+    )?;
+    if reconstructed != period {
+        return Err("ARTIFACT_UNAVAILABLE");
+    }
+    let rows = rows
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or("NOT_OBSERVED")?;
+    Ok(SourceFollowup {
+        case: None,
+        rows,
+        inputs: refs
+            .iter()
+            .map(|&(id, index)| {
+                json!({"operation":"internal.soc.selected_alert",
+            "parameters":{"selected_tenant_id":tenant,"id":id,"index":index,"include_source":true}})
+            })
+            .collect(),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
