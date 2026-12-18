@@ -1,5 +1,8 @@
 # DataRelay Reach — Universal browser capability contract — Rev20
 
+## O-23 portal connection behavior (planned)
+Public Web remains available without registration. Authenticated Web uses existing trusted Native Login and compatible encrypted state; explicit handback when a person owns input. Browser and reviewed Native API may share compatible same-account auth, but capability enablement and work state are independent. Portal is not a prerequisite for task-driven login. See [O-23](PORTAL_AUTHENTICATION_CONTRACT.md).
+
 Authority: the interface intent, the MCP surface plan and the implementation status of each browser capability. Normative requirements are PRODUCT_SPEC; architecture is DESIGN; units are CODEX_IMPLEMENTATION; defects are AUDIT_REMEDIATION. The DataRelay Reach browser component is an interface for external AI, not a reasoning or security product. Exact current schemas are in `poc/mcp/browser_tools.mjs` and `browser_mcp_server.mjs`; runtime discovery is authoritative.
 
 Scope boundary: this is the Web Browser contract only. The O-12 Native RDP surface is specified in PRODUCT_SPEC and DESIGN, with no browser-mediated RDP provider or fabricated DOM contract. Generic authorized Web use is unchanged.

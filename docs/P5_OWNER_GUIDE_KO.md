@@ -1,5 +1,8 @@
 # DataRelay Reach — 사용자 실제 검증 가이드 — Rev20
 
+## O-23 향후 사용자 포털 (계획)
+Foundation 공통 로그인 및 Administration과 Reach의 Applications, AI Clients, Sessions, Artifacts를 통합한다. 현재 검증 절차는 그대로 유지한다. 동일 계정의 유효한 웹 인증을 Browser와 Native API에서 재사용하는 것은 신규 통합 검증 대상이며, 일반 웹 로그인에서 사람이 제어 중이면 기존 Return Control을 사용한다. [설계](PORTAL_AUTHENTICATION_CONTRACT.md).
+
 개발 환경: https://dp.isoc.ooo/mcp. 실제 운영 환경 변경은 포함하지 않는다.
 
 ## 시작

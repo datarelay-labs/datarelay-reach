@@ -1,5 +1,8 @@
 # DataRelay Reach — System design — Rev20
 
+## O-23 — Foundation portal and connection/auth separation
+Pinned public Foundation SDK, typed Reach adapters and namespaced extensions; no shared backend or independent UI framework. Rust Core/Gateway remain authority. Separate principal, portal session, MCP grant, target/account connection, provider auth generation and work lease. Capability projection is not authorization. Reuse registry/StateStore/Native Login and existing Native API carrier; no token conversion or password replay. Prove O-22 upstream tenant/session and refresh compatibility before cross-work reuse. [Lifecycle, security, IA and migration contract](PORTAL_AUTHENTICATION_CONTRACT.md).
+
 Authority: architecture and technical rationale. Requirements are in PRODUCT_SPEC; owner decisions in PROJECT_CHARTER; order, units and exit conditions in ROADMAP; per-stage implementation units in CODEX_IMPLEMENTATION; verification in TEST_PLAN; findings in AUDIT_REMEDIATION. Evidence classes: VERIFIED (read in source at 2d4bafb; code is unchanged through fb8f189) and MEASURED (bounded experiments in "Feasibility evidence", Playwright 1.63.0, bundled Chromium, synthetic fixture pages on the development host, 2026-12-06). HYPOTHESIS and EXPERIMENT are not facts until measured on the real target. A MEASURED fact on a fixture is a mechanism, not a statement about Stellar Cyber DP or Docs.
 
 ## Final target architecture — O-12 (owner-confirmed 2026-12-12)

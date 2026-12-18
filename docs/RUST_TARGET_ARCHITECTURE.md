@@ -1,5 +1,8 @@
 # Rust target architecture, component interfaces and execution milestones
 
+## O-23 portal integration constraint
+Foundation frontend is a versioned consumer of product-owned Rust Core/Gateway adapters. Reuse member/grant, registry, encrypted state, leases, work registry, supervisor and artifacts; no gateway per member, independent IAM, auth DB or execution plane. Management APIs require versioned contracts, migrations and existing acceptance. See [O-23](PORTAL_AUTHENTICATION_CONTRACT.md).
+
 Status: ACTIVE from 2026-12-14. Authority: the Owner's execution-strategy directive of 2026-12-14 07:50 KST (recorded in ROADMAP "Execution strategy" and Issue #2). Scope and final quality bars of O-16 are unchanged; only the way the work is cut and verified changes.
 
 ## 1. Principles

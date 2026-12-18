@@ -1,5 +1,8 @@
 # DataRelay Reach — Surface Reconciliation — release user-gate contract, Rev20
 
+## O-23 future surface reconciliation
+At implementation, reconcile every visible Foundation/Reach portal action with actual authoritative capability, actor permission and backend operation; include user/admin separation, independent engines, grant/auth and work lifecycle, and no placeholder controls. See [O-23](PORTAL_AUTHENTICATION_CONTRACT.md) and PH-T01–06. Existing gate unchanged.
+
 ## Execution and identity
 Before any scenario, wrapper, source/test or CI inspection, read this entire committed contract and bind exact clean candidate HEAD/build, committed contract digest, run ID, actual client/runtime and browser version, authorized lab DP/version, role and run-owned resources. Default AI_DIRECT: execution-profile runtime directly acts as the applicable persona and final auditor on the actual supported public surface; real Chrome/Chromium for browser UI. Scripts, API-only tests, CI and alternate AI runtimes are supplemental, never substitutes or PASS authority. HUMAN_OWNER_WITH_CHATGPT_AUDIT only with explicit live authenticated owner opt-in for the exact candidate/gate under canonical USER_ACCEPTANCE.md; independently verified provenance and ChatGPT audit required, otherwise BLOCKED. Discover through public UX without source/test answer keys; freeze observations before post-hoc auditor comparison. No production, actual destructive operation, credentials in evidence, authorization bypass or unapproved traffic. Only run-owned state may be modified/cleaned. Missing required capabilities are findings, not N/A.
 

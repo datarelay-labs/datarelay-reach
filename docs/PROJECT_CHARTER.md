@@ -1,5 +1,8 @@
 # DataRelay Reach — Product charter — Rev20
 
+## O-23 amendment — Universal self-service access
+Adopt Foundation as common frontend with user-owned Applications, AI Clients, Sessions, Artifacts and capability-driven Administration. One Reach Identity/shared gateway; independent engines with compatible authentication reuse. Native Login and target RBAC remain authoritative; no additional target approval layer. [Scope and non-goals](PORTAL_AUTHENTICATION_CONTRACT.md). Implementation/acceptance pending.
+
 Status: owner-confirmed requirements, 2026-12-06; O-12 amendment 2026-12-12. Implementation and acceptance are separately measured.
 
 ## Product identity

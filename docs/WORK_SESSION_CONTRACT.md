@@ -1,5 +1,8 @@
 # DataRelay Reach — Work Session contract (O-22)
 
+## O-23 integration note (planned)
+Portal login, MCP grant, application connection and provider authentication are not work sessions. Compatible saved auth may be reused across O-22 works only after account proof and upstream isolation/refresh compatibility are evidenced. No shared mutable page/tenant/ref state or stale grant/generation after revoke. Preserve O-22 wire and isolation requirements. See [O-23](PORTAL_AUTHENTICATION_CONTRACT.md).
+
 Authority: the one contract that says what a work session is, how a call is bound to it and what every consumer of it must check. The platform (PR #92) implements it in `reach-lease::work` and `reach-core`; the Native API lane (PR #98, `chatgpt/stellar-native-api`) consumes it. Order and exit conditions are in ROADMAP O-22; the reasoning is in DESIGN "Work sessions"; tests are in TEST_PLAN "O-22". Status words here describe what is implemented in source; none of it is a test PASS until TEST_PLAN says so.
 
 ## 1. What a work session is

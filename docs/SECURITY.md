@@ -1,5 +1,8 @@
 # DataRelay Reach — Service and native authorization boundary — Rev20
 
+## O-23 planned security boundary
+Foundation renders UX only; Reach Core enforces member/admin/grant/account/target/work scope and native RBAC. Admin cannot retrieve others' secrets or impersonate. P0 retains human-only login, encrypted native state, one-use RDP credentials; no persistent passwords/OTP, replay or auto-handback. Reuse proves identity/scope/generation; revoke/disable fences work. Independent API credentials and optional Vault are future separately approved designs, not exceptions to SEC-02. [Contract](PORTAL_AUTHENTICATION_CONTRACT.md).
+
 This is the existing service/platform boundary, not a target-application security feature roadmap. Target-native authentication/RBAC and denial are authoritative. Ordinary authorized UI must remain faithful; do not add any masking of rendered content, sensitivity classifier, duplicate RBAC, route catalogs or extra ordinary-task approvals. Public access and profile persistence requirements do not authorize changes to existing access enforcement by themselves.
 
 | ID | Applicable boundary |
