@@ -433,3 +433,77 @@ impl AthReadiness {
         )
     }
 }
+
+pub(crate) fn valid_hypothetical_thresholds(thresholds: &[u64]) -> bool {
+    (1..=4).contains(&thresholds.len())
+        && thresholds
+            .iter()
+            .all(|&n| (1..=9_007_199_254_740_991).contains(&n))
+        && thresholds.windows(2).all(|n| n[0] < n[1])
+}
+
+/// Only arithmetic on previously checked per-window totals. This says
+/// nothing about actual threshold changes, alert delivery or future matches.
+pub(crate) fn ath_threshold_study(
+    observed: Value,
+    thresholds: &[u64],
+) -> Result<Value, &'static str> {
+    if observed["subject"]["kind"] != "ath" || !valid_hypothetical_thresholds(thresholds) {
+        return Err("INVALID_INPUT");
+    }
+    let current = observed["windows"][0]["minimum_hits"]
+        .as_u64()
+        .ok_or("INVALID_INPUT")?;
+    let windows = observed["windows"].as_array().ok_or("INVALID_INPUT")?;
+    let mut scenarios = Vec::with_capacity(thresholds.len());
+    for &threshold in thresholds {
+        let (
+            mut newly_matching,
+            mut no_longer_matching,
+            mut unchanged_matching,
+            mut unchanged_below,
+        ) = (0, 0, 0, 0);
+        let mut findings = Vec::with_capacity(windows.len());
+        for w in windows {
+            if w["minimum_hits"].as_u64() != Some(current) {
+                return Err("REVISION_CHANGED");
+            }
+            let reported = w["reported_total"].as_u64().ok_or("INVALID_INPUT")?;
+            let before = reported >= current;
+            let what_if = reported >= threshold;
+            let change = match (before, what_if) {
+                (false, true) => {
+                    newly_matching += 1;
+                    "would_meet_only_proposed"
+                }
+                (true, false) => {
+                    no_longer_matching += 1;
+                    "met_only_observed"
+                }
+                (true, true) => {
+                    unchanged_matching += 1;
+                    "would_meet_both"
+                }
+                (false, false) => {
+                    unchanged_below += 1;
+                    "would_meet_neither"
+                }
+            };
+            findings.push(
+                json!({"window_start":w["window_start"],"window_end":w["window_end"],
+                "reported_total":reported,"observed_threshold_met":before,
+                "hypothetical_threshold_met":what_if,"comparison":change}),
+            );
+        }
+        scenarios.push(json!({"proposed_minimum_hits":threshold,"windows":findings,
+            "additional_meeting_windows":newly_matching,"fewer_meeting_windows":no_longer_matching,
+            "unchanged_meeting_windows":unchanged_matching,"unchanged_below_windows":unchanged_below}));
+    }
+    Ok(
+        json!({"format":"reach-native-ath-threshold-study-v1","subject":observed["subject"],
+        "observed_minimum_hits":current,"window_count":windows.len(),"scenarios":scenarios,
+        "basis":"validated_historical_reported_totals","mode":"hypothetical_only",
+        "snapshot":"non_atomic","completeness":"unverified","alert_emission":"unverified",
+        "execution_authority":"unverified","effect":"none"}),
+    )
+}

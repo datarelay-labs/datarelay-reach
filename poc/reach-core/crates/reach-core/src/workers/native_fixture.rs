@@ -5672,6 +5672,62 @@ async fn run_fixture(mode: Fault) {
                 assert_eq!(body["effect"], "none");
                 assert_eq!(body["snapshot"], "non_atomic");
             }
+            let study = |proposed| {
+                workers.native_ath_historical_threshold_study(
+                    &scope,
+                    &id,
+                    &page,
+                    PreviewRevision {
+                        id: "watcher-1",
+                        query: q,
+                        definition: Some(w),
+                        profile: None,
+                    },
+                    &windows,
+                    proposed,
+                    bounds(),
+                )
+            };
+            assert_eq!(study(&[0, 2]).await, json!({"status":"INVALID_INPUT"}));
+            assert_eq!(study(&[2, 2]).await, json!({"status":"INVALID_INPUT"}));
+            let result = study(&[1, 2, 4]).await;
+            assert_eq!(result["status"], "OK", "{result}");
+            let Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Data { bytes, .. })) =
+                workers
+                    .artifact(
+                        member,
+                        &scope.work,
+                        &id,
+                        ArtifactOp::Read {
+                            id: result["data"]["id"].as_str().unwrap().to_owned(),
+                            options: reach_artifact::ReadOptions::default(),
+                        },
+                    )
+                    .await
+            else {
+                panic!("missing threshold study artifact");
+            };
+            use sha2::{Digest, Sha256};
+            assert_eq!(
+                result["data"]["sha256"],
+                format!("{:x}", Sha256::digest(&bytes))
+            );
+            let what_if: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(what_if["observed_minimum_hits"], 2);
+            assert_eq!(what_if["scenarios"].as_array().unwrap().len(), 3);
+            assert_eq!(
+                what_if["scenarios"][0]["windows"][0]["comparison"],
+                "would_meet_both"
+            );
+            assert_eq!(
+                what_if["scenarios"][1]["windows"][1]["comparison"],
+                "would_meet_neither"
+            );
+            assert_eq!(what_if["scenarios"][2]["fewer_meeting_windows"], 1);
+            assert_eq!(what_if["scenarios"][2]["windows"][0]["reported_total"], 3);
+            assert_eq!(what_if["mode"], "hypothetical_only");
+            assert_eq!(what_if["alert_emission"], "unverified");
+            assert_eq!(what_if["effect"], "none");
             writeln!(
                 fixture.0.stdin.as_mut().unwrap(),
                 "preview-batch-late-drift"
@@ -5680,7 +5736,7 @@ async fn run_fixture(mode: Fault) {
             line.clear();
             output.read_line(&mut line).unwrap();
             assert_eq!(
-                run(true, &windows).await,
+                study(&[1, 2, 4]).await,
                 json!({"status":"REVISION_CHANGED"})
             );
             let Some(ArtifactAnswer::Reply(list)) = workers
@@ -5689,14 +5745,14 @@ async fn run_fixture(mode: Fault) {
             else {
                 panic!("missing list")
             };
-            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 2);
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 3);
             writeln!(fixture.0.stdin.as_mut().unwrap(), "preview-count").unwrap();
             line.clear();
             output.read_line(&mut line).unwrap();
             assert_eq!(
                 serde_json::from_str::<Value>(&line).unwrap(),
                 json!({
-                    "previewRequests":6,"validPreviews":6,"manualWrites":0,"writes":0,"creationWrites":0
+                    "previewRequests":8,"validPreviews":8,"manualWrites":0,"writes":0,"creationWrites":0
                 })
             );
             return;

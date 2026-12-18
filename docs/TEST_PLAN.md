@@ -1039,6 +1039,8 @@ G2 exact selected Alert source: opt-in native JSON source on existing exact SER 
 
 G2 Case source pages: verify pinned original relation revision even at offset zero, fixed four-source bound, exact source order and selected tenant, page continuity, unchanged minimal inventory, independently matched original Case membership/metadata, cross-receipt duplicate denial and explicit native-source coverage distinct from classification. No actual lab qualification inferred from synthetic results.
 
+G1 historical minimum-hits study: use the existing real Chromium historical fixture with a pinned Watcher at threshold two and proposed one, two and four. Verify separate observed vs hypothetical comparisons on one positive and one zero window, study SHA and no Alert/output effect. Invalid/duplicate proposals refuse before any preview; a late query revision change publishes no extra Artifact. All proposals reuse the same two observed window reads.
+
 G1 fixed-account historical comparison: through the existing historical preview fixture, exercise both Saved Query and ATH pairs, exact baseline/candidate request interleaving, signed count differences, threshold evidence, digest readback, invalid same/mixed subjects, and a candidate revision change in the last window yielding no new Artifact. No new ignored test group or production route.
 
 G1 bounded historical preview: through the actual loopback fixed-account Core/Worker/Chromium path, verify Saved Query and ATH over exact positive/zero windows, persisted Artifact SHA, separate threshold count, malformed/overlapping window refusal, and a query change after the second read returning REVISION_CHANGED with no new Artifact. Assert exact query request counts and zero create/manual/other effects.

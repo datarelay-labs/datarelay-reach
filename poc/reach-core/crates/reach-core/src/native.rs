@@ -7,8 +7,9 @@ mod intent;
 pub(crate) use config_review::{ConfigKind, ConfigReview, ConfigTarget};
 mod soc;
 pub(crate) use ath_observation::{
-    compare_historical_previews, load_ath_continuity, AthObservation, AthReadiness,
-    HistoricalPreview, PreviewRevision,
+    ath_threshold_study, compare_historical_previews, load_ath_continuity,
+    valid_hypothetical_thresholds, AthObservation, AthReadiness, HistoricalPreview,
+    PreviewRevision,
 };
 pub(crate) use intent::{validate_inspection, NativeScheduleTransport, ScheduleExecution};
 pub(crate) use soc::{

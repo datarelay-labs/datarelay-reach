@@ -3,6 +3,12 @@
 use super::*;
 use crate::native::NativeScheduleTransport;
 
+enum HistoricalReviewMode<'a> {
+    Preview,
+    Compare(crate::native::PreviewRevision<'a>),
+    ThresholdStudy(&'a [u64]),
+}
+
 /// Ephemeral proof from an explicit roster read in this exact work allocation.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct NativeTenantBinding {
@@ -481,8 +487,16 @@ impl Workers {
         windows: &[(u64, u64)],
         bounds: crate::pages::Bounds,
     ) -> Value {
-        self.native_ath_historical_review(scope, site, page, revision, None, windows, bounds)
-            .await
+        self.native_ath_historical_review(
+            scope,
+            site,
+            page,
+            revision,
+            HistoricalReviewMode::Preview,
+            windows,
+            bounds,
+        )
+        .await
     }
 
     /// Side-by-side historical evidence for two saved subjects of the same
@@ -508,7 +522,35 @@ impl Workers {
             site,
             page,
             baseline,
-            Some(candidate),
+            HistoricalReviewMode::Compare(candidate),
+            windows,
+            bounds,
+        )
+        .await
+    }
+
+    /// Evaluate proposed minimum hits with the same observed totals, not
+    /// by changing the watcher or dispatching an ATH job.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_ath_historical_threshold_study(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        exact: crate::native::PreviewRevision<'_>,
+        windows: &[(u64, u64)],
+        proposed: &[u64],
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        if exact.definition.is_none() || !crate::native::valid_hypothetical_thresholds(proposed) {
+            return crate::tools::status("INVALID_INPUT");
+        }
+        self.native_ath_historical_review(
+            scope,
+            site,
+            page,
+            exact,
+            HistoricalReviewMode::ThresholdStudy(proposed),
             windows,
             bounds,
         )
@@ -522,19 +564,22 @@ impl Workers {
         site: &str,
         page: &str,
         revision: crate::native::PreviewRevision<'_>,
-        candidate: Option<crate::native::PreviewRevision<'_>>,
+        mode: HistoricalReviewMode<'_>,
         windows: &[(u64, u64)],
         bounds: crate::pages::Bounds,
     ) -> Value {
         let Some(mut plan) = crate::native::HistoricalPreview::new(revision, windows) else {
             return crate::tools::status("INVALID_INPUT");
         };
-        let mut candidate = match candidate {
-            Some(value) => match crate::native::HistoricalPreview::new(value, windows) {
-                Some(plan) => Some(plan),
-                None => return crate::tools::status("INVALID_INPUT"),
-            },
-            None => None,
+        let (mut candidate, thresholds) = match mode {
+            HistoricalReviewMode::Compare(value) => {
+                match crate::native::HistoricalPreview::new(value, windows) {
+                    Some(plan) => (Some(plan), None),
+                    None => return crate::tools::status("INVALID_INPUT"),
+                }
+            }
+            HistoricalReviewMode::ThresholdStudy(values) => (None, Some(values)),
+            HistoricalReviewMode::Preview => (None, None),
         };
         let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
@@ -579,9 +624,12 @@ impl Workers {
                 return Err("ROUTE_UNAVAILABLE");
             }
             let baseline = plan.finish()?;
-            let mut evidence = match candidate {
-                Some(plan) => crate::native::compare_historical_previews(baseline, plan.finish()?)?,
-                None => baseline,
+            let mut evidence = match (candidate, thresholds) {
+                (Some(plan), _) => {
+                    crate::native::compare_historical_previews(baseline, plan.finish()?)?
+                }
+                (None, Some(proposed)) => crate::native::ath_threshold_study(baseline, proposed)?,
+                (None, None) => baseline,
             };
             evidence["site_id"] = json!(site);
             evidence["page_id"] = json!(page);
