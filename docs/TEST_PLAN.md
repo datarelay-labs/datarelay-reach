@@ -1047,6 +1047,8 @@ G1 retained watcher continuity: use the same real Chromium fixture to capture th
 
 G1 watcher lifecycle observations: on real loopback Core/Worker/Chromium, capture the baseline, read a stable comparison and a later definition/activation/query/history change, refuse wrong SHA, foreign Work and foreign history, and verify that results expose no raw run ID and cause no mutation. Preserve the existing selected inventory integration independently.
 
+G2 standalone Alert evidence: through the existing selected investigation Core/Worker/Chromium fixture, reject an Alert outside the requested window, foreign context and a changed final exact source before publishing either receipt. Positive flow reports scoped context and unverified relationships, then the existing external-analysis pipeline actually consumes both generated receipts. No new test group or outside DP effect.
+
 G2 period-to-SER follow-through: in the same selected-period Chromium fixture, resolve two exact sources from different retained hourly children and verify the stored batch SHA and period receipt. Wrong SHA, duplicate and unobserved references cause no upstream reads; drift in the second valid source refuses the entire batch and leaves the stored-artifact count unchanged. Use the existing Native reader, no DP effects, no new fixture group.
 
 G2 retained SOC period report: in the selected inventory Chromium fixture, exercise two actual adjacent generated hourly receipts, check aggregate counters and SHA of the scoped report, reject gap/overlap/reordered/repeated/mixed-score/foreign Work/bad SHA cases and repeated logical records. Verify the upstream counters do not change during report composition and no raw records or effects are published.

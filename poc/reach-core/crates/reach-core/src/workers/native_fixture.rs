@@ -2879,42 +2879,62 @@ async fn run_fixture(mode: Fault) {
                 serde_json::from_str::<Value>(&line).unwrap(),
                 json!({"mode":"normal"})
             );
-            let target = workers
-                .native_soc_artifact(
+            let standalone = |start| {
+                workers.native_soc_standalone_evidence(
                     &scope,
                     &id,
                     &page,
-                    SocRead::SelectedAlertSource {
-                        tenant: "tenant-a",
-                        id: alert_a,
-                        index: "aella-ser-fixture",
-                    },
+                    "tenant-a",
+                    (alert_a, "aella-ser-fixture"),
+                    start,
+                    3599999,
+                    Some(70.0),
                     bounds(),
                 )
-                .await;
-            assert_eq!(target["status"], "OK", "{target}");
-            let collection = workers
-                .native_soc_artifact(
-                    &scope,
-                    &id,
-                    &page,
-                    SocRead::SelectedCollection {
-                        tenant: "tenant-a",
-                        start: 0,
-                        end: 3599999,
-                        min_score: Some(70.0),
-                    },
-                    bounds(),
+            };
+            assert_eq!(standalone(2000).await, json!({"status":"INVALID_INPUT"}));
+            for (mode, status) in [
+                ("late-foreign", "FORBIDDEN"),
+                ("standalone-late-source", "REVISION_CHANGED"),
+            ] {
+                writeln!(
+                    fixture.0.stdin.as_mut().unwrap(),
+                    "investigation-mode {mode}"
                 )
-                .await;
-            assert_eq!(collection["status"], "OK", "{collection}");
+                .unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                let denied = standalone(0).await;
+                assert_eq!(denied, json!({"status":status}), "{mode}: {denied}");
+                let Some(ArtifactAnswer::Reply(list)) = workers
+                    .artifact(member, &scope.work, &id, ArtifactOp::List)
+                    .await
+                else {
+                    panic!("missing list after standalone refusal")
+                };
+                assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 1);
+            }
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "investigation-mode normal"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let v = standalone(0).await;
+            assert_eq!(v["status"], "OK", "{v}");
+            assert_eq!(v["data"]["target_timestamp_ms"], 1500);
+            assert_eq!(v["data"]["observed_context_count"], 52);
+            assert_eq!(v["data"]["context_relationship"], "unverified");
+            assert_eq!(v["data"]["original_event_coverage"], "unverified");
+            assert_eq!(v["data"]["effect"], "none");
             let source = crate::native::AnalysisSource {
-                id: target["data"]["id"].as_str().unwrap(),
-                sha256: target["data"]["sha256"].as_str().unwrap(),
+                id: v["data"]["target_receipt"]["id"].as_str().unwrap(),
+                sha256: v["data"]["target_receipt"]["sha256"].as_str().unwrap(),
             };
             let extra = crate::native::AnalysisSource {
-                id: collection["data"]["id"].as_str().unwrap(),
-                sha256: collection["data"]["sha256"].as_str().unwrap(),
+                id: v["data"]["context_receipt"]["id"].as_str().unwrap(),
+                sha256: v["data"]["context_receipt"]["sha256"].as_str().unwrap(),
             };
             let refs = [
                 ("report-tenant-a-0-0", "aella-ser-fixture"),

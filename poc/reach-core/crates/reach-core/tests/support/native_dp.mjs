@@ -210,7 +210,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
      selectedEventRequests.push([tenant,isAlert?"alert":"events"]);
      if(isAlert)investigationAlertReads++;
      const row={...ref,_source:{tenantid:selectedForeign||investigationMode==="foreign-alert"?"foreign":tenant,timestamp:1500,
-       score:investigationMode==="alert-drift"&&investigationAlertReads>=4?81:80,...(investigationMode==="source-drift"?{source_only_change:true}:{}),
+       score:investigationMode==="alert-drift"&&investigationAlertReads>=4?81:80,...((investigationMode==="source-drift"||investigationMode==="standalone-late-source"&&investigationAlertReads>=2)?{source_only_change:true}:{}),
        ...(isAlert&&alertReadbackComments!==undefined?{comments:alertReadbackComments}:{})}};
      return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[row]}}});
    }
@@ -581,7 +581,7 @@ commands.on("line",line=>{
  if(line==="selected-foreign"){selectedForeign=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line.startsWith("investigation-mode ")){
    const mode=line.slice("investigation-mode ".length);
-   if(["normal","missing-relation","duplicate-relation","foreign-alert","late-foreign","case-drift","relation-drift","alert-drift","batch-foreign","source-drift","batch-source-drift","batch-comment-missing","batch-comment-auth","batch-comment-malformed","batch-comment-limit"].includes(mode)){
+   if(["normal","missing-relation","duplicate-relation","foreign-alert","late-foreign","case-drift","relation-drift","alert-drift","batch-foreign","source-drift","standalone-late-source","batch-source-drift","batch-comment-missing","batch-comment-auth","batch-comment-malformed","batch-comment-limit"].includes(mode)){
      investigationMode=mode;investigationCaseReads=0;investigationRelationReads=0;investigationAlertReads=0;
      selectedReportRequests=[];
      process.stdout.write(JSON.stringify({mode})+"\n");

@@ -908,6 +908,104 @@ impl Workers {
         self.finish_native_artifact(scope, answer)
     }
 
+    /// Collect one standalone Alert and independently scoped temporal
+    /// context. Neighbouring rows are not relations. Both ordinary receipts
+    /// remain consumable by the existing external analysis workflow.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_standalone_evidence(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        alert: (&str, &str),
+        start: u64,
+        end: u64,
+        min_score: Option<f64>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        use crate::native::SocRead;
+        let Some(target_input) = (SocRead::SelectedAlertSource {
+            tenant,
+            id: alert.0,
+            index: alert.1,
+        })
+        .input() else {
+            return crate::tools::status("INVALID_INPUT");
+        };
+        let Some(context_input) = (SocRead::SelectedCollection {
+            tenant,
+            start,
+            end,
+            min_score,
+        })
+        .input() else {
+            return crate::tools::status("INVALID_INPUT");
+        };
+        let Some(transport) = self.pin_native(scope, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
+        let Some(artifacts) = transport.artifacts().await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let check = || {
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                return Err("DEADLINE_REACHED");
+            }
+            if !transport.tenant_current(page, tenant) {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            Ok(())
+        };
+        let result=async {
+            let before=Self::read_pinned_native_observation(&transport,page,Some(tenant),
+                target_input.clone(),&bounds).await?;
+            let before_at=now();
+            let timestamp=before["data"]["timestamp"].as_u64().ok_or("UPSTREAM_ERROR")?;
+            if !(start..=end).contains(&timestamp) {return Err("INVALID_INPUT");}
+            let context=Self::read_pinned_native_observation(&transport,page,Some(tenant),
+                context_input.clone(),&bounds).await?;
+            let context_at=now();
+            let confirmed=Self::read_pinned_native_observation(&transport,page,Some(tenant),
+                target_input.clone(),&bounds).await.map_err(|code|if code=="NOT_OBSERVED" {
+                    "REVISION_CHANGED"
+                } else {code})?;
+            if before!=confirmed {return Err("REVISION_CHANGED");}
+            check()?;
+            if !transport.current().await { return Err("ROUTE_UNAVAILABLE"); }
+            let count=context["data"]["collected"].clone();
+            let coverage=context["data"]["coverage"].clone();
+            let target_doc=Self::soc_single_evidence(&transport,page,&target_input,before,before_at);
+            let context_doc=Self::soc_single_evidence(&transport,page,&context_input,context,context_at);
+            let (target,context)=tokio::task::block_in_place(|| {
+                let mut store=artifacts.lock().unwrap();
+                let mut target_reply=store.store_generated_json(&target_doc,check);
+                if target_reply.status!="OK" {return Err(target_reply.status);}
+                let target=target_reply.data.take().ok_or("UPSTREAM_ERROR")?;
+                let mut context_reply=store.store_generated_json(&context_doc,check);
+                if context_reply.status!="OK" {
+                    if let Some(id)=target["id"].as_str(){store.discard(id);}
+                    return Err(context_reply.status);
+                }
+                let context=context_reply.data.take().ok_or("UPSTREAM_ERROR")?;
+                Ok((target,context))
+            })?;
+            Ok(crate::pages::annotate(json!({"status":"OK","data":{
+                "selected_tenant_id":tenant,"alert":{"id":alert.0,"index":alert.1},
+                "target_receipt":target,"context_receipt":context,"target_timestamp_ms":timestamp,
+                "window_start":start,"window_end":end,"observed_context_count":count,
+                "context_coverage":coverage,"context_relationship":"unverified",
+                "target_source_record_family":"ser","original_event_coverage":"unverified",
+                "snapshot":"non_atomic","completeness":"unverified",
+                "execution_authority":"unverified","effect":"none"
+            }}),site,Some(page)))
+        }.await;
+        self.finish_native_artifact(scope, result.unwrap_or_else(crate::tools::status))
+    }
+
     #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) async fn native_soc_selected_investigation_artifact(
         &self,
@@ -1586,6 +1684,31 @@ impl Workers {
         self.finish_native_artifact(scope, answer)
     }
 
+    fn soc_single_evidence(
+        transport: &PinnedNative<'_>,
+        page: &str,
+        input: &Value,
+        result: Value,
+        observed_at: u64,
+    ) -> Value {
+        let mut value = json!({"format":"reach-native-soc-report-v1","operation":input["operation"],
+            "site_id":transport.site,"page_id":page,"observed_at_ms":observed_at,
+            "parameters":input["parameters"],"result":result,
+            "allocation_sha256":soc_analysis::allocation_digest(transport.scope,&transport.lease,&transport.record)});
+        Self::stamp_soc_evidence(&mut value, transport.scope);
+        value
+    }
+
+    fn stamp_soc_evidence(evidence: &mut Value, scope: &reach_lease::work::Scope) {
+        evidence["work_session"] = json!(scope.work);
+        evidence["work_generation"] = json!(scope.generation);
+        use sha2::{Digest, Sha256};
+        evidence["request_sha256"] =
+            json!(format!("{:x}",Sha256::digest(serde_json::to_vec(
+            &json!({"operation":evidence["operation"],"parameters":evidence["parameters"]})
+        ).expect("JSON value"))));
+    }
+
     /// Collect on the exact pin used to admit the operation. In particular a
     /// receipt-derived continuation must not re-pin after reading its source.
     #[allow(clippy::too_many_arguments)]
@@ -1725,26 +1848,21 @@ impl Workers {
                 "allocation_sha256":soc_analysis::allocation_digest(scope,lease,record),"pages":pages})
         } else if max_pages == 1 {
             let entry = pages.pop().expect("nonempty");
-            json!({"format":"reach-native-soc-report-v1","operation":input["operation"],
-                "site_id":site,"page_id":page,"observed_at_ms":observed_at,"parameters":input["parameters"],
-                "allocation_sha256":soc_analysis::allocation_digest(scope,lease,record),"result":entry["result"]})
+            Self::soc_single_evidence(
+                transport,
+                page,
+                &input,
+                entry["result"].clone(),
+                observed_at,
+            )
         } else {
             json!({"format":"reach-native-soc-source-bundle-v1","operation":input["operation"],
                 "site_id":site,"page_id":page,"observed_at_ms":observed_at,"parameters":input["parameters"],
                 "allocation_sha256":soc_analysis::allocation_digest(scope,lease,record),"pages":pages,"next_offset":continuation})
         };
-        evidence["work_session"] = json!(scope.work);
-        evidence["work_generation"] = json!(scope.generation);
-        use sha2::{Digest, Sha256};
-        evidence["request_sha256"] = json!(format!(
-            "{:x}",
-            Sha256::digest(
-                serde_json::to_vec(
-                    &json!({"operation":evidence["operation"],"parameters":evidence["parameters"]})
-                )
-                .expect("JSON value")
-            )
-        ));
+        if max_pages != 1 || ser_batch.is_some() {
+            Self::stamp_soc_evidence(&mut evidence, scope);
+        }
         // Independently validate the assembled bundle before storing it,
         // including cross-page Case drift and repeated SER references.
         if (ser_batch.is_some() && !crate::native::valid_ser_source_batch(&evidence))
