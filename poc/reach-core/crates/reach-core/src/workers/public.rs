@@ -11,8 +11,8 @@ use super::*;
 pub(super) struct PublicLive {
     context: String,
     session: String,
-    proxy: Arc<Proxy>,
-    worker: Arc<WorkerHandle>,
+    pub(super) proxy: Arc<Proxy>,
+    pub(super) worker: Arc<WorkerHandle>,
     control: Arc<Control>,
 }
 

@@ -426,6 +426,34 @@ fn bound_worker(socket: &std::path::Path) -> io::Result<()> {
     Ok(())
 }
 
+// The hardened worker is non-dumpable. Measure its own descriptors without
+// granting Core access to the descriptor table or any descriptor names.
+fn capacity_sample() -> Option<[u8; 32]> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let fields: Vec<_> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    let number = |i: usize| fields.get(i)?.parse::<u64>().ok();
+    let ticks = number(11)?.checked_add(number(12)?)?;
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let rss = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))?
+        .split_whitespace()
+        .next()?
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1024)?;
+    let fds = std::fs::read_dir("/proc/self/fd")
+        .ok()?
+        .count()
+        .checked_sub(1)? as u64;
+    let bytes = engine::ACTIVE_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+    let mut sample = [0u8; 32];
+    for (slot, n) in sample.chunks_exact_mut(8).zip([ticks, rss, fds, bytes]) {
+        slot.copy_from_slice(&n.to_be_bytes());
+    }
+    Some(sample)
+}
+
 fn run() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
     let socket_path = args
@@ -451,6 +479,27 @@ fn run() -> io::Result<()> {
         .enable_all()
         .build()?;
     runtime.block_on(async {
+        let root = directory
+            .parent()
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .to_owned();
+        if root.join("measure").is_file() {
+            tokio::spawn(async move {
+                let tmp = root.join("traffic.tmp");
+                loop {
+                    let Some(sample) = capacity_sample() else {
+                        break;
+                    };
+                    if std::fs::write(&tmp, sample)
+                        .and_then(|_| std::fs::rename(&tmp, root.join("traffic.bytes")))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+            });
+        }
         worker::serve(
             tokio::net::UnixStream::connect(socket_path).await?,
             format!("{:x}", digest.finalize()),

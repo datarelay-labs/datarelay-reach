@@ -1000,3 +1000,42 @@ Method: the branch `chatgpt/stellar-native-api` (PR #98, head 44f7ec1, 142 commi
 | CI of the PR head | `affected-tests` failed at 44f7ec1. The branch lacks 61f5e17 to 9781a8b, so it is not the worker formatting defect; the log token returns 401 and the failing scenario is unknown | Reproduce in a scratch worktree after the soak; the fix belongs to the Native API lane |
 
 Sequence proposed for the Owner: integrate PR #98 (rebase or merge, which is clean), run the full gate on the merged tree, run `existing_native` start with a populated evidence directory, repeat the worker bench, then write the backup retention rule and retire the Node oracle.
+
+### ARCH-10-MIXED — Q2 planned, not run in F0
+
+The manual scenario uses `poc/reach-core/crates/reach-core/tests/support/arch10.mjs`
+and the adjacent `arch10.fixture.json` template. The scheduler unit fixture
+`mixed_matrix_reuses_only_a_confirmed_release` covers grant accounting only.
+
+Use separately approved isolated HTTPS candidates on the same Git SHA. Set
+`REACH_ARCH10_TELEMETRY=1` in the candidate Core before launch. Each stage has
+one Web and one IronRDP allocation per member in the same Work. Configure
+`max_workers` to 2, 10 and 20 respectively, allow two registered browser sites
+per Work and sufficient desktop capacity. Use one extra registered Web site
+with saved sign-in as the capacity probe. No other jobs may share these candidates.
+The operator must approve targets, login, duration and load resources first.
+
+Supply a private 0600 file outside Git derived from the template. Populate the
+three stage origins, distinct actual member IDs, authorized bearer and initialized
+MCP session, Work ID, open Web page ID, registered site and desktop selectors
+and approved round count. Set disposable true only for dedicated test Works.
+The driver closes those Works, including on failure. It never provisions accounts
+or logs credentials. Set REACH_ARCH10_Q2=approved only for an approved run.
+REACH_ARCH10_FIXTURE selects the file. For repeated cycles pass a dash instead
+and stream one private file path per fresh matrix on stdin. The fixture provider
+must renew sessions and prepare fresh disposable Works between cycles. No automatic
+login, effect replay or restart is performed.
+
+Collect JSON lines from each stage. Inspect p50/p95 milliseconds in Web and RDP
+latency arrays, combined operations per second, cross-member refusals, capture
+isolation, survival through rejected admission, release, reuse and final drain.
+Use the before/full/released/reused snapshots to correlate the hashed Work IDs
+with per-allocation Linux CPU ticks, summed RSS bytes, process and FD counts.
+Web payload counters count proxy traffic including tunneled TLS. RDP counts active
+protocol bytes, excluding negotiation and TLS overhead, sampled once per second
+by the non-dumpable worker. These are distinct counters, not NIC totals. A null
+sample is unavailable. Missing measurements invalidate coverage. Monitor session
+end diagnostics, PSS, disk and resource trends independently for the complete
+approved 24-hour matrix. Neither a cycle, the scheduler fixture nor the previous
+five-worker result qualifies ARCH-10. Record interruptions and reconcile any
+unconfirmed cleanup before another cycle.

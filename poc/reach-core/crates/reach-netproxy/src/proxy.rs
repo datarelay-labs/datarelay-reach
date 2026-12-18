@@ -110,6 +110,7 @@ struct Shared {
     next: AtomicUsize,
     live: AtomicUsize,
     accepted: AtomicUsize,
+    relayed: AtomicUsize,
     closed: AtomicBool,
 }
 
@@ -198,6 +199,7 @@ impl Proxy {
             next: AtomicUsize::new(0),
             live: AtomicUsize::new(0),
             accepted: AtomicUsize::new(0),
+            relayed: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
         });
         let loop_shared = Arc::clone(&shared);
@@ -225,7 +227,11 @@ impl Proxy {
         recently_denied(&self.shared, hostname, port)
     }
 
-    /// Connections ever accepted: the proof that a browser's traffic really went through this proxy.
+    /// Bidirectional tunnel payload and plain HTTP relay bytes.
+    pub fn relayed_bytes(&self) -> usize {
+        self.shared.relayed.load(Ordering::Relaxed)
+    }
+
     pub fn accepted_connections(&self) -> usize {
         self.shared.accepted.load(Ordering::SeqCst)
     }
@@ -490,7 +496,8 @@ fn serve(mut client: TcpStream, shared: Arc<Shared>, _tracked: Tracked) {
     if !head.rest.is_empty() && upstream_write.write_all(&head.rest).is_err() {
         return;
     }
-    tunnel(client, upstream, upstream_write);
+    shared.relayed.fetch_add(head.rest.len(), Ordering::Relaxed);
+    tunnel(client, upstream, upstream_write, shared);
 }
 
 fn port_of(key: &str) -> u16 {
@@ -501,16 +508,17 @@ fn port_of(key: &str) -> u16 {
 }
 
 /// Both directions run until both ends are done; an error ends both at once.
-fn tunnel(client: TcpStream, upstream: TcpStream, upstream_write: TcpStream) {
+fn tunnel(client: TcpStream, upstream: TcpStream, upstream_write: TcpStream, shared: Arc<Shared>) {
     let Ok(client_write) = client.try_clone() else {
         return;
     };
-    let up = thread::spawn(move || pump(client, upstream_write));
-    pump(upstream, client_write);
+    let up_stats = shared.clone();
+    let up = thread::spawn(move || pump(client, upstream_write, &up_stats));
+    pump(upstream, client_write, &shared);
     let _ = up.join();
 }
 
-fn pump(mut from: TcpStream, mut to: TcpStream) {
+fn pump(mut from: TcpStream, mut to: TcpStream, shared: &Shared) {
     let mut buffer = [0u8; 16 * 1024];
     loop {
         match from.read(&mut buffer) {
@@ -519,6 +527,7 @@ fn pump(mut from: TcpStream, mut to: TcpStream) {
                 return;
             }
             Ok(n) => {
+                shared.relayed.fetch_add(n, Ordering::Relaxed);
                 if to.write_all(&buffer[..n]).is_err() {
                     let _ = from.shutdown(Shutdown::Both);
                     let _ = to.shutdown(Shutdown::Both);
@@ -830,23 +839,29 @@ fn relay_http(mut client: TcpStream, head: Head, shared: &Arc<Shared>) {
     let Ok(client_read) = client.try_clone() else {
         return;
     };
-    let body = thread::spawn(move || pump(client_read, upstream_write));
-    relay_response(upstream, &mut client);
+    shared
+        .relayed
+        .fetch_add(request.len() + head.rest.len(), Ordering::Relaxed);
+    let stats = shared.clone();
+    let body = thread::spawn(move || pump(client_read, upstream_write, &stats));
+    relay_response(upstream, &mut client, shared);
     let _ = client.shutdown(Shutdown::Both);
     let _ = body.join();
 }
 
-fn relay_response(mut upstream: TcpStream, client: &mut TcpStream) {
+fn relay_response(mut upstream: TcpStream, client: &mut TcpStream, shared: &Shared) {
     let Some(head) = read_response_head(&mut upstream) else {
         reply(client, "502 Bad Gateway", "");
         return;
     };
+    shared.relayed.fetch_add(head.len(), Ordering::Relaxed);
     let _ = client.write_all(head.as_bytes());
     let mut buffer = [0u8; 16 * 1024];
     loop {
         match upstream.read(&mut buffer) {
             Ok(0) | Err(_) => return,
             Ok(n) => {
+                shared.relayed.fetch_add(n, Ordering::Relaxed);
                 if client.write_all(&buffer[..n]).is_err() {
                     return;
                 }

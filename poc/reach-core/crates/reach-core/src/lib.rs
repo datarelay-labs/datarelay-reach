@@ -1,5 +1,6 @@
 //! Single-process Reach Core assembly.
 mod artifacts;
+mod capacity;
 mod check;
 mod config;
 mod desktop;
@@ -479,8 +480,20 @@ fn assemble_with(
                 sessions["desktops"] =
                     json!(desktops.as_ref().map_or(0, |manager| manager.live_count()));
                 // What the artifact stores hold now, by kind, and what was given back for room since the start.
-                Json(json!({"status":"ok","sessions":sessions,
-                    "artifacts":workers.artifact_report().await}))
+                let capacity = if capacity::enabled() {
+                    let mut capacity = workers.capacity_report().await;
+                    capacity["rdp"] = json!(desktops
+                        .as_ref()
+                        .map(|m| m.capacity_samples())
+                        .unwrap_or_default());
+                    capacity
+                } else {
+                    serde_json::Value::Null
+                };
+                Json(
+                    json!({"status":"ok","sessions":sessions,"capacity":capacity,
+                    "artifacts":workers.artifact_report().await}),
+                )
             }
         }),
     );

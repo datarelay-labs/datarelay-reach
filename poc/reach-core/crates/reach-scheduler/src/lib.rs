@@ -190,6 +190,7 @@ impl Grant {
                     }
                 }
             }
+            state.released_slots += 1;
             self.released = true;
         }
     }
@@ -202,6 +203,8 @@ struct State {
     /// Workers held beside a member's own, which count toward the same limits.
     additional: usize,
     refused: usize,
+    released_slots: u64,
+    reused_slots: u64,
     cpu: VecDeque<(Instant, u64)>,
     last_cpu: Option<u64>,
     /// The last stress counter seen and when it last grew.
@@ -280,6 +283,9 @@ impl<R: UsageReader> Scheduler<R> {
                 retry_after_seconds: self.limits.retry_after_seconds,
             });
         }
+        if state.released_slots > state.reused_slots {
+            state.reused_slots += 1;
+        }
         if additional {
             state.additional += 1;
         } else {
@@ -291,6 +297,11 @@ impl<R: UsageReader> Scheduler<R> {
             state: self.state.clone(),
             released: false,
         })
+    }
+
+    pub fn slot_counters(&self) -> (u64, u64) {
+        let state = self.state.lock().expect("scheduler lock poisoned");
+        (state.released_slots, state.reused_slots)
     }
 
     pub fn status(&self) -> (usize, usize, usize) {
@@ -584,6 +595,37 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn mixed_matrix_reuses_only_a_confirmed_release() {
+        for n in [1, 5, 10] {
+            let scheduler = idle(n * 2, None, 0);
+            let mut grants = Vec::new();
+            for i in 0..n {
+                let member = format!("member-{i}");
+                grants.push(scheduler.admit(&member).unwrap());
+                grants.push(scheduler.admit_additional(&member).unwrap());
+            }
+            assert_eq!(scheduler.status(), (2 * n, 2 * n, 0));
+            assert_eq!(
+                scheduler.admit("overflow").unwrap_err().reason,
+                "worker_limit"
+            );
+            let mut last = grants.pop().unwrap();
+            last.observe_cleanup(Cleanup::Incomplete);
+            assert!(scheduler.admit("overflow").is_err());
+            assert_eq!(scheduler.slot_counters(), (0, 0));
+            last.observe_cleanup(Cleanup::ConfirmedGone);
+            last.release();
+            assert_eq!(scheduler.slot_counters(), (1, 0));
+            grants.push(scheduler.admit("replacement").unwrap());
+            assert_eq!(scheduler.slot_counters(), (1, 1));
+            for mut grant in grants {
+                grant.release();
+            }
+            assert_eq!(scheduler.status(), (0, 2 * n, 2));
+        }
     }
 
     #[test]

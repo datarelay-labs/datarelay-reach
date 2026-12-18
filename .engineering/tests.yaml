@@ -486,3 +486,21 @@ scenarios:
       - "Unchanged capture has no spool; a damage crop retains true desktop and PNG dimensions"
       - "Normal exit, crash, SIGKILL and startup recovery reclaim abandoned spools; ten reservations remain isolated"
     release_gate: false
+  # Q2 only. No automatic execution or F0 acceptance evidence.
+  - id: ARCH-10-MIXED
+    cost: expensive
+    estimated_seconds: 86400
+    timeout_seconds: 90000
+    agent_default: false
+    scope: integration
+    name: "ARCH-10 mixed Web and IronRDP matrix (planned, not run)"
+    level: integration
+    domains: ["core"]
+    triggers: ["manual"]
+    platforms: ["linux"]
+    command: 'node poc/reach-core/crates/reach-core/tests/support/arch10.mjs "${REACH_ARCH10_FIXTURE:?private Q2 fixture required}"'
+    invariants:
+      - "1, 5 and 10 distinct members operate both engines concurrently with no foreign Work or artifact exposure"
+      - "Saturated admission rejects and confirmed cleanup releases a reusable slot"
+      - "No acceptance without complete duration, resource trends and abnormal-end evidence"
+    release_gate: false

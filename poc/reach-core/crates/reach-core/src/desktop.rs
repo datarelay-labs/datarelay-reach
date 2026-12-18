@@ -556,6 +556,9 @@ impl WorkerSpawner {
         supervisor: &Supervisor<LinuxUsageReader>,
         held: &mut Held,
     ) -> Result<Arc<Live>, Failure> {
+        if crate::capacity::enabled() {
+            fs::write(dir.join("measure"), b"1").map_err(|_| Failure::Launch)?;
+        }
         let socket = dir.join("w.sock");
         // Linux sun_path has 108 bytes including its terminator.
         if socket.as_os_str().len() > 107 {
@@ -1852,6 +1855,25 @@ impl Manager {
             }
         }
         rows
+    }
+
+    pub(crate) fn capacity_samples(&self) -> Vec<serde_json::Value> {
+        let rows: Vec<_> = self
+            .lock()
+            .sessions
+            .iter()
+            .filter_map(|((_, key), entry)| {
+                let (work, _) = key.split_once(':')?;
+                let live = entry.session().live.clone()?;
+                Some((crate::evidence::digest(work), live))
+            })
+            .collect();
+        rows.into_iter()
+            .map(|(work, live)| {
+                let sample=live.dir.as_ref().and_then(|d|crate::capacity::rdp_sample(d));
+                json!({"work":work,"cpu_ticks":sample.map(|s|s[0]),"rss_bytes":sample.map(|s|s[1]),"fds":sample.map(|s|s[2]),"payload_bytes":sample.map(|s|s[3]),"processes":u8::from(live.alive())})
+            })
+            .collect()
     }
 
     pub(crate) async fn close_ended(self: &Arc<Self>) {

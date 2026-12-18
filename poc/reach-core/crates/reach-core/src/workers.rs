@@ -1994,6 +1994,37 @@ impl Workers {
         rows
     }
 
+    pub(crate) async fn capacity_report(&self) -> Value {
+        let scheduler = self.settings.supervisor.scheduler();
+        let (used, limit, refused) = scheduler.status();
+        let (released, reused) = scheduler.slot_counters();
+        let mut samples: Vec<_> = self
+            .live
+            .lock()
+            .await
+            .iter()
+            .map(|((_, work, _), entry)| {
+                (
+                    digest(work),
+                    entry.worker.process_id(),
+                    entry.proxy.relayed_bytes(),
+                )
+            })
+            .collect();
+        samples.extend(self.public.lock().await.iter().map(|((_, work), entry)| {
+            (
+                digest(work),
+                entry.worker.process_id(),
+                entry.proxy.relayed_bytes(),
+            )
+        }));
+        let web: Vec<_> = samples
+            .into_iter()
+            .map(|(work, pid, bytes)| crate::capacity::sample(&work, pid, Some(bytes as u64)))
+            .collect();
+        json!({"used":used,"limit":limit,"refused":refused,"released":released,"reused":reused,"web":web})
+    }
+
     pub(crate) async fn artifact_report(&self) -> Value {
         let usage = self.artifact_usage();
         let captures = usage.capture_bytes();

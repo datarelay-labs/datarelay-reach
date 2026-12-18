@@ -475,7 +475,9 @@ impl Desktop {
         timeout(STEP_TIMEOUT, self.wire.write_all(bytes))
             .await
             .map_err(|_| classify(Failure::Timeout))?
-            .map_err(|_| classify(Failure::Connect))
+            .map_err(|_| classify(Failure::Connect))?;
+        ACTIVE_BYTES.fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
 
     async fn reactivate(&mut self, pdu: Bytes) -> Result<(), ErrorCode> {
@@ -606,6 +608,7 @@ impl Session for Desktop {
             Packet::Reactivation(bytes) => return self.reactivate(bytes).await,
             Packet::Active(action, bytes) => (action, bytes),
         };
+        ACTIVE_BYTES.fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
         self.mark = "update_process";
         let outputs = self
             .stage
@@ -821,6 +824,9 @@ fn active_read_failure(error: io::Error) -> ErrorCode {
         _ => Failure::ServerEnd,
     })
 }
+
+// One active desktop per process. Count active protocol payload, excluding credentials and TLS overhead.
+pub(crate) static ACTIVE_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(test)]
 mod tests {
