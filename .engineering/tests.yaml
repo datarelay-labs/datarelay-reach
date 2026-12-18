@@ -602,7 +602,7 @@ scenarios:
       - preflight
     platforms:
       - linux
-    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_selected_query_inventory -- --ignored --test-threads=1"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_selected_query_inventory -- --ignored --test-threads=1 && cargo test --locked -p reach-core --lib private_native_ath_observation_baseline -- --ignored --test-threads=1"
     invariants:
       - "Root same-login registered Core/Worker with distinct Work allocations and prior explicit roster proof; two tenants, no global tenant switch"
       - "Selected and same-organization shared definitions classified separately; foreign rows, absent/sentinel selection refused; exact request sequence and zero native effects"

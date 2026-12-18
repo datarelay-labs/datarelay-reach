@@ -259,6 +259,12 @@ async fn private_native_selected_query_inventory() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_ath_observation_baseline() {
+    run_fixture(Fault::SelectedAthObservation).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_selected_investigation_artifact() {
     run_fixture(Fault::SelectedInvestigation).await;
 }
@@ -508,6 +514,7 @@ enum Fault {
     SocRead,
     AthLifecycle,
     SelectedQueries,
+    SelectedAthObservation,
     WorkTenantBinding,
     SelectedInvestigation,
     CaseEvidence,
@@ -544,7 +551,9 @@ async fn run_fixture(mode: Fault) {
     let selected_leaves = mode == Fault::SelectedAthLeaves;
     let review = mode == Fault::SelectedQueryReview || selected_leaves;
     let work_tenant = mode == Fault::WorkTenantBinding;
+    let ath_observation = mode == Fault::SelectedAthObservation;
     let selected = mode == Fault::SelectedQueries
+        || ath_observation
         || investigation
         || review
         || work_tenant
@@ -3991,6 +4000,119 @@ async fn run_fixture(mode: Fault) {
                 .discard(stored["id"].as_str().unwrap());
             eprintln!("ALERT_COMMENT_BATCH_MIXED batch-comment-auth: AUTH_REQUIRED; terminal scenario, no partial data");
             eprintln!("SELECTED_INVESTIGATION two scoped reads, 52 retained rows each, artifact {total} bytes; private root Case comment exact one effect and preserved note");
+            return;
+        }
+        if ath_observation {
+            let watcher = "aaaaaaaaaaaaaaaaaaaaaaaa";
+            let baseline = workers
+                .native_ath_lifecycle_observation(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    Ok(watcher),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(baseline["status"], "OK", "{baseline}");
+            let receipt = crate::native::AnalysisSource {
+                id: baseline["data"]["id"].as_str().unwrap(),
+                sha256: baseline["data"]["sha256"].as_str().unwrap(),
+            };
+            let compare = || {
+                workers.native_ath_lifecycle_observation(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    Err(&receipt),
+                    bounds(),
+                )
+            };
+            let v = compare().await;
+            assert_eq!(v["status"], "OK", "{v}");
+            assert_eq!(v["data"]["definition_revision_changed"], false);
+            assert_eq!(
+                v["data"]["history_observations"],
+                json!({
+                    "baseline_count":3,"current_count":3,"added_to_observation_count":0,
+                    "no_longer_in_observation_count":0,"changed_observation_count":0
+                })
+            );
+            let wrong = crate::native::AnalysisSource {
+                id: receipt.id,
+                sha256: &"0".repeat(64),
+            };
+            assert_eq!(
+                workers
+                    .native_ath_lifecycle_observation(
+                        &scope,
+                        &id,
+                        &page,
+                        "tenant-a",
+                        Err(&wrong),
+                        bounds()
+                    )
+                    .await,
+                json!({"status":"ARTIFACT_UNAVAILABLE"})
+            );
+            let (peer, peer_page) = selected_peer.as_ref().unwrap();
+            assert_eq!(
+                workers
+                    .native_ath_lifecycle_observation(
+                        peer,
+                        &id,
+                        peer_page,
+                        "tenant-b",
+                        Err(&receipt),
+                        bounds()
+                    )
+                    .await,
+                json!({"status":"ARTIFACT_UNAVAILABLE"})
+            );
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "ath-observation-changed").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"ready":true})
+            );
+            let v = compare().await;
+            assert_eq!(v["status"], "OK", "{v}");
+            assert_eq!(v["data"]["definition_revision_changed"], true);
+            assert_eq!(v["data"]["active_changed"], true);
+            assert_eq!(
+                v["data"]["query_observations"]["changed_observation_count"],
+                1
+            );
+            assert_eq!(
+                v["data"]["history_observations"],
+                json!({
+                    "baseline_count":3,"current_count":3,"added_to_observation_count":1,
+                    "no_longer_in_observation_count":1,"changed_observation_count":1
+                })
+            );
+            assert_eq!(v["data"]["attribution"], "unverified");
+            assert_eq!(v["data"]["effect"], "none");
+            assert!(!v.to_string().contains("run_id"));
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "selected-history-foreign"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"ready":true})
+            );
+            assert_eq!(compare().await, json!({"status":"FORBIDDEN"}));
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "selected-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let counts: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(counts["historyReads"], json!(vec!["tenant-a"; 4]));
+            assert_eq!(counts["effects"], 0);
             return;
         }
         if selected {

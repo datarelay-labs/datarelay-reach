@@ -407,6 +407,108 @@ impl Workers {
             .await
     }
 
+    /// Capture or compare a selected watcher's lifecycle observations using
+    /// one exact work allocation and the existing validated read endpoint.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_ath_lifecycle_observation(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        subject: Result<&str, &crate::native::AnalysisSource<'_>>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        use crate::native::{AthObservation, AthRead};
+        let Some(transport) = self.pin_native(scope, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
+        let Some(artifacts) = transport.artifacts().await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let allocation =
+            soc_analysis::allocation_digest(scope, &transport.lease, &transport.record);
+        let check = || {
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                return Err("DEADLINE_REACHED");
+            }
+            if !transport.tenant_current(page, tenant) {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            Ok(())
+        };
+        let response = async {
+            check()?;
+            let (input, baseline) = match subject {
+                Ok(id) => (
+                    AthRead::SelectedLifecycle {
+                        tenant,
+                        id,
+                        desired_active: false,
+                        expected_revision: None,
+                    }
+                    .input()
+                    .ok_or("INVALID_INPUT")?,
+                    None,
+                ),
+                Err(source) => {
+                    let record = tokio::task::block_in_place(|| {
+                        AthObservation::load(
+                            &mut artifacts.lock().unwrap(),
+                            source,
+                            tenant,
+                            site,
+                            page,
+                            &allocation,
+                            now(),
+                        )
+                    })?;
+                    (record.input().clone(), Some((record, source)))
+                }
+            };
+            let result = Self::read_pinned_native_observation(
+                &transport,
+                page,
+                tenant,
+                input.clone(),
+                &bounds,
+            )
+            .await?;
+            check()?;
+            if !transport.current().await {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            let data = if let Some((record, source)) = baseline {
+                let mut data = record.compare(&result, now())?;
+                data["baseline_receipt"] = json!({"id":source.id,"sha256":source.sha256});
+                data
+            } else {
+                let record =
+                    AthObservation::capture(&input, result, site, page, &allocation, now())?;
+                let reply = tokio::task::block_in_place(|| {
+                    artifacts
+                        .lock()
+                        .unwrap()
+                        .store_generated_json(&record.into_envelope(), check)
+                });
+                reply
+                    .data
+                    .filter(|_| reply.status == "OK")
+                    .ok_or(reply.status)?
+            };
+            Ok(crate::pages::annotate(
+                json!({"status":"OK","data":data}),
+                site,
+                Some(page),
+            ))
+        }
+        .await;
+        self.finish_native_artifact(scope, response.unwrap_or_else(crate::tools::status))
+    }
+
     #[allow(dead_code)]
     pub(crate) async fn read_native_soc(
         &self,

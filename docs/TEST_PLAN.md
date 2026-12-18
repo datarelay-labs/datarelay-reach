@@ -1039,6 +1039,8 @@ G2 exact selected Alert source: opt-in native JSON source on existing exact SER 
 
 G2 Case source pages: verify pinned original relation revision even at offset zero, fixed four-source bound, exact source order and selected tenant, page continuity, unchanged minimal inventory, independently matched original Case membership/metadata, cross-receipt duplicate denial and explicit native-source coverage distinct from classification. No actual lab qualification inferred from synthetic results.
 
+G1 watcher lifecycle observations: on real loopback Core/Worker/Chromium, capture the baseline, read a stable comparison and a later definition/activation/query/history change, refuse wrong SHA, foreign Work and foreign history, and verify that results expose no raw run ID and cause no mutation. Preserve the existing selected inventory integration independently.
+
 G2 manifest-driven Alert Comment observation: run the existing selected investigation Chromium fixture with a real Core-generated single manifest and a synthetic multi-reference manifest containing interleaved non-prepared entries. Confirm prepared offset progression, independent page results, skipped counts, invalid bounds, no comment body in the result, and terminal authentication loss refusing the whole page. Preserve explicit batch regression coverage for local read errors and the existing isolated Case path.
 
 G2 retained analysis review: use the actual loopback Core, Worker and Chromium selected investigation entry point to observe matching standalone target plus cited SER, summary-only support not counted exact, matching Case target, source-only drift, wrong Artifact digest and wrong tenant. Verify review itself produces no effects and preserves prior isolated comment workflow checks.

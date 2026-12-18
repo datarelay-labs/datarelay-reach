@@ -2171,7 +2171,7 @@ fn alert_comment_projection(
         source_witnesses,
     })
 }
-fn read_admitted_analysis<E: reach_artifact::Env>(
+pub(crate) fn read_admitted_analysis<E: reach_artifact::Env>(
     store: &mut reach_artifact::ArtifactStore<E>,
     source: &AnalysisSource<'_>,
 ) -> Result<Value, &'static str> {

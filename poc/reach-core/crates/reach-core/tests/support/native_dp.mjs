@@ -42,7 +42,7 @@ const fixtureComments=[analystNote];
 
 const primaryIdentity={name:"fixture",user_id:"fixture-user",user_role:selectedMode?"root":"tenant",
  ...(selectedMode?{}:{cust_id:"tenant-fixture"}),org_id:"org-fixture"};
-let selectedForeign=false,selectedRequests=[],selectedEffects=0,selectedDetails=[],selectedCaseReads=0,selectedWatcherPaths=[],selectedWatcherDrift=false,selectedHistoryForeign=false,selectedHistoryReads=[],selectedLifecycleQueryDrift=false,selectedLifecycleQueryReads=0,selectedEventRequests=[],selectedReportRequests=[];
+let athObservationChanged=false,selectedForeign=false,selectedRequests=[],selectedEffects=0,selectedDetails=[],selectedCaseReads=0,selectedWatcherPaths=[],selectedWatcherDrift=false,selectedHistoryForeign=false,selectedHistoryReads=[],selectedLifecycleQueryDrift=false,selectedLifecycleQueryReads=0,selectedEventRequests=[],selectedReportRequests=[];
 const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
   {field:"event_type",type:"string",op:"==",value:["fixture-event"]}
 ]}]};
@@ -245,12 +245,12 @@ const server=https.createServer({key,cert},async(req,res)=>{
      if(reviewMode)return json({data:{id:"q-shared",name:"Shared",type:"query",cust_id:"all-tenants",org_id:identity.org_id,
        conditions:sharedConditions,metadata:{data_source:["aella-ser-*"],query:"fixture DSL",time_range:{type:"relative",period:"last 24 hours"},lookups:[]}}});
      return json({data:{id:"q-shared",name:"Shared",type:"query",cust_id:selectedForeign?"foreign":"all-tenants",org_id:identity.org_id,
-       ...(selectedLifecycleQueryDrift?{conditions:{...conditions,drift:++selectedLifecycleQueryReads}}:{conditions})}});
+       ...(selectedLifecycleQueryDrift?{conditions:{...conditions,drift:++selectedLifecycleQueryReads}}:{conditions:athObservationChanged?reviewConditions:conditions})}});
    }
    const watcher=(storage,id,cust,org)=>({_id:storage,id,name:id,active:false,cust_id:cust,tenants:[cust],
      per_tenant:false,tenant_grps:[],...(org?{org_id:org}:{})});
    const shared={...watcher("aaaaaaaaaaaaaaaaaaaaaaaa","Shared ATH definition","all-tenants"),
-     conf:JSON.stringify(definition(5,"Shared ATH definition","q-shared",2)),query_ids:["q-shared"]};
+     active:athObservationChanged,conf:JSON.stringify(definition(athObservationChanged?10:5,"Shared ATH definition","q-shared",2)),query_ids:["q-shared"]};
    const own={...watcher("bbbbbbbbbbbbbbbbbbbbbbbb","Tenant A ATH","tenant-a",identity.org_id),
      conf:JSON.stringify({...definition(5,"Tenant A ATH","q-shared",2),actions:{fixture_unknown:{}}}),query_ids:["q-shared","q-missing"]};
    const grouped={...watcher("cccccccccccccccccccccccc","Grouped ATH","all-tenants"),tenant_grps:["group"]};
@@ -308,7 +308,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
        track_rule_id:shared.id,track_rule_name:shared.name,org_id:identity.org_id,start_ts:1000+i*100,end_ts:1001+i*100,
        stages:{schedule:{summary:{status:"success"}},check:{summary:{status:"failure"}},input:{},condition:{},action:{}}});
      return json({data:{run_history:[{track_rule_id:shared.id,track_rule_name:shared.name,
-       cust_id:selectedHistoryForeign?"tenant-b":"all-tenants",org_id:identity.org_id,history:[run(2),run(1),run(0)]}]}});
+       cust_id:selectedHistoryForeign?"tenant-b":"all-tenants",org_id:identity.org_id,history:athObservationChanged?[run(3),run(2),{...run(1),stages:{schedule:{summary:{status:"partial"}},check:{summary:{status:"failure"}}}}]:[run(2),run(1),run(0)]}]}});
    }
    const caseRow=tenant=>({_id:"case-"+tenant,name:"Fixture case",status:"New",severity:"Low",score:30,created_at:1000,
      size:caseEvidenceMode?(caseEvidenceFault==="partial"?7:caseEvidenceFault==="missing"?2:evidenceRefs(tenant).length):1,cust_id:tenant});
@@ -530,6 +530,7 @@ commands.on("line",line=>{
    if(["normal","drift","missing","foreign","ingestion-empty","ingestion-error","ingestion-foreign","assignment-mismatch","assignment-drift","post-ingestion-drift","ingestion-auth"].includes(mode)){configFault=mode;configReads=0;configAssignmentReads=0;configQueries=0;process.stdout.write(JSON.stringify({mode})+"\n");}
  }
  if(line==="config-review-count")process.stdout.write(JSON.stringify({reads:configReads,effects:configEffects,queries:configQueries,assignments:configAssignmentReads})+"\n");
+ if(line==="ath-observation-changed"){athObservationChanged=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-history-foreign"){selectedHistoryForeign=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-history-normal"){selectedHistoryForeign=false;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="selected-lifecycle-query-drift"){selectedLifecycleQueryDrift=true;selectedLifecycleQueryReads=0;process.stdout.write(JSON.stringify({ready:true})+"\n");}

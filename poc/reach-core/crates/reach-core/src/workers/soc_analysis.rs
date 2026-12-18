@@ -385,13 +385,18 @@ impl Workers {
         {
             return crate::tools::status(code);
         }
-        let body =
-            match Self::read_soc_review_target(&transport, page, tenant, plan.input(), &bounds)
-                .await
-            {
-                Ok(body) => body,
-                Err(code) => return crate::tools::status(code),
-            };
+        let body = match Self::read_pinned_native_observation(
+            &transport,
+            page,
+            tenant,
+            plan.input(),
+            &bounds,
+        )
+        .await
+        {
+            Ok(body) => body,
+            Err(code) => return crate::tools::status(code),
+        };
         let mut manifest = match plan.verify_current(&body) {
             Ok(v) => v,
             Err(code) => return crate::tools::status(code),
@@ -418,7 +423,7 @@ impl Workers {
         self.finish_native_artifact(scope, answer)
     }
 
-    async fn read_soc_review_target(
+    pub(super) async fn read_pinned_native_observation(
         transport: &PinnedNative<'_>,
         page: &str,
         tenant: &str,
@@ -512,16 +517,21 @@ impl Workers {
                     now(),
                 )
             })?;
-            let result =
-                Self::read_soc_review_target(&transport, page, tenant, review.input(), &bounds)
-                    .await
-                    .map_err(|code| {
-                        if code == "NOT_OBSERVED" {
-                            "REVISION_CHANGED"
-                        } else {
-                            code
-                        }
-                    })?;
+            let result = Self::read_pinned_native_observation(
+                &transport,
+                page,
+                tenant,
+                review.input(),
+                &bounds,
+            )
+            .await
+            .map_err(|code| {
+                if code == "NOT_OBSERVED" {
+                    "REVISION_CHANGED"
+                } else {
+                    code
+                }
+            })?;
             review.verify_target(&result)?;
             Self::recheck_soc_sources(&transport, tenant, page, &review.witnesses, &bounds).await?;
             if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {

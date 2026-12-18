@@ -3689,7 +3689,7 @@ fn valid_selected_references(p: &Value, body: &Value) -> bool {
         && valid_selected_definition(&d["definition"])
 }
 
-fn valid_selected_lifecycle(p: &Value, body: &Value) -> bool {
+pub(super) fn valid_selected_lifecycle(p: &Value, body: &Value) -> bool {
     let d = &body["data"];
     let w = &d["definition"];
     let Some(ids) = w["query_ids"].as_array() else {
