@@ -713,6 +713,68 @@ impl Workers {
         self.finish_native_artifact(scope, response.unwrap_or_else(crate::tools::status))
     }
 
+    /// Compose recorded ATH lifecycle continuity without an upstream read.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_ath_lifecycle_continuity(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        sources: &[crate::native::AnalysisSource<'_>],
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(transport) = self.pin_native(scope, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
+        let Some(artifacts) = transport.artifacts().await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let check = || {
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                return Err("DEADLINE_REACHED");
+            }
+            if !transport.tenant_current(page, tenant) {
+                return Err("ROUTE_UNAVAILABLE");
+            }
+            Ok(())
+        };
+        let result = tokio::task::block_in_place(|| {
+            crate::native::load_ath_continuity(
+                &mut artifacts.lock().unwrap(),
+                sources,
+                tenant,
+                site,
+                page,
+                &soc_analysis::allocation_digest(scope, &transport.lease, &transport.record),
+                now(),
+                check,
+            )
+        });
+        let answer = match result {
+            Ok(report) if transport.current().await => {
+                let reply = tokio::task::block_in_place(|| {
+                    artifacts
+                        .lock()
+                        .unwrap()
+                        .store_generated_json(&report, check)
+                });
+                match reply.data {
+                    Some(data) if reply.status == "OK" => {
+                        crate::pages::annotate(json!({"status":"OK","data":data}), site, Some(page))
+                    }
+                    _ => crate::tools::status(reply.status),
+                }
+            }
+            Ok(_) => crate::tools::status("ROUTE_UNAVAILABLE"),
+            Err(code) => crate::tools::status(code),
+        };
+        self.finish_native_artifact(scope, answer)
+    }
+
     #[allow(dead_code)]
     pub(crate) async fn read_native_soc(
         &self,

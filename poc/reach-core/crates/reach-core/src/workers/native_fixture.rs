@@ -4206,6 +4206,21 @@ async fn run_fixture(mode: Fault) {
                     "no_longer_in_observation_count":0,"changed_observation_count":0
                 })
             );
+            let stable = workers
+                .native_ath_lifecycle_observation(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    Ok(watcher),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(stable["status"], "OK", "{stable}");
+            let stable_receipt = crate::native::AnalysisSource {
+                id: stable["data"]["id"].as_str().unwrap(),
+                sha256: stable["data"]["sha256"].as_str().unwrap(),
+            };
             let wrong = crate::native::AnalysisSource {
                 id: receipt.id,
                 sha256: &"0".repeat(64),
@@ -4262,6 +4277,120 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(v["data"]["attribution"], "unverified");
             assert_eq!(v["data"]["effect"], "none");
             assert!(!v.to_string().contains("run_id"));
+            let latest = workers
+                .native_ath_lifecycle_observation(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    Ok(watcher),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(latest["status"], "OK", "{latest}");
+            let latest_receipt = crate::native::AnalysisSource {
+                id: latest["data"]["id"].as_str().unwrap(),
+                sha256: latest["data"]["sha256"].as_str().unwrap(),
+            };
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "selected-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let before: Value = serde_json::from_str(&line).unwrap();
+            for (bad, code) in [
+                (
+                    vec![latest_receipt.clone(), receipt.clone()],
+                    "INVALID_INPUT",
+                ),
+                (vec![receipt.clone(), receipt.clone()], "INVALID_INPUT"),
+                (
+                    vec![wrong.clone(), latest_receipt.clone()],
+                    "ARTIFACT_UNAVAILABLE",
+                ),
+            ] {
+                assert_eq!(
+                    workers
+                        .native_ath_lifecycle_continuity(
+                            &scope,
+                            &id,
+                            &page,
+                            "tenant-a",
+                            &bad,
+                            bounds()
+                        )
+                        .await,
+                    json!({"status":code})
+                );
+            }
+            assert_eq!(
+                workers
+                    .native_ath_lifecycle_continuity(
+                        peer,
+                        &id,
+                        peer_page,
+                        "tenant-b",
+                        &[receipt.clone(), latest_receipt.clone()],
+                        bounds()
+                    )
+                    .await,
+                json!({"status":"ARTIFACT_UNAVAILABLE"})
+            );
+            let report = workers
+                .native_ath_lifecycle_continuity(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &[receipt.clone(), stable_receipt, latest_receipt],
+                    bounds(),
+                )
+                .await;
+            assert_eq!(report["status"], "OK", "{report}");
+            let Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Data { bytes, .. })) =
+                workers
+                    .artifact(
+                        member,
+                        &scope.work,
+                        &id,
+                        ArtifactOp::Read {
+                            id: report["data"]["id"].as_str().unwrap().into(),
+                            options: reach_artifact::ReadOptions::default(),
+                        },
+                    )
+                    .await
+            else {
+                panic!("continuity report missing")
+            };
+            use sha2::{Digest, Sha256};
+            assert_eq!(
+                report["data"]["sha256"],
+                format!("{:x}", Sha256::digest(&bytes))
+            );
+            let data: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(data["observation_receipts"].as_array().unwrap().len(), 3);
+            assert_eq!(data["transitions"].as_array().unwrap().len(), 2);
+            assert_eq!(data["definition_change_boundary_count"], 1);
+            assert_eq!(data["history_insufficient_boundary_count"], 0);
+            assert_eq!(data["transitions"][0]["definition_revision_changed"], false);
+            assert_eq!(data["transitions"][1]["active_changed"], true);
+            assert_eq!(
+                data["transitions"][1]["history_by_kind"]["scheduled"],
+                json!({
+                    "baseline_count":3,"current_count":3,"added_to_observation_count":1,
+                    "no_longer_in_observation_count":1,"changed_observation_count":1
+                })
+            );
+            assert_eq!(
+                data["transitions"][1]["history_by_kind"]["manual"]["current_count"],
+                0
+            );
+            assert_eq!(data["upstream_rechecked"], false);
+            assert_eq!(data["attribution"], "unverified");
+            assert!(!data.to_string().contains("run_id"));
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "selected-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let after: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(before, after);
             writeln!(
                 fixture.0.stdin.as_mut().unwrap(),
                 "selected-history-foreign"
@@ -4278,7 +4407,7 @@ async fn run_fixture(mode: Fault) {
             line.clear();
             output.read_line(&mut line).unwrap();
             let counts: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(counts["historyReads"], json!(vec!["tenant-a"; 4]));
+            assert_eq!(counts["historyReads"], json!(vec!["tenant-a"; 6]));
             assert_eq!(counts["effects"], 0);
             return;
         }

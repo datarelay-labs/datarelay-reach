@@ -72,6 +72,16 @@ impl AthObservation {
         )
     }
 
+    fn observed_at(&self) -> u64 {
+        self.envelope["observed_at_ms"]
+            .as_u64()
+            .expect("validated observation")
+    }
+
+    fn comparison_result(&self) -> &Value {
+        &self.envelope["result"]
+    }
+
     pub(crate) fn compare(&self, result: &Value, observed_at: u64) -> Result<Value, &'static str> {
         let p = &self.input()["parameters"];
         if result["status"] != "OK"
@@ -111,6 +121,87 @@ impl AthObservation {
             "execution_authority":"unverified","effect":"none"
         }))
     }
+}
+
+/// Build a review handoff from separately observed lifecycle receipts. A
+/// watcher is not implicitly authorized to run and vanished history is not
+/// proof of deletion, failed execution, or missed scheduled work.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_ath_continuity<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    sources: &[AnalysisSource<'_>],
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now: u64,
+    check: impl Fn() -> Result<(), &'static str>,
+) -> Result<Value, &'static str> {
+    if !(2..=4).contains(&sources.len()) {
+        return Err("INVALID_INPUT");
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    let mut admitted = Vec::with_capacity(sources.len());
+    let mut transitions = Vec::with_capacity(sources.len() - 1);
+    let mut previous: Option<AthObservation> = None;
+    let mut changed_definitions = 0usize;
+    let mut incomplete_history = 0usize;
+    let mut watcher = Value::Null;
+    for source in sources {
+        check()?;
+        if !ids.insert(source.id) {
+            return Err("INVALID_INPUT");
+        }
+        let current = AthObservation::load(store, source, tenant, site, page, allocation, now)?;
+        if let Some(old) = previous.take() {
+            if old.input() != current.input() || old.observed_at() >= current.observed_at() {
+                return Err("INVALID_INPUT");
+            }
+            let mut change = old.compare(current.comparison_result(), current.observed_at())?;
+            let before = &old.comparison_result()["data"]["history"];
+            let after = &current.comparison_result()["data"]["history"];
+            change["history_by_kind"] = json!({"manual":delta_kind(before,after,"manual")?,
+                "scheduled":delta_kind(before,after,"scheduled")?});
+            let observed = before["state"] == "observed" && after["state"] == "observed";
+            incomplete_history += usize::from(!observed);
+            changed_definitions += usize::from(change["definition_revision_changed"] == true);
+            change["history_visibility"] = json!(if observed {
+                "observed_at_both_boundaries"
+            } else {
+                "insufficient_observation"
+            });
+            transitions.push(change);
+        } else {
+            watcher = current.input()["parameters"]["id"].clone();
+        }
+        admitted.push(json!({"id":source.id,"sha256":source.sha256,
+            "observed_at_ms":current.observed_at()}));
+        previous = Some(current);
+    }
+    check()?;
+    Ok(
+        json!({"format":"reach-native-ath-continuity-v1","watcher_id":watcher,
+        "selected_tenant_id":tenant,"observation_receipts":admitted,"transitions":transitions,
+        "definition_change_boundary_count":changed_definitions,
+        "history_insufficient_boundary_count":incomplete_history,
+        "upstream_rechecked":false,"snapshot":"non_atomic","completeness":"unverified",
+        "attribution":"unverified","execution_authority":"unverified","effect":"none",
+        "site_id":site,"page_id":page,"allocation_sha256":allocation,"composed_at_ms":now}),
+    )
+}
+
+fn delta_kind(before: &Value, after: &Value, kind: &str) -> Result<Value, &'static str> {
+    fn collect<'a>(
+        history: &'a Value,
+        kind: &str,
+    ) -> Result<BTreeMap<&'a str, &'a Value>, &'static str> {
+        by_key(&history["runs"], "run_id_sha256").map(|rows| {
+            rows.into_iter()
+                .filter(|(_, r)| r["kind"] == kind)
+                .collect()
+        })
+    }
+    Ok(delta(&collect(before, kind)?, &collect(after, kind)?))
 }
 
 fn by_key<'a>(rows: &'a Value, key: &str) -> Result<BTreeMap<&'a str, &'a Value>, &'static str> {
