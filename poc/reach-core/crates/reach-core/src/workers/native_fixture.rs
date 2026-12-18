@@ -267,6 +267,7 @@ async fn private_native_ath_observation_baseline() {
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_historical_preview_batch() {
     run_fixture(Fault::HistoricalPreviewBatch).await;
+    run_fixture(Fault::HistoricalComparison).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -522,6 +523,7 @@ enum Fault {
     SelectedQueries,
     SelectedAthObservation,
     HistoricalPreviewBatch,
+    HistoricalComparison,
     WorkTenantBinding,
     SelectedInvestigation,
     CaseEvidence,
@@ -551,6 +553,7 @@ async fn run_fixture(mode: Fault) {
     let soc = mode == Fault::SocRead;
     let lifecycle = mode == Fault::AthLifecycle;
     let historical_batch = mode == Fault::HistoricalPreviewBatch;
+    let historical_comparison = mode == Fault::HistoricalComparison;
     let receipt_epoch = mode == Fault::ReceiptEpoch;
     let case_evidence = mode == Fault::CaseEvidence;
     let config_review = matches!(mode, Fault::ConfigReview(_));
@@ -571,6 +574,7 @@ async fn run_fixture(mode: Fault) {
         && !soc
         && !lifecycle
         && !historical_batch
+        && !historical_comparison
         && !config_review
         && !selected
         && !compound
@@ -4783,6 +4787,162 @@ async fn run_fixture(mode: Fault) {
                 ])
             );
             assert_eq!(counts["effects"], 0);
+            return;
+        }
+        if historical_comparison {
+            use crate::native::{AthRead, PreviewRevision};
+            let query = |q| {
+                workers.read_native_ath(&scope, &id, &page, AthRead::SavedDefinition(q), bounds())
+            };
+            let watcher = |w| {
+                workers.read_native_ath(&scope, &id, &page, AthRead::WatcherDefinition(w), bounds())
+            };
+            let q1 = query("query-1").await;
+            let q2 = query("query-compare").await;
+            let w1 = watcher("watcher-1").await;
+            let w2 = watcher("watcher-compare").await;
+            for v in [&q1, &q2, &w1, &w2] {
+                assert_eq!(v["status"], "OK", "{v}");
+            }
+            let q1 = q1["data"]["definition_revision"].as_str().unwrap();
+            let q2 = q2["data"]["definition_revision"].as_str().unwrap();
+            let w1 = w1["data"]["definition_revision"].as_str().unwrap();
+            let w2 = w2["data"]["definition_revision"].as_str().unwrap();
+            let windows = [(1000, 2000), (3000, 4000)];
+            let baseline = |ath| PreviewRevision {
+                id: if ath { "watcher-1" } else { "query-1" },
+                query: q1,
+                definition: ath.then_some(w1),
+                profile: None,
+            };
+            let candidate = |ath| PreviewRevision {
+                id: if ath {
+                    "watcher-compare"
+                } else {
+                    "query-compare"
+                },
+                query: q2,
+                definition: ath.then_some(w2),
+                profile: None,
+            };
+            assert_eq!(
+                workers
+                    .native_ath_historical_compare(
+                        &scope,
+                        &id,
+                        &page,
+                        baseline(false),
+                        candidate(true),
+                        &windows,
+                        bounds()
+                    )
+                    .await,
+                json!({"status":"INVALID_INPUT"})
+            );
+            assert_eq!(
+                workers
+                    .native_ath_historical_compare(
+                        &scope,
+                        &id,
+                        &page,
+                        baseline(false),
+                        baseline(false),
+                        &windows,
+                        bounds()
+                    )
+                    .await,
+                json!({"status":"INVALID_INPUT"})
+            );
+            let both = |ath| {
+                workers.native_ath_historical_compare(
+                    &scope,
+                    &id,
+                    &page,
+                    baseline(ath),
+                    candidate(ath),
+                    &windows,
+                    bounds(),
+                )
+            };
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "preview-compare-normal").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            for ath in [false, true] {
+                let reply = both(ath).await;
+                assert_eq!(reply["status"], "OK", "{reply}");
+                let Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Data { bytes, .. })) =
+                    workers
+                        .artifact(
+                            member,
+                            &scope.work,
+                            &id,
+                            ArtifactOp::Read {
+                                id: reply["data"]["id"].as_str().unwrap().to_owned(),
+                                options: reach_artifact::ReadOptions::default(),
+                            },
+                        )
+                        .await
+                else {
+                    panic!("missing comparison artifact")
+                };
+                use sha2::{Digest, Sha256};
+                assert_eq!(
+                    reply["data"]["sha256"],
+                    format!("{:x}", Sha256::digest(&bytes))
+                );
+                let v: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(v["windows"][0]["reported_count_delta"], -2);
+                assert_eq!(v["windows"][1]["reported_count_delta"], 2);
+                assert_eq!(
+                    v["windows"][0]["baseline_threshold_met"],
+                    if ath { json!(true) } else { Value::Null }
+                );
+                assert_eq!(
+                    v["windows"][1]["candidate_threshold_met"],
+                    if ath { json!(true) } else { Value::Null }
+                );
+                assert_eq!(v["event_overlap"], "unverified");
+                assert_eq!(v["effect"], "none");
+            }
+            writeln!(
+                fixture.0.stdin.as_mut().unwrap(),
+                "preview-compare-late-drift"
+            )
+            .unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            assert_eq!(both(true).await, json!({"status":"REVISION_CHANGED"}));
+            let Some(ArtifactAnswer::Reply(list)) = workers
+                .artifact(member, &scope.work, &id, ArtifactOp::List)
+                .await
+            else {
+                panic!("comparison list missing")
+            };
+            assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 2);
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "preview-compare-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let counts: Value = serde_json::from_str(&line).unwrap();
+            let ordered = json!([
+                ["baseline", 1],
+                ["candidate", 1],
+                ["baseline", 3],
+                ["candidate", 3]
+            ]);
+            assert_eq!(
+                counts["comparisonPreviews"],
+                json!(ordered
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .cloned()
+                    .cycle()
+                    .take(12)
+                    .collect::<Vec<_>>())
+            );
+            for key in ["writes", "manualWrites", "creationWrites"] {
+                assert_eq!(counts[key], 0);
+            }
             return;
         }
         if historical_batch {

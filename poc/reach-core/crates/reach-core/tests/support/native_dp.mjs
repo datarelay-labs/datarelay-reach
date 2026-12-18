@@ -63,7 +63,7 @@ let lifecycleActive=false,lifecycleMissing=false,lifecycleDrift=false,lifecycleR
 let socMode="normal",socOffsets=[];
 let renameWrites=0,validRenames=0,queryName="Fixture query",renameFault=process.argv.includes("--rename-lost"),renameDrift=process.argv.includes("--rename-drift");
 let manualWrites=0,validManualWrites=0,previewRequests=0,validPreviews=0,previewDrift=false,queryDrift=false,previewWrongHit=false;
-let previewBatchMode="off";
+let previewBatchMode="off",previewCandidateDrift=false,comparisonPreviews=[];
 let fixedPreviewFault="normal",fixedLeafFault="normal";
 let watcherName="Fixture ATH",minimumHits=2,watcherQuery="query-1";
 let recoveryWitness="exact",recoveryWitnessReads=0;
@@ -396,6 +396,10 @@ const server=https.createServer({key,cert},async(req,res)=>{
  const query={id:"query-1",name:queryDrift?"Changed fixture query":queryName,type:"query",
      cust_id:fixedLeafFault==="foreign-query"?"tenant-foreign":identity.cust_id,
      org_id:fixedLeafFault==="foreign-query-org"?"org-foreign":identity.org_id,conditions};
+ const comparisonConditions=structuredClone(conditions);
+ comparisonConditions.conditions[0].conditions[0].value=["fixture-candidate"];
+ if(req.url==="/api/queries/query-compare"&&req.method==="GET")
+   return json({data:{...query,id:"query-compare",name:previewCandidateDrift?"Changed candidate":"Candidate fixture",conditions:comparisonConditions}});
  const watcher={id:"watcher-1",name:watcherName,cust_id:fixedLeafFault==="foreign-watcher"?"tenant-foreign":identity.cust_id,
      org_id:fixedLeafFault==="foreign-watcher-org"?"org-foreign":identity.org_id,
      tenants:[identity.cust_id],tenant_grps:[],per_tenant:false,active:lifecycleActive,conf:JSON.stringify(definition(minutes,watcherName,watcherQuery,minimumHits)),...((manual||workflow)?{query_ids:[watcherQuery]}:{})};
@@ -407,6 +411,8 @@ const server=https.createServer({key,cert},async(req,res)=>{
  const compoundConditions={modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["dns"]},{field:"score",type:"number",op:">=",value:[70]}]},
    {modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["http"]},{field:"score",type:"number",op:">=",value:[80]}]}]};
  if(req.url==="/api/queries/query-compound"&&req.method==="GET")return json({data:{...query,id:"query-compound",name:"Compound fixture",conditions:compoundConditions}});
+ if(req.url==="/api/alert_watchers/watcher-compare"&&req.method==="GET")
+   return json({data:{...watcher,id:"watcher-compare",name:"Candidate ATH",conf:JSON.stringify(definition(5,"Candidate ATH","query-compare",2))}});
  if(req.url==="/api/alert_watchers/watcher-compound"&&req.method==="GET")return json({data:{...watcher,id:"watcher-compound",name:"Compound ATH",conf:JSON.stringify(definition(5,"Compound ATH","query-compound",2))}});
  if(req.url==="/api/queries/query-unsupported"&&req.method==="GET")return json({data:{...query,id:"query-unsupported",expressions:{unexpected:true}}});
  if(req.url==="/api/alert_watchers/watcher-unsupported"&&req.method==="GET"){
@@ -454,6 +460,19 @@ const server=https.createServer({key,cert},async(req,res)=>{
    const expected={type:"query",cust_id:identity.cust_id,data_source:["aella-ser-*"],time_range:{type:"absolute",from:1,to:2},conditions,limit:1};
    if(workflowHoldPreview)return;
    if(workflowPreviewBlocked)return json({},503);
+   if(previewBatchMode.startsWith("compare-")){
+     const from=body?.time_range?.from, second=from===3;
+     if(from!==1&&!second)return json({},400);
+     const scope={...expected,time_range:{type:"absolute",from,to:from+1}};
+     const candidate=isDeepStrictEqual(body,{...scope,conditions:comparisonConditions});
+     if(!candidate&&!isDeepStrictEqual(body,scope))return json({},400);
+     validPreviews++;
+     comparisonPreviews.push([candidate?"candidate":"baseline",from]);
+     if(candidate&&second&&previewBatchMode==="compare-late-drift")previewCandidateDrift=true;
+     const total=candidate?(second?2:1):(second?0:3);
+     const event_type=candidate?"fixture-candidate":"fixture-event";
+     return json({data:{total,results:total?[{_source:{tenantid:identity.cust_id,event_type,timestamp:from*1000+500}}]:[]}});
+   }
    if(previewBatchMode!=="off"){
      const second=isDeepStrictEqual(body,{...expected,time_range:{type:"absolute",from:3,to:4}});
      if(!second&&!isDeepStrictEqual(body,expected))return json({},400);
@@ -611,6 +630,10 @@ commands.on("line",line=>{
    }
  }
  if(line==="preview-batch-normal"||line==="preview-batch-late-drift"){previewBatchMode=line.slice(14);process.stdout.write(JSON.stringify({ready:true})+"\n");}
+ if(line==="preview-compare-normal"||line==="preview-compare-late-drift"){
+   previewBatchMode=line.slice(8);process.stdout.write(JSON.stringify({ready:true})+"\n");
+ }
+ if(line==="preview-compare-count")process.stdout.write(JSON.stringify({comparisonPreviews,writes,manualWrites,creationWrites})+"\n");
  if(line==="preview-count")process.stdout.write(JSON.stringify({previewRequests,validPreviews,manualWrites,writes,creationWrites})+"\n");
  if(line==="preview-wrong-hit"){previewWrongHit=true;process.stdout.write(JSON.stringify({wrongHit:true})+"\n");}
  if(line==="preview-drift"){previewDrift=true;process.stdout.write(JSON.stringify({drift:true})+"\n");}

@@ -481,8 +481,60 @@ impl Workers {
         windows: &[(u64, u64)],
         bounds: crate::pages::Bounds,
     ) -> Value {
+        self.native_ath_historical_review(scope, site, page, revision, None, windows, bounds)
+            .await
+    }
+
+    /// Side-by-side historical evidence for two saved subjects of the same
+    /// kind. No writes, changed definitions, or inferred match set overlap.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_ath_historical_compare(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        baseline: crate::native::PreviewRevision<'_>,
+        candidate: crate::native::PreviewRevision<'_>,
+        windows: &[(u64, u64)],
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        if baseline.id == candidate.id
+            || baseline.definition.is_some() != candidate.definition.is_some()
+        {
+            return crate::tools::status("INVALID_INPUT");
+        }
+        self.native_ath_historical_review(
+            scope,
+            site,
+            page,
+            baseline,
+            Some(candidate),
+            windows,
+            bounds,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn native_ath_historical_review(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        revision: crate::native::PreviewRevision<'_>,
+        candidate: Option<crate::native::PreviewRevision<'_>>,
+        windows: &[(u64, u64)],
+        bounds: crate::pages::Bounds,
+    ) -> Value {
         let Some(mut plan) = crate::native::HistoricalPreview::new(revision, windows) else {
             return crate::tools::status("INVALID_INPUT");
+        };
+        let mut candidate = match candidate {
+            Some(value) => match crate::native::HistoricalPreview::new(value, windows) {
+                Some(plan) => Some(plan),
+                None => return crate::tools::status("INVALID_INPUT"),
+            },
+            None => None,
         };
         let Some(transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
@@ -500,17 +552,37 @@ impl Workers {
             Ok(())
         };
         let response = async {
-            for input in plan.inputs.clone() {
-                let body =
-                    Self::read_pinned_native_observation(&transport, page, None, input, &bounds)
-                        .await?;
+            for index in 0..plan.inputs.len() {
+                let body = Self::read_pinned_native_observation(
+                    &transport,
+                    page,
+                    None,
+                    plan.inputs[index].clone(),
+                    &bounds,
+                )
+                .await?;
                 plan.admit(body["data"].clone())?;
+                if let Some(candidate) = candidate.as_mut() {
+                    let body = Self::read_pinned_native_observation(
+                        &transport,
+                        page,
+                        None,
+                        candidate.inputs[index].clone(),
+                        &bounds,
+                    )
+                    .await?;
+                    candidate.admit(body["data"].clone())?;
+                }
             }
             check()?;
             if !transport.current().await {
                 return Err("ROUTE_UNAVAILABLE");
             }
-            let mut evidence = plan.finish()?;
+            let baseline = plan.finish()?;
+            let mut evidence = match candidate {
+                Some(plan) => crate::native::compare_historical_previews(baseline, plan.finish()?)?,
+                None => baseline,
+            };
             evidence["site_id"] = json!(site);
             evidence["page_id"] = json!(page);
             evidence["observed_at_ms"] = json!(now());

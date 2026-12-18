@@ -213,3 +213,39 @@ impl HistoricalPreview {
         )
     }
 }
+
+/// Compare reported counts for two immutable, already-admitted subjects
+/// over exactly the same windows. Counts say nothing about event overlap.
+pub(crate) fn compare_historical_previews(
+    baseline: Value,
+    candidate: Value,
+) -> Result<Value, &'static str> {
+    let before = baseline["windows"].as_array().ok_or("INVALID_INPUT")?;
+    let after = candidate["windows"].as_array().ok_or("INVALID_INPUT")?;
+    if before.len() != after.len() {
+        return Err("INVALID_INPUT");
+    }
+    let rows = before.iter().zip(after).map(|(l,r)| {
+        if l["window_start"] != r["window_start"] || l["window_end"] != r["window_end"] {
+            return Err("INVALID_INPUT");
+        }
+        let before = l["reported_total"].as_i64().ok_or("INVALID_INPUT")?;
+        let after = r["reported_total"].as_i64().ok_or("INVALID_INPUT")?;
+        Ok(json!({
+            "window_start":l["window_start"],"window_end":l["window_end"],
+            "baseline_reported_count":before,"candidate_reported_count":after,
+            "reported_count_delta":after-before,
+            "baseline_match_observed":l["match_observed"],"candidate_match_observed":r["match_observed"],
+            "baseline_threshold_met":l["threshold_met"],"candidate_threshold_met":r["threshold_met"]
+        }))
+    }).collect::<Result<Vec<_>,_>>()?;
+    Ok(json!({"format":"reach-native-ath-historical-comparison-v1",
+        "baseline":baseline["subject"],"candidate":candidate["subject"],
+        "window_count":rows.len(),"windows":rows,
+        "baseline_match_window_count":baseline["match_observed_window_count"],
+        "candidate_match_window_count":candidate["match_observed_window_count"],
+        "baseline_threshold_window_count":baseline["threshold_met_window_count"],
+        "candidate_threshold_window_count":candidate["threshold_met_window_count"],
+        "snapshot":"non_atomic","event_overlap":"unverified","completeness":"unverified",
+        "attribution":"unverified","execution_authority":"unverified","effect":"none"}))
+}

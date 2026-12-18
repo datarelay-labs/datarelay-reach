@@ -1039,6 +1039,8 @@ G2 exact selected Alert source: opt-in native JSON source on existing exact SER 
 
 G2 Case source pages: verify pinned original relation revision even at offset zero, fixed four-source bound, exact source order and selected tenant, page continuity, unchanged minimal inventory, independently matched original Case membership/metadata, cross-receipt duplicate denial and explicit native-source coverage distinct from classification. No actual lab qualification inferred from synthetic results.
 
+G1 fixed-account historical comparison: through the existing historical preview fixture, exercise both Saved Query and ATH pairs, exact baseline/candidate request interleaving, signed count differences, threshold evidence, digest readback, invalid same/mixed subjects, and a candidate revision change in the last window yielding no new Artifact. No new ignored test group or production route.
+
 G1 bounded historical preview: through the actual loopback fixed-account Core/Worker/Chromium path, verify Saved Query and ATH over exact positive/zero windows, persisted Artifact SHA, separate threshold count, malformed/overlapping window refusal, and a query change after the second read returning REVISION_CHANGED with no new Artifact. Assert exact query request counts and zero create/manual/other effects.
 
 G1 watcher lifecycle observations: on real loopback Core/Worker/Chromium, capture the baseline, read a stable comparison and a later definition/activation/query/history change, refuse wrong SHA, foreign Work and foreign history, and verify that results expose no raw run ID and cause no mutation. Preserve the existing selected inventory integration independently.
