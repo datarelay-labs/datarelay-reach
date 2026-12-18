@@ -277,6 +277,31 @@ impl Registry {
         save(transaction, &key, &sites)
     }
 
+    pub fn disconnect(&self, member: &str, id: &str, now: u64) -> Result<(), Status> {
+        let mut tx = self.store.begin().map_err(|_| STORAGE)?;
+        let owner = key(member);
+        let mut sites = read(&tx, &owner)?;
+        let site = sites
+            .iter_mut()
+            .find(|site| site.site_id.to_string() == id)
+            .ok_or(UNAVAILABLE)?;
+        let revision = iso_date(now);
+        if revision <= site.updated {
+            return Err("SITE_BUSY");
+        }
+        site.updated = revision;
+        tx.delete(
+            "session-state",
+            &format!(
+                "{:x}/{}.enc",
+                Sha256::digest(member.as_bytes()),
+                site.site_id
+            ),
+        )
+        .map_err(|_| STORAGE)?;
+        save(tx, &owner, &sites)
+    }
+
     pub fn change(&self, member: &str, previous: &Site, next: Option<Site>) -> Result<(), Status> {
         let mut transaction = self.store.begin().map_err(|_| STORAGE)?;
         let key = key(member);

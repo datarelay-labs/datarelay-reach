@@ -690,3 +690,16 @@ mod tests {
         assert!(matches!(read, ReadOutcome::Status(_)));
     }
 }
+
+impl EvidenceVault {
+    /// Invalidate the durable commit record before releasing a listed member item.
+    pub(crate) fn uncommit(&self, member: &str, id: &str) -> Result<(), &'static str> {
+        if !reach_artifact::text::is_file_id(id) {
+            return Err("DENIED");
+        }
+        if let Some(dir) = self.directory(member) {
+            fs::remove_file(dir.join(id).join(RECORD)).map_err(|_| "OUTCOME_UNKNOWN")?;
+        }
+        Ok(())
+    }
+}

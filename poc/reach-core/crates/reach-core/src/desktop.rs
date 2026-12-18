@@ -2046,3 +2046,29 @@ mod policy;
 #[cfg(test)]
 mod tests;
 mod view;
+
+impl Desktop {
+    pub(crate) fn portal_file(
+        &self,
+        vault: &crate::evidence::EvidenceVault,
+        a: &reach_gateway::member::console::portal::Actor,
+        s: &reach_gateway::member::console::portal::Scope,
+        op: crate::runtime::portal::Operation,
+    ) -> Result<crate::runtime::portal::Answer, &'static str> {
+        let row = self
+            .targets
+            .for_member(&a.member)
+            .iter()
+            .find(|r| r.id == s.site)
+            .ok_or("DENIED")?;
+        let entry = self
+            .manager
+            .lock()
+            .sessions
+            .get(&(a.member.clone(), row.id.clone()))
+            .cloned()
+            .ok_or("DENIED")?;
+        let mut guard = entry.store.lock().unwrap();
+        crate::runtime::portal::access(guard.as_mut().ok_or("DENIED")?, vault, a, s, op)
+    }
+}

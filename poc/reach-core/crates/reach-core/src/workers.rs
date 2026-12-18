@@ -892,7 +892,12 @@ impl Workers {
         match self.launch(lease.clone(), site, target).await {
             Ok(entry) => {
                 let mut live = self.live.lock().await;
-                if !current() {
+                if !current()
+                    || !settings
+                        .registry
+                        .list(member)
+                        .is_ok_and(|sites| sites.contains(&entry.site))
+                {
                     drop(live);
                     self.close(entry, false).await;
                     return SiteActivation::SiteUnavailable;
@@ -2171,8 +2176,29 @@ impl Workspace for Workers {
         Box::pin(self.close_site_everywhere(member, site))
     }
 
+    fn disconnect<'a>(&'a self, member: &'a str, site: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            // Advance the registration revision and drop saved state atomically.
+            // An opening or snapshot carrying the prior revision cannot republish it.
+            {
+                let _order = SAVED_CAPTURE.lock().unwrap();
+                if self
+                    .settings
+                    .registry
+                    .disconnect(member, site, now())
+                    .is_err()
+                {
+                    return false;
+                }
+            }
+            self.close_site_everywhere(member, site).await
+        })
+    }
+
     fn site_status(&self, member: &str, site: &str) -> Option<&'static str> {
-        let live = self.live.try_lock().ok()?;
+        let Ok(live) = self.live.try_lock() else {
+            return Some("unavailable");
+        };
         // Signed in when any work session's browser for the site is; waiting for a sign-in when one is.
         let mut found = None;
         for ((owner, _, id), entry) in live.iter() {
@@ -2180,11 +2206,22 @@ impl Workspace for Workers {
                 continue;
             }
             if entry.control.ready.load(Ordering::Acquire) {
-                return Some("OK");
+                if !entry.control.restored.load(Ordering::Acquire) {
+                    return Some("ready");
+                }
+                found.get_or_insert("saved");
+            } else if entry.control.handoff.load(Ordering::Acquire) {
+                found = Some("human");
+            } else {
+                found = Some("login_required");
             }
-            found = Some("AUTH_REQUIRED");
         }
-        found
+        drop(live);
+        found.or_else(|| match self.saved_standing(member, site) {
+            Saved::Usable => Some("saved"),
+            Saved::Ended(_) => Some("expired"),
+            Saved::Absent => None,
+        })
     }
 }
 
@@ -2595,13 +2632,13 @@ fn save_state(
     let result = worker
         .read_result(&snapshot)
         .map_err(|_| io::Error::other("snapshot_unreadable"))?;
-    let registered = registry
-        .list(&lease.member)
-        .map_err(|_| io::Error::other("registry_unreadable"))?;
-    if !registered.contains(site) {
-        return Ok(Save::Skipped("site_not_registered"));
-    }
     persist_in_order(&lease.member, &site.site_id.to_string(), captured, || {
+        let registered = registry
+            .list(&lease.member)
+            .map_err(|_| io::Error::other("registry_unreadable"))?;
+        if !registered.contains(site) {
+            return Ok(Save::Skipped("site_not_registered"));
+        }
         persist_state(store, key, &lease.member, site, result)
             .map_err(|error| io::Error::other(known_word(&error, "persist_failed")))
     })
@@ -3681,5 +3718,60 @@ mod tests {
             site_lookup(Ok(vec![]), "https://example.org"),
             SiteLookup::Unregistered
         );
+    }
+}
+
+impl Workers {
+    pub(crate) async fn portal_browsers(
+        &self,
+        member: &str,
+        work: &str,
+    ) -> Vec<reach_gateway::member::console::portal::Browser> {
+        self.live
+            .lock()
+            .await
+            .iter()
+            .filter(|((owner, w, _), entry)| {
+                owner == member && w == work && !entry.control.closed.load(Ordering::Acquire)
+            })
+            .map(|((_, _, site), entry)| {
+                let c = &entry.control;
+                let state = if c.ready.load(Ordering::Acquire) {
+                    if c.restored.load(Ordering::Acquire) {
+                        "AI · restored, unverified"
+                    } else {
+                        "AI · signed in"
+                    }
+                } else if c.handoff.load(Ordering::Acquire) {
+                    "Human · awaiting return"
+                } else {
+                    "Human · sign-in required"
+                };
+                reach_gateway::member::console::portal::Browser {
+                    site: site.clone(),
+                    ready: c.ready.load(Ordering::Acquire),
+                    control: state,
+                }
+            })
+            .collect()
+    }
+    pub(crate) async fn portal_file(
+        &self,
+        a: &reach_gateway::member::console::portal::Actor,
+        s: &reach_gateway::member::console::portal::Scope,
+        op: crate::runtime::portal::Operation,
+    ) -> Result<crate::runtime::portal::Answer, &'static str> {
+        let store = self
+            .live
+            .lock()
+            .await
+            .get(&(a.member.clone(), s.work.clone(), s.site.clone()))
+            .map(|entry| entry.artifacts.clone())
+            .ok_or("DENIED")?;
+        let mut store = store.lock().unwrap();
+        if !self.settings.works.is_current(&s.work, s.generation) {
+            return Err("DENIED");
+        }
+        crate::runtime::portal::access(&mut store, &self.evidence, a, s, op)
     }
 }

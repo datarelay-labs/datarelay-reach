@@ -4,6 +4,7 @@
 //! that resumes the authorization (the trusted consent page has already put the member's decision in front of that
 //! request); the binding is kept with the grant (`persistence_extra`) as the member's id and the fingerprint of the
 //! member's invitation, so a grant survives a restart and ends when the member is removed or the invitation is rotated.
+pub(crate) mod portal;
 use crate::{
     artifacts, desktop, pages,
     tools::{self, Plane},

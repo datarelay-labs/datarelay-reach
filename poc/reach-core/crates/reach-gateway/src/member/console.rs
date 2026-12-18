@@ -16,6 +16,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+pub mod portal;
 pub const PREFIX: &str = "/native-login/member";
 const PAGE: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title>";
 const CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
@@ -27,6 +28,9 @@ pub trait Workspace: Send + Sync {
     fn revoke<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool>;
     fn site_status(&self, _member: &str, _site_id: &str) -> Option<&'static str> {
         None
+    }
+    fn disconnect<'a>(&'a self, _member: &'a str, _site: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
     }
     fn close_site<'a>(&'a self, _member: &'a str, _site_id: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async { false })
@@ -76,6 +80,7 @@ impl SiteActivation {
 pub struct Console {
     auth: MemberAuth,
     workspace: Arc<dyn Workspace>,
+    portal: Option<Arc<dyn portal::Portal>>,
     pending: Arc<Mutex<Vec<Pending>>>,
     login_ttl_ms: u64,
     max_pending: usize,
@@ -121,6 +126,7 @@ impl Console {
         Ok(Self {
             auth,
             workspace,
+            portal: None,
             pending: Default::default(),
             login_ttl_ms,
             max_pending,
@@ -133,6 +139,11 @@ impl Console {
             profiles: Default::default(),
             validating: Default::default(),
         })
+    }
+
+    pub fn with_portal(mut self, portal: Arc<dyn portal::Portal>) -> Self {
+        self.portal = Some(portal);
+        self
     }
 
     pub fn with_sites(mut self, sites: crate::sites::Registry) -> Self {
@@ -230,6 +241,9 @@ impl Console {
             router = router
                 .route("/native-login/member/sites", post(site_action))
                 .route("/native-login/member/batch", post(batch));
+        }
+        if self.portal.is_some() {
+            router = router.merge(portal::routes());
         }
         router.with_state(self.clone())
     }
@@ -524,7 +538,7 @@ async fn home(
         .filter(|v| opaque(v));
     let hidden = resume_field(resume);
     let Some((member, cookie)) = console.auth.renew(&headers) else {
-        return html(StatusCode::OK, format!("<h1>Team sign-in</h1><p>Gateway: <strong>{}</strong></p><form method=\"post\" action=\"{PREFIX}/session\">{hidden}<label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter your DP password on this page.</p>", escape(&console.auth.config.origin)), false);
+        return portal::styled(&console,StatusCode::OK, format!("<h1>Team sign-in</h1><p>Gateway: <strong>{}</strong></p><form method=\"post\" action=\"{PREFIX}/session\">{hidden}<label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter your DP password on this page.</p>", escape(&console.auth.config.origin)), false);
     };
     let profile = console.profile(&member);
     if let Some(resume) = resume.filter(|_| console.sites.is_some() || profile.is_some()) {
@@ -561,7 +575,12 @@ async fn home(
     } else {
         String::new()
     };
-    set_cookie(html(StatusCode::OK, format!("<h1>Signed in as {}</h1>{manager}<form method=\"post\" action=\"{PREFIX}/target\">{hidden}<label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>{dp_button}</button></form>{generic}<h2>Pending trusted logins</h2><div id=\"pending-logins\">{}</div><script defer src=\"{PREFIX}/pending.js\"></script><form method=\"post\" action=\"{PREFIX}/logout\"><button>Sign out</button></form>", escape(&member), console.pending_html(&member)), true), cookie)
+    let links = if console.portal.is_some() {
+        portal::links()
+    } else {
+        String::new()
+    };
+    set_cookie(portal::styled(&console,StatusCode::OK, format!("{links}<h1>Signed in as {}</h1>{manager}<form method=\"post\" action=\"{PREFIX}/target\">{hidden}<label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>{dp_button}</button></form>{generic}<h2>Pending trusted logins</h2><div id=\"pending-logins\">{}</div><script defer src=\"{PREFIX}/pending.js\"></script><form method=\"post\" action=\"{PREFIX}/logout\"><button>Sign out</button></form>", escape(&member), console.pending_html(&member)), true), cookie)
 }
 
 async fn pending(State(console): State<Console>, headers: HeaderMap) -> Response {
@@ -614,6 +633,19 @@ async fn sign_in(State(console): State<Console>, request: Request) -> Response {
     if form.len() != 2 + usize::from(resume.is_some()) + usize::from(next.is_some()) {
         return status(StatusCode::FORBIDDEN);
     }
+    let denied = |code: StatusCode, message: &str| {
+        if console.portal.is_none() {
+            return status(code);
+        }
+        portal::styled(
+            &console,
+            code,
+            format!(
+                r#"<h1>Reach sign-in unavailable</h1><p>{message}</p><a href="{PREFIX}/">Return to sign-in</a>"#
+            ),
+            false,
+        )
+    };
     match console.auth.sign_in(&headers, member, code) {
         SignIn::Accepted(cookie) => {
             let location = next.cloned().unwrap_or_else(|| {
@@ -621,9 +653,18 @@ async fn sign_in(State(console): State<Console>, request: Request) -> Response {
             });
             set_cookie(redirect(&location, true), cookie)
         }
-        SignIn::Denied => status(StatusCode::FORBIDDEN),
-        SignIn::RateLimited => status(StatusCode::TOO_MANY_REQUESTS),
-        SignIn::Unavailable => status(StatusCode::SERVICE_UNAVAILABLE),
+        SignIn::Denied => denied(
+            StatusCode::FORBIDDEN,
+            "Check your member name and invitation code.",
+        ),
+        SignIn::RateLimited => denied(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many attempts. Wait before trying again.",
+        ),
+        SignIn::Unavailable => denied(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The member service is unavailable.",
+        ),
     }
 }
 
@@ -660,12 +701,15 @@ fn render_sites(console: &Console, member: &str, sites: Vec<crate::sites::Site>)
             .filter(|value| {
                 matches!(
                     *value,
-                    "ready" | "expired" | "login_required" | "unavailable"
+                    "ready" | "expired" | "login_required" | "unavailable" | "saved" | "human"
                 )
             })
             .unwrap_or("none");
         let label = match auth {
             "ready" => "Signed in",
+            "saved" => "Saved sign-in · account unverified",
+            "human" => "Human control · return control in the trusted viewer",
+            "unavailable" => "Unavailable · reconnect",
             "expired" => "Session expired. Use Start or redo sign-in.",
             "login_required" => {
                 "Sign-in in progress. Open the trusted login below, or start again."
@@ -673,9 +717,31 @@ fn render_sites(console: &Console, member: &str, sites: Vec<crate::sites::Site>)
             _ => "Not signed in",
         };
         let account = site.account.as_deref().map_or_else(String::new, |account| {
-            format!("DP account {} ", escape(account))
+            format!(
+                "Requested DP account {} (not identity proof) ",
+                escape(account)
+            )
         });
-        html.push_str(&format!("<form method=\"post\" action=\"{PREFIX}/sites\"><input type=\"hidden\" name=\"site_id\" value=\"{}\"><label>Alias <input name=\"alias\" maxlength=\"300\" value=\"{}\"></label> <label>HTTPS origin <input name=\"origin\" value=\"{}\"></label> {account}<span data-auth=\"{}\">{label}</span> <button name=\"action\" value=\"update\">Save changes</button> <button name=\"action\" value=\"login\">Start or redo sign-in</button> <button name=\"action\" value=\"close\">End working session</button> <button name=\"action\" value=\"remove\">Delete</button></form>", site.site_id, escape(&site.alias), escape(&site.origin), escape(auth)));
+        let native = if console
+            .portal
+            .as_ref()
+            .is_some_and(|p| p.native_enabled(member, site.site_id))
+        {
+            "enabled"
+        } else {
+            "unavailable"
+        };
+        let actions = if console.portal.is_some() {
+            r#"<button name="action" value="test">Test destination</button><button name="action" value="disconnect">Disconnect and forget saved sign-in</button>"#
+        } else {
+            ""
+        };
+        html.push_str(&format!(
+            r#"<h3 id="site-{}">{}</h3><p>Registered · Browser enabled · Native API {native}</p>"#,
+            site.site_id,
+            escape(&site.alias)
+        ));
+        html.push_str(&format!("<form method=\"post\" action=\"{PREFIX}/sites\"><input type=\"hidden\" name=\"site_id\" value=\"{}\"><label>Alias <input name=\"alias\" maxlength=\"300\" value=\"{}\"></label> <label>HTTPS origin <input name=\"origin\" value=\"{}\"></label> {account}<span data-auth=\"{}\">{label}</span> {actions}<button name=\"action\" value=\"update\">Save changes</button> <button name=\"action\" value=\"login\">Start or redo sign-in</button> <button name=\"action\" value=\"close\">End working session for this app across all Work</button> <button name=\"action\" value=\"remove\">Delete</button></form>", site.site_id, escape(&site.alias), escape(&site.origin), escape(auth)));
     }
     html.push_str(&format!("<form method=\"post\" action=\"{PREFIX}/batch\"><label>Web application HTTPS origins (one per line) <textarea name=\"origins\"></textarea></label> <label>DP address and account (one pair per line, separated by a space) <textarea name=\"dp\"></textarea></label> <button>Add sites</button></form>"));
     html
@@ -934,6 +1000,17 @@ async fn site_action(State(console): State<Console>, request: Request) -> Respon
                     sites.change(&member, &site, next)
                 })?;
             }
+            Some("test") if console.portal.is_some() => {
+                if sites.prepare(site.kind, site.origin.clone()).await?.origin != site.origin {
+                    return Err("SITE_UNAVAILABLE");
+                }
+                console.commit_for(&headers, &member, "SITE_UNAVAILABLE", || Ok(()))?;
+            }
+            Some("disconnect") if console.portal.is_some() => {
+                if !console.workspace.disconnect(&member, &id).await {
+                    return Err("OUTCOME_UNKNOWN");
+                }
+            }
             Some("close") if console.workspace.close_site(&member, &id).await => {}
             Some("close") => return Err("OUTCOME_UNKNOWN"),
             Some("login") => {
@@ -959,6 +1036,7 @@ async fn site_action(State(console): State<Console>, request: Request) -> Respon
     .await;
     let reply = match result {
         Ok(Some(url)) => redirect(&url, true),
+        Ok(None) if action==Some("test")=>html(StatusCode::OK,format!(r#"<h1>Destination verified</h1><p>The destination passed network checks. Account identity remains separate.</p><a href="{PREFIX}/">Applications</a>"#),false),
         Ok(None) => redirect(&format!("{PREFIX}/"), false),
         Err(error) => html(StatusCode::CONFLICT, format!("<h1>Site action unavailable</h1><p>{error}</p><a href=\"{PREFIX}/\">Return to sites</a>"), false),
     };
