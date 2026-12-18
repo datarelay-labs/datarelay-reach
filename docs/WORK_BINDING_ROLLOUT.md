@@ -69,6 +69,12 @@ Request-level evidence is the pair (client record, server `work_call` lines) com
 4. A server line with no client record, or the reverse, is a finding (a client that retried, or a call the harness did not
    see), not a pass.
 
+Run `node poc/reach-core/crates/reach-core/tests/support/reconcile_work_calls.mjs client.json journal.txt` on the matching window.
+Each client JSON array entry has `tool`, `work` (argument prefix or null), `stamp` (reply prefix or null) and boolean `refused`
+(binding refusal only). Use eight hex characters after `ws_`. Empty evidence, missing or crossed stamps and inconsistent
+binding modes fail. Reconciliation compares counts by tool, prefix and mode. Independently inspect chat ownership,
+full identifiers in the client, intended refusals and reconnects. Never use `--allow-default` for required mode.
+
 The L2 test `work_binding_required_refuses_a_call_that_names_no_work_session` in
 `crates/reach-core/tests/work_sessions.rs` asserts the line formats; it is not evidence for a real client.
 

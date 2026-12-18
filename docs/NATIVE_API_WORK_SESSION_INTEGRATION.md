@@ -63,11 +63,11 @@ All of these on the exact PR #98 candidate that adopts the interface, not on thi
 
 Until then the state is "interface and contract ready; integration not done".
 
-## 6. Lane status (2026-12-17)
+## 6. Lane status (2026-12-18)
 
-State: **interface and contract ready; integration not done.** PR #98 (`chatgpt/stellar-native-api`) was read only and not changed from here. At the last read it was a draft, with `mergeable_state` dirty, head 33b77ea, updated 2026-12-17 09:22 UTC.
+State: **interface and contract ready; integration not done.** PR #98 (`chatgpt/stellar-native-api`) was read only and not changed from here. At draft head `f239021afd23930e802b5a0e1fb64f091e53baef`, the Gateway scopes `native_preview_query` and adds the argument. Core runtime passes the scoped plane and shared Scope to preview, checks generation after dispatch and stamps the reply. Its required-mode test includes preview. This is source evidence for parts of N1 and N7. It does not establish tenant and object validation (N2–N5), artifact provenance and retrieval (N6), restart and no replay (N7–N8), or live acceptance. The catalog still explicitly excludes `execute_operation`. Check the actual exposed tools before rollout.
 
-What the lane still has to do, in this order, so that nothing is built twice:
+Integration checklist for every additional native operation:
 
 1. Take `reach_lease::work::Scope` and `WorkRegistry::{scope, current}` as they are (section 3, point 1 of section 5). Do not copy either.
 2. Add the optional `work_session` argument to each native tool's input schema in the native catalog snapshot that PR #98 owns.
