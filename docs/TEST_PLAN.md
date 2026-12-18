@@ -28,6 +28,18 @@ Server-side evidence required on the real site (read-only, WS3): whether a resto
 
 Incident reference (2026-12-17 KST): `page_busy` at 10:10:24, 10:11:11, 10:11:35 and 10:16:09 on one site, page and session, and repeated `scan_deadline` of about 8.25 s with the main frame unresponsive. The `scan_deadline` events are a separate symptom (an unresponsive renderer) and are not assumed to be contention; per-chat attribution is unproven.
 
+### Live run sequence for WS5
+
+All live rows below remain NOT RUN on the delegated candidate. Use the [rollout contract](WORK_BINDING_ROLLOUT.md) for V1–V8 and the W table above for the acceptance criteria. Record SHA, client, UTC window, approved test aliases, connection and work prefixes, outcome and sanitized evidence per step. Keep original sensitive material on the approved system.
+
+1. For each real client, open two chats (V1), record every tool argument and reply stamp throughout (V2), then check saved sign-in reuse with independent browsers (V7). Record whether the grants differ. Compare different tenants (W1), distinct cases on one tenant (W2), independent hunting filters and time windows (W3), and navigation/reload without moving the other page (W4). Read back actual tenant, Alerts and Cases after each transition. Do not mutate customer data.
+2. Check cross-job page, reference and artifact denial (V5/W5), screenshot provenance, own retrieval and hash agreement (W10). Distinguish a foreign grant from a wrong identifier owned by the same grant. Verify the missing argument refusal with no effect (V8). Reconnect and refresh (V3/V4, W7/W9), close one job and verify the survivor (V6/W6). Reconcile each client record against its journal window, including intentional refusals.
+3. Measure one member with 2/5/10 jobs (W11) separately from 2/5/10 invited members. Record counts, failures, CPU, PSS, RSS, descriptors, open/operation latency percentiles and reclaim. After test jobs end, only in an authorized quiet window, check restart fencing and restore (W8/W9). No restart with a person connected. W12 requires the native lane and verified tenant mismatch refusal. W13 requires current RBAC and credential suites. Neither is implied by browser isolation.
+
+### Independent quality checks (2026-12-18)
+
+At `8033822` [PR CI](https://github.com/datarelay-labs/datarelay-reach/actions/runs/50209902549) passed affected tests, adoption and reconciliation. The separate target workflow failed at startup. UB01 did not recur in that run. Keep the no-op assertion and its outcome facts unchanged until reproduced. The work registry tests cover principal ownership, idle expiry, tombstones, member revocation and restart generation. Restore stops at the configured global grant ceiling, so lowering it may strand existing connections. No per-member eviction policy is assumed. Compare Core anonymous PSS and descriptor counts during work and after close separately from Chromium. A worker-only soak cannot diagnose Core memory.
+
 ## O-22 operations findings (2026-12-17, read-only investigation of the dev host and the repository)
 
 | Item | Finding |
@@ -90,6 +102,18 @@ the dev host affect each other, and the remaining quality items. Nothing here wa
 | NR-T08 | Exact candidate proves no Guacamole-specific RDP runtime, dependency, active config or fallback; generic Web and existing Native API regression green. See the MS-5 tracked reference inventory below. |
 
 Freeze case inputs, workload, timing scope and thresholds before tests. Measure initial connect-to-stable-frame, click-to-frame, capture, input accuracy, impaired network and sustained operation separately. L1/L2/L3 remain independent. No PoC or idle-daemon substitution for actual user gates.
+
+### Outstanding Windows checks
+
+Preserve the 2026-12-16 single-login evidence below (human NLA, FHD/UHD and region capture, hover, idle reclaim, retention fix and 813-second resource sample). It does not qualify the following live cases. Run only the missing witnesses, with no customer input, fault injection or network changes.
+
+| Gate | Remaining real evidence |
+|---|---|
+| NR-T01/T02/T06 | On dedicated test targets, check link/form and auth-wait expiry, unauthorized access denial, exclusive hand-back/takeover, stop and revoke. Exercise logoff, disconnect, fresh human reconnect, worker abnormal end and controlled Core shutdown/recovery, with one end event, worker/slot reclamation and no credential replay (RW-05). |
+| NR-T03/T04 | In a disposable Windows application only, verify click/drag/scroll and input-to-frame timing, keyboard layouts, shortcuts, Korean IME and Unicode readback (RW-01/02). Check QHD and repeated FHD/QHD/UHD changes with a window open, actual pixels, stale coordinates, 125–200% DPI and repaint (RW-03/04). |
+| NR-T05 | Both clients reconstruct original captures from all chunks, verify full SHA-256 and rendered originals, then check foreign/expired denial and cleanup. |
+| NR-T07 | Independent accounts on one host and across targets, 5/10 busy sessions and ten authenticated mixed Web/RDP users. Measure connect, click, capture, p50/p95, throughput, CPU/PSS and teardown under normal and lab-impaired networking (RW-06–08). Check active desktop deploy refusal without stopping the live service. Desktop tools are outside browser work binding. Do not infer per-job desktop isolation. |
+| NR-T08 and NR5 | Final candidate removal audit, affected Web/native regression and named acceptance gates remain separate from Windows observations. ARCH-10 requires the full 1/5/10 mixed 24-hour matrix. |
 
 ## MS-5 IronRDP qualification for integration
 

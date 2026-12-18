@@ -4,6 +4,12 @@
 
 **State: IN PROGRESS (WS1 review complete; WS2/WS3 implemented in source with L1 and L2 real-Chromium evidence; the admission gate is per (member, work session, site) with atomic capacity reservation; `work_binding: required` enforces explicit work sessions; WS4 interface and migration conditions published, integration awaits PR #98; nothing deployed, no real-site evidence yet).** WS1: ChatGPT's analysis is confirmed against source (key `(member, site)`, `identity.connection` and the session dropped in `dispatch`, no connection concept in the Rust `pages.rs`); per-chat causality and the site's server-side tenant storage remain UNVERIFIED. Work session contract: WORK_SESSION_CONTRACT. Treat as an O-15/C19 isolation-regression candidate under O-16 Rust Core integration, not a new product or a DP-specific Browser adapter. Review first; if no material contrary evidence, implement immediately in the existing platform lane (PR #92). Preserve the Native API lane (PR #98, O-21 G1/G2) and coordinate one shared contract; do not create another session service or competing worktree. P0 isolation is a prerequisite for integrated multi-workflow acceptance; existing feature-first work, 66+5 compatibility and all other gates remain.
 
+### Platform checkpoint (2026-12-18 UTC)
+
+- WS4 remains open. Draft #98 at `f239021` binds `native_preview_query` but excludes `execute_operation`. See [the integration checks](NATIVE_API_WORK_SESSION_INTEGRATION.md#6-lane-status-2026-12-18). No merged candidate or W12 evidence.
+- WS5 remains open. Use [the live run sequence](TEST_PLAN.md#live-run-sequence-for-ws5) on one dev candidate with separate ChatGPT and Claude records. The fixture comparison, five-member worker soak and live mixed workload have separate verdicts.
+- NR4/NR5 remain open. [Outstanding Windows checks](TEST_PLAN.md#outstanding-windows-checks) distinguish completed single-session evidence from multi-user qualification. Desktop ownership remains per member and target. The browser work-session contract does not isolate two jobs sharing one desktop.
+
 ### Evidence and limits
 
 - AI-SOC Analyst read-only PoC investigation recorded unexpected tenant/case changes, Home navigation and search-state resets, despite normal sign-in/AI control: [§137](https://github.com/isoc-labs/ai-soc-analyst/blob/main/evaluation/POC_EFFECT_DISCRIMINATORS_137.md), [§138](https://github.com/isoc-labs/ai-soc-analyst/blob/main/evaluation/POC_ENTITY_MAPPING_138.md), [§139](https://github.com/isoc-labs/ai-soc-analyst/blob/main/evaluation/CASE_IDENTITY_LEDGER_DELTA_139.md).
