@@ -6249,18 +6249,24 @@ async fn run_fixture(mode: Fault) {
                 panic!("artifact list missing");
             };
             assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 1);
-            assert!(workers
-                .artifact(
-                    "fixture-unrelated-member",
-                    &fixture_scope(workers, "fixture-unrelated-member").work,
-                    &id,
-                    ArtifactOp::Read {
-                        id: artifact_id.clone(),
-                        options: Default::default()
-                    }
-                )
-                .await
-                .is_none());
+            // Another member's Work holds no such artifact: the answer is the
+            // ordinary NOT_OBSERVED status and carries no data.
+            assert!(matches!(
+                workers
+                    .artifact(
+                        "fixture-unrelated-member",
+                        &fixture_scope(workers, "fixture-unrelated-member").work,
+                        &id,
+                        ArtifactOp::Read {
+                            id: artifact_id.clone(),
+                            options: Default::default()
+                        }
+                    )
+                    .await,
+                Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Status(
+                    "NOT_OBSERVED"
+                )))
+            ));
 
             let wrong = workers
                 .read_native_soc(
@@ -6289,18 +6295,24 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(counts["creationWrites"], 0);
             assert_eq!(counts["manualWrites"], 0);
             assert!(workers.close_work_site(member, &scope.work, &id).await);
-            assert!(workers
-                .artifact(
-                    member,
-                    &scope.work,
-                    &id,
-                    ArtifactOp::Read {
-                        id: artifact_id,
-                        options: Default::default()
-                    }
-                )
-                .await
-                .is_none());
+            // The temporary artifact goes with its site: reading it now is the
+            // ordinary NOT_OBSERVED status and carries no data.
+            assert!(matches!(
+                workers
+                    .artifact(
+                        member,
+                        &scope.work,
+                        &id,
+                        ArtifactOp::Read {
+                            id: artifact_id,
+                            options: Default::default()
+                        }
+                    )
+                    .await,
+                Some(ArtifactAnswer::Read(reach_artifact::ReadOutcome::Status(
+                    "NOT_OBSERVED"
+                )))
+            ));
 
             return;
         }
@@ -6897,9 +6909,21 @@ async fn run_fixture(mode: Fault) {
                     bounds(),
                 )
                 .await;
+            // Saving an ATH reports the definition re-read from the provider.
+            let created = workers
+                .read_native_ath(
+                    &scope,
+                    &id,
+                    &page,
+                    crate::native::AthRead::WatcherDefinition("watcher-created"),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(created["status"], "OK", "{created}");
             assert_eq!(
                 answer,
-                json!({"status":"VERIFIED","data":{"id":"watcher-created"}})
+                json!({"status":"VERIFIED","data":{"id":"watcher-created","definition":created["data"],
+                    "state":"saved_and_reread","execution":"unverified","publication":"unverified"}})
             );
             let source = workers
                 .read_native_ath(
