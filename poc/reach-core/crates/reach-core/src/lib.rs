@@ -1,0 +1,1763 @@
+//! Single-process Reach Core assembly.
+mod artifacts;
+mod capacity;
+mod check;
+mod config;
+mod desktop;
+mod evidence;
+mod migrate;
+mod observe;
+mod owner_projection;
+mod pages;
+mod publicweb;
+mod runtime;
+mod tools;
+mod work;
+mod workers;
+
+use axum::{
+    extract::Request,
+    http::{request::Parts, HeaderMap, HeaderValue, Method},
+    middleware::{self, Next},
+    response::Response,
+    routing::get,
+    Json, Router,
+};
+pub use check::{check_config, CheckReport};
+pub use config::Config;
+use config::{invalid, private_dir, secret_bytes, secret_text};
+use futures_util::future::BoxFuture;
+pub use migrate::{backup_state, migrate_state, restore_state};
+use reach_compose::CoreDecisions;
+use reach_gateway::{
+    client_metadata::{CurlFetch, Fetch, MetadataResolver},
+    desktop_login::{self, DesktopLogin},
+    mcp::{self, Mcp},
+    member::{self, console::Console, MemberAuth},
+    oauth::{CallbackPolicy, Discovery, Enrollment, EnrollmentConfig, GrantStore},
+    owner::{self, OwnerChannel},
+    site_ticket::SiteTickets,
+    sites::{Registry, SystemResolver},
+    tls_probe::OpenSslProber,
+    viewer::{AuthorizeOwner, Viewer},
+    Gateway, GatewayConfig,
+};
+use reach_lease::{work::WorkRegistry, LeaseManager};
+use reach_scheduler::{BackendConfig, Limits, LinuxUsageReader, Scheduler, StressLimits};
+use reach_state::StateStore;
+use reach_supervisor::{process_environment, Launch, Supervisor, SupervisorConfig};
+use serde_json::json;
+use std::{
+    fs::{self, File},
+    future::Future,
+    io,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
+use workers::{Directory, Settings, Workers, MEMBER_HEADERS};
+use zeroize::Zeroizing;
+
+pub(crate) fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+struct MemberViewer(MemberAuth);
+
+impl AuthorizeOwner for MemberViewer {
+    fn authorize_owner<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { self.0.identify(&request.headers) })
+    }
+
+    fn authorize_with_cookie<'a>(
+        &'a self,
+        request: &'a Parts,
+    ) -> BoxFuture<'a, Option<(String, Option<HeaderValue>)>> {
+        Box::pin(async {
+            self.0
+                .renew(&request.headers)
+                .map(|(member, cookie)| (member, Some(cookie)))
+        })
+    }
+}
+
+// The binary has no desktop credential carrier yet; this adapter keeps that gateway entry point closed.
+struct Unavailable;
+
+fn desktop_unavailable() -> desktop_login::Outcome {
+    desktop_login::Outcome::new("ROUTE_UNAVAILABLE")
+}
+
+impl desktop_login::Backend for Unavailable {
+    fn begin<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a desktop_login::Target,
+    ) -> BoxFuture<'a, desktop_login::Outcome> {
+        Box::pin(async { desktop_unavailable() })
+    }
+    fn check<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a desktop_login::Target,
+    ) -> BoxFuture<'a, desktop_login::Outcome> {
+        Box::pin(async { desktop_unavailable() })
+    }
+    fn submit<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a desktop_login::Target,
+        _: desktop_login::Credentials,
+    ) -> BoxFuture<'a, desktop_login::Outcome> {
+        Box::pin(async { desktop_unavailable() })
+    }
+    fn close_member<'a>(&'a self, _: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { true })
+    }
+}
+
+async fn capture_member_request(request: Request, next: Next) -> Response {
+    // Scope the proof to the one HTTP action that can call GiveBack.
+    let path = request.uri().path();
+    if request.method() == Method::POST
+        && (path.ends_with("/return") || path == "/native-login/member/sites")
+        || matches!(path, "/native-login/site-add" | "/native-login/site-add/")
+    {
+        let mut headers = HeaderMap::new();
+        for name in ["cookie", "origin"] {
+            for value in request.headers().get_all(name) {
+                headers.append(name, value.clone());
+            }
+        }
+        return MEMBER_HEADERS.scope(headers, next.run(request)).await;
+    }
+    next.run(request).await
+}
+
+struct Application {
+    router: Router,
+    workers: Arc<Workers>,
+    stopping: Arc<AtomicBool>,
+    console: Console,
+    enrollment: Enrollment,
+    owner: Option<OwnerChannel>,
+    auth: MemberAuth,
+    members_file: std::path::PathBuf,
+    desktop_roster: Option<config::DesktopRoster>,
+    desktop_manager: Option<Arc<desktop::Manager>>,
+    desktop: DesktopLogin,
+    viewer: Viewer,
+    leases: Arc<LeaseManager>,
+    state_dir: std::path::PathBuf,
+    _instance: File,
+}
+
+/// How the Core reaches a client's metadata document: the name lookup and the fetch. A deployment gets the system
+/// resolver and its trusted `curl`; a test substitutes both.
+type Outbound = (
+    Arc<dyn reach_netproxy::Resolver + Send + Sync>,
+    Arc<dyn Fetch>,
+);
+
+fn assemble(config: Config, addr: std::net::SocketAddr) -> io::Result<Application> {
+    assemble_with(config, addr, None)
+}
+
+/// The client metadata resolver the configuration asks for; nothing when it asks for none.
+fn client_metadata(
+    config: &Config,
+    outbound: Option<Outbound>,
+) -> io::Result<Option<MetadataResolver>> {
+    let Some(runtime) = &config.client_metadata else {
+        return Ok(None);
+    };
+    let (dns, fetch) = match outbound {
+        Some(outbound) => outbound,
+        None => (
+            Arc::new(resolver()) as Arc<dyn reach_netproxy::Resolver + Send + Sync>,
+            Arc::new(CurlFetch::new(runtime.curl.clone()).map_err(invalid)?) as Arc<dyn Fetch>,
+        ),
+    };
+    MetadataResolver::new(
+        CallbackPolicy::new(&config.redirects).map_err(invalid)?,
+        dns,
+        fetch,
+        Duration::from_millis(runtime.deadline_ms),
+        now,
+    )
+    .map(Some)
+    .map_err(invalid)
+}
+
+fn assemble_with(
+    config: Config,
+    addr: std::net::SocketAddr,
+    outbound: Option<Outbound>,
+) -> io::Result<Application> {
+    let metadata = client_metadata(&config, outbound)?;
+    let members_file = config.members_file.clone();
+    let roster = config.roster()?;
+    let auth = MemberAuth::new(member::Config::new(config.origin.clone()), &roster.members)
+        .map_err(invalid)?;
+    // The roster's desktop targets and the worker runtime go together: serving targets without a verified worker, or a
+    // worker without targets, would silently drop or invent a capability.
+    // Admission looks at what the workers hold and at whether the group is stalling, not at its clean file cache. The
+    // browser workers and the desktop workers draw on this one budget.
+    let scheduler = Arc::new(
+        Scheduler::new(scheduler_limits(config.max_workers)?, LinuxUsageReader)?
+            // A member's browsers are counted across all of its work sessions: a registered-site browser each and a
+            // public one per work session; the work session's own limit is the lease manager's per-connection one.
+            .with_member_workers(config.member_workers.map_or_else(
+                || config.member_contexts.unwrap_or(16) + config.work_sessions.unwrap_or(12),
+                |limit| {
+                    limit.max(
+                        config.member_contexts.unwrap_or(16) + config.work_sessions.unwrap_or(12),
+                    )
+                },
+            ))
+            .with_memory_stress(StressLimits::default()),
+    );
+    let owner = config
+        .owner
+        .as_ref()
+        .map(|settings| {
+            OwnerChannel::new(owner::Config::new(
+                config.origin.clone(),
+                secret_text(&settings.secret_file)?,
+                owner::Target {
+                    origin: settings.target_origin.clone(),
+                    pin: secret_text(&settings.target_pin_file)?,
+                    account: settings.account.clone(),
+                    capture_surfaces: vec![],
+                },
+                300_000,
+                86_400_000,
+            ))
+            .map_err(invalid)
+        })
+        .transpose()?;
+    let policy = config.policy(&roster)?;
+    let build_policy =
+        || reach_netproxy::DpPolicy::new(&policy).map_err(|_| invalid("invalid network policy"));
+    let prober = Arc::new(OpenSslProber::new(config.openssl).map_err(invalid)?);
+    let key = secret_bytes(&config.state_key_file, 32)?;
+    let mut state_key = Zeroizing::new([0; 32]);
+    if key.len() != state_key.len() {
+        return Err(invalid("state key must contain 32 bytes"));
+    }
+    state_key.copy_from_slice(&key);
+
+    private_dir(&config.state_dir)?;
+    let _instance = config::lock_state(&config.state_dir)?;
+    let metadata_dir = config.state_dir.join("metadata");
+    let artifact_root = config.state_dir.join("artifacts");
+    // What members asked to keep is not in the artifact root: that is swept at every start, and this is taken back.
+    let evidence_root = config.state_dir.join("evidence");
+    private_dir(&metadata_dir)?;
+    private_dir(&artifact_root)?;
+    private_dir(&evidence_root)?;
+    // The lock above says no other Core runs on this state, and this one has not opened a session: whatever is
+    // left in the artifact root belongs to a Core that did not end cleanly, and nothing can read it any more.
+    let leftovers = sweep_artifact_root(&artifact_root);
+    if leftovers > 0 {
+        println!(
+            "{}",
+            json!({"event":"artifact_spool_swept","count":leftovers})
+        );
+    }
+    let store = StateStore::open(&metadata_dir)?;
+    // The desktop service keeps its failed-attempt record in the state store, so it is built once the store is open.
+    let desktop_service = match (&roster.desktop, &config.rdp) {
+        (Some(raw), Some(runtime)) => {
+            let targets = Arc::new(desktop::Targets::new(raw, &roster.members)?);
+            let policies = desktop::Policies::from_config(
+                runtime.auth_policy.as_ref(),
+                Some(&targets.aliases()),
+            )?;
+            let manager = desktop::Manager::configured(
+                targets.clone(),
+                Arc::new(
+                    desktop::WorkerSpawner::new(runtime.clone())?.with_scheduler(scheduler.clone()),
+                ),
+                runtime.capacity,
+                runtime.member_capacity,
+                policies,
+                &state_key,
+                Arc::new(desktop::StateLedger(store.clone())),
+            );
+            Some(desktop::Desktop::new(auth.clone(), targets, manager))
+        }
+        (None, None) => None,
+        _ => return Err(invalid("desktop targets and the rdp runtime go together")),
+    };
+    // The work session is the lease connection of its browsers: next to the twenty connections of connectors, the service
+    // holds as many as its members may hold work sessions, and a connection (one work session) at most four leases:
+    // three sites and a public context.
+    let leases = Arc::new(
+        LeaseManager::new(
+            store.clone(),
+            (20 + roster.members.len() * config.work_sessions.unwrap_or(12)).min(512),
+            4,
+            None,
+        )
+        .map_err(|_| invalid("lease state unavailable"))?,
+    );
+    end_leases(&leases)?;
+    let works = Arc::new(
+        WorkRegistry::new(
+            store.clone(),
+            config.work_sessions.unwrap_or(12),
+            Some(config.work_idle_ms),
+        )
+        .map_err(|_| invalid("work session state unavailable"))?,
+    );
+    migrate::upgrade_works(&store)?;
+    // Nothing a previous run's Core held (browsers, pages, references) exists any more: the work sessions keep their
+    // identity and binding and move to a new generation.
+    works
+        .renew_all()
+        .map_err(|_| invalid("work session state unavailable"))?;
+    let registry = Registry::new(
+        store.clone(),
+        Arc::new(build_policy()?),
+        Arc::new(resolver()),
+        prober.clone(),
+    );
+    let viewer = Viewer::new(
+        config.origin.clone(),
+        Arc::new(MemberViewer(auth.clone())),
+        None,
+        None,
+    )
+    .map_err(invalid)?;
+    let stopping = Arc::new(AtomicBool::new(false));
+    let supervisor = Supervisor::new(
+        scheduler,
+        SupervisorConfig {
+            browser: Some(Launch {
+                program: config.node,
+                args: vec![config.worker_script.into_os_string()],
+                env: process_environment(),
+                cwd: None,
+            }),
+            policy: Some(Arc::new(CoreDecisions::new(
+                build_policy()?,
+                resolver(),
+                Arc::new(Directory(registry.clone(), auth.clone())),
+            ))),
+            ..SupervisorConfig::default()
+        },
+    );
+    // Saved sign-ins of members who left and of sites that are gone can never be used again.
+    let member_ids: Vec<String> = roster
+        .members
+        .iter()
+        .map(|member| member.id.clone())
+        .collect();
+    let _ = workers::sweep_saved_sign_ins(&store, &registry, &member_ids);
+    let workers = Workers::new(
+        Settings {
+            // The proxy of every worker asks the same address policy a worker's parked decisions ask.
+            destinations: Arc::new(CoreDecisions::new(
+                build_policy()?,
+                resolver(),
+                Arc::new(Directory(registry.clone(), auth.clone())),
+            )),
+            probe: prober,
+            supervisor: Arc::new(supervisor),
+            leases: leases.clone(),
+            works: works.clone(),
+            registry: registry.clone(),
+            auth: auth.clone(),
+            viewer: viewer.clone(),
+            store: store.clone(),
+            state_key,
+            artifact_root,
+            evidence_root,
+            idle: Duration::from_millis(config.idle_ms),
+            headless: !config.headed,
+            session_max_age_ms: config.session_state.max_age_ms,
+            session_periodic_ms: config.session_state.periodic_ms,
+            // A site needs a browser of its own, so no more sites than the member may hold browsers.
+            site_capacity: config.member_sites.unwrap_or(3).min(4),
+            member_contexts: config.member_contexts.unwrap_or(16),
+        },
+        stopping.clone(),
+    );
+
+    let mut core_runtime = runtime::CoreRuntime::new(auth.clone())
+        .with_works(works.clone())
+        .with_binding(config.work_binding)
+        .with_audit(config.work_audit)
+        .with_plane(Arc::new(tools::CorePlane {
+            registry: registry.clone(),
+            workers: workers.clone(),
+            work: String::new(),
+        }));
+    if let Some(service) = &desktop_service {
+        service
+            .targets
+            .works
+            .set(works.clone())
+            .map_err(|_| invalid("desktop registry already bound"))?;
+        core_runtime = core_runtime.with_desktop(service.clone());
+    }
+    let runtime = Arc::new(core_runtime);
+    let mcp = Mcp::new(
+        mcp::Config {
+            host: addr.to_string(),
+            allowed_origins: vec![config.origin.clone()],
+            resource_metadata: Some(format!(
+                "{}/.well-known/oauth-protected-resource/mcp",
+                config.origin
+            )),
+            request_timeout: Duration::from_secs(60),
+            audit_capacity: 256,
+        },
+        leases.clone(),
+        runtime.clone(),
+    )
+    .map_err(invalid)?;
+    let desktop = desktop_service.as_ref().map_or_else(
+        || DesktopLogin::new(auth.clone(), Arc::new(Unavailable)),
+        |service| service.login.clone(),
+    );
+    let desktop_view = desktop_service.as_ref().map(|service| service.view.clone());
+    let desktop_manager = desktop_service
+        .as_ref()
+        .map(|service| service.manager.clone());
+    // One set of counters for every artifact store of the Core, so that a member's files count over browsers and
+    // desktops together.
+    let artifact_usage = workers.artifact_usage();
+    if let Some(manager) = &desktop_manager {
+        manager.share_usage(artifact_usage.clone());
+        manager.share_evidence(workers.evidence());
+    }
+    let tickets = SiteTickets::new(auth.clone(), registry.clone(), workers.clone());
+    let console = Console::new(auth.clone(), workers.clone(), 300_000, 4, 4)
+        .map_err(invalid)?
+        .with_sites(registry)
+        .with_desktop_login(desktop.clone());
+    // Grants are kept in the sealed file the Node gateway used (`oauth/oauth-grants.enc` with its key), so a restart or
+    // a move between the gateways does not ask clients to authorize again. Every new authorization passes the trusted
+    // consent page of the member's console first.
+    let grants = GrantStore::new(store.clone(), "oauth".to_owned());
+    grants.ensure_key()?;
+    let mut enrollment_config = EnrollmentConfig::new(
+        Discovery::new(&format!("{}/mcp", config.origin), metadata.is_some()).map_err(invalid)?,
+        CallbackPolicy::new(&config.redirects).map_err(invalid)?,
+    );
+    // The service-wide ceiling on enrollment capacity; unset keeps the Gateway's default.
+    if let Some(limit) = config.max_grants {
+        enrollment_config.max_grants = limit;
+    }
+    let mut enrollment = Enrollment::new(enrollment_config, runtime.clone(), Some(grants))?
+        .with_browser_consent(console.clone())
+        .map_err(invalid)?;
+    if let Some(resolver) = metadata {
+        enrollment = enrollment.with_client_metadata(resolver);
+    }
+    runtime.serve(enrollment.clone());
+    let health_workers = workers.clone();
+    let health_desktops = desktop_manager.clone();
+    let mut authorization = Router::new().route(
+        "/health",
+        get(move || {
+            let workers = health_workers.clone();
+            let desktops = health_desktops.clone();
+            async move {
+                // Counts only: what a restart would lose, for an operator (the deploy asks before it restarts).
+                // `desktops` are the desktop sessions open or opening: a Windows sign-in is never saved, so a restart
+                // ends each of them.
+                let mut sessions = json!(workers.session_counts().await);
+                sessions["desktops"] =
+                    json!(desktops.as_ref().map_or(0, |manager| manager.live_count()));
+                // What the artifact stores hold now, by kind, and what was given back for room since the start.
+                let capacity = if capacity::enabled() {
+                    let mut capacity = workers.capacity_report().await;
+                    capacity["rdp"] = json!(desktops
+                        .as_ref()
+                        .map(|m| m.capacity_samples())
+                        .unwrap_or_default());
+                    capacity
+                } else {
+                    serde_json::Value::Null
+                };
+                Json(
+                    json!({"status":"ok","sessions":sessions,"capacity":capacity,
+                    "artifacts":workers.artifact_report().await}),
+                )
+            }
+        }),
+    );
+    if let Some(owner) = &owner {
+        authorization = authorization.nest("/native-login", owner.router());
+    }
+    let authorization = authorization
+        .merge(owner_projection::router(
+            auth.clone(),
+            workers.clone(),
+            works.clone(),
+            desktop_service.clone(),
+        ))
+        .merge(console.router())
+        .merge(tickets.router())
+        .merge(enrollment.router());
+    let router = Gateway::router_with_desktop_view(
+        GatewayConfig {
+            mcp,
+            viewer: viewer.clone(),
+            authorization,
+        },
+        &desktop,
+        desktop_view.as_ref(),
+    )
+    .layer(middleware::from_fn(capture_member_request));
+
+    Ok(Application {
+        router,
+        workers,
+        stopping,
+        console,
+        enrollment,
+        owner,
+        auth,
+        members_file,
+        desktop_roster: roster.desktop,
+        desktop_manager,
+        desktop,
+        viewer,
+        leases,
+        state_dir: config.state_dir,
+        _instance,
+    })
+}
+
+/// What a roster reload changed, for the operator's log.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Reloaded {
+    pub members: usize,
+    pub added: usize,
+    pub removed: usize,
+    pub rotated: usize,
+    /// Members that were removed or re-keyed. Their workers and saved sign-ins are revoked in the background.
+    pub ended: Vec<String>,
+}
+
+/// Re-reads the roster file and applies it without a restart (SIGHUP). A bad file is refused and the roster in
+/// force stays. A removed or re-keyed member loses its console sessions at once; its OAuth grants stop working
+/// because each use re-checks the member and invitation fingerprint.
+pub(crate) fn reload_roster(
+    path: &std::path::Path,
+    auth: &MemberAuth,
+    desktop: &Option<config::DesktopRoster>,
+) -> io::Result<Reloaded> {
+    let roster = Config::read_roster(path)?;
+    // Desktop targets are fixed for the life of the process: their pins and addresses are validated once at start.
+    if roster.desktop != *desktop {
+        return Err(invalid("desktop targets change only with a restart"));
+    }
+    let change = auth.reload(&roster.members).map_err(invalid)?;
+    Ok(Reloaded {
+        members: roster.members.len(),
+        added: change.added,
+        removed: change.removed,
+        rotated: change.rotated,
+        ended: change.ended,
+    })
+}
+
+/// Binds the configured loopback listener and serves the assembled application
+/// until the supplied shutdown future resolves.
+pub async fn run(
+    config: Config,
+    shutdown: impl Future<Output = ()>,
+    ready: impl FnOnce(std::net::SocketAddr),
+) -> io::Result<()> {
+    let listener = TcpListener::bind(config.listen).await?;
+    let addr = listener.local_addr()?;
+    let Application {
+        router,
+        workers,
+        stopping,
+        console,
+        enrollment,
+        owner,
+        auth,
+        members_file,
+        desktop_roster,
+        desktop_manager,
+        desktop,
+        viewer,
+        leases,
+        state_dir,
+        _instance,
+    } = assemble(config, addr)?;
+    let server_stop = CancellationToken::new();
+    let server_signal = server_stop.clone();
+    let mut server = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(server_signal.cancelled_owned())
+            .await
+    });
+    let maintenance = {
+        let workers = workers.clone();
+        let desktops = desktop_manager.clone();
+        let login_sweep = desktop.clone();
+        let stop = server_stop.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(250));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => break,
+                    _ = tick.tick() => {
+                        workers.tick().await;
+                        if let Some(desktops) = &desktops {
+                            desktops.tick().await;
+                            login_sweep.sweep();
+                        }
+                    }
+                }
+            }
+        })
+    };
+    // Grants of members who are no longer on the roster are removed from the sealed file now, not at their first use.
+    let swept = enrollment.sweep_stale().await;
+    if swept > 0 {
+        println!("{}", json!({"event":"stale_grants_removed","count":swept}));
+    }
+    let reloads = {
+        let enrollment = enrollment.clone();
+        let workers = workers.clone();
+        let logins = desktop.clone();
+        let stop = server_stop.clone();
+        let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => break,
+                    _ = hangup.recv() => (),
+                }
+                match reload_roster(&members_file, &auth, &desktop_roster) {
+                    Ok(done) => {
+                        if !done.ended.is_empty() {
+                            let enrollment = enrollment.clone();
+                            tokio::spawn(async move {
+                                enrollment.sweep_stale().await;
+                            });
+                        }
+                        for member in &done.ended {
+                            let member = member.clone();
+                            let workers = workers.clone();
+                            let logins = logins.clone();
+                            tokio::spawn(async move {
+                                use reach_gateway::member::console::Workspace;
+                                workers.revoke(&member).await;
+                                logins.revoke_member(&member).await;
+                            });
+                        }
+                        println!(
+                            "{}",
+                            json!({"event":"roster_reloaded","members":done.members,"added":done.added,
+                                   "removed":done.removed,"rotated":done.rotated,"revoked":done.ended.len()})
+                        );
+                    }
+                    Err(_) => println!("{}", json!({"event":"roster_reload_failed"})),
+                }
+            }
+        })
+    };
+    ready(addr);
+    let server_result = tokio::select! {
+        _ = shutdown => None,
+        result = &mut server => Some(result),
+    };
+    let result = shutdown_in_order(
+        || {
+            stopping.store(true, Ordering::Release);
+            server_stop.cancel();
+            console.close();
+            enrollment.close_browser_consent();
+            if let Some(owner) = &owner {
+                owner.close();
+            }
+            desktop.close();
+        },
+        || async {
+            let maintenance = maintenance.await;
+            reloads.abort();
+            workers.drain_admission().await;
+            end_leases(&leases)?;
+            maintenance.map_err(|_| io::Error::other("worker maintenance stopped unexpectedly"))
+        },
+        || async {
+            let clean = workers.close_all().await;
+            let desktops_clean = match &desktop_manager {
+                Some(manager) => manager.shutdown().await,
+                None => true,
+            };
+            let clean = clean && desktops_clean;
+            viewer.close().await;
+            clean
+                .then_some(())
+                .ok_or_else(|| io::Error::other("worker cleanup unconfirmed"))
+        },
+        || File::open(&state_dir)?.sync_all(),
+    )
+    .await;
+    let result_server = match server_result {
+        Some(result) => result,
+        None => server.await,
+    };
+    result?;
+    result_server.map_err(|_| io::Error::other("gateway stopped unexpectedly"))?
+}
+
+/// Removes what a Core that did not end cleanly left in the artifact root (a link is removed, never followed).
+fn sweep_artifact_root(root: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let gone = if metadata.is_dir() {
+            std::fs::remove_dir_all(&path).is_ok()
+        } else {
+            std::fs::remove_file(&path).is_ok()
+        };
+        if gone {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+fn scheduler_limits(max_workers: Option<usize>) -> io::Result<Limits> {
+    let total_memory = fs::read_to_string("/proc/meminfo")?
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))
+        .and_then(|total| total.trim().strip_suffix("kB"))
+        .and_then(|size| size.trim().parse::<u64>().ok())
+        .and_then(|size| size.checked_mul(1024))
+        .filter(|size| *size > 0)
+        .ok_or_else(|| io::Error::other("memory capacity unavailable"))?;
+    let cpus = std::thread::available_parallelism()?.get();
+    let mut settings: std::collections::HashMap<_, _> = [
+        "ISOC_BROWSER_WORKER_MAX",
+        "ISOC_BROWSER_WORKER_MAX_FDS",
+        "ISOC_BROWSER_WORKER_RETRY_AFTER_S",
+    ]
+    .into_iter()
+    .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
+    .collect();
+    // This field enables the shared scheduler configuration parser. Member
+    // authorization comes only from the gateway's authenticated roster.
+    settings.insert("ISOC_BROWSER_WORKER_MEMBERS".to_owned(), "core".to_owned());
+    if let Some(limit) = max_workers {
+        settings.insert("ISOC_BROWSER_WORKER_MAX".to_owned(), limit.to_string());
+    }
+    BackendConfig::from_environment(&settings, cpus, total_memory)?
+        .map(|config| config.limits)
+        .ok_or_else(|| invalid("worker capacity configuration unavailable"))
+}
+
+fn resolver() -> SystemResolver {
+    SystemResolver::new(Duration::from_secs(5))
+}
+
+fn end_leases(manager: &LeaseManager) -> io::Result<()> {
+    let snapshot = manager
+        .snapshot()
+        .map_err(|_| io::Error::other("lease state unavailable"))?;
+    for session in snapshot.session_ids() {
+        manager
+            .close_session(session)
+            .map_err(|_| io::Error::other("lease cleanup unconfirmed"))?;
+    }
+    Ok(())
+}
+
+async fn shutdown_in_order<
+    L: Future<Output = io::Result<()>>,
+    F: Future<Output = io::Result<()>>,
+>(
+    stop: impl FnOnce(),
+    end_leases: impl FnOnce() -> L,
+    close_workers: impl FnOnce() -> F,
+    flush: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    stop();
+    let leases = end_leases().await;
+    let workers = close_workers().await;
+    let state = flush();
+    leases.and(workers).and(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[tokio::test]
+    async fn private_router_wires_health_owner_and_member_routes() {
+        use axum::{body::Body, http::StatusCode};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        use tower::ServiceExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let file = |name, bytes: &[u8]| {
+            let path = root.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            path
+        };
+        let secret = file("secret", b"fixture-owner-secret-1234567890123456");
+        let pin = file(
+            "pin",
+            b"sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        let key = file("key", &[0; 32]);
+        let members = file("members", json!([{
+            "id":"alice", "code_hash":member::hash_invitation("fixture-invitation-1234567890123456").unwrap()
+        }]).to_string().as_bytes());
+        let config = root.path().join("core.json");
+        fs::write(&config, json!({
+            "listen":"127.0.0.1:0","origin":"https://reach.example","state_dir":root.path().join("state"),
+            "state_key_file":key,"members_file":members,"node":"/bin/sh","openssl":"/bin/sh",
+            "worker_script":"/bin/sh",
+            "owner":{"secret_file":secret,"target_origin":"https://site.example","target_pin_file":pin,"account":"owner"}
+        }).to_string()).unwrap();
+        let application = assemble(
+            Config::load(&config).unwrap(),
+            "127.0.0.1:4000".parse().unwrap(),
+        )
+        .unwrap();
+        for (method, path, status) in [
+            ("GET", "/health", StatusCode::OK),
+            ("POST", "/native-login/owner/session", StatusCode::FORBIDDEN),
+            ("GET", "/native-login/member/", StatusCode::OK),
+            ("GET", "/native-login/site-add", StatusCode::NOT_FOUND),
+        ] {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("host", "127.0.0.1:4000")
+                .header("origin", "https://reach.example")
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                application
+                    .router
+                    .clone()
+                    .oneshot(request)
+                    .await
+                    .unwrap()
+                    .status(),
+                status,
+                "{path}"
+            );
+        }
+    }
+
+    /// A client named by an HTTPS address is accepted only when the configuration lets the Core fetch its document, and
+    /// only for the callbacks the document names and the Core allows.
+    #[tokio::test]
+    async fn a_client_named_by_a_metadata_document_is_accepted_only_when_the_core_may_fetch_it() {
+        use axum::{
+            body::{to_bytes, Body},
+            http::{HeaderMap, StatusCode},
+        };
+        use reach_gateway::client_metadata::{FetchFailed, FetchRequest, FetchResponse};
+        use serde_json::Value;
+        use std::{
+            fs,
+            os::unix::fs::PermissionsExt,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+        use tower::ServiceExt;
+
+        const ORIGIN: &str = "https://reach.example";
+        const CALLBACK: &str = "https://claude.ai/api/mcp/auth_callback";
+        const INVITATION: &str = "fixture-invitation-1234567890123456";
+        const CLIENT: &str = "https://client.example/oauth/metadata.json";
+
+        struct Public;
+        impl reach_netproxy::Resolver for Public {
+            fn resolve(&self, _: &str) -> Result<Vec<String>, reach_netproxy::policy::Unavailable> {
+                Ok(vec!["104.18.1.1".into()])
+            }
+        }
+        struct Document {
+            body: Vec<u8>,
+            asked: AtomicUsize,
+        }
+        impl Fetch for Document {
+            fn fetch(&self, _: FetchRequest) -> BoxFuture<'_, Result<FetchResponse, FetchFailed>> {
+                self.asked.fetch_add(1, Ordering::SeqCst);
+                let mut headers = HeaderMap::new();
+                headers.insert("content-type", "application/json".parse().unwrap());
+                let body = self.body.clone();
+                Box::pin(async move {
+                    Ok(FetchResponse {
+                        status: 200,
+                        headers,
+                        body,
+                    })
+                })
+            }
+        }
+        let document = |callback: &str| {
+            Arc::new(Document {
+                body: json!({
+                    "client_id": CLIENT, "redirect_uris": [callback],
+                    "token_endpoint_auth_method": "none", "client_name": "Fixture"
+                })
+                .to_string()
+                .into_bytes(),
+                asked: AtomicUsize::new(0),
+            })
+        };
+        // Answers: (the discovery says CIMD is supported, the authorization's status).
+        let answers = |configured: bool, fetch: Arc<Document>| {
+            let root = tempfile::tempdir().unwrap();
+            let file = |name, bytes: &[u8]| {
+                let path = root.path().join(name);
+                fs::write(&path, bytes).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+                path
+            };
+            let key = file("key", &[0; 32]);
+            let members = file(
+                "members",
+                json!([{"id":"alice","code_hash":member::hash_invitation(INVITATION).unwrap()}])
+                    .to_string()
+                    .as_bytes(),
+            );
+            let mut value = json!({
+                "listen":"127.0.0.1:0","origin":ORIGIN,"state_dir":root.path().join("state"),
+                "state_key_file":key,"members_file":members,"node":"/bin/sh","openssl":"/bin/sh",
+                "worker_script":"/bin/sh"
+            });
+            if configured {
+                value["client_metadata"] = json!({"curl": "/bin/sh"});
+            }
+            let config = root.path().join("core.json");
+            fs::write(&config, value.to_string()).unwrap();
+            let outbound: Outbound = (Arc::new(Public), fetch);
+            let application = assemble_with(
+                Config::load(&config).unwrap(),
+                "127.0.0.1:4000".parse().unwrap(),
+                Some(outbound),
+            )
+            .unwrap();
+            async move {
+                let _root = root;
+                let send = |method: &'static str, uri: String, cookie: String, body: String| {
+                    let app = application.router.clone();
+                    async move {
+                        let request = Request::builder()
+                            .method(method)
+                            .uri(uri)
+                            .header("host", "127.0.0.1:4000")
+                            .header("origin", ORIGIN)
+                            .header("cookie", cookie)
+                            .header("content-type", "application/x-www-form-urlencoded")
+                            .body(Body::from(body))
+                            .unwrap();
+                        let reply = app.oneshot(request).await.unwrap();
+                        let (parts, body) = reply.into_parts();
+                        (
+                            parts.status,
+                            parts.headers,
+                            String::from_utf8_lossy(&to_bytes(body, 1 << 20).await.unwrap())
+                                .into_owned(),
+                        )
+                    }
+                };
+                let form = |pairs: &[(&str, &str)]| {
+                    url::form_urlencoded::Serializer::new(String::new())
+                        .extend_pairs(pairs)
+                        .finish()
+                };
+                let (_, _, discovery) = send(
+                    "GET",
+                    "/.well-known/oauth-authorization-server".into(),
+                    String::new(),
+                    String::new(),
+                )
+                .await;
+                let discovery: Value = serde_json::from_str(&discovery).unwrap();
+                let (_, headers, _) = send(
+                    "POST",
+                    "/native-login/member/session".into(),
+                    String::new(),
+                    form(&[("member", "alice"), ("code", INVITATION)]),
+                )
+                .await;
+                let cookie = headers
+                    .get_all("set-cookie")
+                    .iter()
+                    .filter_map(|value| value.to_str().ok())
+                    .find(|value| value.starts_with("__Host-isoc_member="))
+                    .unwrap()
+                    .split(';')
+                    .next()
+                    .unwrap()
+                    .to_owned();
+                let challenge = "A".repeat(43);
+                let resource = format!("{ORIGIN}/mcp");
+                let query = form(&[
+                    ("client_id", CLIENT),
+                    ("redirect_uri", CALLBACK),
+                    ("response_type", "code"),
+                    ("code_challenge", challenge.as_str()),
+                    ("code_challenge_method", "S256"),
+                    ("resource", resource.as_str()),
+                    ("state", "s"),
+                ]);
+                let (status, _, page) =
+                    send("GET", format!("/authorize?{query}"), cookie, String::new()).await;
+                (
+                    discovery["client_id_metadata_document_supported"] == true,
+                    status,
+                    page,
+                )
+            }
+        };
+
+        // Configured, and the document names the allowed callback: the member is shown the consent page.
+        let fetch = document(CALLBACK);
+        let (supported, status, page) = answers(true, fetch.clone()).await;
+        assert!(
+            supported,
+            "the discovery announces client metadata documents"
+        );
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert!(page.contains("name=\"request\""), "{page}");
+        assert_eq!(fetch.asked.load(Ordering::SeqCst), 1);
+        // Configured, but the document names a callback the Core does not allow.
+        let fetch = document("https://elsewhere.example/callback");
+        let (supported, status, page) = answers(true, fetch.clone()).await;
+        assert!(supported);
+        assert!(status.is_client_error(), "{status} {page}");
+        assert_eq!(fetch.asked.load(Ordering::SeqCst), 1);
+        // Not configured: the Core does not announce them, does not fetch anything and does not know the client.
+        let fetch = document(CALLBACK);
+        let (supported, status, page) = answers(false, fetch.clone()).await;
+        assert!(!supported, "no announcement without a trusted curl");
+        assert!(status.is_client_error(), "{status} {page}");
+        assert_eq!(fetch.asked.load(Ordering::SeqCst), 0);
+    }
+
+    /// The whole chain of a connector: the member signs in, a client registers, the consent page puts the member's decision
+    /// in front of the authorization, the Core binds the connection to that member, the token opens an MCP session and the
+    /// member's tools are listed. Nothing else gets in: no token, a revoked grant or a removed member is refused.
+    #[tokio::test]
+    async fn a_connector_authorizes_through_the_member_and_lists_that_members_tools() {
+        use axum::{
+            body::{to_bytes, Body},
+            http::StatusCode,
+        };
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        use serde_json::Value;
+        use sha2::{Digest, Sha256};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        use tower::ServiceExt;
+
+        const ORIGIN: &str = "https://reach.example";
+        const CALLBACK: &str = "https://claude.ai/api/mcp/auth_callback";
+        const INVITATION: &str = "fixture-invitation-1234567890123456";
+        let root = tempfile::tempdir().unwrap();
+        let file = |name, bytes: &[u8]| {
+            let path = root.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            path
+        };
+        let secret = file("secret", b"fixture-owner-secret-1234567890123456");
+        let pin = file(
+            "pin",
+            b"sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        let key = file("key", &[0; 32]);
+        let members = file(
+            "members",
+            json!([{"id":"alice","code_hash":member::hash_invitation(INVITATION).unwrap()}])
+                .to_string()
+                .as_bytes(),
+        );
+        let config = root.path().join("core.json");
+        fs::write(&config, json!({
+            "listen":"127.0.0.1:0","origin":ORIGIN,"state_dir":root.path().join("state"),
+            "state_key_file":key,"members_file":members,"node":"/bin/sh","openssl":"/bin/sh",
+            "worker_script":"/bin/sh",
+            "owner":{"secret_file":secret,"target_origin":"https://site.example","target_pin_file":pin,"account":"owner"}
+        }).to_string()).unwrap();
+        let application = assemble(
+            Config::load(&config).unwrap(),
+            "127.0.0.1:4000".parse().unwrap(),
+        )
+        .unwrap();
+        let app = application.router.clone();
+        struct Reply {
+            status: StatusCode,
+            headers: axum::http::HeaderMap,
+            body: Vec<u8>,
+        }
+        impl Reply {
+            fn text(&self) -> String {
+                String::from_utf8_lossy(&self.body).into_owned()
+            }
+            fn json(&self) -> Value {
+                serde_json::from_slice(&self.body).unwrap_or(Value::Null)
+            }
+            fn cookie(&self, name: &str) -> String {
+                self.headers
+                    .get_all("set-cookie")
+                    .iter()
+                    .filter_map(|value| value.to_str().ok())
+                    .find(|value| value.starts_with(name))
+                    .unwrap_or_else(|| panic!("no {name} cookie"))
+                    .split(';')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            }
+        }
+        let send = |method: &'static str,
+                    uri: String,
+                    headers: Vec<(&'static str, String)>,
+                    body: String| {
+            let app = app.clone();
+            async move {
+                let mut request = Request::builder().method(method).uri(uri);
+                for (name, value) in headers {
+                    request = request.header(name, value);
+                }
+                let reply = app
+                    .oneshot(request.body(Body::from(body)).unwrap())
+                    .await
+                    .unwrap();
+                let (parts, body) = reply.into_parts();
+                Reply {
+                    status: parts.status,
+                    headers: parts.headers,
+                    body: to_bytes(body, 1 << 20).await.unwrap().to_vec(),
+                }
+            }
+        };
+        let form = |pairs: &[(&str, &str)]| {
+            url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(pairs)
+                .finish()
+        };
+        let form_headers = |cookie: &str| {
+            vec![
+                ("host", "127.0.0.1:4000".to_owned()),
+                ("origin", ORIGIN.to_owned()),
+                ("cookie", cookie.to_owned()),
+                (
+                    "content-type",
+                    "application/x-www-form-urlencoded".to_owned(),
+                ),
+            ]
+        };
+        let mcp = |token: Option<&str>, session: Option<&str>, body: Value| {
+            let mut headers = vec![
+                ("host", "127.0.0.1:4000".to_owned()),
+                ("origin", ORIGIN.to_owned()),
+                ("accept", "application/json, text/event-stream".to_owned()),
+                ("content-type", "application/json".to_owned()),
+            ];
+            if let Some(token) = token {
+                headers.push(("authorization", format!("Bearer {token}")));
+            }
+            if let Some(session) = session {
+                headers.push(("mcp-session-id", session.to_owned()));
+            }
+            send("POST", "/mcp".into(), headers, body.to_string())
+        };
+        let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}});
+
+        // Nobody without a token gets in.
+        assert_eq!(
+            mcp(None, None, initialize.clone()).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+        // The member signs in with the invitation, and a client registers.
+        let signed = send(
+            "POST",
+            "/native-login/member/session".into(),
+            form_headers(""),
+            form(&[("member", "alice"), ("code", INVITATION)]),
+        )
+        .await;
+        let alice = signed.cookie("__Host-isoc_member=");
+        let registered = send(
+            "POST",
+            "/register".into(),
+            vec![
+                ("host", "127.0.0.1:4000".to_owned()),
+                ("content-type", "application/json".to_owned()),
+            ],
+            json!({"redirect_uris":[CALLBACK],"token_endpoint_auth_method":"none"}).to_string(),
+        )
+        .await;
+        assert_eq!(registered.status, StatusCode::CREATED);
+        let client = registered.json()["client_id"].as_str().unwrap().to_owned();
+        let resource = format!("{ORIGIN}/mcp");
+        let verifier = "v".repeat(64);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let query = form(&[
+            ("client_id", client.as_str()),
+            ("redirect_uri", CALLBACK),
+            ("response_type", "code"),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+            ("resource", resource.as_str()),
+            ("state", "s"),
+        ]);
+        // Without the member's cookie the authorization asks for the member first.
+        let anonymous = send(
+            "GET",
+            format!("/authorize?{query}"),
+            form_headers(""),
+            String::new(),
+        )
+        .await;
+        assert_ne!(anonymous.status, StatusCode::FOUND, "{}", anonymous.text());
+        assert!(!anonymous.headers.contains_key("location") || !anonymous.text().contains("code="));
+        // With it, the consent page shows the member the connection and waits for the decision.
+        let page = send(
+            "GET",
+            format!("/authorize?{query}"),
+            form_headers(&alice),
+            String::new(),
+        )
+        .await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.text());
+        let text = page.text();
+        let token = text
+            .split_once("name=\"request\" value=\"")
+            .expect("a consent form")
+            .1[..43]
+            .to_owned();
+        let approved = send(
+            "POST",
+            "/authorize".into(),
+            form_headers(&alice),
+            form(&[("request", token.as_str()), ("decision", "approve")]),
+        )
+        .await;
+        let flight = approved.cookie("__Host-isoc_oauth_return=");
+        // The Core binds the connection to the member and the flight returns to the client with a code.
+        let both = format!("{alice}; {flight}");
+        let mut location = None;
+        for _ in 0..100 {
+            let next = send(
+                "GET",
+                "/authorize?continue=1".into(),
+                form_headers(&both),
+                String::new(),
+            )
+            .await;
+            if next.status == StatusCode::FOUND {
+                location = next
+                    .headers
+                    .get("location")
+                    .map(|value| value.to_str().unwrap().to_owned());
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let location = url::Url::parse(&location.expect("the flight ends in a redirect")).unwrap();
+        assert!(location.as_str().starts_with(CALLBACK));
+        let code = location
+            .query_pairs()
+            .find(|(name, _)| name == "code")
+            .expect("an authorization code")
+            .1
+            .into_owned();
+        let tokens = send(
+            "POST",
+            "/token".into(),
+            vec![
+                ("host", "127.0.0.1:4000".to_owned()),
+                (
+                    "content-type",
+                    "application/x-www-form-urlencoded".to_owned(),
+                ),
+            ],
+            form(&[
+                ("grant_type", "authorization_code"),
+                ("code", code.as_str()),
+                ("code_verifier", verifier.as_str()),
+                ("client_id", client.as_str()),
+                ("redirect_uri", CALLBACK),
+                ("resource", resource.as_str()),
+            ]),
+        )
+        .await;
+        assert_eq!(tokens.status, StatusCode::OK, "{}", tokens.text());
+        let access = tokens.json()["access_token"].as_str().unwrap().to_owned();
+        // The token opens a session for the member, and that member's tools are listed.
+        let opened = mcp(Some(&access), None, initialize.clone()).await;
+        assert_eq!(opened.status, StatusCode::OK, "{}", opened.text());
+        let session = opened.headers["mcp-session-id"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let listed = mcp(
+            Some(&access),
+            Some(&session),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+        )
+        .await;
+        assert_eq!(listed.status, StatusCode::OK, "{}", listed.text());
+        let tools = listed.json();
+        let names: Vec<&str> = tools["result"]["tools"]
+            .as_array()
+            .expect("a tool list")
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert!(
+            names.contains(&"site_list") && names.contains(&"browser_navigate"),
+            "{names:?}"
+        );
+        // The member's own site tools are served by the Core; a member with no sites sees none.
+        let mut call_id = 10;
+        let mut tool = |name: &'static str, arguments: Value| {
+            call_id += 1;
+            let body = json!({"jsonrpc":"2.0","id":call_id,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+            (mcp(Some(&access), Some(&session), body), name)
+        };
+        let (reply, _) = tool("site_list", json!({}));
+        let reply = reply.await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+        let result = &reply.json()["result"];
+        assert_eq!(result["isError"], false, "{result}");
+        let payload: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["status"], "OK");
+        assert_eq!(payload["sites"], json!([]));
+        for (name, arguments, expected) in [
+            ("site_update", json!({"alias": "x"}), "INVALID_INPUT"),
+            ("logout", json!({}), "SITE_REQUIRED"),
+            (
+                "site_request_control",
+                json!({"site_id": "nowhere"}),
+                "SITE_UNAVAILABLE",
+            ),
+            (
+                "auth_status",
+                json!({"site_id": "nowhere"}),
+                "SITE_UNAVAILABLE",
+            ),
+            // An address that is not a public web address is refused before any browser is involved.
+            (
+                "browser_navigate",
+                json!({"url": "ftp://example.org"}),
+                "INVALID_INPUT",
+            ),
+            (
+                "browser_observe",
+                json!({"page_id": "p1"}),
+                "ROUTE_UNAVAILABLE",
+            ),
+            ("file_put", json!({}), "SITE_REQUIRED"),
+            (
+                "artifact_fetch",
+                json!({"id": "dddddddd-2222-4222-8222-000000000001"}),
+                "ARTIFACT_UNAVAILABLE",
+            ),
+        ] {
+            let reply = tool(name, arguments).0.await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
+            let result = &reply.json()["result"];
+            let payload: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["status"], expected, "{name}: {payload}");
+            assert_eq!(result["isError"], true, "{name}");
+        }
+        // A token that is not the one issued is refused.
+        assert_eq!(
+            mcp(Some(&"x".repeat(43)), None, initialize.clone())
+                .await
+                .status,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // The Core restarts on the same state: the client's refresh token still works and nobody is asked again.
+        let refresh = tokens.json()["refresh_token"].as_str().unwrap().to_owned();
+        drop(application);
+        let restarted = assemble(
+            Config::load(&config).unwrap(),
+            "127.0.0.1:4000".parse().unwrap(),
+        )
+        .unwrap();
+        let again = |method: &'static str,
+                     uri: &'static str,
+                     headers: Vec<(&'static str, String)>,
+                     body: String| {
+            let app = restarted.router.clone();
+            async move {
+                let mut request = Request::builder().method(method).uri(uri);
+                for (name, value) in headers {
+                    request = request.header(name, value);
+                }
+                let reply = app
+                    .oneshot(request.body(Body::from(body)).unwrap())
+                    .await
+                    .unwrap();
+                let status = reply.status();
+                let bytes = to_bytes(reply.into_body(), 1 << 20).await.unwrap();
+                (status, String::from_utf8_lossy(&bytes).into_owned())
+            }
+        };
+        let refreshed = again(
+            "POST",
+            "/token",
+            vec![
+                ("host", "127.0.0.1:4000".to_owned()),
+                (
+                    "content-type",
+                    "application/x-www-form-urlencoded".to_owned(),
+                ),
+            ],
+            form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh.as_str()),
+                ("client_id", client.as_str()),
+                ("resource", resource.as_str()),
+            ]),
+        )
+        .await;
+        assert_eq!(refreshed.0, StatusCode::OK, "{}", refreshed.1);
+        let renewed: Value = serde_json::from_str(&refreshed.1).unwrap();
+        let access = renewed["access_token"].as_str().unwrap().to_owned();
+        let reopened = again(
+            "POST",
+            "/mcp",
+            vec![
+                ("host", "127.0.0.1:4000".to_owned()),
+                ("origin", ORIGIN.to_owned()),
+                ("accept", "application/json, text/event-stream".to_owned()),
+                ("content-type", "application/json".to_owned()),
+                ("authorization", format!("Bearer {access}")),
+            ],
+            initialize.to_string(),
+        )
+        .await;
+        assert_eq!(reopened.0, StatusCode::OK, "{}", reopened.1);
+        // The sealed file and its key are where the Node gateway keeps them.
+        assert!(fs::read(root.path().join("state/metadata/oauth/oauth-grants.enc")).is_ok());
+        assert_eq!(
+            fs::read(root.path().join("state/metadata/oauth/oauth-grants.key"))
+                .unwrap()
+                .len(),
+            32
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_closes_and_flushes_even_if_lease_cleanup_fails() {
+        let events = RefCell::new(Vec::new());
+        let result = shutdown_in_order(
+            || events.borrow_mut().push("stop admissions"),
+            || async {
+                events.borrow_mut().push("end leases");
+                Err(io::Error::other("fixture failure"))
+            },
+            || async {
+                events.borrow_mut().push("close workers");
+                Ok(())
+            },
+            || {
+                events.borrow_mut().push("flush");
+                Ok(())
+            },
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(
+            events.into_inner(),
+            ["stop admissions", "end leases", "close workers", "flush"]
+        );
+    }
+
+    mod central {
+        use super::*;
+        use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+
+        const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+        fn hash(label: &str) -> String {
+            member::hash_invitation(&format!("fixture-invitation-{label}-1234567890123456"))
+                .unwrap()
+        }
+
+        fn private(path: &std::path::Path, bytes: &[u8]) -> PathBuf {
+            fs::write(path, bytes).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            path.to_owned()
+        }
+
+        fn desktop_block() -> serde_json::Value {
+            json!({"allowCidrs": ["10.0.0.0/8"],
+                   "targets": [{"alias": "Jump", "host": "10.0.0.5", "port": 3389,
+                                "certificateSha256": PIN, "members": ["rick"]}]})
+        }
+
+        fn roster(
+            members: &[(&str, &str)],
+            desktop: Option<serde_json::Value>,
+        ) -> serde_json::Value {
+            let mut value = json!({
+                "version": 1,
+                "members": members.iter().map(|(id, label)| json!({"id": id, "codeHash": hash(label)})).collect::<Vec<_>>(),
+                "dp": {"allowCidrs": [], "approvedPins": {}},
+                "captureSurfaces": []
+            });
+            if let Some(desktop) = desktop {
+                value["rdp"] = desktop;
+            }
+            value
+        }
+
+        /// A central deployment: no owner, the roster carries the policy, and the worker runtime is optional.
+        fn config(root: &std::path::Path, roster: &serde_json::Value, runtime: bool) -> Config {
+            let members = private(&root.join("members.json"), roster.to_string().as_bytes());
+            let key = private(&root.join("key"), &[0; 32]);
+            let mut value = json!({
+                "listen":"127.0.0.1:0","origin":"https://reach.example","state_dir":root.join("state"),
+                "state_key_file":key,"members_file":members,"node":"/bin/sh","openssl":"/bin/sh",
+                "worker_script":"/bin/sh"
+            });
+            if runtime {
+                value["rdp"] = json!({"worker":"/bin/sh","worker_sha256":PIN,
+                                      "directory":root.join("rdp"),"capacity":4,"member_capacity":2});
+            }
+            let file = private(&root.join("core.json"), value.to_string().as_bytes());
+            Config::load(&file).unwrap()
+        }
+
+        fn build(config: Config) -> io::Result<Application> {
+            assemble(config, "127.0.0.1:4000".parse().unwrap())
+        }
+
+        #[tokio::test]
+        async fn a_central_deployment_assembles_with_desktops_and_without_an_owner() {
+            use axum::{body::Body, http::StatusCode};
+            use tower::ServiceExt;
+            let root = tempfile::tempdir().unwrap();
+            let with = build(config(
+                root.path(),
+                &roster(&[("rick", "a")], Some(desktop_block())),
+                true,
+            ))
+            .unwrap();
+            assert!(with.owner.is_none());
+            assert!(with.desktop_roster.is_some() && with.desktop_manager.is_some());
+            let request = Request::builder()
+                .uri("/health")
+                .header("host", "127.0.0.1:4000")
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                with.router.clone().oneshot(request).await.unwrap().status(),
+                StatusCode::OK
+            );
+            // No owner channel means no owner endpoints.
+            let request = Request::builder()
+                .method("POST")
+                .uri("/native-login/owner/session")
+                .header("host", "127.0.0.1:4000")
+                .header("origin", "https://reach.example")
+                .body(Body::empty())
+                .unwrap();
+            assert_ne!(
+                with.router.clone().oneshot(request).await.unwrap().status(),
+                StatusCode::OK
+            );
+            drop(with);
+            let other = tempfile::tempdir().unwrap();
+            let without =
+                build(config(other.path(), &roster(&[("rick", "a")], None), false)).unwrap();
+            assert!(without.desktop_roster.is_none() && without.desktop_manager.is_none());
+        }
+
+        #[test]
+        fn desktop_targets_and_the_worker_runtime_go_together() {
+            let root = tempfile::tempdir().unwrap();
+            let targets_only = config(
+                root.path(),
+                &roster(&[("rick", "a")], Some(desktop_block())),
+                false,
+            );
+            assert!(build(targets_only).is_err());
+            let other = tempfile::tempdir().unwrap();
+            let runtime_only = config(other.path(), &roster(&[("rick", "a")], None), true);
+            assert!(build(runtime_only).is_err());
+        }
+
+        #[test]
+        fn a_desktop_that_names_an_unknown_member_stops_the_start() {
+            let root = tempfile::tempdir().unwrap();
+            let mut block = desktop_block();
+            block["targets"][0]["members"] = json!(["ghost"]);
+            assert!(build(config(
+                root.path(),
+                &roster(&[("rick", "a")], Some(block)),
+                true
+            ))
+            .is_err());
+        }
+
+        fn auth_for(path: &std::path::Path) -> MemberAuth {
+            let roster = Config::read_roster(path).unwrap();
+            MemberAuth::new(
+                member::Config::new("https://reach.example".to_owned()),
+                &roster.members,
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn a_reload_reports_added_removed_and_rekeyed_members() {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("members.json");
+            private(
+                &path,
+                roster(&[("rick", "a"), ("lee", "b")], None)
+                    .to_string()
+                    .as_bytes(),
+            );
+            let auth = auth_for(&path);
+            // Unchanged.
+            let same = reload_roster(&path, &auth, &None).unwrap();
+            assert_eq!(
+                same,
+                Reloaded {
+                    members: 2,
+                    added: 0,
+                    removed: 0,
+                    rotated: 0,
+                    ended: vec![]
+                }
+            );
+            // lee removed, rick re-keyed, kim added.
+            private(
+                &path,
+                roster(&[("rick", "a2"), ("kim", "c")], None)
+                    .to_string()
+                    .as_bytes(),
+            );
+            let mut changed = reload_roster(&path, &auth, &None).unwrap();
+            changed.ended.sort();
+            assert_eq!(
+                changed,
+                Reloaded {
+                    members: 2,
+                    added: 1,
+                    removed: 1,
+                    rotated: 1,
+                    ended: vec!["lee".to_owned(), "rick".to_owned()]
+                }
+            );
+        }
+
+        #[test]
+        fn a_bad_or_desktop_changing_reload_is_refused_and_the_roster_in_force_stays() {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("members.json");
+            private(
+                &path,
+                roster(&[("rick", "a")], Some(desktop_block()))
+                    .to_string()
+                    .as_bytes(),
+            );
+            let current = Config::read_roster(&path).unwrap().desktop;
+            let auth = auth_for(&path);
+            // The same desktop section reloads.
+            assert!(reload_roster(&path, &auth, &current).is_ok());
+            // A changed or removed desktop section needs a restart.
+            let mut moved = desktop_block();
+            moved["targets"][0]["host"] = json!("10.0.0.6");
+            private(
+                &path,
+                roster(&[("rick", "a"), ("kim", "c")], Some(moved))
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert!(reload_roster(&path, &auth, &current).is_err());
+            private(
+                &path,
+                roster(&[("rick", "a"), ("kim", "c")], None)
+                    .to_string()
+                    .as_bytes(),
+            );
+            assert!(reload_roster(&path, &auth, &current).is_err());
+            // The refused reloads changed nothing: the same roster as before applies as unchanged.
+            private(
+                &path,
+                roster(&[("rick", "a")], Some(desktop_block()))
+                    .to_string()
+                    .as_bytes(),
+            );
+            let again = reload_roster(&path, &auth, &current).unwrap();
+            assert_eq!((again.added, again.removed, again.rotated), (0, 0, 0));
+            // Garbage and an empty roster are refused too.
+            private(&path, b"not json");
+            assert!(reload_roster(&path, &auth, &current).is_err());
+            private(
+                &path,
+                roster(&[], Some(desktop_block())).to_string().as_bytes(),
+            );
+            assert!(reload_roster(&path, &auth, &current).is_err());
+            let again = {
+                private(
+                    &path,
+                    roster(&[("rick", "a")], Some(desktop_block()))
+                        .to_string()
+                        .as_bytes(),
+                );
+                reload_roster(&path, &auth, &current).unwrap()
+            };
+            assert_eq!(again.members, 1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    #[test]
+    fn what_a_core_that_did_not_end_cleanly_left_in_the_artifact_root_goes_with_the_evidence_files()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let session = root.path().join("lease-1").join("artifacts").join("id-1");
+        let evidence = root.path().join("evidence").join("abcdef").join("id-2");
+        for directory in [&session, &evidence] {
+            std::fs::create_dir_all(directory).unwrap();
+            std::fs::write(directory.join("frame.png"), vec![1u8; 4096]).unwrap();
+        }
+        assert_eq!(super::sweep_artifact_root(root.path()), 2);
+        assert!(std::fs::read_dir(root.path()).unwrap().next().is_none());
+        // A root that is not there is nothing to sweep.
+        assert_eq!(super::sweep_artifact_root(&root.path().join("missing")), 0);
+    }
+}

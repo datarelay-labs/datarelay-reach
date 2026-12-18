@@ -1,0 +1,1066 @@
+//! Byte-preserving transactional storage for a dedicated Linux state directory.
+//! All writers must use this store. The directory and its staging sibling must
+//! be on a filesystem supporting atomic directory exchange.
+pub mod legacy;
+
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    ffi::CString,
+    fs::{self, DirBuilder, File, OpenOptions},
+    io::{self, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+        },
+    },
+    path::{Component, Path, PathBuf},
+};
+use uuid::Uuid;
+
+const MANIFEST: &str = ".reach-backup.json";
+type Tree = BTreeMap<PathBuf, Entry>;
+
+#[derive(Clone, PartialEq, Eq)]
+struct Entry {
+    mode: u32,
+    bytes: Option<Vec<u8>>,
+}
+
+#[derive(Clone)]
+pub struct StateStore {
+    root: PathBuf,
+    lock: PathBuf,
+}
+
+pub struct Txn {
+    store: StateStore,
+    _lock: File,
+    tree: Tree,
+    dirty: bool,
+}
+
+/// The directories of the Node gateway's state that the Core takes over. Anything else under the legacy root
+/// (locks, browser profiles, scratch files) is left where it is.
+const LEGACY_ROOTS: [&str; 3] = ["oauth", "registered-sites", "session-state"];
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct AdoptReport {
+    /// Files written into the store.
+    pub copied: usize,
+    /// Files already present with exactly the same bytes.
+    pub identical: usize,
+    /// Top-level names of the legacy root that are not Core state and were not read.
+    pub ignored: Vec<String>,
+    /// The verified backup of the store as it was before, when anything was written.
+    pub backup: Option<PathBuf>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct MigrationReport {
+    pub from_format: u32,
+    pub to_format: u32,
+    pub files_changed: usize,
+    pub backup: PathBuf,
+}
+
+pub(crate) fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn private_dir(path: &Path) -> io::Result<()> {
+    DirBuilder::new().mode(0o700).create(path)
+}
+
+fn visit(root: &Path, relative: &Path, tree: &mut Tree) -> io::Result<()> {
+    let path = root.join(relative);
+    let metadata = fs::symlink_metadata(&path)?;
+    let mode = metadata.permissions().mode() & 0o777;
+    let bytes = if metadata.is_dir() {
+        None
+    } else if metadata.is_file() {
+        Some(fs::read(&path)?)
+    } else {
+        return Err(invalid("state contains a non-regular entry"));
+    };
+    tree.insert(relative.to_owned(), Entry { mode, bytes });
+    if metadata.is_dir() {
+        for child in fs::read_dir(path)? {
+            visit(root, &relative.join(child?.file_name()), tree)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_tree(root: &Path) -> io::Result<Tree> {
+    let mut tree = Tree::new();
+    visit(root, Path::new(""), &mut tree)?;
+    if tree
+        .get(Path::new(""))
+        .is_none_or(|entry| entry.bytes.is_some())
+    {
+        return Err(invalid("state root must be a directory"));
+    }
+    Ok(tree)
+}
+
+fn write_file(path: &Path, mode: u32, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(mode))?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+fn write_tree(root: &Path, tree: &Tree) -> io::Result<()> {
+    for (path, entry) in tree {
+        let target = root.join(path);
+        if let Some(bytes) = &entry.bytes {
+            write_file(&target, entry.mode, bytes)?;
+        } else if !path.as_os_str().is_empty() {
+            private_dir(&target)?;
+        }
+    }
+    for (path, entry) in tree.iter().rev().filter(|(_, entry)| entry.bytes.is_none()) {
+        let dir = File::open(root.join(path))?;
+        dir.set_permissions(fs::Permissions::from_mode(entry.mode))?;
+        dir.sync_all()?;
+    }
+    Ok(())
+}
+
+fn exchange(left: &Path, right: &Path) -> io::Result<()> {
+    let left = CString::new(left.as_os_str().as_bytes())?;
+    let right = CString::new(right.as_os_str().as_bytes())?;
+    // SAFETY: Both path arguments are live, NUL-terminated strings.
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            left.as_ptr(),
+            libc::AT_FDCWD,
+            right.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    } == 0
+    {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+struct Stage(PathBuf);
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn manifest(tree: &Tree) -> io::Result<serde_json::Value> {
+    let mut entries = serde_json::Map::new();
+    for (path, entry) in tree {
+        let key = path
+            .to_str()
+            .ok_or_else(|| invalid("non-UTF-8 state path"))?;
+        let hash = entry
+            .bytes
+            .as_ref()
+            .map(|bytes| format!("{:x}", Sha256::digest(bytes)));
+        entries.insert(key.to_owned(), serde_json::json!([entry.mode, hash]));
+    }
+    Ok(entries.into())
+}
+
+fn verified_backup(path: &Path) -> io::Result<Tree> {
+    let entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
+    if entries.len() != 2 || !fs::symlink_metadata(path.join(MANIFEST))?.is_file() {
+        return Err(invalid("invalid backup layout"));
+    }
+    let proof = fs::read(path.join(MANIFEST))?;
+    let expected: serde_json::Value = serde_json::from_slice(&proof)?;
+    let restored = read_tree(&path.join("data"))?;
+    if manifest(&restored)? != expected {
+        return Err(invalid("backup manifest mismatch"));
+    }
+    Ok(restored)
+}
+
+impl StateStore {
+    pub fn open(root: impl AsRef<Path>) -> io::Result<Self> {
+        let root = root.as_ref();
+        let name = root
+            .file_name()
+            .ok_or_else(|| invalid("state root needs a name"))?;
+        let parent = root
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .canonicalize()?;
+        let mut lock_name = name.to_os_string();
+        lock_name.push(".reach-lock");
+        let store = Self {
+            root: parent.join(name),
+            lock: parent.join(lock_name),
+        };
+        let _lock = store.lock()?;
+        match private_dir(&store.root) {
+            Ok(()) => File::open(parent)?.sync_all()?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error),
+        }
+        if !fs::symlink_metadata(&store.root)?.is_dir() {
+            return Err(invalid("state root must be a directory"));
+        }
+        Ok(store)
+    }
+
+    fn lock(&self) -> io::Result<File> {
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&self.lock)?;
+        loop {
+            // SAFETY: The descriptor is open and owned by this File until the lock is dropped.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                return Ok(file);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
+    pub fn begin(&self) -> io::Result<Txn> {
+        let lock = self.lock()?;
+        let tree = read_tree(&self.root)?;
+        validate(&tree)?;
+        Ok(Txn {
+            store: self.clone(),
+            _lock: lock,
+            tree,
+            dirty: false,
+        })
+    }
+
+    fn publish(
+        &self,
+        tree: &Tree,
+        before_rename: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        validate(tree)?;
+        let parent = self.root.parent().expect("open resolves a parent");
+        let dir = File::open(parent)?;
+        let stage = Stage(parent.join(format!(".reach-stage-{}", Uuid::new_v4())));
+        private_dir(&stage.0)?;
+        write_tree(&stage.0, tree)?;
+        dir.sync_all()?;
+        before_rename()?;
+        exchange(&stage.0, &self.root)?;
+        if let Err(error) = dir.sync_all() {
+            if exchange(&stage.0, &self.root)
+                .and_then(|()| dir.sync_all())
+                .is_err()
+            {
+                // The filesystem cannot confirm rollback. Preserve the staged tree for recovery.
+                std::mem::forget(stage);
+                return Err(io::Error::other(
+                    "state commit outcome unknown after directory sync and rollback failure",
+                ));
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn backup(&self, target: &Path, tree: &Tree) -> io::Result<()> {
+        let name = target
+            .file_name()
+            .ok_or_else(|| invalid("backup needs a name"))?;
+        let parent = target
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .canonicalize()?;
+        if parent.starts_with(&self.root) {
+            return Err(invalid("backup must be outside the state root"));
+        }
+        let target = parent.join(name);
+        if target.exists() {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        let stage = Stage(parent.join(format!(".reach-backup-{}", Uuid::new_v4())));
+        private_dir(&stage.0)?;
+        private_dir(&stage.0.join("data"))?;
+        write_tree(&stage.0.join("data"), tree)?;
+        write_file(
+            &stage.0.join(MANIFEST),
+            0o600,
+            &serde_json::to_vec(&manifest(tree)?)?,
+        )?;
+        File::open(&stage.0)?.sync_all()?;
+        let old = CString::new(stage.0.as_os_str().as_bytes())?;
+        let new = CString::new(target.as_os_str().as_bytes())?;
+        // SAFETY: Both paths are live, terminated C strings. NOREPLACE prevents clobbering a backup.
+        if unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                old.as_ptr(),
+                libc::AT_FDCWD,
+                new.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        File::open(parent)?.sync_all()?;
+        verified_backup(&target)?;
+        Ok(())
+    }
+
+    /// Upgrade the Work document atomically, preserving all other namespaces and
+    /// keeping the exact pre-upgrade tree for offline restore_backup.
+    pub fn upgrade_work_document(&self) -> io::Result<Option<PathBuf>> {
+        let mut txn = self.begin()?;
+        let Some(bytes) = txn.get("reach-lease", "works.json")? else {
+            return Ok(None);
+        };
+        let mut doc: serde_json::Value = serde_json::from_slice(bytes)?;
+        if !doc["works"].is_object() {
+            return Err(invalid("invalid Work document"));
+        }
+        match doc.get("work_format") {
+            Some(v) if v == 2 => return Ok(None),
+            None => (),
+            _ => return Err(invalid("unsupported Work document version")),
+        }
+        let backup = self
+            .root
+            .with_extension(format!("work-v1-{}", Uuid::new_v4()));
+        self.backup(&backup, &txn.tree)?;
+        doc["work_format"] = serde_json::json!(2);
+        txn.put("reach-lease", "works.json", serde_json::to_vec(&doc)?)?;
+        txn.commit()?;
+        Ok(Some(backup))
+    }
+
+    pub fn snapshot_backup(&self, dir: impl AsRef<Path>) -> io::Result<()> {
+        let txn = self.begin()?;
+        self.backup(dir.as_ref(), &txn.tree)
+    }
+
+    pub fn restore_backup(&self, dir: impl AsRef<Path>) -> io::Result<()> {
+        let _lock = self.lock()?;
+        if !fs::symlink_metadata(dir.as_ref())?.is_dir() {
+            return Err(invalid("backup root must be a directory"));
+        }
+        let backup = dir.as_ref().canonicalize()?;
+        if backup.starts_with(&self.root) {
+            return Err(invalid("backup must be outside the state root"));
+        }
+        self.publish(&verified_backup(&backup)?, || Ok(()))
+    }
+
+    /// Takes over the Node gateway's `oauth`, `registered-sites` and `session-state` directories from `source`
+    /// without touching them. The Node writers must be stopped. Files already in the store must be byte-identical;
+    /// a different live file is a conflict and nothing is written, so a Core's own state is never overwritten by an
+    /// older copy. The store is backed up to `backup` first, validated as a whole before it is published and read
+    /// back afterwards.
+    pub fn adopt_legacy(
+        &self,
+        source: impl AsRef<Path>,
+        backup: impl AsRef<Path>,
+    ) -> io::Result<AdoptReport> {
+        let source = source.as_ref();
+        if !fs::symlink_metadata(source)?.is_dir() {
+            return Err(invalid("legacy state root must be a directory"));
+        }
+        let source = source.canonicalize()?;
+        if source.starts_with(&self.root) || self.root.starts_with(&source) {
+            return Err(invalid("legacy state and the store must be separate trees"));
+        }
+        let mut found = Tree::new();
+        for name in LEGACY_ROOTS {
+            match fs::symlink_metadata(source.join(name)) {
+                Ok(_) => visit(&source, Path::new(name), &mut found)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+            }
+        }
+        if !found.values().any(|entry| entry.bytes.is_some()) {
+            return Err(invalid("no legacy state files found"));
+        }
+        let mut ignored = Vec::new();
+        for entry in fs::read_dir(&source)? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            if !LEGACY_ROOTS.contains(&name.as_str()) {
+                ignored.push(name);
+            }
+        }
+        ignored.sort();
+        let mut txn = self.begin()?;
+        let before = txn.tree.clone();
+        let (mut copied, mut identical) = (0, 0);
+        for (path, entry) in &found {
+            let Some(bytes) = &entry.bytes else { continue };
+            match before.get(path) {
+                Some(Entry {
+                    bytes: Some(live), ..
+                }) if live == bytes => identical += 1,
+                Some(_) => return Err(invalid("live state differs from the legacy file")),
+                None => {
+                    let namespace = path
+                        .parent()
+                        .and_then(Path::to_str)
+                        .ok_or_else(|| invalid("non-UTF-8 state path"))?;
+                    let key = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or_else(|| invalid("non-UTF-8 state path"))?;
+                    txn.put(namespace, key, bytes.clone())?;
+                    copied += 1;
+                }
+            }
+        }
+        if copied == 0 {
+            return Ok(AdoptReport {
+                copied,
+                identical,
+                ignored,
+                backup: None,
+            });
+        }
+        validate(&txn.tree)?;
+        let backup = backup.as_ref().to_owned();
+        self.backup(&backup, &before)?;
+        txn.commit()?;
+        let after = self.begin()?;
+        for (path, entry) in &found {
+            if let Some(bytes) = &entry.bytes {
+                if after.tree.get(path).and_then(|live| live.bytes.as_ref()) != Some(bytes) {
+                    return Err(invalid("adopted state does not read back"));
+                }
+            }
+        }
+        Ok(AdoptReport {
+            copied,
+            identical,
+            ignored,
+            backup: Some(backup),
+        })
+    }
+
+    /// Version 1 is the shipped format. Adoption verifies a backup and retains
+    /// the existing representation byte for byte. Unknown versions fail closed.
+    pub fn migrate(&self, from_format: u32) -> io::Result<MigrationReport> {
+        if from_format != 1 {
+            return Err(invalid("unsupported state format version"));
+        }
+        let backup = self
+            .root
+            .with_extension(format!("reach-backup-{}", Uuid::new_v4()));
+        self.snapshot_backup(&backup)?;
+        Ok(MigrationReport {
+            from_format,
+            to_format: 1,
+            files_changed: 0,
+            backup,
+        })
+    }
+}
+
+fn relative(namespace: &str, key: &str) -> io::Result<PathBuf> {
+    if key.is_empty()
+        || namespace
+            .split('/')
+            .chain(key.split('/'))
+            .any(|part| part == "." || part == ".." || part.contains('\0'))
+        || (!namespace.is_empty() && namespace.split('/').any(str::is_empty))
+        || key.split('/').any(str::is_empty)
+    {
+        return Err(invalid("invalid state path"));
+    }
+    let path = Path::new(namespace).join(key);
+    if !path
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)))
+    {
+        return Err(invalid("invalid state path"));
+    }
+    Ok(path)
+}
+
+impl Txn {
+    pub fn get(&self, namespace: &str, key: &str) -> io::Result<Option<&[u8]>> {
+        match self.tree.get(&relative(namespace, key)?) {
+            Some(Entry {
+                bytes: Some(bytes), ..
+            }) => Ok(Some(bytes)),
+            Some(_) => Err(invalid("state key is a directory")),
+            None => Ok(None),
+        }
+    }
+
+    /// The keys of the files under `namespace`, nested ones written with `/`, in order.
+    pub fn keys(&self, namespace: &str) -> io::Result<Vec<String>> {
+        let root = relative(namespace, "-")?
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| invalid("invalid state path"))?;
+        Ok(self
+            .tree
+            .iter()
+            .filter(|(path, entry)| entry.bytes.is_some() && path.starts_with(&root))
+            .filter_map(|(path, _)| path.strip_prefix(&root).ok())
+            .map(|key| key.to_string_lossy().into_owned())
+            .collect())
+    }
+
+    pub fn put(&mut self, namespace: &str, key: &str, bytes: Vec<u8>) -> io::Result<()> {
+        let path = relative(namespace, key)?;
+        if self
+            .tree
+            .get(&path)
+            .is_some_and(|entry| entry.bytes.is_none())
+            || path.ancestors().skip(1).any(|parent| {
+                self.tree
+                    .get(parent)
+                    .is_some_and(|entry| entry.bytes.is_some())
+            })
+        {
+            return Err(invalid("state file conflicts with directory"));
+        }
+        for parent in path.ancestors().skip(1) {
+            self.tree.entry(parent.to_owned()).or_insert(Entry {
+                mode: 0o700,
+                bytes: None,
+            });
+        }
+        self.tree.insert(
+            path,
+            Entry {
+                mode: 0o600,
+                bytes: Some(bytes),
+            },
+        );
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn delete(&mut self, namespace: &str, key: &str) -> io::Result<()> {
+        let path = relative(namespace, key)?;
+        if self
+            .tree
+            .get(&path)
+            .is_some_and(|entry| entry.bytes.is_none())
+        {
+            return Err(invalid("state key is a directory"));
+        }
+        self.dirty |= self.tree.remove(&path).is_some();
+        Ok(())
+    }
+
+    pub fn commit(self) -> io::Result<()> {
+        self.commit_with(|| Ok(()))
+    }
+
+    fn commit_with(self, before_rename: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        if self.dirty {
+            self.store.publish(&self.tree, before_rename)?;
+        }
+        Ok(())
+    }
+}
+
+fn validate(tree: &Tree) -> io::Result<()> {
+    for (path, entry) in tree {
+        if let Some(bytes) = &entry.bytes {
+            legacy::validate_file(path, bytes)?;
+            if legacy::private_file(path)
+                && (entry.mode != 0o600
+                    || path
+                        .parent()
+                        .and_then(|parent| tree.get(parent))
+                        .is_some_and(|parent| parent.mode & 0o077 != 0))
+            {
+                return Err(invalid("legacy state file is not private"));
+            }
+            if path
+                .file_name()
+                .is_some_and(|name| name == "oauth-grants.enc")
+            {
+                if let Some(key_entry) = tree.get(&path.with_file_name("oauth-grants.key")) {
+                    let key = key_entry
+                        .bytes
+                        .as_deref()
+                        .and_then(|key| key.try_into().ok())
+                        .ok_or_else(|| invalid("invalid OAuth grant key"))?;
+                    legacy::open_envelope(key, legacy::OAUTH_AAD, bytes)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        process::{Command, Stdio},
+        sync::Barrier,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    struct Directory(PathBuf);
+
+    impl Directory {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("reach-state-test-{}", Uuid::new_v4()));
+            private_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn store(&self) -> StateStore {
+            StateStore::open(self.0.join("state")).unwrap()
+        }
+    }
+
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn put(store: &StateStore, value: &[u8]) {
+        let mut txn = store.begin().unwrap();
+        txn.put("", "one.json", value.to_vec()).unwrap();
+        txn.put("", "two.json", value.to_vec()).unwrap();
+        txn.commit().unwrap();
+    }
+
+    #[test]
+    fn work_upgrade_is_idempotent_and_rolls_back_exactly() {
+        let dir = Directory::new();
+        let store = dir.store();
+        let before = br#"{"works":{}}"#;
+        let mut txn = store.begin().unwrap();
+        txn.put("reach-lease", "works.json", before.to_vec())
+            .unwrap();
+        txn.commit().unwrap();
+        let backup = store.upgrade_work_document().unwrap().unwrap();
+        assert!(store.upgrade_work_document().unwrap().is_none());
+        store.restore_backup(backup).unwrap();
+        assert_eq!(
+            store
+                .begin()
+                .unwrap()
+                .get("reach-lease", "works.json")
+                .unwrap(),
+            Some(before.as_slice())
+        );
+    }
+
+    #[test]
+    fn backup_verifies_and_rolls_back_and_rejects_tampering() {
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"1");
+        let backup = dir.0.join("backup");
+        store.snapshot_backup(&backup).unwrap();
+        let report = store.migrate(1).unwrap();
+        assert_eq!(report.files_changed, 0);
+        assert_eq!(report.to_format, 1);
+        assert!(store.migrate(0).is_err());
+        let mut txn = store.begin().unwrap();
+        txn.delete("", "one.json").unwrap();
+        txn.put("", "three.json", b"3".to_vec()).unwrap();
+        txn.commit().unwrap();
+        store.restore_backup(&backup).unwrap();
+        assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"1");
+        assert!(!store.root.join("three.json").exists());
+        fs::write(backup.join("data/one.json"), b"2").unwrap();
+        assert!(store.restore_backup(&backup).is_err());
+        assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"1");
+        fs::write(store.root.join("one.json"), b"{").unwrap();
+        assert!(store.begin().is_err());
+        let reopened = StateStore::open(&store.root).unwrap();
+        assert!(reopened.begin().is_err());
+        assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"{");
+        reopened.restore_backup(report.backup).unwrap();
+        assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn failed_commit_preserves_both_files() {
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"1");
+        let mut txn = store.begin().unwrap();
+        txn.put("", "one.json", b"2".to_vec()).unwrap();
+        txn.delete("", "two.json").unwrap();
+        assert!(txn
+            .commit_with(|| Err(io::Error::other("injected before rename")))
+            .is_err());
+        assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"1");
+        assert_eq!(fs::read(store.root.join("two.json")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn keys_lists_the_files_of_one_namespace_in_order() {
+        let dir = Directory::new();
+        let store = dir.store();
+        let mut txn = store.begin().unwrap();
+        for (namespace, key) in [
+            ("a", "z.json"),
+            ("a", "m/n.json"),
+            ("a", "b.json"),
+            ("ab", "other.json"),
+            ("b", "x.json"),
+            ("", "root.json"),
+        ] {
+            txn.put(namespace, key, b"1".to_vec()).unwrap();
+        }
+        // A pending change is visible, and a deleted file is not listed.
+        txn.delete("a", "b.json").unwrap();
+        assert_eq!(txn.keys("a").unwrap(), ["m/n.json", "z.json"]);
+        assert_eq!(txn.keys("ab").unwrap(), ["other.json"]);
+        assert_eq!(txn.keys("b").unwrap(), ["x.json"]);
+        assert!(txn.keys("missing").unwrap().is_empty());
+        assert!(txn.keys("..").is_err());
+        assert!(txn.keys("a//b").is_err());
+        txn.commit().unwrap();
+        // After the commit the same listing comes from disk.
+        let txn = store.begin().unwrap();
+        assert_eq!(txn.keys("a").unwrap(), ["m/n.json", "z.json"]);
+        assert_eq!(txn.keys("").unwrap().len(), 5);
+    }
+
+    #[test]
+    fn crash_child() {
+        let Some(root) = std::env::var_os("REACH_TEST_CRASH_ROOT") else {
+            return;
+        };
+        let store = StateStore::open(PathBuf::from(root)).unwrap();
+        let mut txn = store.begin().unwrap();
+        txn.put("", "one.json", b"9".to_vec()).unwrap();
+        txn.delete("", "two.json").unwrap();
+        txn.commit_with(|| {
+            File::create(store.root.with_extension("ready"))?.sync_all()?;
+            loop {
+                thread::park();
+            }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn killed_between_synced_write_and_rename() {
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"1");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::crash_child"])
+            .env("REACH_TEST_CRASH_ROOT", &store.root)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while !store.root.with_extension("ready").exists()
+            && start.elapsed() < Duration::from_secs(5)
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        assert!(
+            store.root.with_extension("ready").exists(),
+            "child never reached injected fault point"
+        );
+        let txn = dir.store().begin().unwrap();
+        assert_eq!(txn.get("", "one.json").unwrap(), Some(b"1".as_slice()));
+        assert_eq!(txn.get("", "two.json").unwrap(), Some(b"1".as_slice()));
+    }
+
+    #[test]
+    fn concurrent_transactions_on_independently_opened_stores() {
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"0");
+        let barrier = Barrier::new(4);
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                let store = dir.store();
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    for _ in 0..12 {
+                        let mut txn = store.begin().unwrap();
+                        let previous: u32 =
+                            serde_json::from_slice(txn.get("", "one.json").unwrap().unwrap())
+                                .unwrap();
+                        assert_eq!(
+                            txn.get("", "one.json").unwrap(),
+                            txn.get("", "two.json").unwrap()
+                        );
+                        let next = (previous + 1).to_string().into_bytes();
+                        txn.put("", "one.json", next.clone()).unwrap();
+                        txn.put("", "two.json", next).unwrap();
+                        txn.commit().unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(fs::read(store.root.join("one.json")).unwrap(), b"48");
+    }
+
+    #[test]
+    fn round_trips_node_files_and_authenticates_envelopes() {
+        const MEMBER_HASH: &str =
+            "49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264";
+        const OAUTH: &[u8] = include_bytes!("../../../contract/state/oauth/oauth-grants.enc");
+        const SITE: &[u8] = include_bytes!("../../../contract/state/registered-sites/49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264.json");
+        const SIGN_IN: &[u8] = include_bytes!("../../../contract/state/session-state/49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264/synthetic-site.enc");
+        const MEMBERS: &[u8] = include_bytes!("../../../contract/state/members.json");
+        let dir = Directory::new();
+        let store = dir.store();
+        let registry_key = format!("{MEMBER_HASH}.json");
+        let sign_in_key = format!("{MEMBER_HASH}/synthetic-site.enc");
+        let files = [
+            ("oauth", "oauth-grants.enc", OAUTH),
+            ("registered-sites", registry_key.as_str(), SITE),
+            ("session-state", sign_in_key.as_str(), SIGN_IN),
+            ("", "members.json", MEMBERS),
+        ];
+        let mut txn = store.begin().unwrap();
+        for (namespace, key, bytes) in files {
+            txn.put(namespace, key, bytes.to_vec()).unwrap();
+        }
+        txn.commit().unwrap();
+        let txn = store.begin().unwrap();
+        for (namespace, key, bytes) in files {
+            assert_eq!(txn.get(namespace, key).unwrap(), Some(bytes));
+        }
+        assert_eq!(legacy::member_hash("synthetic-member"), MEMBER_HASH);
+        let saved_aad = legacy::saved_sign_in_aad(
+            "synthetic-member",
+            "synthetic-site",
+            "https://synthetic.invalid",
+        )
+        .unwrap();
+        let key = [42; 32];
+        for (aad, ciphertext) in [(legacy::OAUTH_AAD, OAUTH), (&saved_aad, SIGN_IN)] {
+            let opened = legacy::open_envelope(&key, aad, ciphertext).unwrap();
+            assert_eq!(opened["savedAt"], 1700000000000u64);
+            legacy::assert_node_ciphertext(&key, aad, ciphertext);
+            let sealed = legacy::seal_envelope(&key, aad, &opened).unwrap();
+            assert_eq!(legacy::open_envelope(&key, aad, &sealed).unwrap(), opened);
+            assert!(legacy::open_envelope(&[43; 32], aad, ciphertext).is_err());
+            assert!(legacy::open_envelope(&key, b"other owner", ciphertext).is_err());
+            let mut corrupt = ciphertext.to_vec();
+            let tag_byte = corrupt.last_mut().unwrap();
+            *tag_byte ^= 1;
+            assert!(legacy::open_envelope(&key, aad, &corrupt).is_err());
+        }
+    }
+
+    const MEMBER: &str = "49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264";
+    const GRANTS: &[u8] = include_bytes!("../../../contract/state/oauth/oauth-grants.enc");
+    const SITES: &[u8] = include_bytes!(
+        "../../../contract/state/registered-sites/49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264.json"
+    );
+    const SAVED: &[u8] = include_bytes!(
+        "../../../contract/state/session-state/49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264/synthetic-site.enc"
+    );
+
+    /// A legacy root as the Node gateway leaves it, plus things the Core does not own.
+    fn legacy_root(dir: &Directory) -> PathBuf {
+        let root = dir.0.join("legacy");
+        let files: [(String, Vec<u8>); 5] = [
+            ("oauth/oauth-grants.enc".into(), GRANTS.to_vec()),
+            ("oauth/oauth-grants.key".into(), vec![42; 32]),
+            (format!("registered-sites/{MEMBER}.json"), SITES.to_vec()),
+            (
+                format!("session-state/{MEMBER}/synthetic-site.enc"),
+                SAVED.to_vec(),
+            ),
+            ("session-state/state.key".into(), vec![7; 32]),
+        ];
+        for (name, bytes) in files {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        // Not Core state, so never read: a symlink here would fail a read of it.
+        fs::create_dir_all(root.join("browser-profile")).unwrap();
+        std::os::unix::fs::symlink("/nonexistent", root.join("browser-profile/link")).unwrap();
+        fs::write(root.join("notes.txt"), b"operator note").unwrap();
+        root
+    }
+
+    #[test]
+    fn adopting_legacy_state_copies_only_core_state_and_leaves_the_source_alone() {
+        let dir = Directory::new();
+        let source = legacy_root(&dir);
+        let before = read_tree_ignoring_profile(&source);
+        let store = dir.store();
+        // The Core already holds a file of its own, which stays.
+        let mut txn = store.begin().unwrap();
+        txn.put("registered-sites", "core-only.json", b"[]".to_vec())
+            .unwrap();
+        txn.commit().unwrap();
+        let backup = dir.0.join("before-adopt");
+        let report = store.adopt_legacy(&source, &backup).unwrap();
+        assert_eq!(report.copied, 5);
+        assert_eq!(report.identical, 0);
+        assert_eq!(report.ignored, ["browser-profile", "notes.txt"]);
+        assert_eq!(report.backup.as_deref(), Some(backup.as_path()));
+        assert!(read_tree_ignoring_profile(&source) == before);
+        let txn = store.begin().unwrap();
+        assert_eq!(
+            txn.get("oauth", "oauth-grants.key").unwrap(),
+            Some(&[42u8; 32][..])
+        );
+        assert_eq!(txn.get("oauth", "oauth-grants.enc").unwrap(), Some(GRANTS));
+        assert_eq!(
+            txn.get("session-state", "state.key").unwrap(),
+            Some(&[7u8; 32][..])
+        );
+        assert_eq!(
+            txn.get(&format!("session-state/{MEMBER}"), "synthetic-site.enc")
+                .unwrap(),
+            Some(SAVED)
+        );
+        assert_eq!(
+            txn.get("registered-sites", &format!("{MEMBER}.json"))
+                .unwrap(),
+            Some(SITES)
+        );
+        assert!(txn
+            .get("registered-sites", "core-only.json")
+            .unwrap()
+            .is_some());
+        assert!(!txn
+            .tree
+            .keys()
+            .any(|path| path.starts_with("browser-profile")));
+        for (path, entry) in &txn.tree {
+            if entry.bytes.is_some() {
+                assert_eq!(entry.mode, 0o600, "{path:?}");
+            }
+        }
+        drop(txn);
+        // The backup is the store as it was: restoring it removes everything adopted.
+        store.restore_backup(&backup).unwrap();
+        let txn = store.begin().unwrap();
+        assert!(txn.get("oauth", "oauth-grants.key").unwrap().is_none());
+        assert!(txn
+            .get("registered-sites", "core-only.json")
+            .unwrap()
+            .is_some());
+    }
+
+    fn read_tree_ignoring_profile(root: &Path) -> Tree {
+        let mut tree = Tree::new();
+        for name in LEGACY_ROOTS {
+            visit(root, Path::new(name), &mut tree).unwrap();
+        }
+        tree
+    }
+
+    #[test]
+    fn adopting_again_changes_nothing_and_a_different_live_file_is_a_conflict() {
+        let dir = Directory::new();
+        let source = legacy_root(&dir);
+        let store = dir.store();
+        store.adopt_legacy(&source, dir.0.join("first")).unwrap();
+        let again = store.adopt_legacy(&source, dir.0.join("second")).unwrap();
+        assert_eq!((again.copied, again.identical, again.backup), (0, 5, None));
+        assert!(!dir.0.join("second").exists());
+        // A Core that has since changed a file is never overwritten by the older legacy copy.
+        let mut txn = store.begin().unwrap();
+        txn.put(
+            "registered-sites",
+            &format!("{MEMBER}.json"),
+            b"[]".to_vec(),
+        )
+        .unwrap();
+        txn.commit().unwrap();
+        let live = read_tree(&store.root).unwrap();
+        let error = store
+            .adopt_legacy(&source, dir.0.join("third"))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(read_tree(&store.root).unwrap() == live);
+        assert!(!dir.0.join("third").exists());
+    }
+
+    #[test]
+    fn adopting_refuses_bad_sources_without_writing_anything() {
+        let dir = Directory::new();
+        let store = dir.store();
+        let empty = dir.0.join("empty");
+        fs::create_dir(&empty).unwrap();
+        fs::write(empty.join("notes.txt"), b"x").unwrap();
+        for source in [
+            empty.clone(),
+            dir.0.join("missing"),
+            empty.join("notes.txt"),
+        ] {
+            assert!(store.adopt_legacy(&source, dir.0.join("backup")).is_err());
+        }
+        // The store and the legacy root must be separate trees.
+        assert!(store
+            .adopt_legacy(&store.root, dir.0.join("backup"))
+            .is_err());
+        assert!(store.adopt_legacy(&dir.0, dir.0.join("backup")).is_err());
+        // A symlink inside Core state, an unreadable shape, or a key of the wrong length stops the adoption.
+        let before = read_tree(&store.root).unwrap();
+        for (name, bytes) in [
+            ("registered-sites/bad.json", &b"{}"[..]),
+            ("session-state/state.key", &b"short"[..]),
+            ("session-state/x/y.enc", &b"not an envelope"[..]),
+        ] {
+            let source = legacy_root(&dir);
+            let path = source.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, bytes).unwrap();
+            assert!(
+                store.adopt_legacy(&source, dir.0.join("backup")).is_err(),
+                "{name}"
+            );
+            fs::remove_dir_all(&source).unwrap();
+        }
+        let source = legacy_root(&dir);
+        std::os::unix::fs::symlink("/etc/passwd", source.join("oauth/link")).unwrap();
+        assert!(store.adopt_legacy(&source, dir.0.join("backup")).is_err());
+        assert!(read_tree(&store.root).unwrap() == before);
+        assert!(!dir.0.join("backup").exists());
+    }
+
+    #[test]
+    fn the_store_is_never_its_own_legacy_source_nor_inside_it() {
+        let dir = Directory::new();
+        let source = legacy_root(&dir);
+        let store = dir.store();
+        store.adopt_legacy(&source, dir.0.join("first")).unwrap();
+        // Adopted state looks like legacy state, so the store's own root must be refused as a source.
+        assert!(store
+            .adopt_legacy(&store.root, dir.0.join("second"))
+            .is_err());
+        // And a store placed inside the legacy tree would be read as part of it.
+        let inside = StateStore::open(source.join("metadata")).unwrap();
+        assert!(inside.adopt_legacy(&source, dir.0.join("third")).is_err());
+        assert!(!dir.0.join("second").exists() && !dir.0.join("third").exists());
+    }
+}

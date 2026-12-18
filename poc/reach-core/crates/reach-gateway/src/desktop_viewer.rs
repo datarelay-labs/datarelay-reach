@@ -1,0 +1,485 @@
+//! The person's native view of a desktop: the picture, the person's own input, and the hand-back to the AI.
+//!
+//! One viewer belongs to one member and one desktop. The AI asks for it (`site_request_control`); the Core gives
+//! control of the desktop to the person and hands over a link that only that member, signed in to this console, can
+//! use. The link is not a credential for the desktop: every request needs the member's session as well as the
+//! link and the page's own proof, so a link that leaks opens nothing. The desktop's own sign-in is never typed
+//! here (that is the Native Login's job); the viewer sends what the person does with the pointer and keyboard.
+use crate::{
+    desktop_login::{opaque, Target},
+    member::{console::escape, MemberAuth},
+    private_body,
+    viewer::reply,
+};
+use axum::{
+    extract::{Path, Request, State},
+    http::{header, HeaderMap, HeaderValue, Method},
+    response::Response,
+    routing::{get, post},
+    Router,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use futures_util::future::BoxFuture;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+use subtle::ConstantTimeEq;
+
+pub const PREFIX: &str = "/native-login/desktop-view";
+/// How long a viewer may sit unused before the person is taken to have left it.
+const IDLE_MS: u64 = 600_000;
+const INPUT_LIMIT: usize = 4096;
+const SCRIPT: &str = include_str!("desktop_viewer.js");
+type Hash = [u8; 32];
+
+/// Who controls the desktop, and how many hand-overs it has seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Controller {
+    pub owner: &'static str,
+    pub epoch: u64,
+}
+
+/// One whole picture of the desktop.
+pub struct Picture {
+    pub png: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub revision: u64,
+    pub controller: Option<Controller>,
+}
+
+pub enum Frame {
+    /// The picture the viewer shows is still the desktop's picture.
+    NotModified,
+    Picture(Picture),
+    /// No picture, and the fixed code why.
+    Failed(&'static str),
+}
+
+/// What the viewer needs from the Core. The implementation decides whether the member may use the desktop and
+/// whether the desktop is there; the viewer never sees the worker.
+pub trait Backend: Send + Sync {
+    /// Gives control of the desktop to the person.
+    fn take<'a>(
+        &'a self,
+        member: &'a str,
+        target: &'a Target,
+    ) -> BoxFuture<'a, Result<Controller, &'static str>>;
+    /// Gives control of the desktop back to the AI.
+    fn give_back<'a>(
+        &'a self,
+        member: &'a str,
+        target: &'a Target,
+    ) -> BoxFuture<'a, Result<Controller, &'static str>>;
+    fn frame<'a>(
+        &'a self,
+        member: &'a str,
+        target: &'a Target,
+        since: Option<u64>,
+    ) -> BoxFuture<'a, Frame>;
+    /// Sends the person's input, as the controller of the epoch the viewer saw. `OK` when the desktop took it;
+    /// otherwise a fixed word for why not (`UNKNOWN` when it may have).
+    fn input<'a>(
+        &'a self,
+        member: &'a str,
+        target: &'a Target,
+        epoch: u64,
+        input: &'a Value,
+    ) -> BoxFuture<'a, &'static str>;
+}
+
+pub struct Issued {
+    pub url: String,
+    pub expires_in_s: u64,
+    pub controller: Controller,
+}
+
+struct Session {
+    member: String,
+    member_fingerprint: String,
+    target: Target,
+    expires: u64,
+    /// The member's console session and the page's proof, fixed when the page was opened.
+    proof: Option<(Hash, Hash)>,
+}
+
+#[derive(Clone)]
+pub struct DesktopViewer {
+    auth: MemberAuth,
+    backend: Arc<dyn Backend>,
+    sessions: Arc<Mutex<HashMap<Hash, Session>>>,
+}
+
+impl DesktopViewer {
+    pub fn new(auth: MemberAuth, backend: Arc<dyn Backend>) -> Self {
+        Self {
+            auth,
+            backend,
+            sessions: Arc::default(),
+        }
+    }
+
+    pub fn router(&self) -> Router {
+        Router::new()
+            .route(&format!("{PREFIX}/app.js"), get(script))
+            .route(&format!("{PREFIX}/{{token}}"), get(open))
+            .route(&format!("{PREFIX}/{{token}}/frame"), get(picture))
+            .route(&format!("{PREFIX}/{{token}}/input"), post(input))
+            .route(&format!("{PREFIX}/{{token}}/return"), post(give_back))
+            .with_state(self.clone())
+    }
+
+    /// Takes the desktop for the person and makes the link they use. `Err` is the fixed code why control did not
+    /// move; nothing is left behind then.
+    pub async fn issue(&self, member: &str, target: Target) -> Result<Issued, &'static str> {
+        let fingerprint = self.auth.member_fingerprint(member).ok_or("CANCELLED")?;
+        let token = random().ok_or("VIEWER_UNAVAILABLE")?;
+        let controller = self.backend.take(member, &target).await?;
+        let mut sessions = self.sessions();
+        // The member may have been revoked while control was moving; the desktop goes back to the AI then.
+        if self.auth.member_fingerprint(member).as_ref() != Some(&fingerprint) {
+            drop(sessions);
+            let _ = self.backend.give_back(member, &target).await;
+            return Err("CANCELLED");
+        }
+        sessions.retain(|_, held| held.member != member || held.target.id != target.id);
+        sessions.insert(
+            digest(&token),
+            Session {
+                member: member.into(),
+                member_fingerprint: fingerprint,
+                target,
+                expires: self.auth.clock_ms().saturating_add(IDLE_MS),
+                proof: None,
+            },
+        );
+        Ok(Issued {
+            url: format!("{}{PREFIX}/{token}", self.auth.origin()),
+            expires_in_s: IDLE_MS / 1000,
+            controller,
+        })
+    }
+
+    /// Whether the member has a viewer for the desktop that has not been left, closed or expired.
+    pub fn holds(&self, member: &str, target: &str) -> bool {
+        self.sessions()
+            .values()
+            .any(|held| held.member == member && held.target.id == target)
+    }
+
+    /// Ends the member's viewer for one desktop, or for all of them.
+    pub fn clear(&self, member: &str, target: Option<&str>) {
+        self.sessions.lock().unwrap().retain(|_, held| {
+            held.member != member || target.is_some_and(|id| held.target.id != id)
+        });
+    }
+
+    pub fn close(&self) {
+        self.sessions.lock().unwrap().clear();
+    }
+
+    fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<Hash, Session>> {
+        let now = self.auth.clock_ms();
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.retain(|_, held| held.expires > now);
+        sessions
+    }
+
+    /// Who is asking, and for which desktop: the member's console session, this link, and the proof the page was
+    /// given when it was opened must all agree. A request from another site, or without them, is refused.
+    fn access(&self, headers: &HeaderMap, token: &str, post: bool) -> Result<Access, Response> {
+        let session = self.auth.browser_session(headers);
+        let refused = |cookie: Option<HeaderValue>| {
+            let mut response = invalid();
+            if let Some(cookie) = cookie {
+                response.headers_mut().append(header::SET_COOKIE, cookie);
+            }
+            Err(response)
+        };
+        let Some((member, key, cookie)) = session else {
+            return refused(None);
+        };
+        let site = single(headers, "sec-fetch-site");
+        let same_site = headers.get("sec-fetch-site").is_none() || site == Some("same-origin");
+        let proof = single(headers, "x-viewer-proof")
+            .filter(|value| opaque(value))
+            .map(digest);
+        let (Some(proof), true, true) = (
+            proof,
+            opaque(token),
+            same_site && (!post || self.auth.same_origin(headers)),
+        ) else {
+            return refused(Some(cookie));
+        };
+        let now = self.auth.clock_ms();
+        let mut sessions = self.sessions();
+        let Some(held) = sessions.get_mut(&digest(token)).filter(|held| {
+            held.member == member
+                && self.auth.member_fingerprint(&member).as_ref() == Some(&held.member_fingerprint)
+                && held.proof.is_some_and(|(expected_key, expected_proof)| {
+                    bool::from(expected_key.ct_eq(&key)) && bool::from(expected_proof.ct_eq(&proof))
+                })
+        }) else {
+            return refused(Some(cookie));
+        };
+        held.expires = now.saturating_add(IDLE_MS);
+        Ok(Access {
+            member,
+            target: held.target.clone(),
+            cookie,
+        })
+    }
+}
+
+struct Access {
+    member: String,
+    target: Target,
+    cookie: HeaderValue,
+}
+
+fn digest(value: &str) -> Hash {
+    Sha256::digest(value).into()
+}
+
+fn random() -> Option<String> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+fn hardened(mut response: Response, csp: &'static str) -> Response {
+    for (name, value) in [
+        ("cache-control", "no-store"),
+        ("referrer-policy", "no-referrer"),
+        ("x-frame-options", "DENY"),
+        ("x-content-type-options", "nosniff"),
+        ("content-security-policy", csp),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+const PAGE_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; form-action 'none'";
+const PLAIN_CSP: &str =
+    "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+fn page(code: u16, csp: &'static str, body: &str) -> Response {
+    hardened(
+        reply(
+            code,
+            "text/html; charset=utf-8",
+            format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>DataRelay Reach</title>{body}"),
+        ),
+        csp,
+    )
+}
+
+fn invalid() -> Response {
+    page(400, PLAIN_CSP, "<h1>Desktop view unavailable</h1>")
+}
+
+fn data(code: u16, value: Value) -> Response {
+    hardened(
+        reply(code, "application/json; charset=utf-8", value.to_string()),
+        "default-src 'none'",
+    )
+}
+
+fn finish(mut response: Response, cookie: HeaderValue) -> Response {
+    response.headers_mut().append(header::SET_COOKIE, cookie);
+    response
+}
+
+async fn script() -> Response {
+    hardened(
+        reply(200, "text/javascript; charset=utf-8", SCRIPT),
+        "default-src 'none'",
+    )
+}
+
+async fn open(
+    State(view): State<DesktopViewer>,
+    Path(token): Path<String>,
+    request: Request,
+) -> Response {
+    let headers = request.headers();
+    let session = view.auth.browser_session(headers);
+    if !opaque(&token) {
+        return invalid();
+    }
+    let path = format!("{PREFIX}/{token}");
+    let Some((member, key, cookie)) = session else {
+        let bounced = url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
+            .filter(|(name, _)| name == "b")
+            .map(|(_, value)| value)
+            .collect::<Vec<_>>();
+        if !matches!(bounced.as_slice(), [value] if value == "1") {
+            return page(
+                200,
+                PLAIN_CSP,
+                &format!("<meta http-equiv=\"refresh\" content=\"0;url={path}?b=1\"><h1>Opening the desktop</h1><p><a href=\"{path}?b=1\">Continue</a></p>"),
+            );
+        }
+        return page(
+            200,
+            PLAIN_CSP,
+            &format!("<meta name=\"referrer\" content=\"strict-origin\"><h1>Sign in to continue</h1><form method=\"post\" action=\"/native-login/member/session\"><input type=\"hidden\" name=\"next\" value=\"{path}\"><label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form>"),
+        );
+    };
+    let Some(proof) = random() else {
+        return finish(invalid(), cookie);
+    };
+    let alias = {
+        let mut sessions = view.sessions();
+        let Some(held) = sessions.get_mut(&digest(&token)).filter(|held| {
+            held.member == member
+                && view.auth.member_fingerprint(&member).as_ref() == Some(&held.member_fingerprint)
+        }) else {
+            return finish(invalid(), cookie);
+        };
+        held.proof = Some((key, digest(&proof)));
+        held.expires = view.auth.clock_ms().saturating_add(IDLE_MS);
+        escape(&held.target.alias)
+    };
+    finish(
+        page(
+            200,
+            PAGE_CSP,
+            &format!("<meta name=\"viewer-proof\" content=\"{proof}\"><h1>{alias}</h1><p id=\"state\">Connecting</p><canvas id=\"screen\" tabindex=\"0\" width=\"640\" height=\"480\"></canvas><p><button id=\"return\" type=\"button\">Return control to the AI</button></p><script src=\"{PREFIX}/app.js\"></script>"),
+        ),
+        cookie,
+    )
+}
+
+fn since(query: Option<&str>) -> Result<Option<u64>, ()> {
+    let mut found = None;
+    for (name, value) in url::form_urlencoded::parse(query.unwrap_or("").as_bytes()) {
+        if name != "since" || found.is_some() {
+            return Err(());
+        }
+        let digits =
+            !value.is_empty() && value.len() <= 16 && value.bytes().all(|b| b.is_ascii_digit());
+        found = Some(value.parse::<u64>().ok().filter(|_| digits).ok_or(())?);
+    }
+    Ok(found)
+}
+
+async fn picture(
+    State(view): State<DesktopViewer>,
+    Path(token): Path<String>,
+    request: Request,
+) -> Response {
+    let access = match view.access(request.headers(), &token, false) {
+        Ok(access) => access,
+        Err(response) => return response,
+    };
+    let Ok(since) = since(request.uri().query()) else {
+        return finish(data(400, json!({"status": "INVALID_INPUT"})), access.cookie);
+    };
+    let response = match view
+        .backend
+        .frame(&access.member, &access.target, since)
+        .await
+    {
+        Frame::NotModified => hardened(
+            Response::builder()
+                .status(204)
+                .body(axum::body::Body::empty())
+                .unwrap(),
+            "default-src 'none'",
+        ),
+        Frame::Failed(code) => data(409, json!({"status": code})),
+        Frame::Picture(picture) => {
+            let mut response = hardened(reply(200, "image/png", picture.png), "default-src 'none'");
+            let (owner, epoch) = picture.controller.map_or(("none", 0), |controller| {
+                (controller.owner, controller.epoch)
+            });
+            for (name, value) in [
+                ("x-frame-revision", picture.revision.to_string()),
+                ("x-frame-width", picture.width.to_string()),
+                ("x-frame-height", picture.height.to_string()),
+                ("x-controller-owner", owner.to_owned()),
+                ("x-controller-epoch", epoch.to_string()),
+            ] {
+                response
+                    .headers_mut()
+                    .insert(name, HeaderValue::from_str(&value).unwrap());
+            }
+            response
+        }
+    };
+    finish(response, access.cookie)
+}
+
+async fn input(
+    State(view): State<DesktopViewer>,
+    Path(token): Path<String>,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let json_body = single(&parts.headers, "content-type").is_some_and(|value| {
+        value
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .eq_ignore_ascii_case("application/json")
+    }) && parts.method == Method::POST
+        && !(parts.headers.contains_key(header::CONTENT_ENCODING)
+            && single(&parts.headers, "content-encoding") != Some("identity"));
+    if !json_body {
+        return invalid();
+    }
+    let access = match view.access(&parts.headers, &token, true) {
+        Ok(access) => access,
+        Err(response) => return response,
+    };
+    let Ok(bytes) = private_body::read(body, INPUT_LIMIT).await else {
+        return finish(data(400, json!({"status": "INVALID_INPUT"})), access.cookie);
+    };
+    let parsed = serde_json::from_slice::<Value>(&bytes.0).ok();
+    drop(bytes);
+    let message = parsed.as_ref().and_then(Value::as_object).filter(|fields| {
+        fields.len() == 2 && fields.contains_key("epoch") && fields.contains_key("input")
+    });
+    let epoch = message
+        .and_then(|fields| fields.get("epoch"))
+        .and_then(Value::as_u64);
+    let (Some(message), Some(epoch)) = (message, epoch) else {
+        return finish(data(400, json!({"status": "INVALID_INPUT"})), access.cookie);
+    };
+    let status = view
+        .backend
+        .input(&access.member, &access.target, epoch, &message["input"])
+        .await;
+    finish(data(200, json!({"status": status})), access.cookie)
+}
+
+async fn give_back(
+    State(view): State<DesktopViewer>,
+    Path(token): Path<String>,
+    request: Request,
+) -> Response {
+    let access = match view.access(request.headers(), &token, true) {
+        Ok(access) => access,
+        Err(response) => return response,
+    };
+    // The viewer ends whatever became of the hand-back: a desktop that could not be handed back is not one the
+    // person should keep a window on.
+    let result = view.backend.give_back(&access.member, &access.target).await;
+    view.clear(&access.member, Some(&access.target.id));
+    let status = result.map_or_else(|code| code, |_| "OK");
+    finish(data(200, json!({"status": status})), access.cookie)
+}

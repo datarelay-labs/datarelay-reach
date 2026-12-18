@@ -1,0 +1,944 @@
+{
+  "member": {
+    "anonymous": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/html; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><h1>Team sign-in</h1><p>Gateway: <strong>https://gateway.example.test</strong></p><form method=\"post\" action=\"/native-login/member/session\"><label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter your DP password on this page.</p>"
+    },
+    "anonymous_pending": {
+      "status": 401,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Unauthorized"
+    },
+    "cross_origin": {
+      "status": 403,
+      "headers": {
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Forbidden"
+    },
+    "wrong_1": {
+      "status": 403,
+      "headers": {
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Forbidden"
+    },
+    "wrong_2": {
+      "status": 403,
+      "headers": {
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Forbidden"
+    },
+    "locked": {
+      "status": 429,
+      "headers": {
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Too Many Requests"
+    },
+    "bobby_login": {
+      "status": 303,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8",
+        "location": "/native-login/member/"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "See Other. Redirecting to /native-login/member/"
+    },
+    "alice_login": {
+      "status": 303,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8",
+        "location": "/native-login/member/"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "See Other. Redirecting to /native-login/member/"
+    },
+    "save": {
+      "status": 303,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8",
+        "location": "/native-login/member/"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "See Other. Redirecting to /native-login/member/"
+    },
+    "home": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; script-src 'self'; connect-src 'self'",
+        "content-type": "text/html; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><h1>Signed in as alice</h1><p>Your web application: <strong>https://app.example.test</strong></p><form method=\"post\" action=\"/native-login/member/target\"><label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>Save</button></form><form method=\"post\" action=\"/native-login/member/target\"><label>Web application HTTPS origin <input name=\"genericOrigin\" type=\"url\" required></label> <button>Save web application</button></form><h2>Pending trusted logins</h2><div id=\"pending-logins\"><p>None. Approve a connection in your assistant, then this page lists the link.</p></div><script defer src=\"/native-login/member/pending.js\"></script><form method=\"post\" action=\"/native-login/member/logout\"><button>Sign out</button></form>"
+    },
+    "alice_pending": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/html; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "<ul><li><a href=\"https://gateway.example.test/native-login/alice-request/\">Open trusted login 1</a> (expires 1970-01-01T00:01:02.001Z)</li></ul><p>If the sign-in page stays blank or shows a server error, it reloads itself up to three times. If it still does not appear, close it and use Start or redo sign-in for a new link.</p>"
+    },
+    "bobby_pending": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/html; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "<ul><li><a href=\"https://gateway.example.test/native-login/bobby-request/\">Open trusted login 1</a> (expires 1970-01-01T00:01:02.001Z)</li></ul><p>If the sign-in page stays blank or shows a server error, it reloads itself up to three times. If it still does not appear, close it and use Start or redo sign-in for a new link.</p>"
+    },
+    "poll_script": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/javascript; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "const region=document.getElementById(\"pending-logins\");\nlet last;\nasync function poll(){\n try{\n  const response=await fetch(\"/native-login/member/pending\",{cache:\"no-store\"});\n  if(response.status===401||response.status===403)return;\n  if(response.ok){\n   const html=await response.text();\n   if(html!==last){region.innerHTML=html;last=html;}\n  }\n }catch{}\n setTimeout(poll,3000);\n}\nsetTimeout(poll,3000);"
+    },
+    "rotated_pending": {
+      "status": 401,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Unauthorized"
+    },
+    "logout": {
+      "status": 303,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8",
+        "location": "/native-login/member/"
+      },
+      "cookies": [
+        "__Host-isoc_member=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
+      ],
+      "body": "See Other. Redirecting to /native-login/member/"
+    },
+    "logged_out_pending": {
+      "status": 401,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Unauthorized"
+    }
+  },
+  "sites": {
+    "anonymous": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/html; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><h1>Team sign-in</h1><p>Gateway: <strong>https://gateway.example.test</strong></p><form method=\"post\" action=\"/native-login/member/session\"><label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter your DP password on this page.</p>"
+    },
+    "anonymous_pending": {
+      "status": 401,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Unauthorized"
+    },
+    "cross_origin": {
+      "status": 403,
+      "headers": {
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Forbidden"
+    },
+    "wrong_1": {
+      "status": 403,
+      "headers": {
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Forbidden"
+    },
+    "wrong_2": {
+      "status": 403,
+      "headers": {
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Forbidden"
+    },
+    "locked": {
+      "status": 429,
+      "headers": {
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Too Many Requests"
+    },
+    "bobby_login": {
+      "status": 303,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8",
+        "location": "/native-login/member/"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "See Other. Redirecting to /native-login/member/"
+    },
+    "alice_login": {
+      "status": 303,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8",
+        "location": "/native-login/member/"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "See Other. Redirecting to /native-login/member/"
+    },
+    "save": {
+      "status": 303,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8",
+        "location": "/native-login/member/"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30",
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30",
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "See Other. Redirecting to /native-login/member/"
+    },
+    "home": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; script-src 'self'; connect-src 'self'",
+        "content-type": "text/html; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><h1>Signed in as alice</h1><h2>Registered sites</h2><p>Settings and management. To sign in to a site, open the link your assistant gives you; you do not need this page.</p><form method=\"post\" action=\"/native-login/member/sites\"><input type=\"hidden\" name=\"site_id\" value=\"<site>\"><label>Alias <input name=\"alias\" maxlength=\"300\" value=\"app.example.test\"></label> <label>HTTPS origin <input name=\"origin\" value=\"https://app.example.test\"></label> <span data-auth=\"none\">Not signed in</span> <button name=\"action\" value=\"update\">Save changes</button> <button name=\"action\" value=\"login\">Start or redo sign-in</button> <button name=\"action\" value=\"close\">End working session</button> <button name=\"action\" value=\"remove\">Delete</button></form><form method=\"post\" action=\"/native-login/member/batch\"><label>Web application HTTPS origins (one per line) <textarea name=\"origins\"></textarea></label> <label>DP address and account (one pair per line, separated by a space) <textarea name=\"dp\"></textarea></label> <button>Add sites</button></form><form method=\"post\" action=\"/native-login/member/target\"><label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>Add DP</button></form><form method=\"post\" action=\"/native-login/member/target\"><label>Web application HTTPS origin <input name=\"genericOrigin\" type=\"url\" required></label> <button>Add web application</button></form><h2>Pending trusted logins</h2><div id=\"pending-logins\"><p>None. Approve a connection in your assistant, then this page lists the link.</p></div><script defer src=\"/native-login/member/pending.js\"></script><form method=\"post\" action=\"/native-login/member/logout\"><button>Sign out</button></form>"
+    },
+    "foreign_site": {
+      "status": 404,
+      "headers": {
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "Not Found"
+    },
+    "without_workspace": {
+      "status": 409,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/html; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><h1>Site action unavailable</h1><p>CONNECT_VIA_ASSISTANT</p><a href=\"/native-login/member/\">Return to sites</a>"
+    },
+    "site_login": {
+      "status": 303,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8",
+        "location": "https://gateway.example.test/native-login/site-add?request=11111111-2222-3333-4444-555555555555"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "See Other. Redirecting to https://gateway.example.test/native-login/site-add?request=11111111-2222-3333-4444-555555555555"
+    },
+    "site_close": {
+      "status": 303,
+      "headers": {
+        "content-type": "text/plain; charset=utf-8",
+        "location": "/native-login/member/"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "See Other. Redirecting to /native-login/member/"
+    },
+    "rename": {
+      "status": 303,
+      "headers": {
+        "content-type": "text/plain; charset=utf-8",
+        "location": "/native-login/member/"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30",
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30",
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "See Other. Redirecting to /native-login/member/"
+    },
+    "sites": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; script-src 'self'; connect-src 'self'",
+        "content-type": "text/html; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><h1>Signed in as alice</h1><h2>Registered sites</h2><p>Settings and management. To sign in to a site, open the link your assistant gives you; you do not need this page.</p><form method=\"post\" action=\"/native-login/member/sites\"><input type=\"hidden\" name=\"site_id\" value=\"<site>\"><label>Alias <input name=\"alias\" maxlength=\"300\" value=\"&lt;Private&gt;\"></label> <label>HTTPS origin <input name=\"origin\" value=\"https://app.example.test\"></label> <span data-auth=\"none\">Not signed in</span> <button name=\"action\" value=\"update\">Save changes</button> <button name=\"action\" value=\"login\">Start or redo sign-in</button> <button name=\"action\" value=\"close\">End working session</button> <button name=\"action\" value=\"remove\">Delete</button></form><form method=\"post\" action=\"/native-login/member/batch\"><label>Web application HTTPS origins (one per line) <textarea name=\"origins\"></textarea></label> <label>DP address and account (one pair per line, separated by a space) <textarea name=\"dp\"></textarea></label> <button>Add sites</button></form><form method=\"post\" action=\"/native-login/member/target\"><label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>Add DP</button></form><form method=\"post\" action=\"/native-login/member/target\"><label>Web application HTTPS origin <input name=\"genericOrigin\" type=\"url\" required></label> <button>Add web application</button></form><h2>Pending trusted logins</h2><div id=\"pending-logins\"><p>None. Approve a connection in your assistant, then this page lists the link.</p></div><script defer src=\"/native-login/member/pending.js\"></script><form method=\"post\" action=\"/native-login/member/logout\"><button>Sign out</button></form>"
+    },
+    "remove": {
+      "status": 303,
+      "headers": {
+        "content-type": "text/plain; charset=utf-8",
+        "location": "/native-login/member/"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30",
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30",
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30",
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "See Other. Redirecting to /native-login/member/"
+    },
+    "empty_sites": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; script-src 'self'; connect-src 'self'",
+        "content-type": "text/html; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><h1>Signed in as alice</h1><h2>Registered sites</h2><p>Settings and management. To sign in to a site, open the link your assistant gives you; you do not need this page.</p><form method=\"post\" action=\"/native-login/member/batch\"><label>Web application HTTPS origins (one per line) <textarea name=\"origins\"></textarea></label> <label>DP address and account (one pair per line, separated by a space) <textarea name=\"dp\"></textarea></label> <button>Add sites</button></form><form method=\"post\" action=\"/native-login/member/target\"><label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>Add DP</button></form><form method=\"post\" action=\"/native-login/member/target\"><label>Web application HTTPS origin <input name=\"genericOrigin\" type=\"url\" required></label> <button>Add web application</button></form><h2>Pending trusted logins</h2><div id=\"pending-logins\"><p>None. Approve a connection in your assistant, then this page lists the link.</p></div><script defer src=\"/native-login/member/pending.js\"></script><form method=\"post\" action=\"/native-login/member/logout\"><button>Sign out</button></form>"
+    },
+    "batch": {
+      "status": 303,
+      "headers": {
+        "content-type": "text/plain; charset=utf-8",
+        "location": "/native-login/member/"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30",
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30",
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "See Other. Redirecting to /native-login/member/"
+    },
+    "alice_pending": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/html; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "<ul><li><a href=\"https://gateway.example.test/native-login/alice-request/\">Open trusted login 1</a> (expires 1970-01-01T00:01:02.001Z)</li></ul><p>If the sign-in page stays blank or shows a server error, it reloads itself up to three times. If it still does not appear, close it and use Start or redo sign-in for a new link.</p>"
+    },
+    "bobby_pending": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/html; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=30"
+      ],
+      "body": "<ul><li><a href=\"https://gateway.example.test/native-login/bobby-request/\">Open trusted login 1</a> (expires 1970-01-01T00:01:02.001Z)</li></ul><p>If the sign-in page stays blank or shows a server error, it reloads itself up to three times. If it still does not appear, close it and use Start or redo sign-in for a new link.</p>"
+    },
+    "poll_script": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/javascript; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "const region=document.getElementById(\"pending-logins\");\nlet last;\nasync function poll(){\n try{\n  const response=await fetch(\"/native-login/member/pending\",{cache:\"no-store\"});\n  if(response.status===401||response.status===403)return;\n  if(response.ok){\n   const html=await response.text();\n   if(html!==last){region.innerHTML=html;last=html;}\n  }\n }catch{}\n setTimeout(poll,3000);\n}\nsetTimeout(poll,3000);"
+    },
+    "rotated_pending": {
+      "status": 401,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Unauthorized"
+    },
+    "logout": {
+      "status": 303,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8",
+        "location": "/native-login/member/"
+      },
+      "cookies": [
+        "__Host-isoc_member=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
+      ],
+      "body": "See Other. Redirecting to /native-login/member/"
+    },
+    "logged_out_pending": {
+      "status": 401,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Unauthorized"
+    }
+  },
+  "consent": {
+    "sign_in_required": {
+      "status": 401,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/html; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_oauth_return=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=600"
+      ],
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><h1>Sign in first</h1><p>Open <a href=\"/native-login/member/?resume=<opaque>\">the team sign-in page</a> and sign in with your own invitation to continue this connection.</p>"
+    },
+    "wrong_browser": {
+      "status": 403,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=86400"
+      ],
+      "body": "Connection approval unavailable."
+    },
+    "resumed": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://client.example.test",
+        "content-type": "text/html; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=86400"
+      ],
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><h1>Approve MCP connection</h1><p>Gateway: <strong>https://gateway.example.test</strong><br>Client callback: <strong>https://client.example.test</strong></p><p>Signed in as <strong>alice</strong></p><p>This permits the requested connection to proceed to normal product authentication. It does not grant Stellar Cyber permissions.</p><p>Never enter your product password or verification code on this page.</p><form method=\"post\" action=\"/authorize\"><input type=\"hidden\" name=\"request\" value=\"<opaque>\"><button type=\"submit\" name=\"decision\" value=\"approve\">Continue</button> <button type=\"submit\" name=\"decision\" value=\"deny\">Cancel</button></form></html>"
+    },
+    "resume_replay": {
+      "status": 403,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=86400"
+      ],
+      "body": "Connection approval unavailable."
+    },
+    "cross_origin": {
+      "status": 403,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Connection approval unavailable."
+    },
+    "wrong_member": {
+      "status": 403,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=86400"
+      ],
+      "body": "Connection approval unavailable."
+    },
+    "nonce_replay": {
+      "status": 403,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Connection approval unavailable."
+    },
+    "page": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://client.example.test",
+        "content-type": "text/html; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=86400"
+      ],
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><h1>Approve MCP connection</h1><p>Gateway: <strong>https://gateway.example.test</strong><br>Client callback: <strong>https://client.example.test</strong></p><p>Signed in as <strong>alice</strong></p><p>This permits the requested connection to proceed to normal product authentication. It does not grant Stellar Cyber permissions.</p><p>Never enter your product password or verification code on this page.</p><form method=\"post\" action=\"/authorize\"><input type=\"hidden\" name=\"request\" value=\"<opaque>\"><button type=\"submit\" name=\"decision\" value=\"approve\">Continue</button> <button type=\"submit\" name=\"decision\" value=\"deny\">Cancel</button></form></html>"
+    },
+    "deny": {
+      "status": 302,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://client.example.test",
+        "location": "https://client.example.test/callback?error=access_denied&state=state-fixture&iss=https%3A%2F%2Fgateway.example.test"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=86400"
+      ],
+      "body": ""
+    },
+    "expired": {
+      "status": 403,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [],
+      "body": "Connection approval unavailable."
+    },
+    "approve": {
+      "status": 303,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://client.example.test",
+        "location": "/authorize?continue=1"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=86400",
+        "__Host-isoc_oauth_return=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=330"
+      ],
+      "body": ""
+    },
+    "foreign_flight": {
+      "status": 403,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/plain; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=86400"
+      ],
+      "body": "Connection approval unavailable."
+    },
+    "await_login": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "referrer-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-type": "text/html; charset=utf-8"
+      },
+      "cookies": [
+        "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=86400"
+      ],
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"refresh\" content=\"1\"><title>DataRelay Reach</title><h1>Preparing your DP sign-in</h1><p>This page continues automatically to your DP sign-in. Keep this tab open.</p>"
+    }
+  },
+  "confirmation": {
+    "target": {
+      "connection_id": "alice",
+      "account_id": "account",
+      "dp_id": "dp",
+      "operation_id": "reset",
+      "build_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "impact": "RESET",
+      "parameters": {
+        "b": 2,
+        "a": 1
+      }
+    },
+    "view": {
+      "connection_id": "alice",
+      "account_id": "account",
+      "dp_id": "dp",
+      "operation_id": "reset",
+      "build_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "impact": "RESET",
+      "expires_at": 2000,
+      "state": "PENDING"
+    },
+    "outcomes": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "metadata": {
+    "id": "https://client.example.test/oauth/client.json",
+    "doc": {
+      "client_id": "https://client.example.test/oauth/client.json",
+      "redirect_uris": [
+        "https://client.example.test/callback"
+      ]
+    },
+    "ids": [
+      [
+        "https://client.example.test/oauth/client.json",
+        true
+      ],
+      [
+        "HTTPS://CLIENT.EXAMPLE.TEST/OAUTH/CLIENT.JSON",
+        false
+      ],
+      [
+        "https://localhost/c.json",
+        false
+      ],
+      [
+        "https://127.0.0.1/c.json",
+        false
+      ],
+      [
+        "https://client.example.test:443/c.json",
+        false
+      ],
+      [
+        "https://client.example.test/",
+        false
+      ],
+      [
+        "https://client.example.test/oauth/client.json?x=1",
+        false
+      ],
+      [
+        "https://client.example.test/a/../c.json",
+        false
+      ],
+      [
+        "https://client.example.test/%2e%2e/c.json",
+        false
+      ]
+    ],
+    "cases": [
+      {
+        "name": "default",
+        "accepted": true,
+        "dialed": [
+          "104.18.1.1"
+        ]
+      },
+      {
+        "name": "mixed_dns",
+        "answers": [
+          "104.18.1.1",
+          "127.0.0.1"
+        ],
+        "accepted": false,
+        "dialed": []
+      },
+      {
+        "name": "mapped_loopback",
+        "answers": [
+          "::ffff:7f00:1"
+        ],
+        "accepted": false,
+        "dialed": []
+      },
+      {
+        "name": "ipv6",
+        "answers": [
+          "2606:4700::6810:84e5"
+        ],
+        "accepted": true,
+        "dialed": [
+          "2606:4700::6810:84e5"
+        ]
+      },
+      {
+        "name": "redirect",
+        "status": 302,
+        "accepted": false,
+        "dialed": [
+          "104.18.1.1",
+          "104.18.1.1"
+        ]
+      },
+      {
+        "name": "wrong_content_type",
+        "headers": {
+          "content-type": "text/html"
+        },
+        "accepted": false,
+        "dialed": [
+          "104.18.1.1",
+          "104.18.1.1"
+        ]
+      },
+      {
+        "name": "oversize",
+        "size": 65537,
+        "accepted": false,
+        "dialed": [
+          "104.18.1.1",
+          "104.18.1.1"
+        ]
+      },
+      {
+        "name": "wrong_client",
+        "document": {
+          "client_id": "https://client.example.test/callback"
+        },
+        "accepted": false,
+        "dialed": [
+          "104.18.1.1",
+          "104.18.1.1"
+        ]
+      },
+      {
+        "name": "secret",
+        "document": {
+          "client_secret": "fixture"
+        },
+        "accepted": false,
+        "dialed": [
+          "104.18.1.1",
+          "104.18.1.1"
+        ]
+      },
+      {
+        "name": "foreign_callback",
+        "document": {
+          "redirect_uris": [
+            "https://foreign.example.test/callback"
+          ]
+        },
+        "accepted": false,
+        "dialed": [
+          "104.18.1.1",
+          "104.18.1.1"
+        ]
+      },
+      {
+        "name": "bad_auth",
+        "document": {
+          "token_endpoint_auth_method": "private_key_jwt"
+        },
+        "accepted": false,
+        "dialed": [
+          "104.18.1.1",
+          "104.18.1.1"
+        ]
+      },
+      {
+        "name": "pkjwt_with_public",
+        "document": {
+          "token_endpoint_auth_methods_supported": [
+            "none",
+            "private_key_jwt"
+          ]
+        },
+        "accepted": true,
+        "dialed": [
+          "104.18.1.1"
+        ]
+      },
+      {
+        "name": "no_store",
+        "headers": {
+          "cache-control": "no-store"
+        },
+        "accepted": true,
+        "dialed": [
+          "104.18.1.1",
+          "104.18.1.1"
+        ]
+      },
+      {
+        "name": "age",
+        "headers": {
+          "cache-control": "max-age=100",
+          "age": "100"
+        },
+        "accepted": true,
+        "dialed": [
+          "104.18.1.1",
+          "104.18.1.1"
+        ]
+      },
+      {
+        "name": "vary",
+        "headers": {
+          "vary": "*"
+        },
+        "accepted": true,
+        "dialed": [
+          "104.18.1.1",
+          "104.18.1.1"
+        ]
+      },
+      {
+        "name": "cache_cap",
+        "headers": {
+          "cache-control": "max-age=3000"
+        },
+        "advance": 301000,
+        "accepted": true,
+        "dialed": [
+          "104.18.1.1",
+          "104.18.1.1"
+        ]
+      }
+    ]
+  }
+}

@@ -58,7 +58,8 @@ test("OAuth SDK routes each validated grant to its isolated Rust SDK lease",{tim
  assert.equal((await rpc(a.access_token,tool(2,"auth_status"),sb)).status,404);assert.equal((await rpc("invalid",tool(2,"auth_status"),sa)).status,401);
  assert.deepEqual(await call(a.access_token,sa,3,"execute_operation",{operation_id:"user.current",parameters:{}}),{status:"OK",current_user_read:true});
  assert.equal((await call(c2.access_token,sb,4,"auth_status")).authenticated,true);
- const rr=await post("/token",{grant_type:"refresh_token",client_id:c.client_id,refresh_token:a.refresh_token,resource});assert.equal(rr.status,200);const next=await rr.json();assert.equal((await rpc(a.access_token,tool(5,"auth_status"),sa)).status,401);assert.equal((await call(next.access_token,sa,6,"auth_status")).authenticated,true);
+ const rr=await post("/token",{grant_type:"refresh_token",client_id:c.client_id,refresh_token:a.refresh_token,resource});assert.equal(rr.status,200);const next=await rr.json();// A request already in flight on the previous token may finish within the short grace.
+ assert.equal((await rpc(a.access_token,tool(5,"auth_status"),sa)).status,200);assert.equal((await call(next.access_token,sa,6,"auth_status")).authenticated,true);
  assert.equal((await post("/revoke",{client_id:c.client_id,token:next.refresh_token})).status,200);assert.equal(disposed,2);assert.equal((await rpc(next.access_token,tool(7,"auth_status"),sa)).status,401);assert.equal((await call(c2.access_token,sb,8,"auth_status")).authenticated,true);
  await sdkTransport.terminateSession();await sdkClient.close();sdkClient=null;
  const sb2=await connect(c2.access_token);assert.notEqual(sb,sb2);assert.equal((await rpc(c2.access_token,tool(9,"auth_status"),sb)).status,404);

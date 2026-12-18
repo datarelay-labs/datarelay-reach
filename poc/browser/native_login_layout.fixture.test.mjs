@@ -1,0 +1,96 @@
+// Real Chromium layout check for the native login viewer: the target site's screen takes almost the whole window
+// and the top bar carries only the target address, the connection state and Return control. Synthetic loopback only.
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import https from "node:https";
+import {chromium} from "playwright";
+import express from "../mcp/node_modules/express/index.js";
+import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
+import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
+
+async function viewerFixture(t,{width,height,siteOrigin="https://docs.example"}){
+ const {key,cert,pin}=await createRelayCertificate();
+ const app=express(),server=https.createServer({key,cert},app);
+ const controller=new AbortController();
+ const clicks=[];
+ let produceFrame,handbacks=0;
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true,args:["--no-proxy-server","--ignore-certificate-errors-spki-list="+pin]});
+ t.after(async()=>{controller.abort();await browser.close();await new Promise(resolve=>{server.closeAllConnections();server.close(resolve);});});
+ // A real 640x480 JPEG for the fake screencast.
+ const source=await browser.newPage({viewport:{width:640,height:480}});
+ await source.setContent('<body style="margin:0;background:#2a6">sign-in</body>');
+ const jpeg=await source.screenshot({type:"jpeg"});
+ await source.close();
+ await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+ const origin="https://127.0.0.1:"+server.address().port;
+ const channel=createNativeHumanChannel({origin,authorizeOwner:async req=>/(?:^|; )owner=([^;]+)/.exec(req.headers.cookie??"")?.[1]});
+ app.use("/native-login",channel.router);
+ const page={viewportSize:()=>({width:640,height:480}),screencast:{start:async({onFrame})=>{
+   produceFrame=()=>onFrame({data:jpeg,viewportWidth:640,viewportHeight:480});
+  },stop:async()=>{}},
+  mouse:{click:async(x,y)=>{clicks.push([x,y]);},wheel:async()=>{}},keyboard:{press:async()=>{},type:async()=>{}}};
+ const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:async()=>{handbacks++;return true;},
+  ...(siteOrigin?{origin:siteOrigin}:{})});
+ const context=await browser.newContext({serviceWorkers:"block",viewport:{width,height}});
+ await context.addCookies([{name:"owner",value:"owner-a",url:origin}]);
+ const view=await context.newPage();
+ await view.goto(origin+"/native-login/"+lease.id+"/");
+ await view.getByText("Viewer connected. Waiting for the first sign-in image\u2026",{exact:true}).waitFor();
+ produceFrame();
+ await view.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0,null,{timeout:10000});
+ await view.waitForFunction(()=>document.getElementById("screen").style.width!=="","",{timeout:10000});
+ return {view,clicks,handbacks:()=>handbacks};
+}
+
+const box=(view,selector)=>view.locator(selector).boundingBox();
+
+test("the top bar shows only the target address, the connection state and Return control",{timeout:40000},async t=>{
+ const {view}=await viewerFixture(t,{width:1280,height:800});
+ const bar=await box(view,"#bar");
+ assert.ok(bar.y<=1&&bar.height<=64,"a slim bar: "+JSON.stringify(bar));
+ assert.equal(await view.locator("#target").innerText(),"https://docs.example");
+ for(const selector of ["#target","#readiness","#return"]){
+  const inside=await view.locator(selector).evaluate(element=>!!element.closest("#bar"));
+  assert.equal(inside,true,selector+" belongs to the bar");
+ }
+ for(const selector of ["#screen","#input","#capture","#cancel","#text"]){
+  const inside=await view.locator(selector).evaluate(element=>!!element.closest("#bar"));
+  assert.equal(inside,false,selector+" stays out of the bar");
+ }
+ assert.equal(await view.getByRole("button",{name:"Return control"}).count(),1);
+ assert.equal(await view.locator("#bar").getByRole("paragraph").count(),0);
+});
+
+test("the target screen fills the window below the bar without page scrolling",{timeout:40000},async t=>{
+ const {view,clicks}=await viewerFixture(t,{width:1280,height:800});
+ const screen=await box(view,"#screen"),bar=await box(view,"#bar");
+ assert.ok(screen.y>=bar.y+bar.height-1,"the screen starts below the bar");
+ assert.ok(screen.height>=800*0.8,"landscape window: the 4:3 screen uses the available height, got "+screen.height);
+ assert.ok(Math.abs(screen.width/screen.height-640/480)<0.02,"the frame keeps its aspect ratio");
+ const scroll=await view.evaluate(()=>({scroll:document.scrollingElement.scrollHeight,inner:innerHeight,width:document.scrollingElement.scrollWidth,innerW:innerWidth}));
+ assert.ok(scroll.scroll<=scroll.inner&&scroll.width<=scroll.innerW,"no page scrolling: "+JSON.stringify(scroll));
+ // Pointer mapping still follows the frame box.
+ await view.locator("#screen").click({position:{x:screen.width/2,y:screen.height/2}});
+ await view.waitForFunction(()=>true);
+ await view.waitForTimeout(300);
+ assert.ok(clicks.length>=1&&Math.abs(clicks[0][0]-320)<=2&&Math.abs(clicks[0][1]-240)<=2,JSON.stringify(clicks));
+});
+
+test("a narrow window uses its whole width for the target screen",{timeout:40000},async t=>{
+ const {view}=await viewerFixture(t,{width:600,height:900});
+ const screen=await box(view,"#screen");
+ assert.ok(screen.width>=600*0.95,"portrait window: the screen uses the full width, got "+screen.width);
+ const scroll=await view.evaluate(()=>document.scrollingElement.scrollWidth<=innerWidth);
+ assert.equal(scroll,true);
+});
+
+test("the viewer keeps working after the window is resized",{timeout:40000},async t=>{
+ const {view}=await viewerFixture(t,{width:1280,height:800});
+ await view.setViewportSize({width:900,height:500});
+ await view.waitForFunction(()=>{
+  const image=document.getElementById("screen").getBoundingClientRect(),bar=document.getElementById("bar").getBoundingClientRect();
+  return image.bottom<=innerHeight+1&&image.top>=bar.bottom-1;
+ },null,{timeout:5000});
+ const screen=await box(view,"#screen");
+ assert.ok(screen.height>=500*0.7,"the resized screen still uses most of the height, got "+screen.height);
+});

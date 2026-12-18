@@ -1,0 +1,198 @@
+import assert from "node:assert/strict";
+import {once} from "node:events";
+import {createServer} from "node:https";
+import {test} from "node:test";
+import {chromium} from "playwright";
+import {openBrowserBinding} from "./browser_binding.mjs";
+import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
+import {acceptCHFrameSwitch} from "./playwright_default_features.mjs";
+
+async function fixture(t,{lateLoginForm=false,user="wrong-user"}={}){
+ const {key,cert,pin}=await createRelayCertificate();
+ const requests=[],identityRequests=[];
+ const server=createServer({key,cert},(req,res)=>{
+  const cookie=req.headers.cookie??"";
+  if(req.url==="/")requests.push(cookie);
+  const json=value=>res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(value));
+  if(req.url==="/auth/getcurrentuser"){
+   identityRequests.push(cookie.includes("sid=fixture"));
+   return json({authenticated:cookie.includes("sid=fixture"),name:user});
+  }
+  if(req.url==="/login"){
+   res.setHeader("set-cookie",["sid=fixture; Secure; Path=/","private=fixture; Secure; HttpOnly; Path=/"]);
+  }
+  res.writeHead(200,{"content-type":"text/html"}).end(req.url==="/login"?
+   '<!doctype html><script>localStorage.setItem("token","fixture")</script><main>Signed in</main>':
+   '<!doctype html><script>window.initialToken=localStorage.getItem("token")'+
+   (lateLoginForm?';setTimeout(()=>document.body.insertAdjacentHTML("beforeend","<input type=password aria-label=Password>"),1500)':"")+
+   '</script><main>Fixture</main>');
+ });
+ t.after(async()=>{
+  server.closeAllConnections();
+  if(server.listening)await new Promise(resolve=>server.close(resolve));
+ });
+ server.listen(0,"127.0.0.1");
+ await once(server,"listening");
+ const origin="https://127.0.0.1:"+server.address().port;
+ const open=async options=>{
+  let page,revocations=0;
+  const outcomes=[];
+  const binding=await openBrowserBinding({origin,pin:"sha256//"+pin,generic:true,allowRequest:()=>true,
+   loginTtlMs:20000,sessionTtlMs:20000,
+   attachHuman:async attached=>{
+    page=attached.page;
+    return {revoke:async()=>{revocations++;return true;},close:async()=>{}};
+   },
+   onRestoreResult:result=>outcomes.push(result),...options});
+  t.after(()=>binding.dispose());
+  return {binding,page,outcomes,get revocations(){return revocations;}};
+ };
+ return {origin,pin,requests,identityRequests,open};
+}
+
+test("persistent binding captures and restores cookies and localStorage before generic automatic hand-back",{timeout:60000},async t=>{
+ const {open,origin,pin,requests}=await fixture(t);
+ const launch=chromium.launchPersistentContext.bind(chromium);
+ const calls=t.mock.method(chromium,"launchPersistentContext",launch);
+ const browserSettings={timezoneId:"Asia/Seoul",locale:"ko-KR"};
+ const first=await open(browserSettings);
+ assert.equal(first.binding.browserControlAvailable(),false);
+ assert.equal(await first.binding.captureState(),null);
+ assert.deepEqual(first.outcomes,[]);
+ assert.equal(first.revocations,0);
+ await first.page.goto(origin+"/login");
+ assert.equal(await first.binding.returnControl(),true);
+ const restoreState=await first.binding.captureState();
+ assert.deepEqual(restoreState.cookies.map(({name,expires,httpOnly})=>({name,expires,httpOnly})).sort((a,b)=>a.name.localeCompare(b.name)),
+  [{name:"private",expires:-1,httpOnly:true},{name:"sid",expires:-1,httpOnly:false}]);
+ assert.deepEqual(restoreState.origins,[{origin,localStorage:[{name:"token",value:"fixture"}]}]);
+ await first.binding.dispose();
+ const restored=await open({restoreState,...browserSettings});
+ assert.deepEqual(restored.outcomes,[{outcome:"RESTORED"}]);
+ assert.equal(restored.revocations,1);
+ assert.equal(restored.binding.browserControlAvailable(),true);
+ assert.deepEqual(first.binding.browserSettings,{timezone_id:"Asia/Seoul",locale:"ko-KR"});
+ assert.deepEqual(restored.binding.browserSettings,first.binding.browserSettings);
+ assert.equal(await restored.page.evaluate(()=>window.initialToken),"fixture");
+ assert.equal(await restored.page.evaluate(()=>localStorage.getItem("token")),"fixture");
+ assert.equal(await restored.page.evaluate(()=>document.cookie.includes("private=")),false);
+ assert.deepEqual(requests.at(-1).split("; ").sort(),["private=fixture","sid=fixture"]);
+
+ const launches=calls.mock.calls.map(({arguments:[profile,options]})=>{
+  assert.match(profile,/^\/dev\/shm\/isoc-playwright-/u);
+  assert.match(options.proxy.server,/^http:\/\/127\.0\.0\.1:\d+$/u);
+  assert.equal(/^[A-Za-z0-9_-]{43}$/u.test(options.proxy.password),true);
+  assert.match(options.downloadsPath,/\/browser$/u);
+  return {...options,proxy:{...options.proxy,server:"dynamic",password:"dynamic"},downloadsPath:"dynamic"};
+ });
+ assert.equal(launches.length,2);
+ assert.deepEqual(launches[0],{headless:true,chromiumSandbox:true,
+  proxy:{server:"dynamic",username:"isoc",password:"dynamic"},
+  handleSIGINT:false,handleSIGTERM:false,handleSIGHUP:false,args:[
+   "--proxy-bypass-list=<-loopback>","--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+   "--ignore-certificate-errors-spki-list="+pin,acceptCHFrameSwitch],
+  serviceWorkers:"block",acceptDownloads:true,downloadsPath:"dynamic",timeout:15000,...browserSettings});
+ assert.deepEqual(launches[1],launches[0]);
+});
+
+test("persistent binding discards cookies and localStorage from a foreign site",{timeout:30000},async t=>{
+ const {open,requests}=await fixture(t);
+ const restoreState={
+  cookies:[{domain:"other.invalid",name:"foreign",value:"fixture",path:"/",expires:-1,httpOnly:false,secure:true,sameSite:"Lax"}],
+  origins:[{origin:"https://other.invalid",localStorage:[{name:"token",value:"fixture"}]}]
+ };
+ const {page}=await open({restoreState});
+ assert.equal(requests.at(-1),"");
+ assert.equal((await page.context().cookies()).length,0);
+ assert.equal(await page.evaluate(()=>localStorage.getItem("token")),null);
+});
+
+test("persistent DP binding reports failed identity proof and preserves the human viewer",{timeout:30000},async t=>{
+ const {open,requests,identityRequests}=await fixture(t);
+ const restoreState={
+  cookies:[{domain:"127.0.0.1",name:"sid",value:"fixture",path:"/",expires:-1,httpOnly:true,secure:true,sameSite:"Lax"}],
+  origins:[]
+ };
+ const opened=await open({generic:false,account:"approved-user",restoreState,native:{createSessionAuth:({page,account})=>{
+  const identity=async()=>{
+   const {authenticated,name}=await page.evaluate(async()=>await (await fetch("/auth/getcurrentuser")).json());
+   return {authenticated,identity_match:name===account,current_user_read:true,binding:"a".repeat(64)};
+  };
+  return {humanIdentity:identity,identity};
+ }}});
+ assert.equal(requests.at(-1),"sid=fixture");
+ assert.deepEqual(identityRequests,[true]);
+ assert.deepEqual(opened.outcomes,[{outcome:"FAILED",reason:"identity_mismatch"}],"the failing proof step is named");
+ assert.equal(opened.revocations,0);
+ assert.equal(opened.page.isClosed(),false);
+ assert.equal(await opened.binding.captureState(),null);
+});
+
+// A single-page application draws its sign-in form after the document has loaded. Restored browser state is not proof that
+// the application still accepts it: a form that appears a moment later means the restore failed, and the page stays with the person.
+test("a restore whose application shows its sign-in form shortly after load is a failed restore, not a signed-in session",{timeout:60000},async t=>{
+ const {open,origin}=await fixture(t,{lateLoginForm:true});
+ const first=await open();
+ await first.page.goto(origin+"/login");
+ assert.equal(await first.binding.returnControl(),true);
+ const restoreState=await first.binding.captureState();
+ await first.binding.dispose();
+ const restored=await open({restoreState});
+ assert.deepEqual(restored.outcomes,[{outcome:"FAILED",reason:"sign_in_form"}],"the sign-in form that appeared after load was noticed");
+ assert.equal(restored.binding.browserControlAvailable(),false,"the AI is not given a page that is asking for a password");
+});
+
+// A restored sign-in that the application still accepts has to reach the AI, not merely avoid a wrong answer. Only the refusals
+// were covered here, so a hand-back step that refuses a good DP restore would have gone unnoticed.
+test("a restored DP sign-in whose proof and hand-back both pass is handed to the AI",{timeout:30000},async t=>{
+ const {open,requests}=await fixture(t,{user:"approved-user"});
+ // A saved sign-in always carries the native expiry, so both expiry gates are the ones a real restore passes through.
+ const restoreState={
+  cookies:[{domain:"127.0.0.1",name:"sid",value:"fixture",path:"/",expires:-1,httpOnly:true,secure:true,sameSite:"Lax"}],
+  origins:[],nativeExpiresAt:Date.now()+60000
+ };
+ const opened=await open({generic:false,account:"approved-user",restoreState,native:{createSessionAuth:({page,account})=>{
+  const identity=async()=>{
+   const {authenticated,name}=await page.evaluate(async()=>await (await fetch("/auth/getcurrentuser")).json());
+   return {authenticated,identity_match:name===account,current_user_read:true,binding:"a".repeat(64)};
+  };
+  // A session the AI accepts is logged out when it is disposed, which the refusal cases never reach.
+  return {humanIdentity:identity,identity,logout:async()=>({})};
+ }}});
+ assert.equal(requests.at(-1),"sid=fixture");
+ assert.deepEqual(opened.outcomes,[{outcome:"RESTORED"}],"a good restore names no refusing step");
+ assert.equal(opened.revocations,1,"the human viewer is revoked once when control returns");
+ // Only an AI-held session answers captureState, so a saved state that still carries the restored cookie is the proof that
+ // control reached the AI with the sign-in intact.
+ const saved=await opened.binding.captureState();
+ assert.deepEqual(saved?.cookies.map(({name,value})=>({name,value})),[{name:"sid",value:"fixture"}]);
+});
+
+// D2 What a restore cannot bring back. The saved state carries cookies and localStorage; sessionStorage and IndexedDB are not part of
+// it. Whether a site keeps anything there is measured on the live browser as counts, never a name or a value, so that the cause of a
+// failed restore is read from data and not assumed.
+test("D2 the browser reports how much sessionStorage and IndexedDB it holds, as counts only, and the saved state carries neither",{timeout:60000},async t=>{
+ const {open,origin}=await fixture(t);
+ const first=await open();
+ await first.page.goto(origin+"/login");
+ assert.equal(await first.binding.returnControl(),true);
+ assert.deepEqual(await first.binding.storageUsage(),{session_storage_keys:0,indexeddb_databases:0,indexeddb_records:0});
+ await first.page.evaluate(async()=>{
+  sessionStorage.setItem("tab-secret-name","tab-secret-value");
+  await new Promise((resolve,reject)=>{
+   const request=indexedDB.open("app-db-name",1);
+   request.onupgradeneeded=()=>request.result.createObjectStore("store-name");
+   request.onsuccess=()=>{
+    const tx=request.result.transaction("store-name","readwrite");
+    tx.objectStore("store-name").put("record-value","record-key");
+    tx.oncomplete=()=>{request.result.close();resolve();};
+    tx.onerror=()=>reject(tx.error);
+   };
+   request.onerror=()=>reject(request.error);
+  });
+ });
+ const usage=await first.binding.storageUsage();
+ assert.deepEqual(usage,{session_storage_keys:1,indexeddb_databases:1,indexeddb_records:1});
+ const text=JSON.stringify(usage)+JSON.stringify(await first.binding.captureState());
+ for(const forbidden of ["tab-secret","app-db-name","store-name","record-value","record-key"])assert.equal(text.includes(forbidden),false,forbidden);
+});

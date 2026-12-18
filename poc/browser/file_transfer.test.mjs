@@ -1,0 +1,96 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {EventEmitter} from "node:events";
+import {createBrowserFileTransfer,uploadAttachmentBudget} from "./file_transfer.mjs";
+
+test("upload attachment budget keeps the idle limit and scales to the measured burst within a batch",()=>{
+ assert.equal(uploadAttachmentBudget(1),5000);
+ assert.equal(uploadAttachmentBudget(10),9500);
+ assert.equal(uploadAttachmentBudget(20),14500);
+ assert.equal(uploadAttachmentBudget(30),15000);
+ assert.equal(uploadAttachmentBudget(100),15000);
+ assert.equal(uploadAttachmentBudget(30,711.1),712);
+ assert.equal(uploadAttachmentBudget(1,-1),1);
+});
+
+test("native attachment errors survive cleanup and chooser attachments recheck the reference",async()=>{
+ const page=new EventEmitter(),ids=["file"];
+ let releases=0, attachmentTimeout;
+ const transfer=createBrowserFileTransfer({attachments:async()=>({
+   status:"OK",files:[{payload:{buffer:Buffer.from("file")},metadata:{}}],release:()=>{releases++;}
+ })});
+ const direct={
+   evaluate:async()=>({direct:true,multiple:false,directory:false}),
+   setInputFiles:async(_payload,{timeout})=>{attachmentTimeout=timeout;throw Error("stuck");}
+ };
+ assert.equal((await transfer.attach(page,direct,ids,async()=>true)).status,"UPLOAD_FAILED");
+ assert.ok(attachmentTimeout>1000&&attachmentTimeout<=5000);
+ const button={
+   evaluate:async()=>({direct:false}),
+   click:async()=>page.emit("filechooser",{element:()=>direct,setFiles:()=>assert.fail("stale chooser")})
+ };
+ let checks=0;
+ assert.equal((await transfer.attach(page,button,ids,async()=>++checks===1)).status,"STALE_REFERENCE");
+ assert.equal(page.listenerCount("filechooser"),0);
+ assert.equal(releases,2);
+});
+
+function announcedDownload(outcome){
+ return {path:async()=>"/spool/file",suggestedFilename:()=>"file.bin",url:()=>"https://fixture.invalid/file",
+   cancel:async()=>{},delete:async()=>{},failure:async()=>null,outcome};
+}
+
+test("a caller that knows a download began waits for its announcement and settles its result",async()=>{
+ const context=new EventEmitter();
+ const transfer=createBrowserFileTransfer({ingest:async()=>({status:"FILE_QUOTA"})},undefined,undefined,()=>true);
+ transfer.listen(context);
+ const mark=transfer.mark();
+ const arrived=transfer.arrival(mark,2000);
+ let announced=false;
+ setTimeout(()=>{announced=true;context.emit("download",announcedDownload());},50);
+ assert.equal(await arrived,true);
+ assert.equal(announced,true,"the wait ended on the announcement, not before it");
+ const settled=await transfer.settle(mark,2000);
+ assert.deepEqual(settled,{downloads:[],failures:["FILE_QUOTA"],pending:0});
+});
+
+test("waiting for a download announcement is bounded and ignores downloads announced before the mark",async()=>{
+ const context=new EventEmitter();
+ const transfer=createBrowserFileTransfer({ingest:async()=>({status:"OK",data:{}})},undefined,undefined,()=>true);
+ transfer.listen(context);
+ context.emit("download",announcedDownload());
+ const mark=transfer.mark();
+ const started=performance.now();
+ assert.equal(await transfer.arrival(mark,60),false);
+ assert.ok(performance.now()-started<1000);
+ assert.equal(await transfer.arrival(mark-1,60),true,"an earlier announcement already counts for an earlier mark");
+});
+
+test("a download that outlasts the wait is reported as pending, then delivered when it finishes",async()=>{
+ const context=new EventEmitter();
+ let finish;
+ const gate=new Promise(resolve=>{finish=resolve;});
+ const transfer=createBrowserFileTransfer({ingest:async()=>{await gate;return {status:"OK",data:{id:"artifact"}};}},undefined,undefined,()=>true);
+ transfer.listen(context);
+ const mark=transfer.mark();
+ context.emit("download",announcedDownload());
+ assert.deepEqual(await transfer.settle(mark,20),{downloads:[],failures:[],pending:1},"unfinished, so neither delivered nor silently absent");
+ finish();
+ assert.deepEqual(await transfer.settle(mark,2000),{downloads:[{id:"artifact"}],failures:[],pending:0});
+ assert.deepEqual(await transfer.settle(mark,0),{downloads:[{id:"artifact"}],failures:[],pending:0},"a finished download is never counted twice");
+});
+
+test("a download the browser announced but whose announcement has not arrived is pending until it does",async()=>{
+ const context=new EventEmitter();
+ const transfer=createBrowserFileTransfer({ingest:async()=>({status:"OK",data:{id:"late"}})},undefined,undefined,()=>true);
+ transfer.listen(context);
+ const mark=transfer.mark();
+ assert.equal(await transfer.arrival(mark,20),false);
+ transfer.expect(mark);
+ assert.deepEqual(await transfer.settle(mark,0),{downloads:[],failures:[],pending:1});
+ context.emit("download",announcedDownload());
+ assert.deepEqual(await transfer.settle(mark,2000),{downloads:[{id:"late"}],failures:[],pending:0},"the arrived download replaces the expectation");
+ transfer.expect(transfer.mark());
+ transfer.clear();
+ assert.deepEqual(await transfer.settle(0,0),{downloads:[],failures:[],pending:0},"a cleared session expects nothing");
+});

@@ -1,0 +1,410 @@
+import {mkdir,mkdtemp,statfs,unlink,writeFile} from "node:fs/promises";
+import {isIP} from "node:net";
+import {basename,join} from "node:path";
+import {Kind,MAX_PAYLOAD,RequestTracker,negotiate} from "../worker-protocol/codec.mjs";
+import {markBrowserProfile,workerProfileMarker} from "../browser/browser_runtime_cleanup.mjs";
+import {parseProxyArguments} from "../browser/external_proxy.mjs";
+import {createViewerDriverHost} from "../browser/viewer_driver.mjs";
+import {serveViewerDriver} from "../browser/viewer_socket.mjs";
+import {capability,channel,clock,credit,now,object,requireProtocol} from "./channel.mjs";
+import {parkedDecisions} from "./parked_decisions.mjs";
+import {workerStdio} from "./stdio.mjs";
+import {publishExport,publishResult,readResult,takeImport} from "./result_spool.mjs";
+
+const {input,output}=workerStdio();
+// Page operations of a public Web page. Capture, preview and the file and artifact tools are not here: a public page
+// has no artifact store, so those stay refused in process too (captureAllowed is false).
+const pageOperations=new Set(["navigate","observe","ready","act_ref","act_point","batch","scroll","inspect_ref","snapshot","dialog"]);
+// A registered site also has captures, previews and file transfer (step d). They are refused in a public context. Bytes never
+// ride a control frame: results that carry them are base64 inside the result spool, and an upload's input arrives as a staged
+// spool handle (`inputSpool`).
+const siteOperations=new Set(["capture","preview","artifact_list","file_put"]);
+const operations=new Map();
+let tracker,decisions,binding,directory,opening,closing,hello=false,draining=false,goodbye=false;
+let retired=false;
+// One registered site per worker (A1-2c). The Core owns the idle timer and the hand-back decision; the worker owns the browser.
+let registered=false,allocating=null,handBack=null,bindingReturn=null,preserveFlag=false,restoreResult=null,workerGeneration=0n;
+const handBackLimitMs=120000;
+const text=(value,limit)=>typeof value==="string"&&value.length>0&&value.length<=limit;
+const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
+// Bytes become base64 text so a result is plain JSON for the result spool.
+function jsonSafe(result){
+ if(!result||typeof result!=="object")return result;
+ const copy={...result};
+ if(Buffer.isBuffer(copy.image)){copy.image_base64=copy.image.toString("base64");delete copy.image;}
+ if(copy.data&&typeof copy.data==="object"&&Buffer.isBuffer(copy.data.bytes)){
+   copy.data={...copy.data,bytes_base64:copy.data.bytes.toString("base64")};delete copy.data.bytes;
+ }
+ return copy;
+}
+function registeredArguments(args){
+ const {origin,pin,connectAddress,nativeCertificateException,headless,loginTtlMs,sessionTtlMs,restore,locale,timezoneId}=args;
+ return text(origin,2048)&&text(pin,128)&&(connectAddress===undefined||connectAddress===null||typeof connectAddress==="string"&&isIP(connectAddress)!==0)&&
+   typeof nativeCertificateException==="boolean"&&typeof headless==="boolean"&&duration(loginTtlMs)&&(sessionTtlMs===null||duration(sessionTtlMs))&&
+   (restore===undefined||object(restore))&&(locale===undefined||text(locale,64))&&(timezoneId===undefined||text(timezoneId,64));
+}
+// The viewer for one lease: the first sign-in, or the hand-over of a signed-in session (`reauthenticate`). The socket of the
+// lease before it has ended by then and gives way to the new one.
+let viewerServed=null;
+async function attachViewer({page,tabs,signal:lease,ready,loadIssue,cancelSignIn,returnControl}){
+ bindingReturn=returnControl;
+ await viewerServed?.close().catch(()=>{});
+ const host=createViewerDriverHost();
+ const served=await serveViewerDriver({path:join(directory,"viewer.sock"),
+   attachDriver:({onEnded})=>host.attach({page,tabs,signal:lease,ready,loadIssue,cancelSignIn,returnControl:requestHandBack,onEnded})});
+ viewerServed=served;
+ return Object.freeze({signal:lease,revoke:()=>served.driver.end(),close:()=>served.close()});
+}
+// The person's "return control" reaches the worker as a driver call. The Core must verify the session first, so the worker
+// announces it and waits for a verdict; the Core then asks for the actual return (return_control) and delivers the verdict.
+function requestHandBack(candidate){
+ if(handBack||retired)return Promise.resolve(false);
+ return new Promise(resolve=>{
+   const entry={running:false,candidate};
+   const settle=value=>{
+     clearTimeout(timer);
+     if(handBack===entry)handBack=null;
+     resolve(value===true);
+   };
+   const timer=setTimeout(()=>settle(false),handBackLimitMs);
+   timer.unref?.();
+   entry.settle=settle;
+   handBack=entry;
+   try{emit("hand_back_requested",{});}catch{settle(false);}
+ });
+}
+// The worker's private directory (marked, tmpfs, home and temporary files inside). Created once, by allocate or by the first open.
+async function ensureDirectory(){
+ allocating??=(async()=>{
+   if((await statfs("/dev/shm")).type!==0x01021994)throw Error("Browser tmpfs unavailable");
+   directory=await mkdtemp("/dev/shm/isoc-playwright-");
+   await markBrowserProfile(directory);
+   await writeFile(join(directory,workerProfileMarker),"\n",{flag:"wx",mode:0o600});
+   const home=join(directory,"home");
+   await mkdir(home,{mode:0o700});
+   process.env.HOME=home;
+   process.env.XDG_CONFIG_HOME=home;
+   process.env.XDG_CACHE_HOME=home;
+   process.env.TMPDIR=directory;
+   process.chdir(directory);
+   emit("profile",{name:basename(directory)});
+ })();
+ await allocating;
+}
+
+function emit(event,data){
+ return wire.send(Kind.EVENT,{event,data});
+}
+async function dispose(){
+ retired=true;
+ decisions?.close();
+ if(!closing)closing=(async()=>{
+   await opening?.catch(()=>{});
+   await binding?.dispose();
+ })();
+ await closing;
+}
+function shutdown(){
+ decisions?.close();
+ for(const operation of operations.values()){
+   clearTimeout(operation.timer);
+   operation.controller.abort();
+ }
+ operations.clear();
+ const force=setTimeout(()=>process.exit(1),2500);
+ force.unref();
+ const flushed=output.writableFinished?Promise.resolve():new Promise(resolve=>{
+   output.once("finish",resolve);
+   output.once("error",resolve);
+ });
+ void Promise.all([dispose(),flushed]).then(()=>process.exit(0),()=>process.exit(1));
+}
+function drain(){
+ if(!draining||operations.size||goodbye)return;
+ goodbye=true;
+ wire.send(Kind.GOODBYE);
+ setImmediate(()=>wire.end());
+}
+
+function decisionContext(){
+ // Playwright events and tunnel sockets can outlive the request that created
+ // them. Use the currently active browser requests to bound a new decision.
+ let current;
+ for(const item of operations.values()){
+   if(!item.browserCall&&!item.allocation)continue;
+   if(!current||item.deadline&&(!current.deadline||item.deadline<current.deadline))
+     current=item;
+ }
+ return current?{deadline:current.deadline,signal:current.controller.signal}:undefined;
+}
+
+async function operation(name,args,signal){
+ if(name==="allocate"){
+   // The Core stages a saved state into the directory before a registered open; the directory must exist first.
+   if(retired||opening)return {status:"BROWSER_UNAVAILABLE"};
+   await ensureDirectory();
+   return {status:"OK"};
+ }
+ if(name==="open"){
+   if(opening||retired)return {status:"BROWSER_UNAVAILABLE"};
+   if(args.kind==="registered"&&!registeredArguments(args))return {status:"INVALID_INPUT"};
+   const externalProxy=parseProxyArguments(args.proxy);
+   if(externalProxy===false)return {status:"INVALID_INPUT"};
+   opening=(async()=>{
+     await ensureDirectory();
+     const {openBrowserBinding}=await import("../browser/browser_binding.mjs");
+     if(args.kind==="registered"){
+       registered=true;
+       let restoreState;
+       if(args.restore!==undefined)restoreState=await readResult(directory,args.restore,workerGeneration,false);
+       binding=await openBrowserBinding({workerOwned:true,generic:true,registeredSite:true,...(externalProxy?{externalProxy}:{}),
+         origin:args.origin,pin:args.pin,connectAddress:args.connectAddress??undefined,nativeCertificateException:args.nativeCertificateException,
+         headless:args.headless,locale:args.locale,timezoneId:args.timezoneId,
+         loginTtlMs:args.loginTtlMs,sessionTtlMs:args.sessionTtlMs,idleTtlMs:null,signal,allowRequest:()=>true,
+         resolveDestination:hostname=>decisions.park("site_destination",{hostname},decisionContext()),
+         ...(restoreState===undefined?{}:{restoreState,onRestoreResult:result=>{restoreResult=result;}}),
+         preserveOnDispose:()=>preserveFlag,
+         attachHuman:attachViewer,attachReauthentication:attachViewer,
+         onDiagnostic:event=>diagnostic(event),
+         onClosed:reason=>{if(!retired){retired=true;decisions.close();emit("binding_ended",typeof reason==="string"?{reason}:{});}}
+       });
+       return;
+     }
+     binding=await openBrowserBinding({publicContext:true,generic:true,workerOwned:true,...(externalProxy?{externalProxy}:{}),
+       headless:args.headless,locale:args.locale,timezoneId:args.timezoneId,
+       loginTtlMs:30000,sessionTtlMs:null,signal,allowRequest:()=>true,
+       resolveDial:(hostname,port)=>decisions.park("destination",{hostname,port},decisionContext()),
+       checkRegisteredOrigin:origin=>decisions.park("registered_origin",{origin},decisionContext()),
+       onDiagnostic:event=>diagnostic(event),
+       onWorkerPages:pageIds=>{
+         if(!retired)try{emit("pages",{pageIds});}catch{}
+       },
+       onClosed:()=>{if(!retired){retired=true;decisions.close();emit("binding_ended",{});}}
+     });
+   })();
+   await opening;
+   return {status:"OK",browserSettings:binding.browserSettings,pageIds:binding.listPages().map(({id})=>id),
+     ...(registered?{viewer:{socket:"viewer.sock"},...(restoreResult?{restore:restoreResult}:{})}:{})};
+ }
+ if(name==="return_control"){
+   // The Core verified the session and now asks the worker to do the return itself.
+   const entry=handBack;
+   if(!registered||!binding||retired||!entry||entry.running||typeof bindingReturn!=="function")return {status:"INVALID_STATE"};
+   entry.running=true;
+   let returned=false;
+   try{returned=await bindingReturn(entry.candidate)===true;}catch{returned=false;}
+   return {status:"OK",returned};
+ }
+ if(name==="hand_back_verdict"){
+   const entry=handBack;
+   if(!registered||!entry||typeof args.granted!=="boolean")return {status:"INVALID_STATE"};
+   entry.settle(args.granted);
+   return {status:"OK"};
+ }
+ if(name==="reauthenticate"){
+   // The Core hands the signed-in session to the person: the same browser, page and sign-in, with a viewer for one lease.
+   // The AI has no page until the person returns control, which comes back as `hand_back_requested` like a first sign-in.
+   if(!registered||!binding||retired||typeof binding.reauthenticate!=="function")return {status:"INVALID_STATE"};
+   try{await binding.reauthenticate(handBack=>handBack(),()=>{});}
+   catch(error){return {status:error?.message==="Native reauthentication unavailable"?"BUSY":"INVALID_STATE"};}
+   return {status:"OK",viewer:{socket:"viewer.sock"}};
+ }
+ if(name==="pages"){
+   if(!binding||retired)return {status:"AUTH_REQUIRED"};
+   return {status:"OK",pageIds:binding.listPages().map(({id})=>id)};
+ }
+ if(name==="close"){
+   if(args.phase==="snapshot"){
+     // A public allocation is fresh and has no restorable state. A registered one reports what the Core may save.
+     if(!registered)return {status:"OK"};
+     if(!binding||retired)return {status:"OK",state:null};
+     const captured=typeof binding.captureStateExplained==="function"?await binding.captureStateExplained():{state:await binding.captureState()};
+     const state=captured.state??null;
+     const storage=state&&!captured.partial?await binding.storageUsage().catch(()=>null):null;
+     const expires=binding.sessionExpiresAt();
+     return {status:"OK",state,storage,sessionExpiresAt:Number.isFinite(expires)?expires:null,
+       ...(state===null&&FIXED_WORD.test(captured.reason??"")?{reason:captured.reason}:{}),
+       ...(state&&FIXED_WORD.test(captured.partial??"")?{partial:captured.partial}:{})};
+   }
+   if(args.phase==="dispose"){
+     if(registered&&typeof args.preserve==="boolean")preserveFlag=args.preserve;
+     await dispose();
+     return {status:"OK"};
+   }
+ }
+ if(registered&&name==="read_artifact"){
+   if(!binding||retired)return {status:"AUTH_REQUIRED"};
+   const {id,offset}=args;
+   if(typeof id!=="string"||offset!==undefined&&!Number.isSafeInteger(offset))return {status:"INVALID_INPUT"};
+   const read=await binding.readArtifact(id,offset===undefined?{}:{offset});
+   return {body:jsonSafe({status:read.status,...(read.data?{data:read.data}:{})})};
+ }
+ if(registered&&name==="artifact_export"){
+   if(!binding||retired)return {status:"AUTH_REQUIRED"};
+   const {id}=args;
+   if(typeof id!=="string")return {status:"INVALID_INPUT"};
+   const exported=await binding.exportArtifact(id);
+   if(exported.status!=="OK")return {body:{status:exported.status}};
+   const {metadata,bytes,path}=exported.data;
+   try{
+     const handle=await publishExport(directory,{bytes,path,sha256:metadata.sha256,byteLength:metadata.bytes},workerGeneration);
+     return {body:jsonSafe({status:"OK",data:{metadata,export:handle}})};
+   }catch{return {body:{status:"ARTIFACT_UNAVAILABLE"}};}
+ }
+ if(registered&&name==="artifact_import"){
+   if(!binding||retired)return {status:"AUTH_REQUIRED"};
+   const {description,import:handle}=args;
+   let path;
+   try{path=await takeImport(directory,handle,workerGeneration);}catch{return {body:{status:"INVALID_INPUT"}};}
+   // The description and the handle state the same file; the store checks the bytes against both while it takes the file.
+   if(!object(description)||description.sha256!==handle.sha256||String(description.bytes)!==handle.byteLength){
+     await unlink(path).catch(()=>{});
+     return {body:{status:"INVALID_INPUT"}};
+   }
+   const imported=await binding.importArtifact(path,description);
+   return {body:jsonSafe({status:imported.status,...(imported.status==="OK"?{data:{metadata:imported.data}}:{})})};
+ }
+ if(registered&&name==="artifact_drop"){
+   if(!binding||retired)return {status:"AUTH_REQUIRED"};
+   const {id}=args;
+   if(typeof id!=="string")return {status:"INVALID_INPUT"};
+   return {body:{status:(await binding.dropArtifact(id)).status}};
+ }
+ if(registered&&siteOperations.has(name)){
+   if(!binding||retired)return {status:"AUTH_REQUIRED"};
+   const ui=binding.listPages().find(({id})=>id===args.pageId)?.ui;
+   if(!ui||typeof ui[name]!=="function")return {status:"AUTH_REQUIRED"};
+   let input=args.input;
+   if(args.inputSpool!==undefined){
+     if(args.input!==undefined)return {status:"INVALID_INPUT"};
+     try{input=await readResult(directory,args.inputSpool,workerGeneration,false);}catch{return {status:"INVALID_INPUT"};}
+   }
+   const outcome=await ui[name](input);
+   return {body:jsonSafe(outcome),pageIds:binding.listPages().map(({id})=>id)};
+ }
+ if(!pageOperations.has(name))return {status:"ROUTE_UNAVAILABLE"};
+ if(!binding||retired)return {status:"AUTH_REQUIRED"};
+ const ui=binding.listPages().find(({id})=>id===args.pageId)?.ui;
+ if(!ui)return {status:"AUTH_REQUIRED"};
+ // snapshot takes null for "no parameters"; JSON drops an absent input.
+ const input=args.input===undefined&&name==="snapshot"?null:args.input;
+ return {body:await ui[name](input),pageIds:binding.listPages().map(({id})=>id)};
+}
+
+let lastDiagnostic=0n,lastExplained=0n;
+// The few diagnostics that explain a refusal leave the worker with their cause: short lowercase words and counters, never
+// page text, addresses or values. The Core validates the same vocabulary again before it writes a journal line.
+const DIAGNOSTIC_WORD=/^[a-z_]{1,32}$/u;
+const FIXED_WORD=DIAGNOSTIC_WORD;
+const NAMED_ATTRIBUTES=new Set(["class","style","aria","data"]);
+function explained(event){
+ if(!event||typeof event!=="object")return null;
+ let data;
+ if(event.kind==="isolation_denied"){
+   data={kind:event.kind,cause:event.cause,stage:event.stage,main:event.main,rounds:event.rounds,attempts:event.attempts,
+     frames:event.frames,ms:event.ms};
+ }else if(event.kind==="cursor_stale"){
+   const kinds=event.mutations?.kinds??{},attributes=event.mutations?.attributes??{};
+   const other=Object.entries(attributes).filter(([name])=>!NAMED_ATTRIBUTES.has(name)).reduce((sum,[,value])=>sum+(Number.isSafeInteger(value)?value:0),0);
+   data={kind:event.kind,cause:event.cause,child_list:kinds.childList,attributes:kinds.attributes,character_data:kinds.characterData,
+     class:attributes.class,style:attributes.style,aria:attributes.aria,data:attributes.data,other};
+ }else return null;
+ const out={};
+ for(const [key,value] of Object.entries(data)){
+   if(typeof value==="string"&&DIAGNOSTIC_WORD.test(value))out[key]=value;
+   else if(Number.isSafeInteger(value)&&value>=0)out[key]=value;
+ }
+ return out.kind===undefined?null:out;
+}
+function diagnostic(event){
+ const data=explained(event);
+ if(data){
+   if(now()-lastExplained<200n)return;
+   lastExplained=now();
+   try{emit("diagnostic",data);}catch{}
+   return;
+ }
+ if(now()-lastDiagnostic<1000n)return;
+ lastDiagnostic=now();
+ try{emit("diagnostic",{reason:"browser_diagnostic"});}catch{}
+}
+function finish(id,status,payload){
+ const item=operations.get(id);
+ if(!item)return;
+ clearTimeout(item.timer);
+ if(status!=="COMPLETE"){
+   item.controller.abort();
+   if(item.browserCall){
+     // Playwright calls do not accept AbortSignal. Retire this allocation to stop
+     // in-flight browser work and close its tunnel.
+     void dispose().catch(()=>wire.stop());
+   }
+ }
+ wire.send(Kind.RESPONSE,status==="COMPLETE"?payload:{status},
+   id,0n,()=>{
+     operations.delete(id);
+     item.release();
+     drain();
+     if(item.browserCall&&status!=="COMPLETE")emit("binding_ended",{});
+   });
+}
+function receive(frame,release){
+ const {kind,id,generation,deadline,payload}=frame;
+ if(!hello){
+   requireProtocol(kind===Kind.HELLO,"BAD_HANDSHAKE");
+   const version=negotiate(payload.versions);
+   wire.establish(payload);
+   const accepted=version.accepted&&payload.clock===clock&&payload.workerKind==="browser";
+   hello=accepted;
+   wire.send(Kind.HELLO_ACK,{...version,accepted,workerKind:"browser",
+     capabilities:payload.capabilities.includes(capability)?[capability]:[],credit,maxPayload:MAX_PAYLOAD,clock});
+   if(!accepted){wire.send(Kind.GOODBYE);wire.stop();return;}
+   workerGeneration=generation;
+   tracker=new RequestTracker(generation);
+   decisions=parkedDecisions({emit:data=>emit("decision_required",data),generation});
+   return;
+ }
+ if(kind===Kind.GOODBYE){tracker.goodbye();draining=true;drain();return;}
+ if(kind===Kind.ERROR){wire.stop();return;}
+ if(kind===Kind.CANCEL){
+   if(tracker.cancel(generation,id)==="CANCELLED")finish(id,"CANCELLED");
+   return;
+ }
+ requireProtocol(kind===Kind.REQUEST&&typeof payload.operation==="string"&&object(payload.args));
+ const admission=tracker.request(generation,id,deadline,now());
+ if(admission!=="DISPATCH"){
+   wire.send(Kind.RESPONSE,{status:admission,result:{dispatched:false}},id,0n,release);
+   return;
+ }
+ if(payload.operation==="decision"){
+   const outcome=tracker.complete(generation,id,now());
+   if(outcome==="COMPLETE")decisions.decide(generation,payload.args);
+   wire.send(Kind.RESPONSE,{status:outcome==="COMPLETE"?"OK":outcome},id,0n,release);
+   return;
+ }
+ const controller=new AbortController();
+ const item={controller,deadline,timer:null,release,allocation:payload.operation==="open",
+   browserCall:pageOperations.has(payload.operation)};
+ operations.set(id,item);
+ function armDeadline(){
+   item.timer=setTimeout(()=>{
+     if(now()<deadline){armDeadline();return;}
+     if(tracker.complete(generation,id,now())!=="LATE")finish(id,"DEADLINE_EXCEEDED");
+   },Math.min(2147483647,Math.max(1,Number(deadline-now()))));
+ }
+ if(deadline!==0n)armDeadline();
+ void (async()=>{
+   let result;
+   try{
+     const body=await operation(payload.operation,payload.args,controller.signal);
+     result=await publishResult(directory,body,generation,wire.maxPayload);
+   }catch{result={status:"FAILED"};}
+   try{
+     const outcome=tracker.complete(generation,id,now());
+     if(outcome!=="COMPLETE"&&result.spool)
+       await readResult(directory,result.spool,generation,true).catch(()=>{});
+     if(outcome!=="LATE")finish(id,outcome,result);
+   }catch{wire.stop();}
+ })();
+}
+const wire=channel(input,output,{receive,loss:shutdown});

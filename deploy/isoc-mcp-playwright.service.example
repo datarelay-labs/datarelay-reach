@@ -1,0 +1,44 @@
+# Example systemd unit for the central Gateway (D09).
+# Copy to /etc/systemd/system/isoc-mcp-playwright.service, replace the paths and
+# the service user, then: systemctl daemon-reload && systemctl enable --now isoc-mcp-playwright
+# Keep the roster file private to the service user and deliver invitations separately.
+[Unit]
+Description=DataRelay Reach Central Gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=isoc-mcp
+Group=isoc-mcp
+WorkingDirectory=/opt/stellar-cyber-isoc-mcp
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/isoc-mcp-playwright-browsers
+ExecStart=/usr/bin/node poc/cert-verify/launcher.mjs --config /etc/isoc-mcp/central.json --members-file /etc/isoc-mcp/members.json
+ExecReload=/bin/kill -HUP $MAINPID
+# Signal the Gateway first so Rust and Chromium remain available for native logout.
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=45
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+# Optional central.json setting for registered sites (disabled by default).
+# "sessionState": {"enabled": true, "maxAgeMs": 86400000, "periodicMs": 60000}
+# The default directory is $STATE_DIRECTORY/session-state. An optional absolute
+# "directory" must be writable by the service and private (0700).
+# The service creates and reuses a 0600 state.key in that directory.
+StateDirectory=isoc-mcp
+StateDirectoryMode=0700
+ReadWritePaths=/dev/shm
+CapabilityBoundingSet=
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+# Chromium's user-namespace sandbox must remain available: do not set RestrictNamespaces.
+# Verify these hardening settings under the target host's system manager.
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,66 @@
+#!/bin/bash
+# Returns dev-atlas from Reach Core to the Node gateway (run as root).
+#
+#   rollback-core.sh
+#
+# The Core never writes the Node gateway's state directory (migrate-state only reads it), so the Node gateway starts on
+# exactly the state it was stopped with. This script proves that before it starts the Node gateway, and it never
+# deletes anything: whatever the Core changed while it served is backed up (verified) and reported, so the owner can
+# decide what to carry over. There is no reverse migration; sign-ins or grants created while the Core served have to be
+# made again on the Node gateway.
+set -eEuo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=deploy-lib.sh
+source "$HERE/deploy-lib.sh"
+
+take_lock
+connections=$(port_connections)
+[[ $connections -eq 0 ]] || log "warning: $connections connection(s) on port $PORT will be cut"
+[[ ! -e $E2E_MARKER ]] || log "warning: an E2E marker exists ($E2E_MARKER)"
+
+# 1. Stop the Core and make sure it is gone (port free) before anything else touches the state.
+"$SYSTEMCTL" stop "$CORE_UNIT" || true
+"$SYSTEMCTL" reset-failed "$CORE_UNIT" >/dev/null 2>&1 || true
+wait_stopped "$CORE_UNIT" || die "the Core did not stop; not starting the Node gateway on a busy port" 5
+
+# 2. What the Core changed since the switch is kept: a verified copy of its state, plus a report.
+REPORT=""
+if [[ -d $CORE_STATE ]]; then
+  install ${INSTALL_OWNER:+$INSTALL_OWNER} -d -m 0700 "$BACKUPS"
+  CORE_BACKUP=$BACKUPS/reach-core-state-$STAMP-prerollback
+  backup_verified "$CORE_STATE" "$CORE_BACKUP"
+  if [[ -d $CORE_STATE/state/metadata ]]; then
+    changed=0
+    added=0
+    while IFS= read -r -d '' file; do
+      relative=${file#"$CORE_STATE/state/metadata/"}
+      if [[ ! -e $LEGACY/$relative ]]; then
+        added=$((added + 1))
+      elif ! cmp -s "$file" "$LEGACY/$relative"; then
+        changed=$((changed + 1))
+      fi
+    done < <(find "$CORE_STATE/state/metadata" -type f -print0)
+    REPORT="$added file(s) exist only in the Core state and $changed differ from the Node state"
+  fi
+  log "Core state kept at $CORE_STATE and backed up at $CORE_BACKUP${REPORT:+ ($REPORT)}"
+fi
+
+# 3. The legacy state must be what the deploy left. A difference is reported loudly but does not block the way back.
+if [[ -s $RELEASE_DIR/legacy.manifest && -d $LEGACY ]]; then
+  if [[ $(manifest "$LEGACY") == "$(cat "$RELEASE_DIR/legacy.manifest")" ]]; then
+    log "the Node state is unchanged since the switch"
+  else
+    log "WARNING: the Node state differs from the one the switch left (the pre-deploy backups are in $BACKUPS)" >&2
+  fi
+fi
+
+# 4. Start the Node gateway and require the same readiness a client needs, held for a few seconds.
+"$SYSTEMCTL" start "$NODE_UNIT"
+if wait_ready "$NODE_UNIT" gateway_ready && stable_for "$NODE_UNIT" gateway_ready; then
+  rm -f "$RELEASE_DIR/current-sha"
+  log "the Node gateway is serving again"
+  exit 0
+fi
+log "the Node gateway did not become healthy ($READY_WHY); check: journalctl -u $NODE_UNIT" >&2
+exit 1

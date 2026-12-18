@@ -14,3 +14,27 @@ test("actual Rust child with trusted synthetic anonymous binding",{timeout:20000
  assert.equal(await verifyRustProofFixture({proof:{status:async()=>{status++;return {authenticated:false};},compareVisibleIdentifier:async()=>{throw Error("unexpected protected read");}},dispose:async()=>{disposed++;}}),true);
  assert.equal(status,2);assert.equal(disposed,1);
 });
+
+test("C02 a transient upstream failure of the probe is a retryable outcome that keeps the binding; any other failure stays terminal",async()=>{
+ let mode="ok";
+ const binding={proof:{
+   status:async()=>{
+     if(mode==="transient")throw Object.assign(Error("Upstream unavailable"),{code:"UPSTREAM_UNAVAILABLE"});
+     if(mode==="broken")throw Error("Execution context was destroyed");
+     return {authenticated:true,current_user_read:true};
+   },
+   compareVisibleIdentifier:async()=>({authenticated:true,current_user_read:true})},dispose:async()=>{}};
+ const c=createProofCommands(binding);
+ assert.equal(await c.command("status"),"authenticated");
+ mode="transient";
+ // The Rust gateway maps this outcome to UPSTREAM_ERROR without invalidating the lease.
+ assert.equal(await c.command("status"),"invalid");
+ assert.equal(await c.command("current_user"),"invalid");
+ mode="ok";
+ assert.equal(await c.command("status"),"authenticated","the same binding recovers");
+ assert.equal(await c.command("current_user"),"current_user_verified");
+ mode="broken";
+ assert.equal(await c.command("status"),"identity_lost");
+ mode="ok";
+ assert.equal(await c.command("status"),"identity_lost","an unclassified failure stays terminal");
+});

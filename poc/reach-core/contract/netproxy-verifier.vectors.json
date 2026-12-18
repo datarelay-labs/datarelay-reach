@@ -1,0 +1,1294 @@
+{
+  "origin": "https://synthetic.invalid",
+  "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+  "otherPin": "sha256//KqULR8kjQt3aHcy3dOUOSX11ljLbLDqLhrManXN/gVE=",
+  "spkiSha256Hex": "9e61e4bf0eb049c961498ac1aa8fb6076b2eecdeef737030394bc238abea2aae",
+  "validFromMs": 1797209580000,
+  "validToMs": 4950809580000,
+  "clocks": {
+    "inside": 1797295980000,
+    "before": 1797209579000,
+    "after": 4950809581000
+  },
+  "decisions": [
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": 0,
+      "expect": -3
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -200,
+      "expect": 0
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -202,
+      "expect": 0
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -201,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -204,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -205,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -207,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -208,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -210,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -213,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -2,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -100,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": 7,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": 0,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -200,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -202,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -201,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -204,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -205,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -207,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -208,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -210,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -213,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -2,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -100,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": 7,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": 0,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -200,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -202,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -201,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -204,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -205,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -207,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -208,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -210,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -213,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -2,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -100,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": 7,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": 0,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -200,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -202,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -201,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -204,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -205,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -207,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -208,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -210,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -213,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -2,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -100,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": 7,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": 0,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -200,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -202,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -201,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -204,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -205,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -207,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -208,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -210,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -213,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -2,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -100,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": 7,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": 0,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -200,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -202,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -201,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -204,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -205,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -207,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -208,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -210,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -213,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -2,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -100,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": 7,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": 0,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -200,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -202,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -201,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -204,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -205,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -207,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -208,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -210,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -213,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -2,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -100,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": 7,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": 0,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -200,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -202,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -201,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -204,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -205,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -207,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -208,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -210,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -213,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -2,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -100,
+      "expect": -2
+    },
+    {
+      "clock": "before",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": 7,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": 0,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -200,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -202,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -201,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -204,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -205,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -207,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -208,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -210,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -213,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -2,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -100,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": 7,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": 0,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -200,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -202,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -201,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -204,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -205,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -207,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -208,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -210,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -213,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -2,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": -100,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "match",
+      "hostname": "other.invalid",
+      "errorCode": 7,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": 0,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -200,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -202,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -201,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -204,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -205,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -207,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -208,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -210,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -213,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -2,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": -100,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "synthetic.invalid",
+      "errorCode": 7,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": 0,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -200,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -202,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -201,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -204,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -205,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -207,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -208,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -210,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -213,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -2,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": -100,
+      "expect": -2
+    },
+    {
+      "clock": "after",
+      "pin": "mismatch",
+      "hostname": "other.invalid",
+      "errorCode": 7,
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -200,
+      "certificate": "missing",
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -200,
+      "certificate": "not-a-string",
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -200,
+      "certificate": "garbage",
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -200,
+      "certificate": "oversize",
+      "expect": -2
+    },
+    {
+      "clock": "inside",
+      "pin": "match",
+      "hostname": "synthetic.invalid",
+      "errorCode": -200,
+      "certificate": "empty",
+      "expect": -2
+    }
+  ],
+  "allows": [
+    {
+      "url": "https://synthetic.invalid/",
+      "expect": true
+    },
+    {
+      "url": "https://synthetic.invalid/a?b=1",
+      "expect": true
+    },
+    {
+      "url": "https://synthetic.invalid:443/",
+      "expect": true
+    },
+    {
+      "url": "https://synthetic.invalid:8443/",
+      "expect": false
+    },
+    {
+      "url": "https://other.invalid/",
+      "expect": false
+    },
+    {
+      "url": "http://synthetic.invalid/",
+      "expect": false
+    },
+    {
+      "url": "wss://synthetic.invalid/socket",
+      "expect": true
+    },
+    {
+      "url": "wss://synthetic.invalid:8443/socket",
+      "expect": false
+    },
+    {
+      "url": "ws://synthetic.invalid/",
+      "expect": false
+    },
+    {
+      "url": "https://user@synthetic.invalid/",
+      "expect": false
+    },
+    {
+      "url": "https://user:pw@synthetic.invalid/",
+      "expect": false
+    },
+    {
+      "url": "wss://user@synthetic.invalid/",
+      "expect": false
+    },
+    {
+      "url": "not a url",
+      "expect": false
+    },
+    {
+      "url": "",
+      "expect": false
+    },
+    {
+      "url": "https://SYNTHETIC.invalid/",
+      "expect": true
+    },
+    {
+      "url": "https://synthetic.invalid.evil/",
+      "expect": false
+    },
+    {
+      "url": "ftp://synthetic.invalid/",
+      "expect": false
+    }
+  ],
+  "constructors": [
+    {
+      "origin": "https://synthetic.invalid",
+      "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+      "expect": "ok"
+    },
+    {
+      "origin": "https://synthetic.invalid/",
+      "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+      "expect": "ok"
+    },
+    {
+      "origin": "http://synthetic.invalid",
+      "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+      "expect": "refused"
+    },
+    {
+      "origin": "https://synthetic.invalid/path",
+      "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+      "expect": "refused"
+    },
+    {
+      "origin": "https://synthetic.invalid?x=1",
+      "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+      "expect": "refused"
+    },
+    {
+      "origin": "https://synthetic.invalid#x",
+      "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+      "expect": "refused"
+    },
+    {
+      "origin": "https://u@synthetic.invalid",
+      "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+      "expect": "refused"
+    },
+    {
+      "origin": "https://synthetic.invalid:0",
+      "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+      "expect": "refused"
+    },
+    {
+      "origin": "https://synthetic.invalid:8443",
+      "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+      "expect": "ok"
+    },
+    {
+      "origin": "https://[::1]:8443",
+      "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+      "expect": "ok"
+    },
+    {
+      "origin": "https://synthetic.invalid",
+      "pin": "sha256//short",
+      "expect": "refused"
+    },
+    {
+      "origin": "https://synthetic.invalid",
+      "pin": "sha1//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+      "expect": "refused"
+    },
+    {
+      "origin": "https://synthetic.invalid",
+      "pin": "",
+      "expect": "refused"
+    },
+    {
+      "origin": "https://synthetic.invalid",
+      "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKqB=",
+      "expect": "refused"
+    },
+    {
+      "origin": "https://synthetic. invalid",
+      "pin": "sha256//nmHkvw6wSclhSYrBqo+2B2su7N7vc3AwOUvCOKvqKq4=",
+      "expect": "refused"
+    }
+  ]
+}

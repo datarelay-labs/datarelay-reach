@@ -1,0 +1,302 @@
+//! Takes over the Node gateway's state (`MS-6E`): OAuth grants, registered sites and saved sign-ins.
+
+use crate::config::{invalid, lock_state, private_dir, secret_bytes, Config};
+use reach_state::{AdoptReport, StateStore};
+use std::{fs, io, path::Path};
+use zeroize::Zeroizing;
+
+/// Called with the Core instance lock held after the registry validated the original book.
+pub(crate) fn upgrade_works(store: &StateStore) -> io::Result<()> {
+    if store.upgrade_work_document()?.is_some() {
+        crate::observe::event("work_migrated", &[("format", &"2")]);
+    }
+    Ok(())
+}
+
+/// Copies the legacy state under `legacy` into the Core's state store, leaving the legacy files untouched.
+///
+/// The Node gateway and the Core must both be stopped: the Core's own instance lock is taken here, and the Node
+/// writers cannot be detected. Nothing is written when the configured `state_key_file` is not the key the saved
+/// sign-ins were sealed with (they would become unreadable), when a Core file differs from its legacy copy, or when
+/// any legacy file fails validation. The store is backed up to `backup` before it changes.
+pub fn migrate_state(config: &Config, legacy: &Path, backup: &Path) -> io::Result<AdoptReport> {
+    let configured = secret_bytes(&config.state_key_file, 32)?;
+    check_session_key(&legacy.join("session-state"), &configured)?;
+    private_dir(&config.state_dir)?;
+    let _instance = lock_state(&config.state_dir)?;
+    let metadata = config.state_dir.join("metadata");
+    private_dir(&metadata)?;
+    StateStore::open(&metadata)?.adopt_legacy(legacy, backup)
+}
+
+/// Puts the Core's state back to a backup made by `migrate_state` (or `StateStore::snapshot_backup`). The Core must be
+/// stopped: its instance lock is taken here, so a running Core makes this fail instead of changing the files under it.
+/// The state as it was is not kept, so take a backup first when it matters.
+pub fn restore_state(config: &Config, backup: &Path) -> io::Result<()> {
+    private_dir(&config.state_dir)?;
+    let _instance = lock_state(&config.state_dir)?;
+    let metadata = config.state_dir.join("metadata");
+    private_dir(&metadata)?;
+    StateStore::open(&metadata)?.restore_backup(backup)
+}
+
+/// Takes a verified backup of the Core's state into `backup` (a directory that does not exist yet, outside the state
+/// root), in the form `restore_state` reads. The Core must be stopped: its instance lock is taken here, so a running
+/// Core makes this fail instead of copying a state that is changing. This is what a deploy takes before an upgrade.
+pub fn backup_state(config: &Config, backup: &Path) -> io::Result<()> {
+    private_dir(&config.state_dir)?;
+    let _instance = lock_state(&config.state_dir)?;
+    let metadata = config.state_dir.join("metadata");
+    private_dir(&metadata)?;
+    StateStore::open(&metadata)?.snapshot_backup(backup)
+}
+
+fn check_session_key(sessions: &Path, configured: &[u8]) -> io::Result<()> {
+    match fs::read(sessions.join("state.key")) {
+        Ok(key) => {
+            let key = Zeroizing::new(key);
+            if key.as_slice() != configured {
+                return Err(invalid(
+                    "state_key_file is not the key the saved sign-ins were sealed with",
+                ));
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if has_saved_sign_ins(sessions)? {
+                return Err(invalid("saved sign-ins have no session key"));
+            }
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+fn has_saved_sign_ins(directory: &Path) -> io::Result<bool> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        let kind = fs::symlink_metadata(&path)?.file_type();
+        if kind.is_dir() && has_saved_sign_ins(&path)? {
+            return Ok(true);
+        }
+        if kind.is_file() && path.extension().is_some_and(|extension| extension == "enc") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    const MEMBER: &str = "49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264";
+    const GRANTS: &[u8] = include_bytes!("../../../contract/state/oauth/oauth-grants.enc");
+    const SITES: &[u8] = include_bytes!(
+        "../../../contract/state/registered-sites/49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264.json"
+    );
+    const SAVED: &[u8] = include_bytes!(
+        "../../../contract/state/session-state/49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264/synthetic-site.enc"
+    );
+
+    struct Fixture {
+        root: tempfile::TempDir,
+        config: Config,
+        path: std::path::PathBuf,
+        legacy: std::path::PathBuf,
+    }
+
+    fn fixture(core_key: [u8; 32], legacy_key: Option<[u8; 32]>) -> Fixture {
+        let root = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = root.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            path
+        };
+        let secret = file("secret", b"fixture-owner-secret-1234567890123456");
+        let pin = file(
+            "pin",
+            b"sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        let key = file("key", &core_key);
+        let members = file(
+            "members",
+            json!([{
+                "id":"alice",
+                "code_hash":reach_gateway::member::hash_invitation("fixture-invitation-1234567890123456").unwrap()
+            }])
+            .to_string()
+            .as_bytes(),
+        );
+        let state = root.path().join("state");
+        let path = root.path().join("core.json");
+        fs::write(&path, json!({
+            "listen":"127.0.0.1:0","origin":"https://reach.example","state_dir":state,
+            "state_key_file":key,"members_file":members,"node":"/bin/sh","openssl":"/bin/sh",
+            "worker_script":"/bin/sh",
+            "owner":{"secret_file":secret,"target_origin":"https://site.example","target_pin_file":pin,"account":"owner"}
+        }).to_string()).unwrap();
+        let legacy = root.path().join("legacy");
+        let mut files: Vec<(String, Vec<u8>)> = vec![
+            ("oauth/oauth-grants.enc".into(), GRANTS.to_vec()),
+            ("oauth/oauth-grants.key".into(), vec![42; 32]),
+            (format!("registered-sites/{MEMBER}.json"), SITES.to_vec()),
+            (
+                format!("session-state/{MEMBER}/synthetic-site.enc"),
+                SAVED.to_vec(),
+            ),
+        ];
+        if let Some(key) = legacy_key {
+            files.push(("session-state/state.key".into(), key.to_vec()));
+        }
+        for (name, bytes) in files {
+            let target = legacy.join(name);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(target, bytes).unwrap();
+        }
+        Fixture {
+            config: Config::load(&path).unwrap(),
+            path,
+            root,
+            legacy,
+        }
+    }
+
+    fn adopted(fixture: &Fixture) -> bool {
+        fixture.root.path().join("state/metadata/oauth").exists()
+    }
+
+    #[test]
+    fn legacy_state_is_adopted_when_the_configured_key_is_the_session_key() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        let backup = fixture.root.path().join("backup");
+        let report = migrate_state(&fixture.config, &fixture.legacy, &backup).unwrap();
+        assert_eq!((report.copied, report.identical), (5, 0));
+        let metadata = fixture.root.path().join("state/metadata");
+        assert_eq!(
+            fs::read(metadata.join("oauth/oauth-grants.enc")).unwrap(),
+            GRANTS
+        );
+        assert_eq!(
+            fs::read(metadata.join(format!("session-state/{MEMBER}/synthetic-site.enc"))).unwrap(),
+            SAVED
+        );
+        assert_eq!(
+            fs::read(metadata.join("session-state/state.key")).unwrap(),
+            vec![7; 32]
+        );
+        // The same command again changes nothing, and does not need a new backup.
+        let again = migrate_state(&fixture.config, &fixture.legacy, &backup).unwrap();
+        assert_eq!((again.copied, again.identical, again.backup), (0, 5, None));
+        // The Core assembles on the adopted state and restores the OAuth grants from it. Its start sweeps saved
+        // sign-ins nobody can use any more: this one belongs to a member who is not on the roster.
+        if let Err(error) = crate::assemble(
+            Config::load(&fixture.path).unwrap(),
+            "127.0.0.1:4000".parse().unwrap(),
+        ) {
+            panic!("assemble refused the adopted state: {error}");
+        }
+        assert!(!metadata
+            .join(format!("session-state/{MEMBER}/synthetic-site.enc"))
+            .exists());
+        assert_eq!(
+            fs::read(metadata.join("session-state/state.key")).unwrap(),
+            vec![7; 32]
+        );
+        assert_eq!(
+            fs::read(metadata.join("oauth/oauth-grants.enc")).unwrap(),
+            GRANTS
+        );
+    }
+
+    #[test]
+    fn nothing_is_written_when_saved_sign_ins_would_become_unreadable() {
+        let backup = |fixture: &Fixture| fixture.root.path().join("backup");
+        // The Core's key is not the one the sign-ins were sealed with.
+        let other = fixture([8; 32], Some([7; 32]));
+        assert!(migrate_state(&other.config, &other.legacy, &backup(&other)).is_err());
+        assert!(!adopted(&other) && !backup(&other).exists());
+        // Sealed sign-ins whose key is gone.
+        let keyless = fixture([7; 32], None);
+        assert!(migrate_state(&keyless.config, &keyless.legacy, &backup(&keyless)).is_err());
+        assert!(!adopted(&keyless) && !backup(&keyless).exists());
+    }
+
+    #[test]
+    fn a_running_core_blocks_the_migration() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        private_dir(&fixture.config.state_dir).unwrap();
+        let running = lock_state(&fixture.config.state_dir).unwrap();
+        let backup = fixture.root.path().join("backup");
+        assert!(migrate_state(&fixture.config, &fixture.legacy, &backup).is_err());
+        assert!(!adopted(&fixture) && !backup.exists());
+        drop(running);
+        assert!(migrate_state(&fixture.config, &fixture.legacy, &backup).is_ok());
+    }
+
+    #[test]
+    fn a_backup_puts_the_previous_state_back_and_a_running_core_blocks_it() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        let backup = fixture.root.path().join("backup");
+        migrate_state(&fixture.config, &fixture.legacy, &backup).unwrap();
+        let metadata = fixture.root.path().join("state/metadata");
+        let grants = metadata.join("oauth/oauth-grants.enc");
+        // A second backup of the adopted state, then the live state drifts away from it.
+        let adopted = fixture.root.path().join("adopted");
+        StateStore::open(&metadata)
+            .unwrap()
+            .snapshot_backup(&adopted)
+            .unwrap();
+        fs::write(&grants, b"changed after the switch").unwrap();
+        // A running Core is not changed under its feet.
+        private_dir(&fixture.config.state_dir).unwrap();
+        let running = lock_state(&fixture.config.state_dir).unwrap();
+        assert!(restore_state(&fixture.config, &adopted).is_err());
+        assert_eq!(fs::read(&grants).unwrap(), b"changed after the switch");
+        drop(running);
+        restore_state(&fixture.config, &adopted).unwrap();
+        assert_eq!(fs::read(&grants).unwrap(), GRANTS);
+        // A backup that does not exist is refused and changes nothing.
+        let missing = fixture.root.path().join("missing");
+        assert!(restore_state(&fixture.config, &missing).is_err());
+        assert_eq!(fs::read(&grants).unwrap(), GRANTS);
+    }
+
+    #[test]
+    fn a_state_backup_taken_by_the_core_restores_what_a_failed_upgrade_damaged() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        migrate_state(
+            &fixture.config,
+            &fixture.legacy,
+            &fixture.root.path().join("first"),
+        )
+        .unwrap();
+        let grants = fixture
+            .root
+            .path()
+            .join("state/metadata/oauth/oauth-grants.enc");
+        let taken = fixture.root.path().join("before-upgrade");
+        // A running Core is not copied while it changes, and nothing is left behind by the refusal.
+        let running = lock_state(&fixture.config.state_dir).unwrap();
+        assert!(backup_state(&fixture.config, &taken).is_err());
+        assert!(!taken.exists());
+        drop(running);
+        backup_state(&fixture.config, &taken).unwrap();
+        // The backup is never written over, and never lands inside the state it protects.
+        assert!(backup_state(&fixture.config, &taken).is_err());
+        let inside = fixture.config.state_dir.join("metadata/inside");
+        assert!(backup_state(&fixture.config, &inside).is_err());
+        assert!(!inside.exists());
+        // The upgrade damages a sealed file; the backup puts it back byte for byte.
+        fs::write(&grants, b"damaged by the upgrade").unwrap();
+        restore_state(&fixture.config, &taken).unwrap();
+        assert_eq!(fs::read(&grants).unwrap(), GRANTS);
+    }
+}

@@ -1,0 +1,475 @@
+//! Durable connection, session and site ownership.
+//!
+//! | Entity | From | Event | To |
+//! | --- | --- | --- | --- |
+//! | Connection | absent | open session for member | bound |
+//! | Connection | bound | open session for same member | bound |
+//! | Connection | bound | last session closes, expires or is revoked | absent |
+//! | Session | absent | admit | idle |
+//! | Session | idle/busy | begin or finish work | busy while either counter is nonzero, idle otherwise |
+//! | Session | idle | selected for eviction, close or expired | absent |
+//! | Session | idle/busy | revoke member | absent |
+//! | Site | available | acquire for a live session | held by that session and member |
+//! | Site | held | same member acquires in another session | held by both sessions |
+//! | Site | held | release or remove owning session | available after the last claim |
+//!
+//! Ending work without a matching beginning and changing a connection's member
+//! are errors. Releasing a previously released lease is a no-op. The caller
+//! must vouch for authenticated member/connection identities and may request
+//! revocation independently of work completion. Worker cleanup is owned by
+//! the supervisor, independently of logical lease invalidation.
+
+pub mod work;
+
+use reach_state::StateStore;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+
+const NAMESPACE: &str = "reach-lease";
+const KEY: &str = "sessions.json";
+
+pub type SessionId = String;
+pub type LeaseId = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lease {
+    pub id: LeaseId,
+    pub session: SessionId,
+    pub member: String,
+    pub site: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionState {
+    Idle,
+    Busy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Work {
+    Pending,
+    Running,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Admission {
+    pub reason: &'static str,
+    pub retry_after_seconds: Option<u64>,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    State(io::Error),
+    Refused(Admission),
+    IllegalTransition(&'static str),
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::State(error)
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::State(error) => write!(f, "lease state: {error}"),
+            Self::Refused(admission) => write!(f, "{}", admission.reason),
+            Self::IllegalTransition(reason) => write!(f, "{reason}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+fn refusal(reason: &'static str, retry_after_seconds: Option<u64>) -> Error {
+    Error::Refused(Admission {
+        reason,
+        retry_after_seconds,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Session {
+    connection: String,
+    last_used: u64,
+    expires_at: u64,
+    pending: u32,
+    running: u32,
+}
+
+impl Session {
+    fn busy(&self) -> bool {
+        self.pending != 0 || self.running != 0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Snapshot {
+    sequence: u64,
+    connections: BTreeMap<String, String>,
+    sessions: BTreeMap<SessionId, Session>,
+    leases: BTreeMap<String, Lease>,
+}
+
+impl Snapshot {
+    pub fn leases(&self) -> impl Iterator<Item = &Lease> {
+        self.leases.values()
+    }
+
+    pub fn session_ids(&self) -> impl Iterator<Item = &SessionId> {
+        self.sessions.keys()
+    }
+
+    pub fn session_state(&self, id: &str) -> Option<SessionState> {
+        self.sessions.get(id).map(|session| {
+            if session.busy() {
+                SessionState::Busy
+            } else {
+                SessionState::Idle
+            }
+        })
+    }
+
+    fn tick(&mut self) -> Result<u64, Error> {
+        self.sequence = self
+            .sequence
+            .checked_add(1)
+            .ok_or(Error::IllegalTransition("session sequence exhausted"))?;
+        Ok(self.sequence)
+    }
+
+    fn remove(&mut self, id: &str) {
+        if let Some(session) = self.sessions.remove(id) {
+            self.leases.retain(|_, lease| lease.session != id);
+            if self
+                .sessions
+                .values()
+                .all(|live| live.connection != session.connection)
+            {
+                self.connections.remove(&session.connection);
+            }
+        }
+    }
+
+    fn valid(&self) -> bool {
+        let mut site_members = BTreeMap::new();
+        let mut session_sites = BTreeSet::new();
+        self.connections.iter().all(|(connection, member)| {
+            !connection.is_empty()
+                && !member.is_empty()
+                && self
+                    .sessions
+                    .values()
+                    .any(|session| &session.connection == connection)
+        }) && self.sessions.iter().all(|(id, session)| {
+            !id.is_empty()
+                && session.last_used > 0
+                && session.last_used <= self.sequence
+                && self.connections.contains_key(&session.connection)
+        }) && self.leases.iter().all(|(id, lease)| {
+            !lease.site.is_empty()
+                && !id.is_empty()
+                && id == &lease.id
+                && session_sites.insert((&lease.session, &lease.site))
+                && *site_members.entry(&lease.site).or_insert(&lease.member) == &lease.member
+                && self
+                    .sessions
+                    .get(&lease.session)
+                    .and_then(|session| self.connections.get(&session.connection))
+                    == Some(&lease.member)
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionOpened {
+    pub id: SessionId,
+    pub evicted: Option<SessionId>,
+}
+
+impl SessionOpened {
+    pub fn diagnostic(&self) -> Option<&'static str> {
+        self.evicted.as_ref().map(|_| "evicted")
+    }
+}
+
+pub struct LeaseManager {
+    store: StateStore,
+    max_connections: usize,
+    per_connection: usize,
+    ttl_ms: Option<u64>,
+    clock: fn() -> u64,
+}
+
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX)
+}
+
+impl LeaseManager {
+    pub fn new(
+        store: StateStore,
+        max_connections: usize,
+        per_connection: usize,
+        ttl_ms: Option<u64>,
+    ) -> Result<Self, Error> {
+        Self::with_clock(store, max_connections, per_connection, ttl_ms, unix_ms)
+    }
+
+    pub fn with_clock(
+        store: StateStore,
+        max_connections: usize,
+        per_connection: usize,
+        ttl_ms: Option<u64>,
+        clock: fn() -> u64,
+    ) -> Result<Self, Error> {
+        if !(1..=512).contains(&max_connections)
+            || !(1..=20).contains(&per_connection)
+            || ttl_ms == Some(0)
+        {
+            return Err(Error::IllegalTransition("invalid session limits"));
+        }
+        let manager = Self {
+            store,
+            max_connections,
+            per_connection,
+            ttl_ms,
+            clock,
+        };
+        manager.snapshot()?;
+        Ok(manager)
+    }
+
+    fn decode(bytes: Option<&[u8]>) -> Result<Snapshot, Error> {
+        let snapshot: Snapshot = match bytes {
+            Some(bytes) => serde_json::from_slice(bytes).map_err(io::Error::from)?,
+            None => Snapshot::default(),
+        };
+        if !snapshot.valid() {
+            return Err(
+                io::Error::new(io::ErrorKind::InvalidData, "inconsistent lease state").into(),
+            );
+        }
+        Ok(snapshot)
+    }
+
+    pub fn snapshot(&self) -> Result<Snapshot, Error> {
+        let txn = self.store.begin()?;
+        Self::decode(txn.get(NAMESPACE, KEY)?)
+    }
+
+    fn transition<T>(
+        &self,
+        change: impl FnOnce(&mut Snapshot) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut txn = self.store.begin()?;
+        let mut snapshot = Self::decode(txn.get(NAMESPACE, KEY)?)?;
+        let outcome = change(&mut snapshot)?;
+        let bytes = serde_json::to_vec(&snapshot).map_err(io::Error::from)?;
+        if txn.get(NAMESPACE, KEY)? != Some(&bytes) {
+            txn.put(NAMESPACE, KEY, bytes)?;
+        }
+        txn.commit()?;
+        Ok(outcome)
+    }
+
+    fn deadline(&self) -> u64 {
+        self.ttl_ms
+            .map_or(u64::MAX, |ttl| (self.clock)().saturating_add(ttl))
+    }
+
+    pub fn open_session(&self, member: &str, connection: &str) -> Result<SessionId, Error> {
+        Ok(self.open_session_with_diagnostic(member, connection)?.id)
+    }
+
+    pub fn open_session_with_diagnostic(
+        &self,
+        member: &str,
+        connection: &str,
+    ) -> Result<SessionOpened, Error> {
+        if member.is_empty() || connection.is_empty() {
+            return Err(Error::IllegalTransition("missing member or connection"));
+        }
+        self.transition(|state| {
+            let mut evicted = None;
+            if let Some(bound) = state.connections.get(connection) {
+                if bound != member {
+                    return Err(Error::IllegalTransition(
+                        "connection bound to another member",
+                    ));
+                }
+                let mut count = 0;
+                let mut oldest = None;
+                for (id, session) in state
+                    .sessions
+                    .iter()
+                    .filter(|(_, session)| session.connection == connection)
+                {
+                    count += 1;
+                    if !session.busy()
+                        && oldest
+                            .as_ref()
+                            .is_none_or(|&(_, age)| session.last_used < age)
+                    {
+                        oldest = Some((id, session.last_used));
+                    }
+                }
+                if count >= self.per_connection {
+                    let (victim, _) = oldest.ok_or_else(|| refusal("session_capacity", Some(5)))?;
+                    let victim = victim.clone();
+                    state.remove(&victim);
+                    evicted = Some(victim);
+                }
+            } else {
+                if state.connections.len() >= self.max_connections {
+                    return Err(refusal("capacity", None));
+                }
+            }
+            let id = Uuid::new_v4().to_string();
+            let session = Session {
+                connection: connection.into(),
+                last_used: state.tick()?,
+                expires_at: self.deadline(),
+                pending: 0,
+                running: 0,
+            };
+            state.connections.insert(connection.into(), member.into());
+            state.sessions.insert(id.clone(), session);
+            Ok(SessionOpened { id, evicted })
+        })
+    }
+
+    pub fn touch(&self, id: &str) -> Result<(), Error> {
+        self.update_work(id, None)
+    }
+
+    pub fn begin_work(&self, id: &str, work: Work) -> Result<(), Error> {
+        self.update_work(id, Some((work, true)))
+    }
+
+    pub fn finish_work(&self, id: &str, work: Work) -> Result<(), Error> {
+        self.update_work(id, Some((work, false)))
+    }
+
+    fn update_work(&self, id: &str, change: Option<(Work, bool)>) -> Result<(), Error> {
+        self.transition(|state| {
+            let used = if change.is_none_or(|(_, begin)| begin) {
+                Some(state.tick()?)
+            } else {
+                None
+            };
+            let session = state
+                .sessions
+                .get_mut(id)
+                .ok_or(Error::IllegalTransition("unknown session"))?;
+            if let Some((work, start)) = change {
+                let count = match work {
+                    Work::Pending => &mut session.pending,
+                    Work::Running => &mut session.running,
+                };
+                *count = if start {
+                    count.checked_add(1)
+                } else {
+                    count.checked_sub(1)
+                }
+                .ok_or(Error::IllegalTransition("unbalanced work transition"))?;
+            }
+            if let Some(used) = used {
+                session.last_used = used;
+                session.expires_at = self.deadline();
+            }
+            Ok(())
+        })
+    }
+
+    pub fn acquire_site(&self, session: &str, site: &str) -> Result<Lease, Error> {
+        if site.is_empty() {
+            return Err(Error::IllegalTransition("missing site"));
+        }
+        self.transition(|state| {
+            let live = state
+                .sessions
+                .get(session)
+                .ok_or(Error::IllegalTransition("unknown session"))?;
+            let member = &state.connections[&live.connection];
+            for held in state.leases.values().filter(|lease| lease.site == site) {
+                if held.session == session {
+                    return Ok(held.clone());
+                }
+                if &held.member != member {
+                    return Err(Error::IllegalTransition("site held by another member"));
+                }
+            }
+            let lease = Lease {
+                id: Uuid::new_v4().to_string(),
+                session: session.into(),
+                member: member.clone(),
+                site: site.into(),
+            };
+            state.leases.insert(lease.id.clone(), lease.clone());
+            Ok(lease)
+        })
+    }
+
+    pub fn release(&self, lease: &Lease) -> Result<(), Error> {
+        self.transition(|state| {
+            if state.leases.get(&lease.id) == Some(lease) {
+                state.leases.remove(&lease.id);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn close_session(&self, id: &str) -> Result<(), Error> {
+        self.transition(|state| {
+            match state.sessions.get(id) {
+                Some(session) if !session.busy() => state.remove(id),
+                _ => return Err(Error::IllegalTransition("session is busy or absent")),
+            }
+            Ok(())
+        })
+    }
+
+    pub fn revoke(&self, member: &str) -> Result<usize, Error> {
+        self.transition(|state| {
+            let ids: Vec<_> = state
+                .sessions
+                .iter()
+                .filter(|(_, session)| state.connections[&session.connection] == member)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &ids {
+                state.remove(id);
+            }
+            Ok(ids.len())
+        })
+    }
+
+    /// Remove expired idle sessions. The caller supplies Unix epoch milliseconds.
+    pub fn expire(&self, now: u64) -> Result<Vec<SessionId>, Error> {
+        self.transition(|state| {
+            let ids: Vec<_> = state
+                .sessions
+                .iter()
+                .filter(|(_, session)| {
+                    !session.busy() && self.ttl_ms.is_some() && now >= session.expires_at
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &ids {
+                state.remove(id);
+            }
+            Ok(ids)
+        })
+    }
+}

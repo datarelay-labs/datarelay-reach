@@ -1,0 +1,168 @@
+{
+  "disposable": false,
+  "1": {
+    "origin": "https://arch10-1.invalid",
+    "probeSite": "spare-web",
+    "rounds": 1,
+    "members": [
+      {
+        "member": "fixture-0",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      }
+    ]
+  },
+  "5": {
+    "origin": "https://arch10-5.invalid",
+    "probeSite": "spare-web",
+    "rounds": 1,
+    "members": [
+      {
+        "member": "fixture-0",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      },
+      {
+        "member": "fixture-1",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      },
+      {
+        "member": "fixture-2",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      },
+      {
+        "member": "fixture-3",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      },
+      {
+        "member": "fixture-4",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      }
+    ]
+  },
+  "10": {
+    "origin": "https://arch10-10.invalid",
+    "probeSite": "spare-web",
+    "rounds": 1,
+    "members": [
+      {
+        "member": "fixture-0",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      },
+      {
+        "member": "fixture-1",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      },
+      {
+        "member": "fixture-2",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      },
+      {
+        "member": "fixture-3",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      },
+      {
+        "member": "fixture-4",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      },
+      {
+        "member": "fixture-5",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      },
+      {
+        "member": "fixture-6",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      },
+      {
+        "member": "fixture-7",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      },
+      {
+        "member": "fixture-8",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      },
+      {
+        "member": "fixture-9",
+        "work": "",
+        "session": "",
+        "bearer": "",
+        "page": "",
+        "web": "registered-web",
+        "rdp": "registered-desktop"
+      }
+    ]
+  }
+}

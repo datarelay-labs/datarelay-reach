@@ -1,0 +1,387 @@
+use axum::{
+    body::{to_bytes, Body},
+    http::{request::Parts, Request},
+};
+use futures_util::future::BoxFuture;
+use reach_gateway::viewer::{
+    AuthorizeOwner, DriverCall, LeaseOptions, Viewer, ViewerDriver, ViewerStream,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::sync::{Arc, Mutex};
+use tokio::sync::watch;
+use tower::ServiceExt;
+
+struct Owner;
+impl AuthorizeOwner for Owner {
+    fn authorize_owner<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async {
+            Some(
+                request
+                    .headers
+                    .get("x-fixture-owner")?
+                    .to_str()
+                    .ok()?
+                    .to_owned(),
+            )
+        })
+    }
+}
+
+struct Fake {
+    live: watch::Sender<bool>,
+    fixture: Mutex<(bool, Value, bool)>,
+    frames: watch::Sender<Option<Frame>>,
+    dispatches: Mutex<u64>,
+}
+impl Default for Fake {
+    fn default() -> Self {
+        Self {
+            live: watch::channel(true).0,
+            fixture: Mutex::default(),
+            frames: watch::channel(None).0,
+            dispatches: Mutex::default(),
+        }
+    }
+}
+impl ViewerDriver for Fake {
+    fn lifetime(&self) -> watch::Receiver<bool> {
+        self.live.subscribe()
+    }
+    fn load_issue(&self) -> Value {
+        self.fixture.lock().unwrap().1.clone()
+    }
+    fn call(&self, call: DriverCall) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            *self.dispatches.lock().unwrap() += 1;
+            match call {
+                DriverCall::Readiness => json!(self.fixture.lock().unwrap().0),
+                DriverCall::Tabs => Value::Null,
+                DriverCall::Viewport(body) if body == json!({"width":640,"height":480}) => {
+                    json!(204)
+                }
+                DriverCall::Paint(_) | DriverCall::Viewport(_) => json!(422),
+                DriverCall::SwitchTab(_) | DriverCall::Cancel => json!(404),
+                DriverCall::Input(body, _) if body == json!({"kind":"key","key":"Enter"}) => {
+                    json!({"status":204})
+                }
+                DriverCall::Input(_, _) => json!({"status":422}),
+                DriverCall::GiveBack if self.fixture.lock().unwrap().0 => {
+                    self.live.send_replace(false);
+                    json!(204)
+                }
+                DriverCall::GiveBack => json!(425),
+                DriverCall::End => json!(self.live.send_replace(false)),
+            }
+        })
+    }
+    fn open_stream(&self) -> BoxFuture<'_, Result<ViewerStream, u16>> {
+        Box::pin(async {
+            *self.dispatches.lock().unwrap() += 1;
+            if !self.fixture.lock().unwrap().2 {
+                return Err(502);
+            }
+            let frames = self.frames.subscribe();
+            self.frames.send_replace(Some(Frame {
+                width: 640,
+                height: 480,
+                jpeg: Bytes::from_static(&[0xff, 0xd8, 0xff, 0xd9]),
+            }));
+            Ok(ViewerStream {
+                metadata: json!({"streamId":"fixture-stream"}),
+                offered: Arc::new(AtomicU64::new(1)),
+                frames,
+            })
+        })
+    }
+    fn stop_stream<'a>(
+        &'a self,
+        _: &'a watch::Receiver<Option<reach_gateway::viewer::Frame>>,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
+    fn wrote<'a>(
+        &'a self,
+        _: &'a watch::Receiver<Option<reach_gateway::viewer::Frame>>,
+        _: u32,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn node_route_vectors() {
+    let fake = Arc::new(Fake::default());
+    let viewer = Viewer::new(
+        "https://fixture.invalid".to_owned(),
+        Arc::new(Owner),
+        Some("/connection"),
+        None,
+    )
+    .unwrap();
+    let lease = viewer
+        .attach(
+            LeaseOptions {
+                owner: "owner-a".to_owned(),
+                generic: false,
+                secondary: false,
+                site_origin: None,
+            },
+            fake.clone(),
+        )
+        .unwrap();
+    let app = axum::Router::new().nest("/native-login", viewer.router());
+    let vectors: Vec<Value> =
+        serde_json::from_str(include_str!("../../../contract/viewer_vectors.json")).unwrap();
+    for (index, case) in vectors.into_iter().enumerate() {
+        *fake.fixture.lock().unwrap() = (
+            case["ready"].as_bool().unwrap(),
+            case["issue"].clone(),
+            case["firstFrame"] == true,
+        );
+        let id = if case["target"] == "unknown" {
+            "00000000-0000-4000-8000-000000000000".to_owned()
+        } else {
+            lease.id.to_string()
+        };
+        let mut request = Request::builder()
+            .method(case["method"].as_str().unwrap())
+            .uri(format!(
+                "/native-login/{id}{}",
+                case["path"].as_str().unwrap()
+            ));
+        for (name, value) in case["headers"].as_object().unwrap() {
+            request = request.header(name, value.as_str().unwrap());
+        }
+        let body = if case["body"]["repeat"].is_number() {
+            json!({"fixture":"x".repeat(case["body"]["repeat"].as_u64().unwrap() as usize)})
+                .to_string()
+        } else {
+            case["body"].as_str().unwrap_or_default().to_owned()
+        };
+        let original_dispatches = *fake.dispatches.lock().unwrap();
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status().as_u16(),
+            case["status"].as_u64().unwrap() as u16,
+            "case {index}"
+        );
+        for name in [
+            "cache-control",
+            "referrer-policy",
+            "x-content-type-options",
+            "content-security-policy",
+            "content-type",
+            "content-length",
+            "etag",
+            "x-isoc-login-load",
+            "x-isoc-login-retry",
+            "location",
+            "x-accel-buffering",
+            "x-isoc-viewer-stream",
+        ] {
+            let expected = case["responseHeaders"][name]
+                .as_str()
+                .map(|s| s.replace("{id}", &id).replace("{stream}", "fixture-stream"));
+            assert_eq!(
+                response.headers().get(name).map(|v| v.to_str().unwrap()),
+                expected.as_deref(),
+                "case {index}: {name}"
+            );
+        }
+        let bytes = if case["firstFrame"] == true {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                response.into_body().into_data_stream().next(),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+        } else {
+            to_bytes(response.into_body(), 100_000).await.unwrap()
+        };
+        if let Some(expected) = case["bodySha256"].as_str() {
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                expected,
+                "case {index}"
+            );
+        }
+        assert!(!bytes
+            .windows(b"synthetic-credential".len())
+            .any(|slice| slice == b"synthetic-credential"));
+        if case["headers"]["x-fixture-owner"] != "owner-a"
+            || case["target"] == "unknown"
+            || matches!(case["status"].as_u64(), Some(400 | 403))
+        {
+            assert_eq!(
+                *fake.dispatches.lock().unwrap(),
+                original_dispatches,
+                "case {index} dispatched unadmitted input"
+            );
+        }
+    }
+    lease.revoke().await;
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/native-login/{}/", lease.id))
+                .header("x-fixture-owner", "owner-a")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+}
+
+use axum::body::Bytes;
+use futures_util::StreamExt;
+use reach_gateway::viewer::Frame;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+struct GatedOwner(AtomicBool);
+impl AuthorizeOwner for GatedOwner {
+    fn authorize_owner<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async {
+            if self.0.load(Ordering::Relaxed) {
+                Owner.authorize_owner(request).await
+            } else {
+                None
+            }
+        })
+    }
+}
+
+struct StreamFake {
+    live: watch::Sender<bool>,
+    frames: watch::Sender<Option<Frame>>,
+    writes: Mutex<Vec<u32>>,
+    stopped: AtomicBool,
+}
+impl ViewerDriver for StreamFake {
+    fn lifetime(&self) -> watch::Receiver<bool> {
+        self.live.subscribe()
+    }
+    fn load_issue(&self) -> Value {
+        Value::Null
+    }
+    fn call(&self, call: DriverCall) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            assert!(matches!(call, DriverCall::End));
+            json!(self.live.send_replace(false))
+        })
+    }
+    fn open_stream(&self) -> BoxFuture<'_, Result<ViewerStream, u16>> {
+        Box::pin(async {
+            Ok(ViewerStream {
+                metadata: json!({"streamId":"fixture-stream","tabId":"fixture-tab","tabOrigin":"https://target.invalid"}),
+                offered: Arc::new(AtomicU64::new(3)),
+                frames: self.frames.subscribe(),
+            })
+        })
+    }
+    fn stop_stream<'a>(&'a self, _: &'a watch::Receiver<Option<Frame>>) -> BoxFuture<'a, ()> {
+        Box::pin(async {
+            self.stopped.store(true, Ordering::Relaxed);
+        })
+    }
+    fn wrote<'a>(&'a self, _: &'a watch::Receiver<Option<Frame>>, count: u32) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.writes.lock().unwrap().push(count);
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_backpressure_heartbeat_and_owner_recheck() {
+    let owner = Arc::new(GatedOwner(AtomicBool::new(true)));
+    let notes = Arc::new(Mutex::new(Vec::new()));
+    let diagnostics = notes.clone();
+    let viewer = Viewer::new(
+        "https://fixture.invalid".to_owned(),
+        owner.clone(),
+        None,
+        Some(Arc::new(move |reason, fields| {
+            diagnostics.lock().unwrap().push((reason, fields.to_vec()))
+        })),
+    )
+    .unwrap();
+    let driver = Arc::new(StreamFake {
+        live: watch::channel(true).0,
+        frames: watch::channel(None).0,
+        writes: Mutex::default(),
+        stopped: AtomicBool::new(false),
+    });
+    let lease = viewer
+        .attach(
+            LeaseOptions {
+                owner: "owner-a".to_owned(),
+                generic: false,
+                secondary: false,
+                site_origin: Some("https://fixture-site.invalid".to_owned()),
+            },
+            driver.clone(),
+        )
+        .unwrap();
+    let response = viewer
+        .router()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/{}/stream", lease.id))
+                .header("x-fixture-owner", "owner-a")
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    for (key, value) in [
+        ("content-type", "application/octet-stream"),
+        ("x-accel-buffering", "no"),
+        ("x-isoc-viewer-stream", "fixture-stream"),
+        ("x-isoc-viewer-tab", "fixture-tab"),
+        ("x-isoc-viewer-origin", "https://target.invalid"),
+    ] {
+        assert_eq!(response.headers()[key], value);
+    }
+    let mut body = response.into_body().into_data_stream();
+    for index in 1..=3 {
+        driver.frames.send_replace(Some(Frame {
+            width: 640,
+            height: 480,
+            jpeg: Bytes::from(vec![0xff, 0xd8, index]),
+        }));
+    }
+    assert_eq!(
+        body.next().await.unwrap().unwrap().as_ref(),
+        [0, 0, 0, 3, 0, 0, 0, 1, 2, 128, 1, 224, 255, 216, 3]
+    );
+    assert_eq!(
+        body.next().await.unwrap().unwrap().as_ref(),
+        [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]
+    );
+    assert_eq!(*driver.writes.lock().unwrap(), [1, 1]);
+    owner.0.store(false, Ordering::Relaxed);
+    driver.frames.send_replace(Some(Frame {
+        width: 1,
+        height: 1,
+        jpeg: Bytes::from_static(&[0xff, 0xd8]),
+    }));
+    assert!(body.next().await.unwrap().is_err());
+    tokio::task::yield_now().await;
+    assert!(driver.stopped.load(Ordering::Relaxed));
+    assert_eq!(*driver.writes.lock().unwrap(), [1, 1]);
+    let notes = notes.lock().unwrap();
+    assert_eq!(
+        notes.iter().map(|(reason, _)| *reason).collect::<Vec<_>>(),
+        ["stream_started", "first_frame", "stream_closed"]
+    );
+}
