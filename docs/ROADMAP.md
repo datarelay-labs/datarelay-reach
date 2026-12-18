@@ -6,7 +6,8 @@
 
 ### Platform checkpoint (2026-12-18 UTC)
 
-- WS4 remains open. Draft #98 at `f239021` binds `native_preview_query` but excludes `execute_operation`. See [the integration checks](NATIVE_API_WORK_SESSION_INTEGRATION.md#6-lane-status-2026-12-18). No merged candidate or W12 evidence.
+- WS4 remains open. Draft #98 at `b589344` binds `native_preview_query` but excludes `execute_operation`. See [the integration checks](NATIVE_API_WORK_SESSION_INTEGRATION.md#6-lane-status-2026-12-18). No merged candidate or W12 evidence.
+- [Post-soak synthetic checks](TEST_PLAN.md#post-soak-concurrency-and-recovery-2026-12-18-utc) passed at 2/5/10 members and 2/5/10 jobs. The full-pool OAuth test covers 4 and 20 grants. Cold-open latency remains a measurement to track.
 - WS5 remains open. Use [the live run sequence](TEST_PLAN.md#live-run-sequence-for-ws5) on one dev candidate with separate ChatGPT and Claude records. The fixture comparison, five-member worker soak and live mixed workload have separate verdicts.
 - NR4/NR5 remain open. [Outstanding Windows checks](TEST_PLAN.md#outstanding-windows-checks) distinguish completed single-session evidence from multi-user qualification. Desktop ownership remains per member and target. The browser work-session contract does not isolate two jobs sharing one desktop.
 

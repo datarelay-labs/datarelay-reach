@@ -482,3 +482,102 @@ async fn stale_grants_are_ended_in_the_sealed_file_and_valid_ones_stay() {
     assert!(store.load().unwrap().unwrap().grants.is_empty());
     assert_eq!(provider.sweep_stale().await, 0);
 }
+
+#[tokio::test]
+async fn full_grant_pool_refuses_without_eviction_and_reuses_a_revoked_slot() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../contract/oauth_flow.json")).unwrap();
+    let resource = fixture["resource"].as_str().unwrap();
+    let callback = fixture["callback"].as_str().unwrap();
+    for limit in [4, 20] {
+        let mut config = EnrollmentConfig::new(
+            Discovery::new(resource, false).unwrap(),
+            CallbackPolicy::new(&[callback.to_owned()]).unwrap(),
+        );
+        if limit == 20 {
+            config.max_grants = limit;
+        }
+        let runtime = Arc::new(OAuthRuntime::default());
+        runtime.approve.store(true, Ordering::Relaxed);
+        let provider = Enrollment::new(config, runtime, None).unwrap();
+        let app = provider.router();
+        let registration = Request::post("/register")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"redirect_uris":[callback],"token_endpoint_auth_method":"none"}).to_string(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(registration).await.unwrap();
+        assert!(response.status().is_success());
+        let client: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 16384).await.unwrap()).unwrap();
+        let client_id = client["client_id"].as_str().unwrap();
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([
+                ("client_id", client_id),
+                ("redirect_uri", callback),
+                ("response_type", "code"),
+                ("code_challenge", fixture["challenge"].as_str().unwrap()),
+                ("code_challenge_method", "S256"),
+                ("resource", resource),
+            ])
+            .finish();
+        let mut tokens = Vec::<String>::new();
+        for attempt in 0..limit + 2 {
+            let request = Request::get(format!("/authorize?{query}"))
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), 302);
+            let redirect = Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();
+            assert_eq!(redirect.as_str().split('?').next(), Some(callback));
+            if attempt == limit {
+                let error: HashMap<_, _> = redirect.query_pairs().collect();
+                assert!(!error.contains_key("code"));
+                assert_eq!(error["error"], "temporarily_unavailable");
+                assert_eq!(error["error_description"], "Enrollment capacity reached");
+                assert!(tokens
+                    .iter()
+                    .all(|token| provider.authorize_token(token).is_some()));
+                let first = tokens.remove(0);
+                let connection = provider.authorize_token(&first).unwrap();
+                provider
+                    .revoke_connection(&connection, GrantEnd::Terminal)
+                    .await;
+                assert!(provider.authorize_token(&first).is_none());
+                continue;
+            }
+            assert!(!redirect.query_pairs().any(|(key, _)| key == "error"));
+            let code = redirect
+                .query_pairs()
+                .find(|(key, _)| key == "code")
+                .unwrap()
+                .1;
+            let form = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([
+                    ("grant_type", "authorization_code"),
+                    ("client_id", client_id),
+                    ("code", code.as_ref()),
+                    ("code_verifier", fixture["verifier"].as_str().unwrap()),
+                    ("redirect_uri", callback),
+                    ("resource", resource),
+                ])
+                .finish();
+            let exchange = Request::post("/token")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(form))
+                .unwrap();
+            let reply = app.clone().oneshot(exchange).await.unwrap();
+            assert_eq!(reply.status(), 200);
+            let issued: Value =
+                serde_json::from_slice(&to_bytes(reply.into_body(), 16384).await.unwrap()).unwrap();
+            tokens.push(issued["access_token"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(tokens.len(), limit);
+        let connections: std::collections::HashSet<_> = tokens
+            .iter()
+            .map(|token| provider.authorize_token(token).unwrap())
+            .collect();
+        assert_eq!(connections.len(), limit);
+    }
+}

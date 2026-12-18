@@ -88,6 +88,27 @@ Method: the same driver (`tests/support/work_sessions_driver.mjs`, scenarios `me
 - Not explained: the Core process is about 9 MB larger (PSS 26.5 against 17.6 MB at two, 27.8 against 19.0 at four) and grows about 0.4 MB per additional work session (30.1 MB at ten). The only source commits between c0d52b2 and HEAD are the two work session commits; no attribution was made, and it is small against 77 to 90 MB per browser.
 - Limits of this evidence: one fixture site on loopback; no real site, tenant or latency to one; the Core limit of four grants means members cannot be compared with the baseline beyond four browsers; the Core RSS growth over hours is the 24 h soak's question, not this one's.
 
+## Post-soak concurrency and recovery (2026-12-18 UTC)
+
+Synthetic L2 only, release build `c35fdc3` on dev-atlas (8 vCPU, load1 1.79 before build). The first sweep below ran serially after the soak. Members sign in cold with separate grants and sites. Jobs are one member's work sessions restoring the same saved sign-in. Member runs above four use `max_grants=20` and `max_workers=40`. The dev service has ten workers and was not used. Every row opened the expected browser count and returned to zero. All six scenarios passed.
+
+| Group | Open p50/95/99 ms | Operation p50/95/99 ms | Reopen p50/95/99 ms | Close all ms | Browser CPU s | Browser RSS/PSS MiB, FDs | Core RSS/PSS MiB, FDs working → closed |
+|---|---|---|---|---:|---:|---|---|
+| 2 members | 2813/2877/2877 | 358/2146/2146 | 5853/5881/5881 | 822 | 3.6 | 858/218, 396 | 20.8/18.3, 31 → 21.1/18.6, 13 |
+| 5 members | 3711/3970/3970 | 757/2385/2385 | 6986/7096/7096 | 2165 | 8.7 | 2151/437, 990 | 22.8/20.4, 61 → 23.5/21.0, 16 |
+| 10 members | 7908/9155/9155 | 2213/5248/5344 | 9307/10441/10441 | 5330 | 18.5 | 4293/785, 1980 | 25.8/23.3, 109 → 27.3/24.9, 12 |
+| 2 jobs | 5737/5798/5798 | 357/1624/1624 | — | 841 | 3.4 | 855/216, 392 | 21.0/18.5, 31 → 21.3/18.8, 13 |
+| 5 jobs | 6751/6889/6889 | 576/2144/2144 | — | 1971 | 9.3 | 2138/454, 980 | 22.4/19.8, 61 → 23.0/20.5, 16 |
+| 10 jobs | 8381/8865/8865 | 858/2565/2593 | — | 3470 | 18.0 | 4279/781, 1960 | 24.5/22.0, 111 → 25.7/23.3, 21 |
+
+Operations pool tenant navigation and observation timings. Nearest-rank tails on these small samples often coincide with the maximum. RSS double-counts shared pages. CPU sums ticks in live browser trees at measurement. Close includes sequential requests and the wait for zero browsers. Core memory stayed allocated immediately after close. The worker soak did not measure Core retention.
+
+The two-member comparison against `c0d52b2` used three runs per build, alternating order after the first sweep. Median per-run operation p50/p95 was 358/1613 ms vs 350/1610 ms. First-run candidate p95 of 2146 ms did not repeat (1613 and 1561 ms). Median cold-open p50 increased from 2310 to 2623 ms (+13.5%, attribution unresolved). Median Core PSS was 18.3 vs 17.6 MiB, so the earlier 9 MiB difference did not recur. The baseline cannot accommodate five or ten grants. Do not extrapolate the 10-member tail to a production service.
+
+The separate Gateway test `full_grant_pool_refuses_without_eviction_and_reuses_a_revoked_slot` issues four grants at the default and twenty at the configured maximum. At both limits the next authorization redirects to the registered callback with `temporarily_unavailable` and no code. Every existing token stays valid. After revocation the old token fails and a new grant restores the original count of distinct connections. This is a synthetic single-client capacity check. It does not establish actual dual-client readiness.
+
+Also passed on the fixture: required binding and journal reconciliation (15 checks), reconnect and restart (9 + 8), foreign reference/artifact rejection and close isolation (29). Server logs are in `~/reach-work/codex-delegation/{wp2,paired}.log`. Real client, PoC-APAC and Windows acceptance are still pending.
+
 ## O-22 final integration round (2026-12-17, after the independent review of 9c0eae5)
 
 Scope of this round: the OAuth grant ceiling, request-level evidence for work binding, how the running soak and other work on
