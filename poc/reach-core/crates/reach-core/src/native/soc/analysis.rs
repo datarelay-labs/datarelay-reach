@@ -2342,11 +2342,15 @@ mod tests {
         );
     }
     #[test]
-    fn case_source_followup_preserves_twenty_four_associations_across_two_inventories() {
+    fn case_source_followup_preserves_membership_across_inventory_and_source_page_boundaries() {
+        assert_case_source_followup_with_continuations(24);
+        assert_case_source_followup_with_continuations(30);
+    }
+    fn assert_case_source_followup_with_continuations(count: usize) {
         let (p, mut r, _) = fixture();
         let page = r["data"]["pages"][0].clone();
         let prototype = &page["associated_alerts"][0];
-        let rows = (0..24)
+        let rows = (0..count)
             .map(|i| {
                 let mut row = prototype.clone();
                 row["id"] = json!(format!("alert-{i:02}"));
@@ -2360,8 +2364,8 @@ mod tests {
                 let mut page = page.clone();
                 let offset = chunk * 20;
                 page["associated_alerts"] = json!(slice);
-                page["alert_count"] = json!(24);
-                page["observed_association_count"] = json!(24);
+                page["alert_count"] = json!(count);
+                page["observed_association_count"] = json!(count);
                 page["association_coverage"] = json!("partial");
                 page["offset"] = json!(offset);
                 page["next_offset"] = if offset + slice.len() < rows.len() {
@@ -2378,16 +2382,17 @@ mod tests {
             "reported_alert_count",
             "observed_association_count",
         ] {
-            r["data"][field] = json!(24);
+            r["data"][field] = json!(count);
         }
         assert!(valid_result("internal.soc.selected_case_inventory", &p, &r));
         let origin = json!({"format":"reach-native-soc-report-v1","operation":"internal.soc.selected_case_inventory","parameters":p,"result":r});
-        let plan = derive_source_followup("tenant-a", &origin, None, &[]).unwrap();
+        let mut previous = None;
         let mut seen = Vec::new();
         for (chunk, slice) in rows.chunks(4).enumerate() {
             let offset = chunk * 4;
-            let mut parameters = plan.inputs[0]["parameters"].clone();
-            parameters["offset"] = json!(offset);
+            let plan = derive_source_followup("tenant-a", &origin, previous.as_ref(), &[]).unwrap();
+            let parameters = &plan.inputs[0]["parameters"];
+            assert_eq!(parameters["offset"], json!(offset));
             let mut data = inventory[0].clone();
             data["offset"] = json!(offset);
             data["next_offset"] = if offset + slice.len() < rows.len() {
@@ -2411,23 +2416,41 @@ mod tests {
             let result = json!({"status":"OK","data":data});
             assert!(valid_result(
                 "internal.soc.selected_case_alerts",
-                &parameters,
+                parameters,
                 &result
             ));
-            assert!(plan.matches(&parameters, &result));
+            assert!(plan.matches(parameters, &result));
+            let bundle = json!({
+                "format":"reach-native-soc-source-bundle-v1","operation":"internal.soc.selected_case_alerts",
+                "site_id":"site","page_id":"page","allocation_sha256":"allocation","observed_at_ms":1500+offset,
+                "parameters":parameters,"pages":[{"parameters":parameters,"result":result,"observed_at_ms":1500+offset}],
+                "next_offset":result["data"]["next_offset"]});
+            assert!(valid_source_bundle(&bundle));
             if offset == 20 {
-                // The final page can be individually valid, with the same
+                // A page can be individually valid, with the same
                 // count and cursor, and still contain the wrong member.
                 let mut replaced = result.clone();
                 replaced["data"]["associated_alerts"][0]["id"] = json!("alert-19");
                 assert!(valid_result(
                     "internal.soc.selected_case_alerts",
-                    &parameters,
+                    parameters,
                     &replaced
                 ));
-                assert!(!plan.matches(&parameters, &replaced));
+                assert!(!plan.matches(parameters, &replaced));
+                let mut wrong_bundle = bundle.clone();
+                wrong_bundle["pages"][0]["result"] = replaced;
+                assert!(valid_source_bundle(&wrong_bundle));
+                assert_eq!(
+                    derive_source_followup("tenant-a", &origin, Some(&wrong_bundle), &[]).err(),
+                    Some("REVISION_CHANGED")
+                );
             }
+            previous = Some(bundle);
         }
+        assert_eq!(
+            derive_source_followup("tenant-a", &origin, previous.as_ref(), &[]).err(),
+            Some("NOT_OBSERVED")
+        );
         assert_eq!(
             seen,
             rows.iter().map(|row| row["id"].clone()).collect::<Vec<_>>()
