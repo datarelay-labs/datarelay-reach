@@ -7657,11 +7657,29 @@ async fn run_fixture(mode: Fault) {
                         bounds(),
                     )
                     .await;
-                assert_eq!(
-                    actual,
-                    json!({"status":"VERIFIED","data":{"id":assigned}}),
-                    "{actual}"
-                );
+                let expected = if operation == "ath.definition.create" {
+                    // Saving an ATH re-reads the definition from the provider and
+                    // reports it with execution and publication still unverified.
+                    let reread = workers
+                        .read_native_ath(
+                            &scope,
+                            &id,
+                            &page,
+                            crate::native::AthRead::WatcherDefinition(assigned),
+                            bounds(),
+                        )
+                        .await;
+                    assert_eq!(reread["status"], "OK", "{reread}");
+                    for field in ["name", "query_id", "interval_minutes", "minimum_hits"] {
+                        assert_eq!(reread["data"][field], parameters[field], "{field}");
+                    }
+                    assert_eq!(reread["data"]["active"], false);
+                    json!({"status":"VERIFIED","data":{"id":assigned,"definition":reread["data"],
+                        "state":"saved_and_reread","execution":"unverified","publication":"unverified"}})
+                } else {
+                    json!({"status":"VERIFIED","data":{"id":assigned}})
+                };
+                assert_eq!(actual, expected, "{actual}");
                 assert_eq!(
                     workers
                         .execute_native_creation(
