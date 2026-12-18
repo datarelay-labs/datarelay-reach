@@ -2126,6 +2126,78 @@ async fn run_fixture(mode: Fault) {
                 id: &first_id,
                 sha256: &last_sha,
             };
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "case-evidence-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let counts_before: Value = serde_json::from_str(&line).unwrap();
+            let status = workers
+                .native_soc_case_evidence_prefix(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &target,
+                    std::slice::from_ref(&first),
+                    bounds(),
+                )
+                .await;
+            assert_eq!(status["status"], "OK", "{status}");
+            assert_eq!(status["data"]["collection_state"], "retained_prefix");
+            assert_eq!(status["data"]["retained_source_document_count"], 32);
+            assert_eq!(status["data"]["next_offset"], 32);
+            let complete = workers
+                .native_soc_case_evidence_prefix(
+                    &scope,
+                    &id,
+                    &page,
+                    "tenant-a",
+                    &target,
+                    &[first.clone(), last.clone()],
+                    bounds(),
+                )
+                .await;
+            assert_eq!(complete["status"], "OK", "{complete}");
+            assert_eq!(
+                complete["data"]["collection_state"],
+                "retained_observed_set"
+            );
+            assert_eq!(complete["data"]["retained_source_document_count"], 36);
+            assert_eq!(
+                complete["data"]["source_receipts"][1]["source_start_offset"],
+                32
+            );
+            assert_eq!(
+                complete["data"]["source_receipts"][1]["source_document_count"],
+                4
+            );
+            assert!(complete["data"]["next_offset"].is_null());
+            assert_eq!(complete["data"]["original_event_coverage"], "unverified");
+            for (receipts, error) in [
+                (vec![last.clone()], "REVISION_CHANGED"),
+                (vec![first.clone(), first.clone()], "INVALID_INPUT"),
+                (vec![wrong.clone()], "ARTIFACT_UNAVAILABLE"),
+            ] {
+                let rejected = workers
+                    .native_soc_case_evidence_prefix(
+                        &scope,
+                        &id,
+                        &page,
+                        "tenant-a",
+                        &target,
+                        &receipts,
+                        bounds(),
+                    )
+                    .await;
+                assert_eq!(rejected, json!({"status":error}));
+            }
+            writeln!(fixture.0.stdin.as_mut().unwrap(), "case-evidence-count").unwrap();
+            line.clear();
+            output.read_line(&mut line).unwrap();
+            let counts_after: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(
+                counts_after, counts_before,
+                "retained recovery must not call upstream"
+            );
             let refusal = workers
                 .native_soc_resume_case_evidence(
                     &scope,

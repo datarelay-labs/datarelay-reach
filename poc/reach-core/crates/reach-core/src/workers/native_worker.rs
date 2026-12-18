@@ -812,6 +812,67 @@ impl Workers {
         .await
     }
 
+    /// Recover an existing evidence prefix with no upstream request. The
+    /// exact retained files, not caller-supplied offsets, establish coverage.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) async fn native_soc_case_evidence_prefix(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        origin: &crate::native::AnalysisSource<'_>,
+        prefix: &[crate::native::AnalysisSource<'_>],
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        let Some(transport) = self.pin_native(scope, site).await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        if !transport.tenant_current(page, tenant) {
+            return crate::tools::status("FORBIDDEN");
+        }
+        let Some(artifacts) = transport.artifacts().await else {
+            return crate::tools::status("ROUTE_UNAVAILABLE");
+        };
+        let allocation =
+            soc_analysis::allocation_digest(scope, &transport.lease, &transport.record);
+        let check = || {
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                Err("DEADLINE_REACHED")
+            } else if !transport.tenant_current(page, tenant) {
+                Err("ROUTE_UNAVAILABLE")
+            } else {
+                Ok(())
+            }
+        };
+        let result = tokio::task::block_in_place(|| {
+            crate::native::load_case_evidence_prefix(
+                &mut artifacts.lock().unwrap(),
+                origin,
+                prefix,
+                tenant,
+                site,
+                page,
+                &allocation,
+                now(),
+                check,
+            )
+        });
+        if let Err(code) = check() {
+            return self.finish_native_scope(scope, crate::tools::status(code));
+        }
+        if !transport.current().await {
+            return self.finish_native_scope(scope, crate::tools::status("ROUTE_UNAVAILABLE"));
+        }
+        let answer = match result {
+            Ok(data) => {
+                crate::pages::annotate(json!({"status":"OK","data":data}), site, Some(page))
+            }
+            Err(code) => crate::tools::status(code),
+        };
+        self.finish_native_artifact(scope, answer)
+    }
+
     /// Resume a bounded Case evidence segment using only the original inventory
     /// and the last retained source-bundle receipt. No offset is caller-authoritative.
     #[allow(dead_code, clippy::too_many_arguments)]

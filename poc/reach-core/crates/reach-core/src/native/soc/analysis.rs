@@ -1340,6 +1340,33 @@ fn derive_source_followup(
     }
     Ok(plan)
 }
+fn load_followup_receipt<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    source: &AnalysisSource<'_>,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now_ms: u64,
+) -> Result<Value, &'static str> {
+    let reach_artifact::ReadOutcome::Data {
+        metadata,
+        bytes,
+        range_start: Some(0),
+        ..
+    } = store.read(
+        source.id,
+        &reach_artifact::ReadOptions {
+            offset: Some(0),
+            limit: Some(4 * 1024 * 1024),
+            defer_delivery: true,
+        },
+    )
+    else {
+        return Err("ARTIFACT_UNAVAILABLE");
+    };
+    receipt_value(source, &metadata, &bytes, site, page, allocation, now_ms)
+        .ok_or("ARTIFACT_UNAVAILABLE")
+}
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn load_source_followup<E: reach_artifact::Env>(
     store: &mut reach_artifact::ArtifactStore<E>,
@@ -1352,29 +1379,95 @@ pub(crate) fn load_source_followup<E: reach_artifact::Env>(
     allocation: &str,
     now_ms: u64,
 ) -> Result<SourceFollowup, &'static str> {
-    let mut load = |source: &AnalysisSource<'_>| {
-        let reach_artifact::ReadOutcome::Data {
-            metadata,
-            bytes,
-            range_start: Some(0),
-            ..
-        } = store.read(
-            source.id,
-            &reach_artifact::ReadOptions {
-                offset: Some(0),
-                limit: Some(4 * 1024 * 1024),
-                defer_delivery: true,
-            },
-        )
-        else {
-            return Err("ARTIFACT_UNAVAILABLE");
-        };
-        receipt_value(source, &metadata, &bytes, site, page, allocation, now_ms)
-            .ok_or("ARTIFACT_UNAVAILABLE")
-    };
-    let v = load(origin)?;
-    let prior = previous.map(&mut load).transpose()?;
+    let v = load_followup_receipt(store, origin, site, page, allocation, now_ms)?;
+    let prior = previous
+        .map(|p| load_followup_receipt(store, p, site, page, allocation, now_ms))
+        .transpose()?;
     derive_source_followup(tenant, &v, prior.as_ref(), refs)
+}
+
+fn admit_case_prefix_bundle(
+    plan: &SourceFollowup,
+    tenant: &str,
+    mut expected_offset: u64,
+    bundle: &Value,
+) -> Result<u64, &'static str> {
+    if !valid_source_bundle(bundle)
+        || bundle["parameters"]["selected_tenant_id"] != tenant
+        || bundle["parameters"]["offset"].as_u64() != Some(expected_offset)
+    {
+        return Err("REVISION_CHANGED");
+    }
+    for page in bundle["pages"].as_array().ok_or("INVALID_INPUT")? {
+        if !plan.matches(&page["parameters"], &page["result"]) {
+            return Err("REVISION_CHANGED");
+        }
+        let documents = page["result"]["data"]["associated_alerts"]
+            .as_array()
+            .ok_or("INVALID_INPUT")?;
+        expected_offset = expected_offset
+            .checked_add(documents.len() as u64)
+            .ok_or("INVALID_INPUT")?;
+    }
+    Ok(expected_offset)
+}
+
+/// Reconstruct only a contiguous prefix from independently retained
+/// artifacts. A final bundle's numeric offset cannot authorize prior coverage.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_case_evidence_prefix<E: reach_artifact::Env>(
+    store: &mut reach_artifact::ArtifactStore<E>,
+    origin: &AnalysisSource<'_>,
+    prefix: &[AnalysisSource<'_>],
+    tenant: &str,
+    site: &str,
+    page: &str,
+    allocation: &str,
+    now_ms: u64,
+    check: impl Fn() -> Result<(), &'static str>,
+) -> Result<Value, &'static str> {
+    if prefix.is_empty() || prefix.len() > MAX_CASE_SOURCE_PAGES {
+        return Err("INVALID_INPUT");
+    }
+    check()?;
+    let inventory = load_followup_receipt(store, origin, site, page, allocation, now_ms)?;
+    let plan = derive_source_followup(tenant, &inventory, None, &[])?;
+    let (case_id, reported, observed, 0) = plan.case_resume_context().ok_or("INVALID_INPUT")?
+    else {
+        return Err("INVALID_INPUT");
+    };
+    let mut seen = HashSet::from([origin.id]);
+    let mut receipts = Vec::with_capacity(prefix.len());
+    let mut end = 0u64;
+    let mut observed_at = inventory["observed_at_ms"]
+        .as_u64()
+        .ok_or("INVALID_INPUT")?;
+    for source in prefix {
+        check()?;
+        if end >= observed || !seen.insert(source.id) {
+            return Err("INVALID_INPUT");
+        }
+        let bundle = load_followup_receipt(store, source, site, page, allocation, now_ms)?;
+        let first_time = bundle["pages"][0]["observed_at_ms"]
+            .as_u64()
+            .ok_or("INVALID_INPUT")?;
+        if first_time < observed_at {
+            return Err("REVISION_CHANGED");
+        }
+        let start = end;
+        end = admit_case_prefix_bundle(&plan, tenant, start, &bundle)?;
+        observed_at = bundle["observed_at_ms"].as_u64().ok_or("INVALID_INPUT")?;
+        receipts.push(json!({"id":source.id,"sha256":source.sha256,
+            "source_start_offset":start,"source_document_count":end-start}));
+    }
+    check()?;
+    Ok(json!({"case_id":case_id,"selected_tenant_id":tenant,
+        "target_receipt":{"id":origin.id,"sha256":origin.sha256},
+        "source_receipts":receipts,"reported_alert_count":reported,"observed_alert_count":observed,
+        "retained_source_document_count":end,"next_offset":if end==observed {None}else{Some(end)},
+        "collection_state":if end==observed {"retained_observed_set"} else {"retained_prefix"},
+        "original_event_coverage":"unverified","completeness":"unverified","snapshot":"non_atomic",
+        "execution_authority":"unverified","effect":"none"}))
 }
 
 /// Read only within the caller's pinned member/site artifact store.
