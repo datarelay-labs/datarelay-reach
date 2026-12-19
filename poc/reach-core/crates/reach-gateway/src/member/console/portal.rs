@@ -411,6 +411,35 @@ pub(super) fn administration(member: &str, data: &Summary) -> String {
     )
 }
 
+/// Open Work that waits for the person: a browser under human control and a desktop sign-in that is pending. Read from the
+/// Core's own state; nothing here is a request to act on the member's behalf.
+pub(super) fn session_attention(names: &HashMap<String, String>, data: &Summary) -> String {
+    let mut out = String::new();
+    for work in &data.works {
+        for browser in work
+            .browsers
+            .iter()
+            .filter(|b| b.control.starts_with("Human"))
+        {
+            out.push_str(&format!(
+                r#"<li><a href="{PREFIX}/portal/target">{}</a> · {} · {}</li>"#,
+                escape(&work.label),
+                named(names, &browser.site),
+                escape(browser.control)
+            ));
+        }
+    }
+    for desktop in data.desktops.iter().filter(|d| d.login.is_some()) {
+        out.push_str(&format!(
+            r#"<li><a href="{PREFIX}/portal/target">{}</a> · IronRDP {} · desktop sign-in {}</li>"#,
+            escape(&desktop.work_label),
+            named(names, &desktop.id),
+            escape(desktop.login.unwrap_or_default())
+        ));
+    }
+    out
+}
+
 async fn page(State(c): State<Console>, Path(page): Path<String>, headers: HeaderMap) -> Response {
     let Some((a, cookie)) = actor(&c, &headers) else {
         return failure("EXPIRED");
@@ -558,6 +587,7 @@ fn summary(
             let sites = c.sites.as_ref().ok_or("UNAVAILABLE")?.list(&a.member)?;
             let mut attention = String::new();
             let mut ready = 0;
+            let names = app_names(c, a, api);
             let registered = sites.len();
             for site in sites {
                 let state = c
@@ -574,6 +604,7 @@ fn summary(
                     ))
                 }
             }
+            attention.push_str(&session_attention(&names, &data));
             out.push_str(&format!(r#"<h1>Overview</h1><p>{ready} ready applications · {} active grants · {} open Work sessions</p>{}<h2>Needs attention</h2><ul>{attention}</ul>"#,data.grants.len(),data.works.len(),flow(registered,ready,data.desktop_targets.len(),data.grants.len(),data.works.len())));
         }
     }
@@ -877,4 +908,65 @@ fn administration_counts_targets_not_work_rows_and_names_the_deployed_engines() 
         },
     );
     assert!(native.contains("Native API deployed"), "{native}");
+}
+
+#[test]
+fn work_waiting_for_the_person_is_listed_with_names_and_only_then() {
+    let names = HashMap::from([
+        ("s1".to_owned(), "Sales".to_owned()),
+        ("t1".to_owned(), "Lab <PC>".to_owned()),
+    ]);
+    let browser = |site: &str, control: &'static str| Browser {
+        site: site.into(),
+        ready: control.starts_with("AI"),
+        control,
+        native: "off",
+    };
+    let mut data = Summary::default();
+    data.works.push(Work {
+        id: "w1".into(),
+        label: "Report".into(),
+        generation: 1,
+        created: 0,
+        last_used: 0,
+        browsers: vec![
+            browser("s1", "Human · awaiting return"),
+            browser("s2", "AI · signed in"),
+        ],
+    });
+    data.desktops.push(Desktop {
+        id: "t1".into(),
+        alias: "Lab <PC>".into(),
+        work: "w1".into(),
+        work_label: "Report".into(),
+        generation: 1,
+        state: "none".into(),
+        login: Some("link_pending"),
+        control: "none".into(),
+    });
+    data.desktops.push(Desktop {
+        id: "t2".into(),
+        alias: "Idle".into(),
+        work: "w1".into(),
+        work_label: "Report".into(),
+        generation: 1,
+        state: "none".into(),
+        login: None,
+        control: "none".into(),
+    });
+    let html = session_attention(&names, &data);
+    assert!(
+        html.contains("Sales") && html.contains("Human · awaiting return"),
+        "{html}"
+    );
+    assert!(
+        html.contains("Lab &lt;PC&gt;") && html.contains("link_pending"),
+        "{html}"
+    );
+    assert!(html.contains("Report"), "{html}");
+    assert!(
+        !html.contains("AI · signed in") && !html.contains("Idle") && !html.contains("s2"),
+        "{html}"
+    );
+    assert_eq!(session_attention(&names, &Summary::default()), "");
 }
