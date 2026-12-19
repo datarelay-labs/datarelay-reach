@@ -1,0 +1,6462 @@
+{
+  "scenarios": [
+    {
+      "name": "upload lifecycle",
+      "config": {
+        "limits": {
+          "file": 100,
+          "binding": 150,
+          "global": 300,
+          "items": 3,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 1000,
+          "redelivery": 300
+        }
+      },
+      "ops": [
+        {
+          "op": "put",
+          "u": 1,
+          "name": "a.txt",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "0123456789",
+            "n": 1
+          },
+          "offset": 0,
+          "len": 6
+        },
+        {
+          "op": "list"
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "a.txt",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "0123456789",
+            "n": 1
+          },
+          "offset": 6,
+          "len": 4
+        },
+        {
+          "op": "list"
+        },
+        {
+          "op": "read",
+          "ref": 1
+        },
+        {
+          "op": "advance",
+          "ms": 100
+        },
+        {
+          "op": "read",
+          "ref": 1
+        },
+        {
+          "op": "advance",
+          "ms": 500
+        },
+        {
+          "op": "list"
+        },
+        {
+          "op": "read",
+          "ref": 1
+        },
+        {
+          "op": "usage"
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 6,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "artifacts": []
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 10,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:1>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "a.txt",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882",
+            "uri": "isoc-artifact://upload/<id:1>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "artifacts": [
+              {
+                "bytes": 10,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "id": "<id:1>",
+                "kind": "upload",
+                "mime_source": "client",
+                "mime_type": "application/octet-stream",
+                "name": "a.txt",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882",
+                "uri": "isoc-artifact://upload/<id:1>"
+              }
+            ]
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "0123456789"
+            },
+            "metadata": {
+              "bytes": 10,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.000Z",
+              "id": "<id:1>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "a.txt",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882",
+              "uri": "isoc-artifact://upload/<id:1>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "now": 1700000000100
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "0123456789"
+            },
+            "metadata": {
+              "bytes": 10,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:20.300Z",
+              "id": "<id:1>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "a.txt",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882",
+              "uri": "isoc-artifact://upload/<id:1>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "now": 1700000000600
+        },
+        {
+          "data": {
+            "artifacts": []
+          },
+          "status": "OK"
+        },
+        {
+          "expired_at": "2023-11-14T22:13:20.300Z",
+          "kind": "upload",
+          "message": "Create or download the file again.",
+          "status": "ARTIFACT_EXPIRED"
+        },
+        {
+          "binding": 0,
+          "global": 0
+        }
+      ]
+    },
+    {
+      "name": "upload refusals",
+      "config": {
+        "limits": {
+          "file": 100,
+          "binding": 150,
+          "global": 300,
+          "items": 3,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 1000,
+          "redelivery": 300
+        }
+      },
+      "ops": [
+        {
+          "op": "put",
+          "u": 2,
+          "name": "b.txt",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "abcdef",
+            "n": 1
+          },
+          "offset": 0,
+          "len": 3,
+          "sha": "bad"
+        },
+        {
+          "op": "put",
+          "u": 2,
+          "name": "b.txt",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "abcdef",
+            "n": 1
+          },
+          "offset": 0,
+          "len": 3
+        },
+        {
+          "op": "put",
+          "u": 2,
+          "name": "other.txt",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "abcdef",
+            "n": 1
+          },
+          "offset": 3,
+          "len": 3
+        },
+        {
+          "op": "put",
+          "u": 3,
+          "name": "b.txt",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "abcdef",
+            "n": 1
+          },
+          "offset": 0,
+          "len": 3,
+          "sha": "bad"
+        },
+        {
+          "op": "put",
+          "u": 3,
+          "name": "b.txt",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "abcdef",
+            "n": 1
+          },
+          "offset": 3,
+          "len": 3,
+          "sha": "bad"
+        },
+        {
+          "op": "put",
+          "u": 4,
+          "name": "c.txt",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 101
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "put",
+          "u": 5,
+          "name": "c.txt",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10,
+          "total": 5
+        },
+        {
+          "op": "put",
+          "u": 6,
+          "name": "",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "put",
+          "u": 7,
+          "name": "c\u0001.txt",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "put",
+          "u": 8,
+          "name": "c.txt",
+          "mime": "not a mime",
+          "content": {
+            "s": "x",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "put_raw",
+          "input": {
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000009"
+          }
+        },
+        {
+          "op": "put_raw",
+          "input": {
+            "upload_id": "nope",
+            "name": "a",
+            "mime_type": "text/plain",
+            "total_bytes": 1,
+            "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+            "offset": 0,
+            "data_base64": "eA=="
+          }
+        },
+        {
+          "op": "put_raw",
+          "input": null
+        },
+        {
+          "op": "put",
+          "u": 10,
+          "name": "z.txt",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "",
+            "n": 1
+          },
+          "offset": 0,
+          "len": 0,
+          "total": 0
+        },
+        {
+          "op": "put",
+          "u": 11,
+          "name": "../../etc/pass:wd.txt",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "pw",
+            "n": 1
+          },
+          "offset": 0,
+          "len": 2
+        },
+        {
+          "op": "list"
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 3,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000002"
+          },
+          "status": "OK"
+        },
+        {
+          "status": "INVALID_OFFSET"
+        },
+        {
+          "status": "INVALID_OFFSET"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 3,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000003"
+          },
+          "status": "OK"
+        },
+        {
+          "status": "FILE_HASH_MISMATCH"
+        },
+        {
+          "status": "FILE_TOO_LARGE"
+        },
+        {
+          "status": "FILE_TOO_LARGE"
+        },
+        {
+          "status": "INVALID_INPUT"
+        },
+        {
+          "status": "INVALID_INPUT"
+        },
+        {
+          "status": "INVALID_INPUT"
+        },
+        {
+          "status": "INVALID_INPUT"
+        },
+        {
+          "status": "INVALID_INPUT"
+        },
+        {
+          "status": "INVALID_INPUT"
+        },
+        {
+          "data": {
+            "bytes": 0,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:1>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "z.txt",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "uri": "isoc-artifact://upload/<id:1>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 2,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:2>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "../../etc/pass:wd.txt",
+            "name_adjusted": true,
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4",
+            "uri": "isoc-artifact://upload/<id:2>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "artifacts": [
+              {
+                "bytes": 0,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "id": "<id:1>",
+                "kind": "upload",
+                "mime_source": "client",
+                "mime_type": "application/octet-stream",
+                "name": "z.txt",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "uri": "isoc-artifact://upload/<id:1>"
+              },
+              {
+                "bytes": 2,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "id": "<id:2>",
+                "kind": "upload",
+                "mime_source": "client",
+                "mime_type": "application/octet-stream",
+                "name": "../../etc/pass:wd.txt",
+                "name_adjusted": true,
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4",
+                "uri": "isoc-artifact://upload/<id:2>"
+              }
+            ]
+          },
+          "status": "OK"
+        }
+      ]
+    },
+    {
+      "name": "quota and reclaim",
+      "config": {
+        "limits": {
+          "file": 100,
+          "binding": 150,
+          "global": 300,
+          "items": 3,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 1000,
+          "redelivery": 300
+        }
+      },
+      "ops": [
+        {
+          "op": "put",
+          "u": 1,
+          "name": "one.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "a",
+            "n": 100
+          },
+          "offset": 0,
+          "len": 100
+        },
+        {
+          "op": "put",
+          "u": 2,
+          "name": "two.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "b",
+            "n": 100
+          },
+          "offset": 0,
+          "len": 100
+        },
+        {
+          "op": "usage"
+        },
+        {
+          "op": "read",
+          "ref": 1,
+          "offset": 0,
+          "limit": 100
+        },
+        {
+          "op": "put",
+          "u": 2,
+          "name": "two.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "b",
+            "n": 100
+          },
+          "offset": 0,
+          "len": 100
+        },
+        {
+          "op": "usage"
+        },
+        {
+          "op": "list"
+        },
+        {
+          "op": "read",
+          "ref": 1
+        },
+        {
+          "op": "put",
+          "u": 3,
+          "name": "three.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "c",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "put",
+          "u": 4,
+          "name": "four.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "d",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "put",
+          "u": 5,
+          "name": "five.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "e",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "put",
+          "u": 6,
+          "name": "six.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "f",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "read",
+          "ref": 3
+        },
+        {
+          "op": "put",
+          "u": 6,
+          "name": "six.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "f",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "list"
+        },
+        {
+          "op": "usage"
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "bytes": 100,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:1>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "one.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "2816597888e4a0d3a36b82b83316ab32680eb8f00f8cd3b904d681246d285a0e",
+            "uri": "isoc-artifact://upload/<id:1>"
+          },
+          "status": "OK"
+        },
+        {
+          "status": "FILE_QUOTA"
+        },
+        {
+          "binding": 100,
+          "global": 100
+        },
+        {
+          "data": {
+            "bytes": {
+              "$len": 100,
+              "$sha256": "2816597888e4a0d3a36b82b83316ab32680eb8f00f8cd3b904d681246d285a0e"
+            },
+            "metadata": {
+              "bytes": 100,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.000Z",
+              "id": "<id:1>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "one.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "2816597888e4a0d3a36b82b83316ab32680eb8f00f8cd3b904d681246d285a0e",
+              "uri": "isoc-artifact://upload/<id:1>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 100,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:2>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "two.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "d6cbb053abf2933889a0ccbf6ac244623a63a2e3397e991dde09266bdaa932d1",
+            "uri": "isoc-artifact://upload/<id:2>"
+          },
+          "status": "OK"
+        },
+        {
+          "binding": 100,
+          "global": 100
+        },
+        {
+          "data": {
+            "artifacts": [
+              {
+                "bytes": 100,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "id": "<id:2>",
+                "kind": "upload",
+                "mime_source": "client",
+                "mime_type": "application/octet-stream",
+                "name": "two.bin",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "d6cbb053abf2933889a0ccbf6ac244623a63a2e3397e991dde09266bdaa932d1",
+                "uri": "isoc-artifact://upload/<id:2>"
+              }
+            ]
+          },
+          "status": "OK"
+        },
+        {
+          "expired_at": "2023-11-14T22:13:20.000Z",
+          "kind": "upload",
+          "message": "Create or download the file again.",
+          "status": "ARTIFACT_EXPIRED"
+        },
+        {
+          "data": {
+            "bytes": 10,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:3>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "three.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "d1616b874a96df2515da372a90bddc00792cbff027f5e097cafa31d3aea8b310",
+            "uri": "isoc-artifact://upload/<id:3>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 10,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:4>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "four.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "aba816eabf70ed4421c3baeb8e5685be6f5bc6e0e8677a038f23fdc34dc17905",
+            "uri": "isoc-artifact://upload/<id:4>"
+          },
+          "status": "OK"
+        },
+        {
+          "status": "ARTIFACT_LIMIT"
+        },
+        {
+          "status": "ARTIFACT_LIMIT"
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "cccccccccc"
+            },
+            "metadata": {
+              "bytes": 10,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.000Z",
+              "id": "<id:3>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "three.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "d1616b874a96df2515da372a90bddc00792cbff027f5e097cafa31d3aea8b310",
+              "uri": "isoc-artifact://upload/<id:3>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 10,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:5>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "six.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "d429d65fab713c3e8d9984b8f0a93fd1639eee4e7ad8ffca67e0ce68e4fbf903",
+            "uri": "isoc-artifact://upload/<id:5>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "artifacts": [
+              {
+                "bytes": 100,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "id": "<id:2>",
+                "kind": "upload",
+                "mime_source": "client",
+                "mime_type": "application/octet-stream",
+                "name": "two.bin",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "d6cbb053abf2933889a0ccbf6ac244623a63a2e3397e991dde09266bdaa932d1",
+                "uri": "isoc-artifact://upload/<id:2>"
+              },
+              {
+                "bytes": 10,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "id": "<id:4>",
+                "kind": "upload",
+                "mime_source": "client",
+                "mime_type": "application/octet-stream",
+                "name": "four.bin",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "aba816eabf70ed4421c3baeb8e5685be6f5bc6e0e8677a038f23fdc34dc17905",
+                "uri": "isoc-artifact://upload/<id:4>"
+              },
+              {
+                "bytes": 10,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "id": "<id:5>",
+                "kind": "upload",
+                "mime_source": "client",
+                "mime_type": "application/octet-stream",
+                "name": "six.bin",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "d429d65fab713c3e8d9984b8f0a93fd1639eee4e7ad8ffca67e0ce68e4fbf903",
+                "uri": "isoc-artifact://upload/<id:5>"
+              }
+            ]
+          },
+          "status": "OK"
+        },
+        {
+          "binding": 120,
+          "global": 120
+        }
+      ]
+    },
+    {
+      "name": "reclaim order",
+      "config": {
+        "limits": {
+          "file": 100,
+          "binding": 150,
+          "global": 300,
+          "items": 3,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 1000,
+          "redelivery": 300
+        }
+      },
+      "ops": [
+        {
+          "op": "put",
+          "u": 1,
+          "name": "a.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "a",
+            "n": 60
+          },
+          "offset": 0,
+          "len": 60
+        },
+        {
+          "op": "put",
+          "u": 2,
+          "name": "b.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "b",
+            "n": 60
+          },
+          "offset": 0,
+          "len": 60
+        },
+        {
+          "op": "read",
+          "ref": 1
+        },
+        {
+          "op": "advance",
+          "ms": 10
+        },
+        {
+          "op": "read",
+          "ref": 2
+        },
+        {
+          "op": "advance",
+          "ms": 10
+        },
+        {
+          "op": "put",
+          "u": 3,
+          "name": "c.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "c",
+            "n": 60
+          },
+          "offset": 0,
+          "len": 60
+        },
+        {
+          "op": "read",
+          "ref": 1
+        },
+        {
+          "op": "read",
+          "ref": 2
+        },
+        {
+          "op": "read",
+          "ref": 3
+        },
+        {
+          "op": "usage"
+        },
+        {
+          "op": "list"
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "bytes": 60,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:1>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "a.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "11ee391211c6256460b6ed375957fadd8061cafbb31daf967db875aebd5aaad4",
+            "uri": "isoc-artifact://upload/<id:1>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 60,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:2>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "b.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "bbeb514bf12fdef276e7fde1f3cadc8fd1ec8ec070d893bd98f5d1b383de66cf",
+            "uri": "isoc-artifact://upload/<id:2>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "metadata": {
+              "bytes": 60,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.000Z",
+              "id": "<id:1>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "a.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "11ee391211c6256460b6ed375957fadd8061cafbb31daf967db875aebd5aaad4",
+              "uri": "isoc-artifact://upload/<id:1>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "now": 1700000000010
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "metadata": {
+              "bytes": 60,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.010Z",
+              "id": "<id:2>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "b.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "bbeb514bf12fdef276e7fde1f3cadc8fd1ec8ec070d893bd98f5d1b383de66cf",
+              "uri": "isoc-artifact://upload/<id:2>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "now": 1700000000020
+        },
+        {
+          "data": {
+            "bytes": 60,
+            "captured_at": "2023-11-14T22:13:20.020Z",
+            "expires_at": "2023-11-14T22:13:21.020Z",
+            "id": "<id:3>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "c.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "6b15af559678df06e579a5f5891b0ebf38bf72ee6cec7ae6a1a62aba3be38180",
+            "uri": "isoc-artifact://upload/<id:3>"
+          },
+          "status": "OK"
+        },
+        {
+          "expired_at": "2023-11-14T22:13:20.020Z",
+          "kind": "upload",
+          "message": "Create or download the file again.",
+          "status": "ARTIFACT_EXPIRED"
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "metadata": {
+              "bytes": 60,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:20.310Z",
+              "id": "<id:2>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "b.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "bbeb514bf12fdef276e7fde1f3cadc8fd1ec8ec070d893bd98f5d1b383de66cf",
+              "uri": "isoc-artifact://upload/<id:2>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "metadata": {
+              "bytes": 60,
+              "captured_at": "2023-11-14T22:13:20.020Z",
+              "expires_at": "2023-11-14T22:13:21.020Z",
+              "id": "<id:3>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "c.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "6b15af559678df06e579a5f5891b0ebf38bf72ee6cec7ae6a1a62aba3be38180",
+              "uri": "isoc-artifact://upload/<id:3>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "binding": 120,
+          "global": 120
+        },
+        {
+          "data": {
+            "artifacts": [
+              {
+                "bytes": 60,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:20.310Z",
+                "id": "<id:2>",
+                "kind": "upload",
+                "mime_source": "client",
+                "mime_type": "application/octet-stream",
+                "name": "b.bin",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "bbeb514bf12fdef276e7fde1f3cadc8fd1ec8ec070d893bd98f5d1b383de66cf",
+                "uri": "isoc-artifact://upload/<id:2>"
+              },
+              {
+                "bytes": 60,
+                "captured_at": "2023-11-14T22:13:20.020Z",
+                "expires_at": "2023-11-14T22:13:20.320Z",
+                "id": "<id:3>",
+                "kind": "upload",
+                "mime_source": "client",
+                "mime_type": "application/octet-stream",
+                "name": "c.bin",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "6b15af559678df06e579a5f5891b0ebf38bf72ee6cec7ae6a1a62aba3be38180",
+                "uri": "isoc-artifact://upload/<id:3>"
+              }
+            ]
+          },
+          "status": "OK"
+        }
+      ]
+    },
+    {
+      "name": "reclaim for items",
+      "config": {
+        "limits": {
+          "file": 100,
+          "binding": 1000,
+          "global": 1000,
+          "items": 3,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 1000,
+          "redelivery": 300
+        }
+      },
+      "ops": [
+        {
+          "op": "put",
+          "u": 1,
+          "name": "a.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "a",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "put",
+          "u": 2,
+          "name": "b.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "b",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "put",
+          "u": 3,
+          "name": "c.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "c",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "read",
+          "ref": 1
+        },
+        {
+          "op": "advance",
+          "ms": 10
+        },
+        {
+          "op": "read",
+          "ref": 2
+        },
+        {
+          "op": "advance",
+          "ms": 10
+        },
+        {
+          "op": "put",
+          "u": 4,
+          "name": "d.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "d",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "read",
+          "ref": 1
+        },
+        {
+          "op": "read",
+          "ref": 2
+        },
+        {
+          "op": "read",
+          "ref": 3
+        },
+        {
+          "op": "list"
+        },
+        {
+          "op": "usage"
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "bytes": 10,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:1>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "a.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "bf2cb58a68f684d95a3b78ef8f661c9a4e5b09e82cc8f9cc88cce90528caeb27",
+            "uri": "isoc-artifact://upload/<id:1>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 10,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:2>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "b.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "6d2fe32dc4249ef7e7359c6d874fffbbf335e832e49a2681236e1b686af78794",
+            "uri": "isoc-artifact://upload/<id:2>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 10,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:3>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "c.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "d1616b874a96df2515da372a90bddc00792cbff027f5e097cafa31d3aea8b310",
+            "uri": "isoc-artifact://upload/<id:3>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "aaaaaaaaaa"
+            },
+            "metadata": {
+              "bytes": 10,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.000Z",
+              "id": "<id:1>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "a.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "bf2cb58a68f684d95a3b78ef8f661c9a4e5b09e82cc8f9cc88cce90528caeb27",
+              "uri": "isoc-artifact://upload/<id:1>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "now": 1700000000010
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "bbbbbbbbbb"
+            },
+            "metadata": {
+              "bytes": 10,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.010Z",
+              "id": "<id:2>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "b.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "6d2fe32dc4249ef7e7359c6d874fffbbf335e832e49a2681236e1b686af78794",
+              "uri": "isoc-artifact://upload/<id:2>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "now": 1700000000020
+        },
+        {
+          "data": {
+            "bytes": 10,
+            "captured_at": "2023-11-14T22:13:20.020Z",
+            "expires_at": "2023-11-14T22:13:21.020Z",
+            "id": "<id:4>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "d.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "aba816eabf70ed4421c3baeb8e5685be6f5bc6e0e8677a038f23fdc34dc17905",
+            "uri": "isoc-artifact://upload/<id:4>"
+          },
+          "status": "OK"
+        },
+        {
+          "expired_at": "2023-11-14T22:13:20.020Z",
+          "kind": "upload",
+          "message": "Create or download the file again.",
+          "status": "ARTIFACT_EXPIRED"
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "bbbbbbbbbb"
+            },
+            "metadata": {
+              "bytes": 10,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:20.310Z",
+              "id": "<id:2>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "b.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "6d2fe32dc4249ef7e7359c6d874fffbbf335e832e49a2681236e1b686af78794",
+              "uri": "isoc-artifact://upload/<id:2>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "cccccccccc"
+            },
+            "metadata": {
+              "bytes": 10,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.020Z",
+              "id": "<id:3>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "c.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "d1616b874a96df2515da372a90bddc00792cbff027f5e097cafa31d3aea8b310",
+              "uri": "isoc-artifact://upload/<id:3>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "artifacts": [
+              {
+                "bytes": 10,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:20.310Z",
+                "id": "<id:2>",
+                "kind": "upload",
+                "mime_source": "client",
+                "mime_type": "application/octet-stream",
+                "name": "b.bin",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "6d2fe32dc4249ef7e7359c6d874fffbbf335e832e49a2681236e1b686af78794",
+                "uri": "isoc-artifact://upload/<id:2>"
+              },
+              {
+                "bytes": 10,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:20.320Z",
+                "id": "<id:3>",
+                "kind": "upload",
+                "mime_source": "client",
+                "mime_type": "application/octet-stream",
+                "name": "c.bin",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "d1616b874a96df2515da372a90bddc00792cbff027f5e097cafa31d3aea8b310",
+                "uri": "isoc-artifact://upload/<id:3>"
+              },
+              {
+                "bytes": 10,
+                "captured_at": "2023-11-14T22:13:20.020Z",
+                "expires_at": "2023-11-14T22:13:21.020Z",
+                "id": "<id:4>",
+                "kind": "upload",
+                "mime_source": "client",
+                "mime_type": "application/octet-stream",
+                "name": "d.bin",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "aba816eabf70ed4421c3baeb8e5685be6f5bc6e0e8677a038f23fdc34dc17905",
+                "uri": "isoc-artifact://upload/<id:4>"
+              }
+            ]
+          },
+          "status": "OK"
+        },
+        {
+          "binding": 30,
+          "global": 30
+        }
+      ]
+    },
+    {
+      "name": "ranged delivery",
+      "config": {
+        "limits": {
+          "file": 100,
+          "binding": 150,
+          "global": 300,
+          "items": 3,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 1000,
+          "redelivery": 300
+        }
+      },
+      "ops": [
+        {
+          "op": "put",
+          "u": 1,
+          "name": "r.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "0123456789",
+            "n": 4
+          },
+          "offset": 0,
+          "len": 40
+        },
+        {
+          "op": "read",
+          "ref": 1,
+          "limit": 16
+        },
+        {
+          "op": "read",
+          "ref": 1,
+          "offset": 16,
+          "limit": 16,
+          "defer": true
+        },
+        {
+          "op": "ack",
+          "start": 16,
+          "length": 16
+        },
+        {
+          "op": "read",
+          "ref": 1,
+          "offset": 40,
+          "limit": 16
+        },
+        {
+          "op": "read",
+          "ref": 1,
+          "offset": -1,
+          "limit": 16
+        },
+        {
+          "op": "read",
+          "ref": 1,
+          "offset": 32,
+          "limit": 16
+        },
+        {
+          "op": "list"
+        },
+        {
+          "op": "advance",
+          "ms": 400
+        },
+        {
+          "op": "read",
+          "ref": 1,
+          "offset": 0,
+          "limit": 16,
+          "defer": true
+        },
+        {
+          "op": "ack",
+          "start": 0,
+          "length": 8
+        },
+        {
+          "op": "ack",
+          "start": 8,
+          "length": 8
+        },
+        {
+          "op": "read",
+          "ref": 1,
+          "offset": 0,
+          "limit": 16
+        },
+        {
+          "op": "advance",
+          "ms": 301
+        },
+        {
+          "op": "read",
+          "ref": 1,
+          "offset": 0,
+          "limit": 16
+        },
+        {
+          "op": "list"
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "bytes": 40,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:1>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "r.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "fb526cd4ad0ec978c1a9e78f7c0728711139978424d618eb228be59e21188970",
+            "uri": "isoc-artifact://upload/<id:1>"
+          },
+          "status": "OK"
+        },
+        {
+          "status": "ARTIFACT_READ_BUSY"
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "6789012345678901"
+            },
+            "metadata": {
+              "bytes": 40,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.000Z",
+              "id": "<id:1>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "r.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "fb526cd4ad0ec978c1a9e78f7c0728711139978424d618eb228be59e21188970",
+              "uri": "isoc-artifact://upload/<id:1>"
+            },
+            "range_start": 16
+          },
+          "status": "OK"
+        },
+        {
+          "acknowledged": [
+            16,
+            16
+          ]
+        },
+        {
+          "status": "INVALID_OFFSET"
+        },
+        {
+          "status": "INVALID_OFFSET"
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "23456789"
+            },
+            "metadata": {
+              "bytes": 40,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.000Z",
+              "id": "<id:1>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "r.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "fb526cd4ad0ec978c1a9e78f7c0728711139978424d618eb228be59e21188970",
+              "uri": "isoc-artifact://upload/<id:1>"
+            },
+            "range_start": 32
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "artifacts": [
+              {
+                "bytes": 40,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "id": "<id:1>",
+                "kind": "upload",
+                "mime_source": "client",
+                "mime_type": "application/octet-stream",
+                "name": "r.bin",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "fb526cd4ad0ec978c1a9e78f7c0728711139978424d618eb228be59e21188970",
+                "uri": "isoc-artifact://upload/<id:1>"
+              }
+            ]
+          },
+          "status": "OK"
+        },
+        {
+          "now": 1700000000400
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "0123456789012345"
+            },
+            "metadata": {
+              "bytes": 40,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.400Z",
+              "id": "<id:1>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "r.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "fb526cd4ad0ec978c1a9e78f7c0728711139978424d618eb228be59e21188970",
+              "uri": "isoc-artifact://upload/<id:1>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "acknowledged": [
+            0,
+            8
+          ]
+        },
+        {
+          "acknowledged": [
+            8,
+            8
+          ]
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "0123456789012345"
+            },
+            "metadata": {
+              "bytes": 40,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:20.700Z",
+              "id": "<id:1>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "r.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "fb526cd4ad0ec978c1a9e78f7c0728711139978424d618eb228be59e21188970",
+              "uri": "isoc-artifact://upload/<id:1>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "now": 1700000000701
+        },
+        {
+          "expired_at": "2023-11-14T22:13:20.700Z",
+          "kind": "upload",
+          "message": "Create or download the file again.",
+          "status": "ARTIFACT_EXPIRED"
+        },
+        {
+          "data": {
+            "artifacts": []
+          },
+          "status": "OK"
+        }
+      ]
+    },
+    {
+      "name": "lifetime",
+      "config": {
+        "limits": {
+          "file": 100,
+          "binding": 150,
+          "global": 300,
+          "items": 3,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 1000,
+          "redelivery": 300
+        }
+      },
+      "ops": [
+        {
+          "op": "put",
+          "u": 1,
+          "name": "t.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "t",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "advance",
+          "ms": 900
+        },
+        {
+          "op": "read",
+          "ref": 1,
+          "offset": 0,
+          "limit": 4
+        },
+        {
+          "op": "advance",
+          "ms": 900
+        },
+        {
+          "op": "list"
+        },
+        {
+          "op": "read",
+          "ref": 1,
+          "offset": 0,
+          "limit": 4
+        },
+        {
+          "op": "advance",
+          "ms": 2000
+        },
+        {
+          "op": "read",
+          "ref": 1,
+          "offset": 0,
+          "limit": 4
+        },
+        {
+          "op": "advance",
+          "ms": 1500
+        },
+        {
+          "op": "read",
+          "ref": 1,
+          "offset": 0,
+          "limit": 4
+        },
+        {
+          "op": "read",
+          "ref": "missing"
+        },
+        {
+          "op": "list"
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "bytes": 10,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:1>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "t.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "1e9e4c97c833392cbc6eca4a1d7c3903492e40d712e80efcc57719679870e7d0",
+            "uri": "isoc-artifact://upload/<id:1>"
+          },
+          "status": "OK"
+        },
+        {
+          "now": 1700000000900
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "tttt"
+            },
+            "metadata": {
+              "bytes": 10,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.900Z",
+              "id": "<id:1>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "t.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "1e9e4c97c833392cbc6eca4a1d7c3903492e40d712e80efcc57719679870e7d0",
+              "uri": "isoc-artifact://upload/<id:1>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "now": 1700000001800
+        },
+        {
+          "data": {
+            "artifacts": [
+              {
+                "bytes": 10,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.900Z",
+                "id": "<id:1>",
+                "kind": "upload",
+                "mime_source": "client",
+                "mime_type": "application/octet-stream",
+                "name": "t.bin",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "1e9e4c97c833392cbc6eca4a1d7c3903492e40d712e80efcc57719679870e7d0",
+                "uri": "isoc-artifact://upload/<id:1>"
+              }
+            ]
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "tttt"
+            },
+            "metadata": {
+              "bytes": 10,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:22.800Z",
+              "id": "<id:1>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "t.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "1e9e4c97c833392cbc6eca4a1d7c3903492e40d712e80efcc57719679870e7d0",
+              "uri": "isoc-artifact://upload/<id:1>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "now": 1700000003800
+        },
+        {
+          "expired_at": "2023-11-14T22:13:22.800Z",
+          "kind": "upload",
+          "message": "Create or download the file again.",
+          "status": "ARTIFACT_EXPIRED"
+        },
+        {
+          "now": 1700000005300
+        },
+        {
+          "expired_at": "2023-11-14T22:13:22.800Z",
+          "kind": "upload",
+          "message": "Create or download the file again.",
+          "status": "ARTIFACT_EXPIRED"
+        },
+        {
+          "status": "NOT_OBSERVED"
+        },
+        {
+          "data": {
+            "artifacts": []
+          },
+          "status": "OK"
+        }
+      ]
+    },
+    {
+      "name": "session and authentication",
+      "config": {
+        "limits": {
+          "file": 100,
+          "binding": 150,
+          "global": 300,
+          "items": 3,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 1000,
+          "redelivery": 300
+        }
+      },
+      "ops": [
+        {
+          "op": "put",
+          "u": 1,
+          "name": "s.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "s",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "verify",
+          "value": false
+        },
+        {
+          "op": "list"
+        },
+        {
+          "op": "put",
+          "u": 2,
+          "name": "s2.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "s",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "read",
+          "ref": 1
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 10,
+              "h": 10
+            }
+          ]
+        },
+        {
+          "op": "verify",
+          "value": true
+        },
+        {
+          "op": "read",
+          "ref": 1
+        },
+        {
+          "op": "clear"
+        },
+        {
+          "op": "read",
+          "ref": 1
+        },
+        {
+          "op": "list"
+        },
+        {
+          "op": "put",
+          "u": 3,
+          "name": "s3.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "s",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "usage"
+        },
+        {
+          "op": "close"
+        },
+        {
+          "op": "list"
+        },
+        {
+          "op": "read",
+          "ref": 3
+        },
+        {
+          "op": "put",
+          "u": 4,
+          "name": "s4.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "s",
+            "n": 10
+          },
+          "offset": 0,
+          "len": 10
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 10,
+              "h": 10
+            }
+          ]
+        },
+        {
+          "op": "usage"
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "bytes": 10,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:1>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "s.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "4b179810791a19af3bfeafbdcf0aca274d9ac7d5f063b8e0b75189360c0cf3a3",
+            "uri": "isoc-artifact://upload/<id:1>"
+          },
+          "status": "OK"
+        },
+        {
+          "authenticated": false
+        },
+        {
+          "status": "AUTH_REQUIRED"
+        },
+        {
+          "status": "AUTH_REQUIRED"
+        },
+        {
+          "status": "AUTH_REQUIRED"
+        },
+        {
+          "data": {
+            "bytes": 33,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:2>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "dash"
+            },
+            "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c",
+            "uri": "isoc-artifact://capture/<id:2>",
+            "width": 10
+          },
+          "status": "OK"
+        },
+        {
+          "authenticated": true
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "ssssssssss"
+            },
+            "metadata": {
+              "bytes": 10,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.000Z",
+              "id": "<id:1>",
+              "kind": "upload",
+              "mime_source": "client",
+              "mime_type": "application/octet-stream",
+              "name": "s.bin",
+              "scope": {
+                "origin": "https://fixture.invalid"
+              },
+              "sha256": "4b179810791a19af3bfeafbdcf0aca274d9ac7d5f063b8e0b75189360c0cf3a3",
+              "uri": "isoc-artifact://upload/<id:1>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "cleared": true
+        },
+        {
+          "status": "NOT_OBSERVED"
+        },
+        {
+          "data": {
+            "artifacts": []
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 10,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:3>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "s3.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "4b179810791a19af3bfeafbdcf0aca274d9ac7d5f063b8e0b75189360c0cf3a3",
+            "uri": "isoc-artifact://upload/<id:3>"
+          },
+          "status": "OK"
+        },
+        {
+          "binding": 10,
+          "global": 10
+        },
+        {
+          "closed": true
+        },
+        {
+          "status": "AUTH_REQUIRED"
+        },
+        {
+          "status": "AUTH_REQUIRED"
+        },
+        {
+          "status": "AUTH_REQUIRED"
+        },
+        {
+          "status": "AUTH_REQUIRED"
+        },
+        {
+          "binding": 0,
+          "global": 0
+        }
+      ]
+    },
+    {
+      "name": "captures",
+      "config": {
+        "limits": {
+          "file": 100,
+          "binding": 150,
+          "global": 300,
+          "items": 3,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 1000,
+          "redelivery": 300
+        }
+      },
+      "ops": [
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 100,
+              "h": 50
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 3841,
+              "h": 10
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 3840,
+              "h": 2161
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 0,
+              "h": 10
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 10,
+              "h": 10,
+              "expected": {
+                "width": 11,
+                "height": 10
+              }
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "",
+          "items": [
+            {
+              "w": 10,
+              "h": 10
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": []
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 10,
+              "h": 10
+            },
+            {
+              "w": 20,
+              "h": 20
+            }
+          ],
+          "render": {
+            "css_viewport": {
+              "width": 10,
+              "height": 20
+            },
+            "dpr": 1,
+            "scale": 1,
+            "method": "native",
+            "upscaled": false,
+            "layout_changed": false
+          }
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 10,
+              "h": 10
+            }
+          ],
+          "render": {
+            "css_viewport": {
+              "width": 0,
+              "height": 20
+            },
+            "dpr": 1,
+            "scale": 1,
+            "method": "native",
+            "upscaled": false,
+            "layout_changed": false
+          }
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 10,
+              "h": 10
+            }
+          ],
+          "source": {
+            "url": "https://example.invalid/p",
+            "title": "T"
+          }
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 10,
+              "h": 10
+            }
+          ],
+          "source": {
+            "url": "javascript:alert(1)",
+            "title": "T"
+          }
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 10,
+              "h": 10
+            }
+          ],
+          "source": {
+            "url": "https://example.invalid/\u0007",
+            "title": "T"
+          }
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 10,
+              "h": 10
+            }
+          ],
+          "source": {
+            "url": null,
+            "title": null,
+            "url_redacted": true
+          }
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 10,
+              "h": 10,
+              "tile": {
+                "index": 0,
+                "x": 0,
+                "y": 0,
+                "width": 10,
+                "height": 10,
+                "overlap_x": 0,
+                "overlap_y": 0
+              }
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 10,
+              "h": 10,
+              "tile": {
+                "index": 12,
+                "x": 0,
+                "y": 0,
+                "width": 10,
+                "height": 10,
+                "overlap_x": 0,
+                "overlap_y": 0
+              }
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 10,
+              "h": 10,
+              "tile": {
+                "index": 1,
+                "x": 0,
+                "y": 0,
+                "width": 10,
+                "height": 10,
+                "overlap_x": 10,
+                "overlap_y": 0
+              }
+            }
+          ]
+        },
+        {
+          "op": "list"
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "bytes": 33,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 50,
+            "id": "<id:1>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "dash"
+            },
+            "sha256": "34650aa9f6a7ade8a2e464afc8ea83480d4d96601b3cfc38bc9fd73c759cd001",
+            "uri": "isoc-artifact://capture/<id:1>",
+            "width": 100
+          },
+          "status": "OK"
+        },
+        {
+          "status": "INVALID_CAPTURE"
+        },
+        {
+          "status": "INVALID_CAPTURE"
+        },
+        {
+          "status": "INVALID_CAPTURE"
+        },
+        {
+          "status": "INVALID_CAPTURE"
+        },
+        {
+          "status": "INVALID_CAPTURE"
+        },
+        {
+          "status": "INVALID_CAPTURE"
+        },
+        {
+          "data": {
+            "render": {
+              "css_viewport": {
+                "height": 20,
+                "width": 10
+              },
+              "dpr": 1,
+              "layout_changed": false,
+              "method": "native",
+              "scale": 1,
+              "upscaled": false
+            },
+            "tiles": [
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 10,
+                "id": "<id:2>",
+                "mime_type": "image/png",
+                "render": {
+                  "css_viewport": {
+                    "height": 20,
+                    "width": 10
+                  },
+                  "dpr": 1,
+                  "layout_changed": false,
+                  "method": "native",
+                  "scale": 1,
+                  "upscaled": false
+                },
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "dash"
+                },
+                "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c",
+                "uri": "isoc-artifact://capture/<id:2>",
+                "width": 10
+              },
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 20,
+                "id": "<id:3>",
+                "mime_type": "image/png",
+                "render": {
+                  "css_viewport": {
+                    "height": 20,
+                    "width": 10
+                  },
+                  "dpr": 1,
+                  "layout_changed": false,
+                  "method": "native",
+                  "scale": 1,
+                  "upscaled": false
+                },
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "dash"
+                },
+                "sha256": "5c20690607ba52115705d25070ee7b5d8e90b8eb6ca2ff80238ab83662389f68",
+                "uri": "isoc-artifact://capture/<id:3>",
+                "width": 20
+              }
+            ]
+          },
+          "status": "OK"
+        },
+        {
+          "status": "INVALID_CAPTURE"
+        },
+        {
+          "data": {
+            "bytes": 33,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:4>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "dash"
+            },
+            "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c",
+            "source_title": "T",
+            "source_url": "https://example.invalid/p",
+            "uri": "isoc-artifact://capture/<id:4>",
+            "width": 10
+          },
+          "status": "OK"
+        },
+        {
+          "status": "INVALID_CAPTURE"
+        },
+        {
+          "status": "INVALID_CAPTURE"
+        },
+        {
+          "data": {
+            "bytes": 33,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:5>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "dash"
+            },
+            "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c",
+            "source_title": null,
+            "source_url": null,
+            "source_url_redacted": true,
+            "uri": "isoc-artifact://capture/<id:5>",
+            "width": 10
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 33,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:6>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "dash"
+            },
+            "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c",
+            "tile": {
+              "height": 10,
+              "index": 0,
+              "overlap_x": 0,
+              "overlap_y": 0,
+              "width": 10,
+              "x": 0,
+              "y": 0
+            },
+            "uri": "isoc-artifact://capture/<id:6>",
+            "width": 10
+          },
+          "status": "OK"
+        },
+        {
+          "status": "INVALID_CAPTURE"
+        },
+        {
+          "status": "INVALID_CAPTURE"
+        },
+        {
+          "data": {
+            "artifacts": [
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 50,
+                "id": "<id:1>",
+                "mime_type": "image/png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "dash"
+                },
+                "sha256": "34650aa9f6a7ade8a2e464afc8ea83480d4d96601b3cfc38bc9fd73c759cd001",
+                "uri": "isoc-artifact://capture/<id:1>",
+                "width": 100
+              },
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 10,
+                "id": "<id:2>",
+                "mime_type": "image/png",
+                "render": {
+                  "css_viewport": {
+                    "height": 20,
+                    "width": 10
+                  },
+                  "dpr": 1,
+                  "layout_changed": false,
+                  "method": "native",
+                  "scale": 1,
+                  "upscaled": false
+                },
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "dash"
+                },
+                "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c",
+                "uri": "isoc-artifact://capture/<id:2>",
+                "width": 10
+              },
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 20,
+                "id": "<id:3>",
+                "mime_type": "image/png",
+                "render": {
+                  "css_viewport": {
+                    "height": 20,
+                    "width": 10
+                  },
+                  "dpr": 1,
+                  "layout_changed": false,
+                  "method": "native",
+                  "scale": 1,
+                  "upscaled": false
+                },
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "dash"
+                },
+                "sha256": "5c20690607ba52115705d25070ee7b5d8e90b8eb6ca2ff80238ab83662389f68",
+                "uri": "isoc-artifact://capture/<id:3>",
+                "width": 20
+              },
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 10,
+                "id": "<id:4>",
+                "mime_type": "image/png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "dash"
+                },
+                "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c",
+                "source_title": "T",
+                "source_url": "https://example.invalid/p",
+                "uri": "isoc-artifact://capture/<id:4>",
+                "width": 10
+              },
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 10,
+                "id": "<id:5>",
+                "mime_type": "image/png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "dash"
+                },
+                "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c",
+                "source_title": null,
+                "source_url": null,
+                "source_url_redacted": true,
+                "uri": "isoc-artifact://capture/<id:5>",
+                "width": 10
+              },
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 10,
+                "id": "<id:6>",
+                "mime_type": "image/png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "dash"
+                },
+                "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c",
+                "tile": {
+                  "height": 10,
+                  "index": 0,
+                  "overlap_x": 0,
+                  "overlap_y": 0,
+                  "width": 10,
+                  "x": 0,
+                  "y": 0
+                },
+                "uri": "isoc-artifact://capture/<id:6>",
+                "width": 10
+              }
+            ]
+          },
+          "status": "OK"
+        }
+      ]
+    },
+    {
+      "name": "capture memory limits",
+      "config": {
+        "limits": {
+          "file": 100,
+          "binding": 150,
+          "global": 300,
+          "items": 3,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 1000,
+          "redelivery": 300
+        },
+        "evictDelivered": false
+      },
+      "ops": [
+        {
+          "op": "capture",
+          "surface": "s0",
+          "items": [
+            {
+              "w": 10,
+              "h": 10
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "s1",
+          "items": [
+            {
+              "w": 11,
+              "h": 10
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "s2",
+          "items": [
+            {
+              "w": 12,
+              "h": 10
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "s3",
+          "items": [
+            {
+              "w": 13,
+              "h": 10
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "s4",
+          "items": [
+            {
+              "w": 14,
+              "h": 10
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "s5",
+          "items": [
+            {
+              "w": 15,
+              "h": 10
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "s6",
+          "items": [
+            {
+              "w": 16,
+              "h": 10
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "s7",
+          "items": [
+            {
+              "w": 17,
+              "h": 10
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "overflow",
+          "items": [
+            {
+              "w": 30,
+              "h": 30
+            }
+          ]
+        },
+        {
+          "op": "read",
+          "ref": 1
+        },
+        {
+          "op": "capture",
+          "surface": "overflow",
+          "items": [
+            {
+              "w": 30,
+              "h": 30
+            }
+          ]
+        },
+        {
+          "op": "list"
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "bytes": 33,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:1>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "s0"
+            },
+            "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c",
+            "uri": "isoc-artifact://capture/<id:1>",
+            "width": 10
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 33,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:2>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "s1"
+            },
+            "sha256": "6389d0852ae3b864a4baf87323dbdaf5858e69ffad97bf8aec4a4c9a4eabf68b",
+            "uri": "isoc-artifact://capture/<id:2>",
+            "width": 11
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 33,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:3>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "s2"
+            },
+            "sha256": "1358a4e83edb4fc1f9e9b17df7e4e8a1a3446fb884b41324f824bba2a2f08cbd",
+            "uri": "isoc-artifact://capture/<id:3>",
+            "width": 12
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 33,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:4>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "s3"
+            },
+            "sha256": "aba6a4f9e75849cb1f4b9d892b8ce95e012e8fd367f2740c9c896dcc276aaeec",
+            "uri": "isoc-artifact://capture/<id:4>",
+            "width": 13
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 33,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:5>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "s4"
+            },
+            "sha256": "0121059e3b16a0633ac958aad89e6424e6b8d1447101e4faab182ab52d023834",
+            "uri": "isoc-artifact://capture/<id:5>",
+            "width": 14
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 33,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:6>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "s5"
+            },
+            "sha256": "1834505e7a4ad24191f48f327266192eca301f24b60120d70401176a73ee5939",
+            "uri": "isoc-artifact://capture/<id:6>",
+            "width": 15
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 33,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:7>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "s6"
+            },
+            "sha256": "05dcc12c6ea4254d56298c034509e158d903e9b1723f975b2ae7450289b03002",
+            "uri": "isoc-artifact://capture/<id:7>",
+            "width": 16
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 33,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:8>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "s7"
+            },
+            "sha256": "c0aa2b423d4dfa78b28b5f939d16f10449e2a2852d69717c6847d0a5e88a4fc0",
+            "uri": "isoc-artifact://capture/<id:8>",
+            "width": 17
+          },
+          "status": "OK"
+        },
+        {
+          "status": "ARTIFACT_LIMIT"
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR\u0000\u0000\u0000\n\u0000\u0000\u0000\n\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000"
+            },
+            "metadata": {
+              "bytes": 33,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.000Z",
+              "height": 10,
+              "id": "<id:1>",
+              "mime_type": "image/png",
+              "scope": {
+                "origin": "https://fixture.invalid",
+                "surface": "s0"
+              },
+              "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c",
+              "uri": "isoc-artifact://capture/<id:1>",
+              "width": 10
+            }
+          },
+          "status": "OK"
+        },
+        {
+          "status": "ARTIFACT_LIMIT"
+        },
+        {
+          "data": {
+            "artifacts": [
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 10,
+                "id": "<id:1>",
+                "mime_type": "image/png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "s0"
+                },
+                "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c",
+                "uri": "isoc-artifact://capture/<id:1>",
+                "width": 10
+              },
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 10,
+                "id": "<id:2>",
+                "mime_type": "image/png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "s1"
+                },
+                "sha256": "6389d0852ae3b864a4baf87323dbdaf5858e69ffad97bf8aec4a4c9a4eabf68b",
+                "uri": "isoc-artifact://capture/<id:2>",
+                "width": 11
+              },
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 10,
+                "id": "<id:3>",
+                "mime_type": "image/png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "s2"
+                },
+                "sha256": "1358a4e83edb4fc1f9e9b17df7e4e8a1a3446fb884b41324f824bba2a2f08cbd",
+                "uri": "isoc-artifact://capture/<id:3>",
+                "width": 12
+              },
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 10,
+                "id": "<id:4>",
+                "mime_type": "image/png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "s3"
+                },
+                "sha256": "aba6a4f9e75849cb1f4b9d892b8ce95e012e8fd367f2740c9c896dcc276aaeec",
+                "uri": "isoc-artifact://capture/<id:4>",
+                "width": 13
+              },
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 10,
+                "id": "<id:5>",
+                "mime_type": "image/png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "s4"
+                },
+                "sha256": "0121059e3b16a0633ac958aad89e6424e6b8d1447101e4faab182ab52d023834",
+                "uri": "isoc-artifact://capture/<id:5>",
+                "width": 14
+              },
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 10,
+                "id": "<id:6>",
+                "mime_type": "image/png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "s5"
+                },
+                "sha256": "1834505e7a4ad24191f48f327266192eca301f24b60120d70401176a73ee5939",
+                "uri": "isoc-artifact://capture/<id:6>",
+                "width": 15
+              },
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 10,
+                "id": "<id:7>",
+                "mime_type": "image/png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "s6"
+                },
+                "sha256": "05dcc12c6ea4254d56298c034509e158d903e9b1723f975b2ae7450289b03002",
+                "uri": "isoc-artifact://capture/<id:7>",
+                "width": 16
+              },
+              {
+                "bytes": 33,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 10,
+                "id": "<id:8>",
+                "mime_type": "image/png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "s7"
+                },
+                "sha256": "c0aa2b423d4dfa78b28b5f939d16f10449e2a2852d69717c6847d0a5e88a4fc0",
+                "uri": "isoc-artifact://capture/<id:8>",
+                "width": 17
+              }
+            ]
+          },
+          "status": "OK"
+        }
+      ]
+    },
+    {
+      "name": "capture eviction of delivered",
+      "config": {
+        "limits": {
+          "file": 100,
+          "binding": 150,
+          "global": 300,
+          "items": 3,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 1000,
+          "redelivery": 300
+        },
+        "evictDelivered": true
+      },
+      "ops": [
+        {
+          "op": "capture",
+          "surface": "a",
+          "items": [
+            {
+              "w": 10,
+              "h": 10,
+              "pad": 8388608
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "b",
+          "items": [
+            {
+              "w": 10,
+              "h": 11,
+              "pad": 8388608
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "c",
+          "items": [
+            {
+              "w": 10,
+              "h": 12,
+              "pad": 8388608
+            }
+          ]
+        },
+        {
+          "op": "capture",
+          "surface": "d",
+          "items": [
+            {
+              "w": 10,
+              "h": 13,
+              "pad": 8388608
+            }
+          ]
+        },
+        {
+          "op": "read",
+          "ref": 1
+        },
+        {
+          "op": "read",
+          "ref": 2,
+          "offset": 0
+        },
+        {
+          "op": "capture",
+          "surface": "d",
+          "items": [
+            {
+              "w": 10,
+              "h": 13,
+              "pad": 8388608
+            }
+          ]
+        },
+        {
+          "op": "list"
+        },
+        {
+          "op": "capture",
+          "surface": "e",
+          "items": [
+            {
+              "w": 10,
+              "h": 14,
+              "pad": 8388609
+            }
+          ]
+        },
+        {
+          "op": "advance",
+          "ms": 1001
+        },
+        {
+          "op": "list"
+        },
+        {
+          "op": "read",
+          "ref": 3
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "bytes": 8388608,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:1>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "a"
+            },
+            "sha256": "536b2743c574b58412eab920428b5c6a16e1120602022890dabd9b5b61e26c9d",
+            "uri": "isoc-artifact://capture/<id:1>",
+            "width": 10
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 8388608,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 11,
+            "id": "<id:2>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "b"
+            },
+            "sha256": "735fb953bba85e6635ffe9c2c79209a9ceb8701d810c68e720f7fdb1ef4534f1",
+            "uri": "isoc-artifact://capture/<id:2>",
+            "width": 10
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 8388608,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 12,
+            "id": "<id:3>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "c"
+            },
+            "sha256": "6258eca6acf6116dc149c653ac04b690a7d02aa922e4d60effb30f6638304cde",
+            "uri": "isoc-artifact://capture/<id:3>",
+            "width": 10
+          },
+          "status": "OK"
+        },
+        {
+          "status": "ARTIFACT_LIMIT"
+        },
+        {
+          "data": {
+            "bytes": {
+              "$len": 8388608,
+              "$sha256": "536b2743c574b58412eab920428b5c6a16e1120602022890dabd9b5b61e26c9d"
+            },
+            "metadata": {
+              "bytes": 8388608,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.000Z",
+              "height": 10,
+              "id": "<id:1>",
+              "mime_type": "image/png",
+              "scope": {
+                "origin": "https://fixture.invalid",
+                "surface": "a"
+              },
+              "sha256": "536b2743c574b58412eab920428b5c6a16e1120602022890dabd9b5b61e26c9d",
+              "uri": "isoc-artifact://capture/<id:1>",
+              "width": 10
+            }
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": {
+              "$len": 8388608,
+              "$sha256": "735fb953bba85e6635ffe9c2c79209a9ceb8701d810c68e720f7fdb1ef4534f1"
+            },
+            "metadata": {
+              "bytes": 8388608,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "expires_at": "2023-11-14T22:13:21.000Z",
+              "height": 11,
+              "id": "<id:2>",
+              "mime_type": "image/png",
+              "scope": {
+                "origin": "https://fixture.invalid",
+                "surface": "b"
+              },
+              "sha256": "735fb953bba85e6635ffe9c2c79209a9ceb8701d810c68e720f7fdb1ef4534f1",
+              "uri": "isoc-artifact://capture/<id:2>",
+              "width": 10
+            }
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 8388608,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "evicted_artifact_ids": [
+              "<id:1>"
+            ],
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 13,
+            "id": "<id:4>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "d"
+            },
+            "sha256": "0cae9d8c1c0315fbf5601f23cdec776f10d4a263c68f77ef4be6237bb625c020",
+            "uri": "isoc-artifact://capture/<id:4>",
+            "width": 10
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "artifacts": [
+              {
+                "bytes": 8388608,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 11,
+                "id": "<id:2>",
+                "mime_type": "image/png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "b"
+                },
+                "sha256": "735fb953bba85e6635ffe9c2c79209a9ceb8701d810c68e720f7fdb1ef4534f1",
+                "uri": "isoc-artifact://capture/<id:2>",
+                "width": 10
+              },
+              {
+                "bytes": 8388608,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 12,
+                "id": "<id:3>",
+                "mime_type": "image/png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "c"
+                },
+                "sha256": "6258eca6acf6116dc149c653ac04b690a7d02aa922e4d60effb30f6638304cde",
+                "uri": "isoc-artifact://capture/<id:3>",
+                "width": 10
+              },
+              {
+                "bytes": 8388608,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "height": 13,
+                "id": "<id:4>",
+                "mime_type": "image/png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "d"
+                },
+                "sha256": "0cae9d8c1c0315fbf5601f23cdec776f10d4a263c68f77ef4be6237bb625c020",
+                "uri": "isoc-artifact://capture/<id:4>",
+                "width": 10
+              }
+            ]
+          },
+          "status": "OK"
+        },
+        {
+          "status": "INVALID_CAPTURE"
+        },
+        {
+          "now": 1700000001001
+        },
+        {
+          "data": {
+            "artifacts": []
+          },
+          "status": "OK"
+        },
+        {
+          "expired_at": "2023-11-14T22:13:21.000Z",
+          "kind": "capture",
+          "message": "Capture it again.",
+          "status": "ARTIFACT_EXPIRED"
+        }
+      ]
+    },
+    {
+      "name": "original downloads",
+      "config": {
+        "limits": {
+          "file": 100,
+          "binding": 150,
+          "global": 300,
+          "items": 3,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 1000,
+          "redelivery": 300
+        }
+      },
+      "ops": [
+        {
+          "op": "download",
+          "surface": "dash",
+          "kind": "link",
+          "url": "https://example.invalid/files/report%20one.csv",
+          "mime": "text/csv",
+          "chunks": [
+            {
+              "s": "ab",
+              "n": 5
+            },
+            {
+              "s": "cd",
+              "n": 5
+            }
+          ]
+        },
+        {
+          "op": "download",
+          "surface": "dash",
+          "kind": "link",
+          "url": "https://example.invalid/files/bad.csv",
+          "mime": "text/csv",
+          "chunks": [
+            {
+              "s": "ab",
+              "n": 5
+            }
+          ],
+          "sha": "bad"
+        },
+        {
+          "op": "download",
+          "surface": "dash",
+          "kind": "link",
+          "url": "https://example.invalid/files/short.csv",
+          "mime": "text/csv",
+          "chunks": [
+            {
+              "s": "ab",
+              "n": 5
+            }
+          ],
+          "bytes": 11
+        },
+        {
+          "op": "download",
+          "surface": "dash",
+          "kind": "link",
+          "url": "https://example.invalid/files/long.csv",
+          "mime": "text/csv",
+          "chunks": [
+            {
+              "s": "ab",
+              "n": 5
+            },
+            {
+              "s": "cd",
+              "n": 5
+            }
+          ],
+          "bytes": 15
+        },
+        {
+          "op": "download",
+          "surface": "dash",
+          "kind": "other",
+          "url": "https://example.invalid/x",
+          "mime": "text/csv",
+          "chunks": [
+            {
+              "s": "ab",
+              "n": 5
+            }
+          ]
+        },
+        {
+          "op": "download",
+          "surface": "dash",
+          "kind": "link",
+          "url": "https://example.invalid/x",
+          "mime": "bad mime",
+          "chunks": [
+            {
+              "s": "ab",
+              "n": 5
+            }
+          ]
+        },
+        {
+          "op": "download",
+          "surface": "dash",
+          "kind": "image",
+          "url": "https://example.invalid/%E0%A4%A.png",
+          "mime": "image/png",
+          "chunks": [
+            {
+              "s": "ab",
+              "n": 5
+            }
+          ]
+        },
+        {
+          "op": "download",
+          "surface": "dash",
+          "kind": "link",
+          "url": "https://example.invalid/",
+          "mime": "text/plain",
+          "chunks": []
+        },
+        {
+          "op": "download",
+          "surface": "dash",
+          "kind": "link",
+          "url": "https://example.invalid/big",
+          "mime": "text/plain",
+          "chunks": [
+            {
+              "s": "x",
+              "n": 101
+            }
+          ]
+        },
+        {
+          "op": "read",
+          "ref": 1
+        },
+        {
+          "op": "list"
+        },
+        {
+          "op": "usage"
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "bytes": 20,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "complete": true,
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:1>",
+            "kind": "download",
+            "mime_source": "response",
+            "mime_type": "text/csv",
+            "name": "report one.csv",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "dash"
+            },
+            "sha256": "5b86bf5dc4c0e83e6dbab836ede39af0467438cbbfdcc913332714a31950cde6",
+            "source": "https://example.invalid/files/report%20one.csv",
+            "source_kind": "link",
+            "uri": "isoc-artifact://download/<id:1>"
+          },
+          "status": "OK"
+        },
+        {
+          "status": "FILE_HASH_MISMATCH"
+        },
+        {
+          "status": "DOWNLOAD_FAILED"
+        },
+        {
+          "status": "DOWNLOAD_FAILED"
+        },
+        {
+          "status": "INVALID_DOWNLOAD"
+        },
+        {
+          "status": "INVALID_DOWNLOAD"
+        },
+        {
+          "data": {
+            "bytes": 10,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "complete": true,
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:2>",
+            "kind": "download",
+            "mime_source": "response",
+            "mime_type": "image/png",
+            "name": "%E0%A4%A.png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "dash"
+            },
+            "sha256": "499f25e2507906747a102532d814b05ec9b4b1461f661e09ae37476814fd27d8",
+            "source": "https://example.invalid/%E0%A4%A.png",
+            "source_kind": "image",
+            "uri": "isoc-artifact://download/<id:2>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 0,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "complete": true,
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:3>",
+            "kind": "download",
+            "mime_source": "response",
+            "mime_type": "text/plain",
+            "name": "file",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "dash"
+            },
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "source": "https://example.invalid/",
+            "source_kind": "link",
+            "uri": "isoc-artifact://download/<id:3>"
+          },
+          "status": "OK"
+        },
+        {
+          "status": "INVALID_DOWNLOAD"
+        },
+        {
+          "data": {
+            "bytes": {
+              "$bytes": "abababababcdcdcdcdcd"
+            },
+            "metadata": {
+              "bytes": 20,
+              "captured_at": "2023-11-14T22:13:20.000Z",
+              "complete": true,
+              "expires_at": "2023-11-14T22:13:21.000Z",
+              "id": "<id:1>",
+              "kind": "download",
+              "mime_source": "response",
+              "mime_type": "text/csv",
+              "name": "report one.csv",
+              "scope": {
+                "origin": "https://fixture.invalid",
+                "surface": "dash"
+              },
+              "sha256": "5b86bf5dc4c0e83e6dbab836ede39af0467438cbbfdcc913332714a31950cde6",
+              "source": "https://example.invalid/files/report%20one.csv",
+              "source_kind": "link",
+              "uri": "isoc-artifact://download/<id:1>"
+            },
+            "range_start": 0
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "artifacts": [
+              {
+                "bytes": 20,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "complete": true,
+                "expires_at": "2023-11-14T22:13:20.300Z",
+                "id": "<id:1>",
+                "kind": "download",
+                "mime_source": "response",
+                "mime_type": "text/csv",
+                "name": "report one.csv",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "dash"
+                },
+                "sha256": "5b86bf5dc4c0e83e6dbab836ede39af0467438cbbfdcc913332714a31950cde6",
+                "source": "https://example.invalid/files/report%20one.csv",
+                "source_kind": "link",
+                "uri": "isoc-artifact://download/<id:1>"
+              },
+              {
+                "bytes": 10,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "complete": true,
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "id": "<id:2>",
+                "kind": "download",
+                "mime_source": "response",
+                "mime_type": "image/png",
+                "name": "%E0%A4%A.png",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "dash"
+                },
+                "sha256": "499f25e2507906747a102532d814b05ec9b4b1461f661e09ae37476814fd27d8",
+                "source": "https://example.invalid/%E0%A4%A.png",
+                "source_kind": "image",
+                "uri": "isoc-artifact://download/<id:2>"
+              },
+              {
+                "bytes": 0,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "complete": true,
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "id": "<id:3>",
+                "kind": "download",
+                "mime_source": "response",
+                "mime_type": "text/plain",
+                "name": "file",
+                "scope": {
+                  "origin": "https://fixture.invalid",
+                  "surface": "dash"
+                },
+                "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "source": "https://example.invalid/",
+                "source_kind": "link",
+                "uri": "isoc-artifact://download/<id:3>"
+              }
+            ]
+          },
+          "status": "OK"
+        },
+        {
+          "binding": 30,
+          "global": 30
+        }
+      ]
+    },
+    {
+      "name": "browser downloads",
+      "config": {
+        "limits": {
+          "file": 100,
+          "binding": 300,
+          "global": 400,
+          "items": 8,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 1000,
+          "redelivery": 300
+        }
+      },
+      "ops": [
+        {
+          "op": "ingest",
+          "file": "d1",
+          "content": {
+            "s": "pdfdata",
+            "n": 4
+          },
+          "name": "Report.PDF",
+          "mime": "application/pdf"
+        },
+        {
+          "op": "ingest",
+          "file": "d2",
+          "content": {
+            "s": "zz",
+            "n": 3
+          },
+          "name": "weird.xyz",
+          "mime": null
+        },
+        {
+          "op": "ingest",
+          "file": "d3",
+          "content": {
+            "s": "q",
+            "n": 3
+          },
+          "name": "blob.csv",
+          "mime": "bad mime"
+        },
+        {
+          "op": "ingest",
+          "file": "d4",
+          "content": {
+            "s": "x",
+            "n": 101
+          },
+          "name": "huge.bin",
+          "mime": null
+        },
+        {
+          "op": "ingest",
+          "file": "d5",
+          "content": {
+            "s": "y",
+            "n": 90
+          },
+          "name": "ninety.bin",
+          "mime": "application/octet-stream"
+        },
+        {
+          "op": "ingest",
+          "file": "d6",
+          "content": {
+            "s": "y",
+            "n": 90
+          },
+          "name": "ninety2.bin",
+          "mime": "application/octet-stream",
+          "temporary": [
+            [
+              "d7",
+              100
+            ]
+          ]
+        },
+        {
+          "op": "list"
+        },
+        {
+          "op": "usage"
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "bytes": 28,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:1>",
+            "kind": "download",
+            "mime_source": "response",
+            "mime_type": "application/pdf",
+            "name": "Report.PDF",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "826350d9fa1490e0546fcf45cdc02475c691a4226b0f2391b64580a5986a40e6",
+            "uri": "isoc-artifact://download/<id:1>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 6,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:2>",
+            "kind": "download",
+            "mime_source": "fallback",
+            "mime_type": "application/octet-stream",
+            "name": "weird.xyz",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "95fbeb8f769d2c0079d1d11348877da944aaefaba6ecf9f7f7dab6344ece8605",
+            "uri": "isoc-artifact://download/<id:2>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 3,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:3>",
+            "kind": "download",
+            "mime_source": "extension",
+            "mime_type": "text/csv",
+            "name": "blob.csv",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "a95bc16631ae2b6fadb455ee018da0adc2703e56d89e3eed074ce56d2f7b1b6a",
+            "uri": "isoc-artifact://download/<id:3>"
+          },
+          "status": "OK"
+        },
+        {
+          "status": "FILE_TOO_LARGE"
+        },
+        {
+          "data": {
+            "bytes": 90,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:4>",
+            "kind": "download",
+            "mime_source": "response",
+            "mime_type": "application/octet-stream",
+            "name": "ninety.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "9e798fbdbd7878330662d0f99e9694c0b681e2ac3be3206830eec1396ad0788f",
+            "uri": "isoc-artifact://download/<id:4>"
+          },
+          "status": "OK"
+        },
+        {
+          "status": "FILE_QUOTA"
+        },
+        {
+          "data": {
+            "artifacts": [
+              {
+                "bytes": 28,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "id": "<id:1>",
+                "kind": "download",
+                "mime_source": "response",
+                "mime_type": "application/pdf",
+                "name": "Report.PDF",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "826350d9fa1490e0546fcf45cdc02475c691a4226b0f2391b64580a5986a40e6",
+                "uri": "isoc-artifact://download/<id:1>"
+              },
+              {
+                "bytes": 6,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "id": "<id:2>",
+                "kind": "download",
+                "mime_source": "fallback",
+                "mime_type": "application/octet-stream",
+                "name": "weird.xyz",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "95fbeb8f769d2c0079d1d11348877da944aaefaba6ecf9f7f7dab6344ece8605",
+                "uri": "isoc-artifact://download/<id:2>"
+              },
+              {
+                "bytes": 3,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "id": "<id:3>",
+                "kind": "download",
+                "mime_source": "extension",
+                "mime_type": "text/csv",
+                "name": "blob.csv",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "a95bc16631ae2b6fadb455ee018da0adc2703e56d89e3eed074ce56d2f7b1b6a",
+                "uri": "isoc-artifact://download/<id:3>"
+              },
+              {
+                "bytes": 90,
+                "captured_at": "2023-11-14T22:13:20.000Z",
+                "expires_at": "2023-11-14T22:13:21.000Z",
+                "id": "<id:4>",
+                "kind": "download",
+                "mime_source": "response",
+                "mime_type": "application/octet-stream",
+                "name": "ninety.bin",
+                "scope": {
+                  "origin": "https://fixture.invalid"
+                },
+                "sha256": "9e798fbdbd7878330662d0f99e9694c0b681e2ac3be3206830eec1396ad0788f",
+                "uri": "isoc-artifact://download/<id:4>"
+              }
+            ]
+          },
+          "status": "OK"
+        },
+        {
+          "binding": 127,
+          "global": 127
+        }
+      ]
+    },
+    {
+      "name": "attachments",
+      "config": {
+        "limits": {
+          "file": 100,
+          "binding": 150,
+          "global": 300,
+          "items": 3,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 1000,
+          "redelivery": 300
+        }
+      },
+      "ops": [
+        {
+          "op": "put",
+          "u": 1,
+          "name": "up1.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "m",
+            "n": 20
+          },
+          "offset": 0,
+          "len": 20
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 10,
+              "h": 10
+            }
+          ]
+        },
+        {
+          "op": "attach",
+          "refs": [
+            1,
+            2
+          ]
+        },
+        {
+          "op": "attach",
+          "refs": [
+            1,
+            "missing"
+          ]
+        },
+        {
+          "op": "release"
+        },
+        {
+          "op": "usage"
+        },
+        {
+          "op": "advance",
+          "ms": 1001
+        },
+        {
+          "op": "attach",
+          "refs": [
+            1
+          ]
+        },
+        {
+          "op": "attach",
+          "refs": [
+            2
+          ]
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "bytes": 20,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:1>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "up1.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "de85025af5494f317baba2702235ed30c84fbb5cbee4d42a7fff65802d96d2e4",
+            "uri": "isoc-artifact://upload/<id:1>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 33,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:2>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "dash"
+            },
+            "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c",
+            "uri": "isoc-artifact://capture/<id:2>",
+            "width": 10
+          },
+          "status": "OK"
+        },
+        {
+          "files": [
+            {
+              "metadata": {
+                "bytes": 20,
+                "id": "<id:1>",
+                "mime_source": "artifact",
+                "mime_type": "application/octet-stream",
+                "name": "up1.bin",
+                "sha256": "de85025af5494f317baba2702235ed30c84fbb5cbee4d42a7fff65802d96d2e4"
+              },
+              "payload": {
+                "buffer": {
+                  "$bytes": "mmmmmmmmmmmmmmmmmmmm"
+                },
+                "mimeType": "application/octet-stream",
+                "name": "up1.bin"
+              }
+            },
+            {
+              "metadata": {
+                "bytes": 33,
+                "id": "<id:2>",
+                "mime_source": "artifact",
+                "mime_type": "image/png",
+                "name": "<id:2>.png",
+                "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c"
+              },
+              "payload": {
+                "buffer": {
+                  "$bytes": "PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR\u0000\u0000\u0000\n\u0000\u0000\u0000\n\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000"
+                },
+                "mimeType": "image/png",
+                "name": "<id:2>.png"
+              }
+            }
+          ],
+          "status": "OK"
+        },
+        {
+          "status": "NOT_OBSERVED"
+        },
+        {
+          "released": true
+        },
+        {
+          "binding": 20,
+          "global": 20
+        },
+        {
+          "now": 1700000001001
+        },
+        {
+          "status": "NOT_OBSERVED"
+        },
+        {
+          "status": "NOT_OBSERVED"
+        }
+      ]
+    },
+    {
+      "name": "relay quota",
+      "config": {
+        "limits": {
+          "file": 100,
+          "binding": 150,
+          "global": 300,
+          "items": 3,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 40,
+          "redelivery": 300
+        }
+      },
+      "ops": [
+        {
+          "op": "put",
+          "u": 1,
+          "name": "up1.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "m",
+            "n": 20
+          },
+          "offset": 0,
+          "len": 20
+        },
+        {
+          "op": "capture",
+          "surface": "dash",
+          "items": [
+            {
+              "w": 10,
+              "h": 10
+            }
+          ]
+        },
+        {
+          "op": "attach",
+          "refs": [
+            1
+          ]
+        },
+        {
+          "op": "attach",
+          "refs": [
+            2
+          ]
+        },
+        {
+          "op": "release"
+        },
+        {
+          "op": "attach",
+          "refs": [
+            2
+          ]
+        },
+        {
+          "op": "release"
+        },
+        {
+          "op": "attach",
+          "refs": [
+            1,
+            2
+          ]
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "bytes": 20,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:1>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "up1.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "de85025af5494f317baba2702235ed30c84fbb5cbee4d42a7fff65802d96d2e4",
+            "uri": "isoc-artifact://upload/<id:1>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 33,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:2>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "dash"
+            },
+            "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c",
+            "uri": "isoc-artifact://capture/<id:2>",
+            "width": 10
+          },
+          "status": "OK"
+        },
+        {
+          "files": [
+            {
+              "metadata": {
+                "bytes": 20,
+                "id": "<id:1>",
+                "mime_source": "artifact",
+                "mime_type": "application/octet-stream",
+                "name": "up1.bin",
+                "sha256": "de85025af5494f317baba2702235ed30c84fbb5cbee4d42a7fff65802d96d2e4"
+              },
+              "payload": {
+                "buffer": {
+                  "$bytes": "mmmmmmmmmmmmmmmmmmmm"
+                },
+                "mimeType": "application/octet-stream",
+                "name": "up1.bin"
+              }
+            }
+          ],
+          "status": "OK"
+        },
+        {
+          "status": "FILE_QUOTA"
+        },
+        {
+          "released": true
+        },
+        {
+          "files": [
+            {
+              "metadata": {
+                "bytes": 33,
+                "id": "<id:2>",
+                "mime_source": "artifact",
+                "mime_type": "image/png",
+                "name": "<id:2>.png",
+                "sha256": "bf11612508d431ceeccf2fddd84ba3027adf7549c9e01ba5799258cbe820ce1c"
+              },
+              "payload": {
+                "buffer": {
+                  "$bytes": "PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR\u0000\u0000\u0000\n\u0000\u0000\u0000\n\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000"
+                },
+                "mimeType": "image/png",
+                "name": "<id:2>.png"
+              }
+            }
+          ],
+          "status": "OK"
+        },
+        {
+          "released": true
+        },
+        {
+          "status": "FILE_QUOTA"
+        }
+      ]
+    },
+    {
+      "name": "attachments by path",
+      "config": {
+        "limits": {
+          "file": 67108864,
+          "binding": 134217728,
+          "global": 1073741824,
+          "items": 8,
+          "ttl": 1000,
+          "maxLifetime": 5000,
+          "relay": 104857600,
+          "redelivery": 300
+        }
+      },
+      "ops": [
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 0,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 524288,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 1048576,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 1572864,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 2097152,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 2621440,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 3145728,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 3670016,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 4194304,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 4718592,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 5242880,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 5767168,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 6291456,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 6815744,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 7340032,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 7864320,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 8388608,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 8912896,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 9437184,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 9961472,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 10485760,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 11010048,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 11534336,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 12058624,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 12582912,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 13107200,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 13631488,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 14155776,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 14680064,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 15204352,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 15728640,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 16252928,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 16777216,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 17301504,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 17825792,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 18350080,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 18874368,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 19398656,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 19922944,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 20447232,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 20971520,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 21495808,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 22020096,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 22544384,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 23068672,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 23592960,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 24117248,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 24641536,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 25165824,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 25690112,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 26214400,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 26738688,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 27262976,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 27787264,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 28311552,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 28835840,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 29360128,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 29884416,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 30408704,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 30932992,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 31457280,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 31981568,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 32505856,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 33030144,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 33554432,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 34078720,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 34603008,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 35127296,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 35651584,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 36175872,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 36700160,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 37224448,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 37748736,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 38273024,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 38797312,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 39321600,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 39845888,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 40370176,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 40894464,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 41418752,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 41943040,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 42467328,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 42991616,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 43515904,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 44040192,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 44564480,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 45088768,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 45613056,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 46137344,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 46661632,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 47185920,
+          "len": 524288
+        },
+        {
+          "op": "put",
+          "u": 1,
+          "name": "big.bin",
+          "mime": "application/octet-stream",
+          "content": {
+            "s": "x",
+            "n": 48234496
+          },
+          "offset": 47710208,
+          "len": 524288
+        },
+        {
+          "op": "capture",
+          "surface": "a",
+          "items": [
+            {
+              "w": 10,
+              "h": 10,
+              "pad": 8388608
+            }
+          ]
+        },
+        {
+          "op": "attach",
+          "refs": [
+            1,
+            2
+          ]
+        },
+        {
+          "op": "usage"
+        },
+        {
+          "op": "clear"
+        },
+        {
+          "op": "usage"
+        },
+        {
+          "op": "release"
+        },
+        {
+          "op": "usage"
+        }
+      ],
+      "results": [
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 524288,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 1048576,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 1572864,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 2097152,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 2621440,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 3145728,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 3670016,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 4194304,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 4718592,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 5242880,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 5767168,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 6291456,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 6815744,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 7340032,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 7864320,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 8388608,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 8912896,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 9437184,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 9961472,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 10485760,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 11010048,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 11534336,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 12058624,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 12582912,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 13107200,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 13631488,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 14155776,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 14680064,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 15204352,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 15728640,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 16252928,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 16777216,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 17301504,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 17825792,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 18350080,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 18874368,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 19398656,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 19922944,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 20447232,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 20971520,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 21495808,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 22020096,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 22544384,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 23068672,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 23592960,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 24117248,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 24641536,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 25165824,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 25690112,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 26214400,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 26738688,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 27262976,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 27787264,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 28311552,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 28835840,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 29360128,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 29884416,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 30408704,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 30932992,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 31457280,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 31981568,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 32505856,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 33030144,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 33554432,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 34078720,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 34603008,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 35127296,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 35651584,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 36175872,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 36700160,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 37224448,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 37748736,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 38273024,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 38797312,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 39321600,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 39845888,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 40370176,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 40894464,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 41418752,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 41943040,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 42467328,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 42991616,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 43515904,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 44040192,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 44564480,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 45088768,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 45613056,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 46137344,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 46661632,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 47185920,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "complete": false,
+            "next_offset": 47710208,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000001"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 48234496,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "id": "<id:1>",
+            "kind": "upload",
+            "mime_source": "client",
+            "mime_type": "application/octet-stream",
+            "name": "big.bin",
+            "scope": {
+              "origin": "https://fixture.invalid"
+            },
+            "sha256": "5135a7539604761031b9959b084b34b0892dc45e5581eb8c1a51569f26fe01af",
+            "uri": "isoc-artifact://upload/<id:1>"
+          },
+          "status": "OK"
+        },
+        {
+          "data": {
+            "bytes": 8388608,
+            "captured_at": "2023-11-14T22:13:20.000Z",
+            "expires_at": "2023-11-14T22:13:21.000Z",
+            "height": 10,
+            "id": "<id:2>",
+            "mime_type": "image/png",
+            "scope": {
+              "origin": "https://fixture.invalid",
+              "surface": "a"
+            },
+            "sha256": "536b2743c574b58412eab920428b5c6a16e1120602022890dabd9b5b61e26c9d",
+            "uri": "isoc-artifact://capture/<id:2>",
+            "width": 10
+          },
+          "status": "OK"
+        },
+        {
+          "files": [
+            {
+              "metadata": {
+                "bytes": 48234496,
+                "id": "<id:1>",
+                "mime_source": "browser_path_inference",
+                "mime_type": "application/octet-stream",
+                "name": "big.bin",
+                "sha256": "5135a7539604761031b9959b084b34b0892dc45e5581eb8c1a51569f26fe01af"
+              },
+              "payload": "$SPOOL/<id:1>/big.bin"
+            },
+            {
+              "metadata": {
+                "bytes": 8388608,
+                "id": "<id:2>",
+                "mime_source": "browser_path_inference",
+                "mime_type": "image/png",
+                "name": "<id:2>.png",
+                "sha256": "536b2743c574b58412eab920428b5c6a16e1120602022890dabd9b5b61e26c9d"
+              },
+              "payload": "$SPOOL/<id:2>/<id:2>.png"
+            }
+          ],
+          "status": "OK"
+        },
+        {
+          "binding": 56623104,
+          "global": 56623104
+        },
+        {
+          "cleared": true
+        },
+        {
+          "binding": 56623104,
+          "global": 56623104
+        },
+        {
+          "released": true
+        },
+        {
+          "binding": 0,
+          "global": 0
+        }
+      ]
+    }
+  ]
+}

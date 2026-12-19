@@ -1,0 +1,432 @@
+//! Owner operations resolve the member from the console, never a supplied principal.
+use super::*;
+use crate::{evidence::EvidenceVault, workers::Workers};
+use reach_artifact::{ArtifactStore, Env, ReadOptions, ReadOutcome, FILE_CHUNK};
+use reach_gateway::member::console::portal::{
+    Action, Actor, Chunk, Desktop, File, Portal, ResultOf, Scope, Summary, Work,
+};
+use reach_lease::work::{Record, Scope as WorkScope};
+
+pub(crate) struct MemberPortal {
+    pub(crate) runtime: Arc<CoreRuntime>,
+    pub(crate) workers: Arc<Workers>,
+    pub(crate) enrollment: reach_gateway::oauth::Enrollment,
+}
+
+fn owns(a: &Actor, extra: &str) -> bool {
+    parse(extra)
+        .is_some_and(|(member, fingerprint)| member == a.member && fingerprint == a.fingerprint)
+}
+
+pub(crate) enum Operation {
+    List,
+    Read(u64),
+    Retain,
+    Delete,
+}
+pub(crate) enum Answer {
+    Files(Vec<File>),
+    Chunk(Chunk),
+    Done,
+}
+
+// A live store and member evidence never fall back to one another. In particular,
+// knowing a kept ID does not make it an artifact of a different Work or target.
+pub(crate) fn access<E: Env>(
+    store: &mut ArtifactStore<E>,
+    vault: &EvidenceVault,
+    a: &Actor,
+    s: &Scope,
+    op: Operation,
+) -> ResultOf<Answer> {
+    let listed = store.list();
+    if listed.status != "OK" || a.cancelled.is_cancelled() {
+        return Err("DENIED");
+    }
+    let data = listed.data.ok_or("UNAVAILABLE")?;
+    let items = data["artifacts"].as_array().ok_or("UNAVAILABLE")?;
+    let kept = s.work == "member";
+    if matches!(op, Operation::List) {
+        let mut files = Vec::new();
+        for item in items {
+            let text = |k: &str| item[k].as_str().unwrap_or("unknown").to_owned();
+            let mut scope = s.clone();
+            scope.id = item["id"].as_str().ok_or("UNAVAILABLE")?.to_owned();
+            if kept {
+                scope.site = item["site_id"].as_str().ok_or("UNAVAILABLE")?.to_owned()
+            }
+            let origin = if kept {
+                item["work_session"].as_str().map(str::to_owned)
+            } else {
+                Some(s.work.clone())
+            };
+            files.push(File {
+                origin,
+                scope,
+                kind: text("kind"),
+                sha: text("sha256"),
+                bytes: item["bytes"].as_u64().ok_or("UNAVAILABLE")?,
+                expires: text("expires_at"),
+            });
+        }
+        return Ok(Answer::Files(files));
+    }
+    let item = items
+        .iter()
+        .find(|item| item["id"] == s.id && (!kept || item["site_id"] == s.site))
+        .ok_or("DENIED")?;
+    match op {
+        Operation::Read(offset) => {
+            let total = item["bytes"].as_u64().ok_or("DENIED")?;
+            if offset > total || offset > i64::MAX as u64 {
+                return Err("DENIED");
+            }
+            match store.read(
+                &s.id,
+                &ReadOptions {
+                    offset: Some(offset as i64),
+                    limit: Some(FILE_CHUNK),
+                    defer_delivery: true,
+                },
+            ) {
+                ReadOutcome::Data {
+                    bytes,
+                    range_start,
+                    metadata,
+                    ..
+                } if metadata["id"] == s.id
+                    && metadata["bytes"] == total
+                    && match range_start {
+                        Some(start) => {
+                            start == offset && bytes.len() as u64 == FILE_CHUNK.min(total - offset)
+                        }
+                        None => offset == 0 && bytes.len() as u64 == total,
+                    } =>
+                {
+                    Ok(Answer::Chunk(Chunk { bytes, total }))
+                }
+                _ => Err("DENIED"),
+            }
+        }
+        Operation::Retain if !kept => {
+            if vault
+                .keep_for(store, &a.member, &s.site, &s.work, &s.id)
+                .status
+                != "OK"
+            {
+                return Err("UNAVAILABLE");
+            }
+            Ok(Answer::Done)
+        }
+        Operation::Delete => {
+            if kept {
+                vault.uncommit(&a.member, &s.id)?
+            }
+            store.discard(&s.id);
+            Ok(Answer::Done)
+        }
+        _ => Err("DENIED"),
+    }
+}
+
+fn owned_work(
+    registry: &WorkRegistry,
+    member: &str,
+    id: &str,
+    generation: u64,
+) -> ResultOf<Record> {
+    registry
+        .open_of(member)
+        .map_err(|_| "UNAVAILABLE")?
+        .into_iter()
+        .find(|r| {
+            r.id == id
+                && r.generation == generation
+                && r.member == member
+                && registry.current(&WorkScope::from(r))
+        })
+        .ok_or("DENIED")
+}
+
+impl MemberPortal {
+    fn current(&self, a: &Actor) -> ResultOf<&WorkRegistry> {
+        if a.cancelled.is_cancelled()
+            || self.runtime.auth.member_fingerprint(&a.member).as_ref() != Some(&a.fingerprint)
+        {
+            return Err("EXPIRED");
+        }
+        self.runtime.works.as_deref().ok_or("UNAVAILABLE")
+    }
+    fn owned(&self, a: &Actor, id: &str, generation: u64) -> ResultOf<Record> {
+        let registry = self.current(a)?;
+        owned_work(registry, &a.member, id, generation)
+    }
+    async fn file(&self, a: &Actor, s: &Scope, op: Operation) -> ResultOf<Answer> {
+        self.current(a)?;
+        let vault = self.workers.evidence();
+        let result = match s.work.as_str() {
+            "member" if s.generation == 0 && !s.desktop => {
+                let store = vault.peek(&a.member).ok_or("DENIED")?;
+                let mut store = store.lock().unwrap();
+                access(&mut store, &vault, a, s, op)?
+            }
+            _ if s.desktop => {
+                let record = self.owned(a, &s.work, s.generation)?;
+                let desktop = self.runtime.desktop.as_ref().ok_or("DENIED")?;
+                let result = desktop.portal_file(&vault, a, s, op, &WorkScope::from(&record))?;
+                self.owned(a, &s.work, s.generation)
+                    .map_err(|_| "OUTCOME_UNKNOWN")?;
+                result
+            }
+            _ => {
+                self.owned(a, &s.work, s.generation)?;
+                let result = self.workers.portal_file(a, s, op).await?;
+                self.owned(a, &s.work, s.generation)
+                    .map_err(|_| "OUTCOME_UNKNOWN")?;
+                result
+            }
+        };
+        self.current(a).map_err(|_| "OUTCOME_UNKNOWN")?;
+        Ok(result)
+    }
+}
+
+impl Portal for MemberPortal {
+    fn native_state(&self, member: &str, site: uuid::Uuid) -> &'static str {
+        self.workers.portal_native_state(member, &site.to_string())
+    }
+    fn summary<'a>(&'a self, a: &'a Actor) -> BoxFuture<'a, ResultOf<Summary>> {
+        Box::pin(async move {
+            let registry = self.current(a)?;
+            let mut data = Summary {
+                limit: registry.limit(),
+                grants: self.enrollment.portal_grants(|extra| owns(a, extra)),
+                ..Default::default()
+            };
+            let mut open = Vec::new();
+            for r in registry.open_of(&a.member).map_err(|_| "UNAVAILABLE")? {
+                let browsers = self
+                    .workers
+                    .portal_browsers(&a.member, &r.id, r.generation)
+                    .await;
+                if !registry.current(&WorkScope::from(&r)) {
+                    continue;
+                }
+                open.push(r.clone());
+                data.works.push(Work {
+                    id: r.id,
+                    label: r.label,
+                    generation: r.generation,
+                    created: r.created_ms,
+                    last_used: r.last_used_ms,
+                    browsers,
+                });
+            }
+            if let Some(d) = &self.runtime.desktop {
+                // A desktop session belongs to the Work that opened it, so each Work sees its own rows only.
+                for r in &open {
+                    let scope = WorkScope::from(r);
+                    for row in d.targets.for_member(&a.member) {
+                        let bound = row.bind(Some(&scope));
+                        let (state, _) = d.manager.state(&a.member, &bound);
+                        let control = d
+                            .manager
+                            .controller(&a.member, &bound)
+                            .map_or("none", |c| c.owner.name());
+                        data.desktops.push(Desktop {
+                            id: row.id.clone(),
+                            alias: row.alias.clone(),
+                            work: r.id.clone(),
+                            work_label: r.label.clone(),
+                            generation: r.generation,
+                            state: state.into(),
+                            login: d.login.progress(&a.member, &bound.key()),
+                            control: control.into(),
+                        });
+                    }
+                }
+            }
+            self.current(a)?;
+            Ok(data)
+        })
+    }
+    fn files<'a>(&'a self, a: &'a Actor) -> BoxFuture<'a, ResultOf<Vec<File>>> {
+        Box::pin(async move {
+            let mut scopes = Vec::new();
+            let registry = self.current(a)?;
+            for r in registry.open_of(&a.member).map_err(|_| "UNAVAILABLE")? {
+                for browser in self
+                    .workers
+                    .portal_browsers(&a.member, &r.id, r.generation)
+                    .await
+                {
+                    if browser.ready {
+                        scopes.push(Scope {
+                            work: r.id.clone(),
+                            generation: r.generation,
+                            site: browser.site,
+                            id: String::new(),
+                            desktop: false,
+                        })
+                    }
+                }
+                if let Some(d) = &self.runtime.desktop {
+                    let scope = WorkScope::from(&r);
+                    for row in d.targets.for_member(&a.member) {
+                        if d.manager.state(&a.member, &row.bind(Some(&scope))).0 == "active" {
+                            scopes.push(Scope {
+                                work: r.id.clone(),
+                                generation: r.generation,
+                                site: row.id.clone(),
+                                id: String::new(),
+                                desktop: true,
+                            })
+                        }
+                    }
+                }
+            }
+            if self.workers.evidence().peek(&a.member).is_some() {
+                scopes.push(Scope {
+                    work: "member".into(),
+                    generation: 0,
+                    site: String::new(),
+                    id: String::new(),
+                    desktop: false,
+                })
+            }
+            let mut files = Vec::new();
+            for s in &scopes {
+                if let Answer::Files(rows) = self.file(a, s, Operation::List).await? {
+                    files.extend(rows)
+                }
+            }
+            for s in scopes.iter().filter(|s| s.generation != 0) {
+                self.owned(a, &s.work, s.generation)?;
+            }
+            Ok(files)
+        })
+    }
+    fn desktop_login<'a>(&'a self, a: &'a Actor, s: &'a Scope) -> BoxFuture<'a, ResultOf<String>> {
+        Box::pin(async move {
+            if !s.desktop {
+                return Err("DENIED");
+            }
+            // The sign-in link opens a session of this Work's desktop, never one of another Work or of the member.
+            let record = self.owned(a, &s.work, s.generation)?;
+            let d = self.runtime.desktop.as_ref().ok_or("DENIED")?;
+            if !d
+                .targets
+                .for_member(&a.member)
+                .iter()
+                .any(|row| row.id == s.id)
+            {
+                return Err("DENIED");
+            }
+            let result = d
+                .scoped(Some(WorkScope::from(&record)))
+                .tool(&a.member, "desktop_login", &json!({"target":s.id}))
+                .await;
+            self.owned(a, &s.work, s.generation)
+                .map_err(|_| "OUTCOME_UNKNOWN")?;
+            result["login_url"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or("UNAVAILABLE")
+        })
+    }
+    fn acquire<'a>(
+        &'a self,
+        a: &'a Actor,
+        s: &'a Scope,
+        offset: u64,
+    ) -> BoxFuture<'a, ResultOf<Chunk>> {
+        Box::pin(async move {
+            match self.file(a, s, Operation::Read(offset)).await? {
+                Answer::Chunk(chunk) => Ok(chunk),
+                _ => Err("DENIED"),
+            }
+        })
+    }
+    fn act<'a>(&'a self, a: &'a Actor, action: Action) -> BoxFuture<'a, ResultOf<()>> {
+        Box::pin(async move {
+            let registry = self.current(a)?;
+            match action {
+                Action::Revoke(id) => {
+                    self.enrollment
+                        .portal_revoke(&id, |extra| owns(a, extra))
+                        .await?
+                }
+                Action::End(id, generation) => {
+                    let record = self.owned(a, &id, generation)?;
+                    registry
+                        .close(&a.member, &record.principal, &id)
+                        .map_err(|_| "DENIED")?;
+                    if !self.workers.close_work(&a.member, &id).await {
+                        return Err("OUTCOME_UNKNOWN");
+                    }
+                }
+                Action::LoginDesktop(_) => return Err("DENIED"),
+                Action::EndDesktop(s) => {
+                    let record = self.owned(a, &s.work, s.generation)?;
+                    let d = self.runtime.desktop.as_ref().ok_or("DENIED")?;
+                    if !d
+                        .targets
+                        .for_member(&a.member)
+                        .iter()
+                        .any(|row| row.id == s.id)
+                    {
+                        return Err("DENIED");
+                    }
+                    if d.scoped(Some(WorkScope::from(&record)))
+                        .tool(&a.member, "desktop_close", &json!({"target":s.id}))
+                        .await["status"]
+                        != "OK"
+                    {
+                        return Err("OUTCOME_UNKNOWN");
+                    }
+                }
+                Action::Delete(s) => {
+                    self.file(a, &s, Operation::Delete).await?;
+                }
+                Action::Retain(s) => {
+                    self.file(a, &s, Operation::Retain).await?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+#[test]
+fn portal_grant_owner_and_rotation() {
+    let a = Actor {
+        member: "alice".into(),
+        fingerprint: "synthetic".into(),
+        cancelled: CancellationToken::new(),
+    };
+    assert!(owns(&a, &record("alice", "synthetic")));
+    for extra in [
+        record("other", "synthetic"),
+        record("alice", "old"),
+        "{}".to_string(),
+    ] {
+        assert!(!owns(&a, &extra))
+    }
+}
+
+#[test]
+fn portal_work_owner_generation_and_close() {
+    let root = tempfile::tempdir().unwrap();
+    let store = reach_state::StateStore::open(root.path().join("state")).unwrap();
+    let registry = WorkRegistry::new(store, 4, None).unwrap();
+    let target = registry.open("alice", "connection-a", "one").unwrap();
+    let other = registry.open("alice", "connection-b", "two").unwrap();
+    assert!(owned_work(&registry, "bob", &target.id, target.generation).is_err());
+    assert!(owned_work(&registry, "alice", &target.id, target.generation + 1).is_err());
+    let owned = owned_work(&registry, "alice", &target.id, target.generation).unwrap();
+    registry
+        .close("alice", &owned.principal, &target.id)
+        .unwrap();
+    assert!(owned_work(&registry, "alice", &target.id, target.generation).is_err());
+    assert!(owned_work(&registry, "alice", &other.id, other.generation).is_ok());
+}

@@ -1,27 +1,8 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {randomBytes,createHash} from "node:crypto";
-import {createRedirectPolicy} from "./redirect_policy.mjs";
 import {openRemoteGateway} from "./remote_gateway.mjs";
 
-test("loopback is opt-in, host and path are fixed, HTTPS stays exact",()=>{
- const exact="https://client.invalid/callback";
- const disabled=createRedirectPolicy([exact]);
- assert.equal(disabled.callbackAllowed("http://127.0.0.1:6000/callback"),false);
- const p=createRedirectPolicy([exact,"http://127.0.0.1/callback","http://[::1]/callback","http://localhost/callback"]);
- for(const host of ["127.0.0.1","[::1]","localhost"]){
-  const r="http://"+host+"/callback";
-  assert.equal(p.callbackAllowed(r),true);
-  assert.equal(p.registeredCallbackAllowed([r],"http://"+host+":53219/callback"),true);
-  assert.equal(p.registeredCallbackAllowed(["http://"+host+":6000/callback"],"http://"+host+":53219/callback"),true);
- }
- for(const url of ["http://127.0.0.1:0/callback","http://127.0.0.1:6000/other","http://127.0.0.1:6000/callback?x=1","http://127.0.0.1:6000/callback#x","http://127.0.0.1:6000/callback?","http://127.0.0.1:6000/callback#","http://user@127.0.0.1:6000/callback","http://127.0.0.2:6000/callback","http://2130706433:6000/callback","http://localhost.attacker.invalid/callback","https://client.invalid:6000/callback"]){
-  assert.equal(p.callbackAllowed(url),false,url);
- }
- assert.equal(p.registeredCallbackAllowed(["http://localhost/callback"],"http://127.0.0.1:6000/callback"),false);
- assert.throws(()=>createRedirectPolicy(["http://other.invalid/callback"]));
- assert.throws(()=>createRedirectPolicy(["http://127.0.0.1:6000/callback"]));
-});
 test("actual SDK and browser consent accept variable loopback port but bind code exchange to actual callback",{timeout:15000},async()=>{
  const resource="https://fixture.invalid/mcp",origin=new URL(resource).origin;
  const registered="http://localhost/callback",redirect="http://localhost:54321/callback";

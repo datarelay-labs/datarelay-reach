@@ -1,0 +1,4091 @@
+use crate::{
+    config::private_dir,
+    now,
+    tools::{ArtifactAnswer, ArtifactOp, PageCall, PageOutcome},
+};
+#[cfg(test)]
+mod native_fixture;
+mod native_worker;
+use native_worker::PinnedNative;
+mod public;
+mod soc_analysis;
+use crate::evidence::{digest, Durable, EvidenceVault};
+use axum::http::HeaderMap;
+use futures_util::future::BoxFuture;
+use reach_artifact::{ArtifactStore, Env, SharedUsage, Spool, StoreConfig};
+use reach_compose::{adopt_artifact, lend_artifacts, return_lent, SiteDirectory, SiteLookup};
+use reach_gateway::{
+    member::{
+        console::{SiteActivation, Workspace},
+        MemberAuth,
+    },
+    site_ticket,
+    sites::{Registry, Site},
+    viewer::{DriverCall, Frame, LeaseOptions, SocketDriver, Viewer, ViewerDriver, ViewerStream},
+};
+use reach_lease::{work::WorkRegistry, Lease, LeaseManager};
+use reach_netproxy::proxy::{Context, Destinations, PeerProbe, Proxy, ProxyConfig};
+use reach_scheduler::LinuxUsageReader;
+use reach_state::{legacy, StateStore};
+use reach_supervisor::{
+    CloseMode, RequestOptions, Supervisor, WorkerHandle, WorkerKind, WorkerLimits,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    fs, io,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+tokio::task_local! {
+    pub(crate) static MEMBER_HEADERS: HeaderMap;
+}
+
+pub(crate) struct Directory(pub Registry, pub MemberAuth);
+
+impl SiteDirectory for Directory {
+    fn lookup(&self, member: &str, origin: &str) -> SiteLookup {
+        if self.1.member_fingerprint(member).is_none() {
+            return SiteLookup::Unavailable;
+        }
+        site_lookup(self.0.list(member), origin)
+    }
+}
+
+fn site_lookup(records: Result<Vec<Site>, &'static str>, origin: &str) -> SiteLookup {
+    match records {
+        Err(_) => SiteLookup::Unavailable,
+        Ok(sites) => sites
+            .into_iter()
+            .find(|site| site.origin == origin)
+            .map_or(SiteLookup::Unregistered, |site| {
+                SiteLookup::Registered(site.site_id.to_string())
+            }),
+    }
+}
+
+/// The key of an open browser: (member, work session, site).
+pub(crate) type LiveKey = (String, String, String);
+
+/// The work session of the browsers the person opens from the console on their own (a sign-in link nobody asked an AI
+/// work session for). It is not a work session of the registry: no connector can name it.
+pub(crate) const CONSOLE_WORK: &str = "console";
+
+pub(crate) struct Settings {
+    /// What the Core's per-worker proxy asks for an address, and how it reads a peer's certificate.
+    pub destinations: Arc<dyn Destinations>,
+    pub probe: Arc<dyn PeerProbe>,
+    pub supervisor: Arc<Supervisor<LinuxUsageReader>>,
+    pub leases: Arc<LeaseManager>,
+    /// The work sessions: who may use which scope, and for how long.
+    pub works: Arc<WorkRegistry>,
+    pub registry: Registry,
+    pub auth: MemberAuth,
+    pub viewer: Viewer,
+    pub store: StateStore,
+    pub state_key: Zeroizing<[u8; 32]>,
+    pub artifact_root: PathBuf,
+    /// Where what members asked to keep is put, sealed, so that it outlives a restart of the Core.
+    pub evidence_root: PathBuf,
+    pub idle: Duration,
+    pub headless: bool,
+    pub native_reads: bool,
+    /// Saved sign-ins older than this are dropped (the Node `sessionState.maxAgeMs`).
+    pub session_max_age_ms: u64,
+    /// An open, signed-in session is saved this often while it runs (the Node `sessionState.periodicMs`).
+    pub session_periodic_ms: u64,
+    /// How many registered sites one member may have open at once (the Node `capacity`, three). Opening one more
+    /// closes the least recently used, with its sign-in saved.
+    pub site_capacity: usize,
+    /// How many registered-site browsers one member may have open at once across all of its work sessions. Opening
+    /// one more closes the member's least recently used idle one (any work session's), with its sign-in saved.
+    pub member_contexts: usize,
+}
+
+/// The browser to close for room, from (key, ended, the AI has it, last used): one that has already ended first, else the
+/// one idle longest. A browser the person holds (a sign-in or a hand-over) is never chosen.
+/// The browser's own settings a status may show: its locale and time zone, text of a sane length.
+fn browser_settings(value: &Value) -> Option<Value> {
+    let object = value.as_object()?;
+    let kept: serde_json::Map<String, Value> = ["locale", "timezone_id"]
+        .into_iter()
+        .filter_map(|key| {
+            let text = object.get(key)?.as_str()?;
+            (!text.is_empty() && text.len() <= 64).then(|| (key.to_owned(), json!(text)))
+        })
+        .collect();
+    (!kept.is_empty()).then_some(Value::Object(kept))
+}
+
+/// A page operation in flight in a browser, for as long as it is held.
+struct Operation(Arc<Control>);
+
+impl Operation {
+    fn begin(control: &Arc<Control>) -> Self {
+        control.running.fetch_add(1, Ordering::AcqRel);
+        Self(control.clone())
+    }
+}
+
+impl Drop for Operation {
+    fn drop(&mut self) {
+        self.0.running.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A lock by key that is forgotten when nobody holds or waits for it, so the map never grows with the work sessions.
+struct Gate<'a, K: Eq + std::hash::Hash + Clone> {
+    map: &'a std::sync::Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>,
+    key: K,
+    mutex: Arc<tokio::sync::Mutex<()>>,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl<'a, K: Eq + std::hash::Hash + Clone> Gate<'a, K> {
+    async fn enter(
+        map: &'a std::sync::Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>,
+        key: K,
+    ) -> Self {
+        let mutex = map.lock().unwrap().entry(key.clone()).or_default().clone();
+        let guard = mutex.clone().lock_owned().await;
+        Self {
+            map,
+            key,
+            mutex,
+            guard: Some(guard),
+        }
+    }
+}
+
+impl<K: Eq + std::hash::Hash + Clone> Drop for Gate<'_, K> {
+    fn drop(&mut self) {
+        self.guard.take();
+        let mut map = self.map.lock().unwrap();
+        // The map's own handle and this one: nobody else holds the lock or waits for it.
+        if Arc::strong_count(&self.mutex) == 2 {
+            map.remove(&self.key);
+        }
+    }
+}
+
+/// The seats browsers that are being opened already hold, by member.
+#[derive(Clone, Default)]
+struct Reserved(Arc<std::sync::Mutex<HashMap<String, HashSet<LiveKey>>>>);
+
+/// A seat held for a browser that is starting; given back when it is dropped, whether the browser came up or not.
+struct Reservation {
+    held: Reserved,
+    key: LiveKey,
+}
+
+impl Reserved {
+    fn reserve(&self, key: &LiveKey) -> Reservation {
+        self.0
+            .lock()
+            .unwrap()
+            .entry(key.0.clone())
+            .or_default()
+            .insert(key.clone());
+        Reservation {
+            held: self.clone(),
+            key: key.clone(),
+        }
+    }
+
+    /// The seats other openings of the member hold: in the same work session, and in all.
+    fn others(&self, member: &str, work: &str, except: &LiveKey) -> (usize, usize) {
+        let held = self.0.lock().unwrap();
+        let others = held
+            .get(member)
+            .into_iter()
+            .flatten()
+            .filter(|key| *key != except);
+        let (mut in_work, mut in_member) = (0, 0);
+        for key in others {
+            in_member += 1;
+            in_work += usize::from(key.1 == work);
+        }
+        (in_work, in_member)
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut held = self.held.0.lock().unwrap();
+        if let Some(keys) = held.get_mut(&self.key.0) {
+            keys.remove(&self.key);
+            if keys.is_empty() {
+                held.remove(&self.key.0);
+            }
+        }
+    }
+}
+
+/// One of the member's open browsers, as admission sees it.
+#[derive(Clone, Debug)]
+struct Slot {
+    /// It belongs to the work session that is opening a browser.
+    own: bool,
+    /// It has ended: nothing is left to take from anyone.
+    closed: bool,
+    /// It is signed in and the AI has it (nobody is signing in on it or holding it).
+    ready: bool,
+    /// A page operation is running in it.
+    running: bool,
+    used: Instant,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Admission {
+    /// There is a seat.
+    Room,
+    /// There is a seat once this one (an index into the slots) is closed.
+    Evict(usize),
+    /// There is none and nothing may be closed for it: which limit it is.
+    Full(&'static str),
+}
+
+/// Decides whether one more browser may open for a work session, and what may be closed for it.
+///
+/// What may be closed: a browser that has already ended, whichever work session had it; and the opening work session's
+/// own signed-in browser that has no operation running, the one used least recently first. A browser of another work
+/// session that is alive is never closed here, and neither is one that is running an operation: a job's browsers end
+/// by its own choice, its own limit or the person's, never because another job opened one.
+fn admit(
+    slots: &[Slot],
+    others_in_work: usize,
+    others_in_member: usize,
+    work_capacity: usize,
+    member_capacity: usize,
+) -> Admission {
+    let in_work = slots.iter().filter(|slot| slot.own).count() + others_in_work;
+    let in_member = slots.len() + others_in_member;
+    let work_full = in_work >= work_capacity;
+    let member_full = in_member >= member_capacity;
+    if !work_full && !member_full {
+        return Admission::Room;
+    }
+    let victim = slots
+        .iter()
+        .enumerate()
+        .filter(|(_, slot)| {
+            let own_idle = slot.own && slot.ready && !slot.running;
+            if work_full {
+                slot.own && (slot.closed || own_idle)
+            } else {
+                slot.closed || own_idle
+            }
+        })
+        .min_by_key(|(_, slot)| (!slot.closed, slot.used))
+        .map(|(index, _)| index);
+    match victim {
+        Some(index) => Admission::Evict(index),
+        None if work_full => Admission::Full("work_session_sites"),
+        None => Admission::Full("member_contexts"),
+    }
+}
+
+pub(crate) struct Workers {
+    pub settings: Settings,
+    pub stopping: Arc<AtomicBool>,
+    /// The open registered sites, one browser each, by (member, work session, site).
+    ///
+    /// The work session is part of the key: two jobs of the same member on the same site have two browsers, two cookie
+    /// jars, two page sets and two artifact stores, so nothing one does can reach the other's. What they share is only
+    /// what the member and the site own: the encrypted sign-in saved for (member, site).
+    ///
+    /// This lock guards the map and nothing else: it is held for a lookup, an insert or a removal, never across a browser
+    /// starting, a sign-in being saved or a session being closed. Every tool call of every member routes through it, and so does
+    /// the health check, so a slow opening must not be able to hold it.
+    live: tokio::sync::Mutex<HashMap<LiveKey, Live>>,
+    /// One opening at a time for one site of one work session, so that two calls of the same job for the same site cannot
+    /// both start a browser. Nothing else waits for it: not another site of the work session, not another work session, and
+    /// routing never does.
+    opening: std::sync::Mutex<GateMap<LiveKey>>,
+    /// One sign-in at a time for one site of one member, held only by openings that have no saved sign-in to restore: the
+    /// person signs in to the site once, whichever work session asked, and the work sessions that follow find that
+    /// sign-in waiting. Openings that restore a saved sign-in never take it.
+    signing_in: std::sync::Mutex<GateMap<(String, String)>>,
+    /// The seats of the member's browsers that are being opened: capacity is decided and taken in one step under the map's
+    /// lock, so two openings never take the same seat and a browser that is starting counts as one.
+    reserved: Reserved,
+    /// Sites closed to make room for another, with whether their sign-in was saved first; kept until the site is
+    /// opened or closed again in that work session.
+    evicted: std::sync::Mutex<HashMap<LiveKey, bool>>,
+    /// Why a site the work session had open ended on its own (idle, expired, the worker's own reason), kept until the
+    /// site is opened or closed again.
+    ended: std::sync::Mutex<HashMap<LiveKey, String>>,
+    /// What the work session's latest opening closed to make room, until a reply has reported it once.
+    made_room: std::sync::Mutex<MadeRoom>,
+    /// The work session a person's console request about (member, site) is for: the one that asked for the sign-in or
+    /// for the hand-over. The site's stable link has no work session in it, so this is how it finds its browser.
+    attention: std::sync::Mutex<HashMap<(String, String), String>>,
+    /// When the registry last looked for idle work sessions.
+    last_work_check: std::sync::Mutex<Instant>,
+    /// The members' public Web contexts (see [`public`]).
+    public: tokio::sync::Mutex<HashMap<(String, String), public::PublicLive>>,
+    /// Byte counters every artifact store of the Core shares (browser sessions and desktops alike), so that the
+    /// server-wide and the per-member limits count what the member holds in both.
+    artifact_usage: std::sync::Mutex<Arc<SharedUsage>>,
+    /// What members asked to keep, apart from any session (see [`crate::evidence`]).
+    evidence: Arc<EvidenceVault>,
+}
+
+mod allocation;
+struct Live {
+    work: String,
+    lease: Lease,
+    site: Site,
+    /// The worker's proxy. The Core owns it for exactly as long as the worker: it is closed with the worker.
+    proxy: Arc<Proxy>,
+    worker: Arc<WorkerHandle>,
+    control: Arc<Control>,
+    /// Shared so that a transfer holds the session's own store, not the map of all sessions.
+    artifacts: Arc<std::sync::Mutex<ArtifactStore<ArtifactSession>>>,
+    spool: PathBuf,
+    viewer_url: String,
+}
+
+/// What each (member, work session)'s latest opening closed to make room: the site and whether its sign-in was saved.
+/// The gates of one kind of key: one async lock each, forgotten when nobody holds or waits for it.
+type GateMap<K> = HashMap<K, Arc<tokio::sync::Mutex<()>>>;
+
+type MadeRoom = HashMap<(String, String), Vec<(String, bool)>>;
+
+/// What a connector may learn about a member's open site.
+pub(crate) struct LiveState {
+    pub(crate) site: String,
+    pub(crate) ready: bool,
+    pub(crate) restored: bool,
+    /// What the last restore of a saved sign-in came to when it did not bring the session back: the one-word
+    /// reason and whether the saved sign-in was kept.
+    pub(crate) restore_failure: Option<(String, bool)>,
+}
+
+/// What asking the person to take over a signed-in browser came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Takeover {
+    /// The person has the browser now; the site's stable link opens its viewer.
+    Taken,
+    /// A browser action is still running, so the browser cannot be handed over yet; nothing changed.
+    Busy,
+    /// The browser could not be handed over: the AI keeps it, or the session ended.
+    Unavailable,
+    /// No such site is open for the member.
+    Required,
+}
+
+struct ArtifactSession(Arc<Control>);
+
+impl Env for ArtifactSession {
+    fn now_ms(&self) -> i64 {
+        now() as i64
+    }
+    fn new_id(&self) -> String {
+        // The store's own identity form: lower-case hexadecimal groups of 8-4-4-4-12.
+        Uuid::new_v4().to_string()
+    }
+    fn authenticated(&self) -> bool {
+        self.0.ready.load(Ordering::Acquire) && !self.0.closed.load(Ordering::Acquire)
+    }
+}
+
+struct Control {
+    ready: AtomicBool,
+    /// The session was restored from saved state and the person has not signed in since: the application's
+    /// acceptance of it is not confirmed.
+    restored: AtomicBool,
+    closed: AtomicBool,
+    /// The person has the browser by the AI's asking (`take_control`), not for a first sign-in: handing it back
+    /// proves no new sign-in, so a restored session stays unconfirmed.
+    handoff: AtomicBool,
+    /// A person has the browser in front of them: a viewer was opened on it or the person's input reached it. A
+    /// browser nobody has looked at yet is only waiting for a sign-in and holds nothing of anyone's.
+    engaged: AtomicBool,
+    last_activity: Mutex<Instant>,
+    /// The browser's own locale and time zone, as the worker last reported them.
+    settings: Mutex<Option<Value>>,
+    /// Why the worker's browser ended, as the worker said it (a short token), when it did.
+    end_reason: Mutex<Option<String>>,
+    /// A saved sign-in was offered to the browser and did not bring the session back: why, and whether it was kept.
+    restore_failure: Mutex<Option<(String, bool)>>,
+    /// What the last save of the session came to (one word), so a repeated result is told once.
+    save_note: Mutex<&'static str>,
+    return_attempt: Mutex<Option<HeaderMap>>,
+    /// Held while the session's state is captured and written, so a periodic save never lands after the final one.
+    save_lock: Mutex<()>,
+    last_save: Mutex<Instant>,
+    saving: AtomicBool,
+    /// Page operations running in the browser now. A browser with one is never closed to make room for another.
+    running: AtomicUsize,
+    native_tenant: Mutex<Option<native_worker::NativeTenantBinding>>,
+    native_scope_gate: tokio::sync::Mutex<()>,
+    native_epoch: AtomicU64,
+}
+
+impl Control {
+    fn new(ready: bool) -> Self {
+        Self {
+            ready: AtomicBool::new(ready),
+            restored: AtomicBool::new(ready),
+            closed: AtomicBool::new(false),
+            handoff: AtomicBool::new(false),
+            engaged: AtomicBool::new(false),
+            last_activity: Mutex::new(Instant::now()),
+            settings: Mutex::new(None),
+            end_reason: Mutex::new(None),
+            restore_failure: Mutex::new(None),
+            save_note: Mutex::new(""),
+            return_attempt: Mutex::new(None),
+            save_lock: Mutex::new(()),
+            last_save: Mutex::new(Instant::now()),
+            saving: AtomicBool::new(false),
+            running: AtomicUsize::new(0),
+            native_tenant: Mutex::new(None),
+            native_scope_gate: tokio::sync::Mutex::new(()),
+            native_epoch: AtomicU64::new(0),
+        }
+    }
+
+    fn running(&self) -> bool {
+        self.running.load(Ordering::Acquire) > 0
+    }
+
+    /// The browser is signed in and its sign-in is saved: the last save wrote it, so the browser can be reclaimed
+    /// and the next use restores the session.
+    fn saved_sign_in(&self) -> bool {
+        self.ready.load(Ordering::Acquire) && *self.save_note.lock().unwrap() == "saved"
+    }
+
+    fn touch(&self) {
+        *self.last_activity.lock().unwrap() = Instant::now();
+    }
+
+    /// A person is looking at this browser or typing into it.
+    fn engage(&self) {
+        self.engaged.store(true, Ordering::Release);
+        self.touch();
+    }
+
+    /// What the session is, in the words an operator needs before a restart (see `Phase`).
+    fn phase(&self) -> Phase {
+        if self.closed.load(Ordering::Acquire) {
+            Phase::Ended
+        } else if !self.ready.load(Ordering::Acquire) {
+            if self.handoff.load(Ordering::Acquire) {
+                Phase::HandedOver
+            } else if self.engaged.load(Ordering::Acquire) {
+                Phase::Authenticating
+            } else {
+                Phase::LoginWait
+            }
+        } else {
+            match *self.save_note.lock().unwrap() {
+                "saved" => Phase::Saved,
+                "" => Phase::SavePending,
+                _ => Phase::SaveIncomplete,
+            }
+        }
+    }
+
+    /// The AI gives its browser to the person: only a browser the AI has can be given, and only once.
+    fn claim_for_person(&self) -> bool {
+        let claimed = self
+            .ready
+            .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok();
+        if claimed {
+            self.native_epoch.fetch_add(1, Ordering::AcqRel);
+            self.handoff.store(true, Ordering::Release);
+            self.engaged.store(true, Ordering::Release);
+            self.touch();
+        }
+        claimed
+    }
+
+    /// The worker handed nothing over: the AI keeps the browser.
+    fn keep_for_ai(&self) {
+        self.handoff.store(false, Ordering::Release);
+        self.engaged.store(false, Ordering::Release);
+        self.ready.store(true, Ordering::Release);
+    }
+
+    /// The person returned control and the Core approved it. A browser the AI handed over proves no new sign-in, so a
+    /// restored session stays unconfirmed; a person who signed in replaces it.
+    fn returned_to_ai(&self) {
+        if !self.handoff.swap(false, Ordering::AcqRel) {
+            self.restored.store(false, Ordering::Release);
+        }
+        self.engaged.store(false, Ordering::Release);
+        self.ready.store(true, Ordering::Release);
+        self.touch();
+    }
+}
+
+// The gateway has already admitted this viewer UUID and its member. Keep the
+// credential proof only while the authenticated HTTP return request is in flight.
+struct ReturnAttempt<'a> {
+    control: &'a Control,
+    completed: bool,
+}
+impl Drop for ReturnAttempt<'_> {
+    fn drop(&mut self) {
+        self.control.return_attempt.lock().unwrap().take();
+        if !self.completed {
+            self.control.closed.store(true, Ordering::Release);
+        }
+    }
+}
+
+struct Driver {
+    socket: SocketDriver,
+    control: Arc<Control>,
+}
+
+impl ViewerDriver for Driver {
+    fn lifetime(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.socket.lifetime()
+    }
+    fn load_issue(&self) -> Value {
+        self.socket.load_issue()
+    }
+    fn open_stream(&self) -> BoxFuture<'_, Result<ViewerStream, u16>> {
+        self.control.engage();
+        ViewerDriver::open_stream(&self.socket)
+    }
+
+    fn stop_stream<'a>(
+        &'a self,
+        frames: &'a tokio::sync::watch::Receiver<Option<Frame>>,
+    ) -> BoxFuture<'a, ()> {
+        ViewerDriver::stop_stream(&self.socket, frames)
+    }
+    fn wrote<'a>(
+        &'a self,
+        frames: &'a tokio::sync::watch::Receiver<Option<Frame>>,
+        count: u32,
+    ) -> BoxFuture<'a, ()> {
+        ViewerDriver::wrote(&self.socket, frames, count)
+    }
+
+    fn call(&self, call: DriverCall) -> BoxFuture<'_, Value> {
+        Box::pin(async move {
+            if self.control.closed.load(Ordering::Acquire) && !matches!(call, DriverCall::End) {
+                return json!(409);
+            }
+            if matches!(call, DriverCall::GiveBack) {
+                let Ok(headers) = MEMBER_HEADERS.try_with(Clone::clone) else {
+                    return json!(409);
+                };
+                let mut attempt = {
+                    let mut pending = self.control.return_attempt.lock().unwrap();
+                    if pending.is_some() || self.control.closed.load(Ordering::Acquire) {
+                        return json!(409);
+                    }
+                    *pending = Some(headers);
+                    ReturnAttempt {
+                        control: &self.control,
+                        completed: false,
+                    }
+                };
+                self.control.touch();
+                let answer = self.socket.call(call).await;
+                attempt.completed = true;
+                return answer;
+            }
+            if matches!(call, DriverCall::Input(..) | DriverCall::SwitchTab(_)) {
+                self.control.engage();
+            }
+            self.socket.call(call).await
+        })
+    }
+}
+
+/// The name of an opening's outcome, and nothing it carries (a sign-in link is not for the journal).
+fn outcome_word(outcome: &SiteActivation) -> &'static str {
+    match outcome {
+        SiteActivation::Ready => "ready",
+        SiteActivation::Login(_) => "login",
+        SiteActivation::AuthRequired => "auth_required",
+        SiteActivation::ConnectViaAssistant => "connect_via_assistant",
+        SiteActivation::InvalidInput => "invalid_input",
+        SiteActivation::LimitExceeded => "limit_exceeded",
+        SiteActivation::OutcomeUnknown => "outcome_unknown",
+        SiteActivation::ReauthUnavailable => "reauth_unavailable",
+        SiteActivation::SiteBusy => "site_busy",
+        SiteActivation::SiteUnavailable => "site_unavailable",
+        SiteActivation::ViewerUnavailable => "viewer_unavailable",
+    }
+}
+
+/// What a worker that could not be started tells the caller. A refusal because the host is loaded (memory, memory
+/// pressure, worker count, descriptors, spool, CPU) passes when other work ends, so the caller is told to wait and
+/// try again (`SITE_BUSY`), not that a limit was reached. The member's own limit, or a host whose load cannot be
+/// measured, stays a limit; every other failure leaves the site unavailable.
+fn spawn_failure(error: &reach_supervisor::SpawnError) -> SiteActivation {
+    match error {
+        reach_supervisor::SpawnError::Refused(refusal)
+            if matches!(
+                refusal.reason,
+                "memory_pressure" | "memory" | "worker_limit" | "fds" | "spool" | "cpu"
+            ) =>
+        {
+            SiteActivation::SiteBusy
+        }
+        reach_supervisor::SpawnError::Refused(_) => SiteActivation::LimitExceeded,
+        _ => SiteActivation::SiteUnavailable,
+    }
+}
+
+/// A refusal that says where it came from. The caller still gets one status; the journal gets the step.
+fn refused(stage: &str, site: impl std::fmt::Display, work: &str) -> SiteActivation {
+    crate::observe::event(
+        "site_open_failed",
+        &[("stage", &stage), ("site", &site), ("work", &work)],
+    );
+    SiteActivation::SiteUnavailable
+}
+
+fn refused_reply(stage: &str, status: &str) -> SiteActivation {
+    crate::observe::event(
+        "site_open_failed",
+        &[("stage", &stage), ("status", &status)],
+    );
+    SiteActivation::SiteUnavailable
+}
+
+fn request(
+    worker: &WorkerHandle,
+    operation: &str,
+    args: Value,
+    deadline_ms: u64,
+) -> reach_supervisor::Reply {
+    request_with(worker, operation, args, deadline_ms, None)
+}
+
+fn request_with(
+    worker: &WorkerHandle,
+    operation: &str,
+    args: Value,
+    deadline_ms: u64,
+    cancel: Option<reach_supervisor::CancelToken>,
+) -> reach_supervisor::Reply {
+    worker.request(
+        operation,
+        args,
+        RequestOptions {
+            deadline_ms,
+            cancel,
+        },
+    )
+}
+
+fn verified_return(auth: &MemberAuth, member: &str, headers: Option<&HeaderMap>) -> bool {
+    headers.is_some_and(|headers| {
+        auth.same_origin(headers) && auth.identify(headers).as_deref() == Some(member)
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HandBack {
+    Approved,
+    Refused,
+    Retire,
+}
+
+fn decide_hand_back(
+    verify: impl Fn() -> bool,
+    return_control: impl FnOnce() -> bool,
+    verdict: impl FnOnce(bool) -> bool,
+) -> HandBack {
+    let returned = verify() && return_control();
+    let approved = returned && verify();
+    let acknowledged = verdict(approved);
+    if approved && acknowledged {
+        HandBack::Approved
+    } else if returned {
+        HandBack::Retire
+    } else {
+        HandBack::Refused
+    }
+}
+
+impl Workers {
+    pub fn new(settings: Settings, stopping: Arc<AtomicBool>) -> Arc<Self> {
+        let usage = Arc::<SharedUsage>::default();
+        let evidence = EvidenceVault::new(
+            usage.clone(),
+            Some(Durable::new(
+                settings.evidence_root.clone(),
+                &settings.state_key,
+            )),
+        );
+        // What a previous run kept is taken back before anything is served.
+        evidence.restore();
+        Arc::new(Self {
+            settings,
+            stopping,
+            live: Default::default(),
+            opening: Default::default(),
+            signing_in: Default::default(),
+            reserved: Default::default(),
+            evicted: Default::default(),
+            ended: Default::default(),
+            made_room: Default::default(),
+            attention: Default::default(),
+            last_work_check: std::sync::Mutex::new(Instant::now()),
+            public: Default::default(),
+            artifact_usage: std::sync::Mutex::new(usage.clone()),
+            evidence,
+        })
+    }
+
+    pub(crate) fn artifact_usage(&self) -> Arc<SharedUsage> {
+        self.artifact_usage.lock().unwrap().clone()
+    }
+
+    /// The member's evidence store, which desktops keep to as well.
+    pub(crate) fn evidence(&self) -> Arc<EvidenceVault> {
+        self.evidence.clone()
+    }
+
+    /// Opens a site for the member whose console request is in flight (the trusted sign-in route). The browser is the
+    /// one the person's request is about: the work session that asked for the sign-in or the hand-over, else the
+    /// member's most recently used browser for the site, else one of the console's own.
+    async fn open(&self, member: &str, id: &str) -> SiteActivation {
+        let current = || {
+            !self.stopping.load(Ordering::Acquire)
+                && MEMBER_HEADERS
+                    .try_with(|headers| {
+                        self.settings.auth.identify(headers).as_deref() == Some(member)
+                    })
+                    .unwrap_or(false)
+        };
+        let work = self.console_work(member, id).await;
+        self.open_while(member, &work, id, &current).await
+    }
+
+    /// Opens a site in a work session for a connector call: the connection's grant names the member, who must still exist.
+    pub(crate) async fn open_for_connection(
+        &self,
+        member: &str,
+        work: &str,
+        id: &str,
+    ) -> SiteActivation {
+        let current = || self.connection_current(member) && self.work_open(member, work);
+        self.open_while(member, work, id, &current).await
+    }
+
+    /// The work session whose browser a person's console request about (member, site) is for.
+    async fn console_work(&self, member: &str, site: &str) -> String {
+        let named = self
+            .attention
+            .lock()
+            .unwrap()
+            .get(&(member.to_owned(), site.to_owned()))
+            .cloned();
+        let live = self.live.lock().await;
+        let open = |entry: &Live| !entry.control.closed.load(Ordering::Acquire);
+        if let Some(work) = named.filter(|work| {
+            live.get(&(member.to_owned(), work.clone(), site.to_owned()))
+                .is_some_and(open)
+        }) {
+            return work;
+        }
+        live.iter()
+            .filter(|((owner, _, id), entry)| owner == member && id == site && open(entry))
+            .max_by_key(|(_, entry)| *entry.control.last_activity.lock().unwrap())
+            .map_or_else(|| CONSOLE_WORK.to_owned(), |((_, work, _), _)| work.clone())
+    }
+
+    /// Records that the person's next console request about the site is for this work session's browser.
+    fn attend(&self, member: &str, work: &str, site: &str) {
+        self.attention
+            .lock()
+            .unwrap()
+            .insert((member.to_owned(), site.to_owned()), work.to_owned());
+    }
+
+    /// The sign-in another work session's browser for the same site is waiting for, as its viewer address: the one
+    /// browser the person signs in on. A second browser asking for the same sign-in would make the person sign in twice,
+    /// and two sign-ins at once are two sessions at the site; the others restore the saved sign-in once it is there.
+    async fn login_elsewhere(
+        &self,
+        member: &str,
+        work: &str,
+        site: &str,
+    ) -> Option<(String, String)> {
+        let live = self.live.lock().await;
+        live.iter()
+            .find(|((owner, other, id), entry)| {
+                owner == member
+                    && id == site
+                    && other != work
+                    && !entry.control.closed.load(Ordering::Acquire)
+                    && !entry.control.ready.load(Ordering::Acquire)
+                    && !entry.control.handoff.load(Ordering::Acquire)
+            })
+            .map(|((_, other, _), entry)| (other.clone(), entry.viewer_url.clone()))
+    }
+
+    async fn open_while(
+        &self,
+        member: &str,
+        work: &str,
+        id: &str,
+        current: &(dyn Fn() -> bool + Sync),
+    ) -> SiteActivation {
+        if !current() {
+            return SiteActivation::SiteUnavailable;
+        }
+        let key = (member.to_owned(), work.to_owned(), id.to_owned());
+        let _opening = Gate::enter(&self.opening, key.clone()).await;
+        if !current() {
+            return SiteActivation::SiteUnavailable;
+        }
+        {
+            let live = self.live.lock().await;
+            if let Some(entry) = live.get(&key) {
+                if entry.control.closed.load(Ordering::Acquire) {
+                    return SiteActivation::SiteBusy;
+                }
+                entry.control.touch();
+                if entry.control.ready.load(Ordering::Acquire) {
+                    return SiteActivation::Ready;
+                }
+                let viewer = entry.viewer_url.clone();
+                drop(live);
+                self.attend(member, work, id);
+                return SiteActivation::Login(viewer);
+            }
+        }
+        // Another work session of the member is already waiting for this site's sign-in: it is the one the person signs
+        // in on, once. Nothing starts here; this work session opens from the saved sign-in when the person is done.
+        if let Some(held) = self.held_login(member, work, id).await {
+            return held;
+        }
+        let Ok(sites) = self.settings.registry.list(member) else {
+            return refused("registry", id, work);
+        };
+        let Some(site) = sites
+            .into_iter()
+            .find(|site| site.site_id.to_string() == id)
+        else {
+            return refused("site_unknown", id, work);
+        };
+        let Ok(target) = self
+            .settings
+            .registry
+            .prepare(site.kind, site.origin.clone())
+            .await
+        else {
+            return refused("target", id, work);
+        };
+        if target.origin != site.origin || !current() {
+            return refused("target_changed", id, work);
+        }
+        // Without a saved sign-in the person has to sign in to the site, and does so once, whichever work session asked:
+        // these openings go one after another, so that the next finds this one's sign-in waiting. With a saved sign-in
+        // every work session restores its own browser and none waits for another.
+        let _sign_in = if matches!(self.saved_standing(member, id), Saved::Usable) {
+            None
+        } else {
+            let gate = Gate::enter(&self.signing_in, (member.to_owned(), id.to_owned())).await;
+            if let Some(held) = self.held_login(member, work, id).await {
+                return held;
+            }
+            if !current() {
+                return SiteActivation::SiteUnavailable;
+            }
+            Some(gate)
+        };
+        let reservation = match self.make_room(member, work, id).await {
+            Ok(reservation) => reservation,
+            Err(refusal) => return refusal,
+        };
+        let settings = &self.settings;
+        // The work session is the lease's connection: its browsers are leased under it, so the lease state says whose
+        // each one is, and the work session's own limit is the lease manager's per-connection limit.
+        let Ok(session) = settings.leases.open_session(member, work) else {
+            return SiteActivation::LimitExceeded;
+        };
+        let Ok(lease) = settings.leases.acquire_site(&session, id) else {
+            let _ = settings.leases.close_session(&session);
+            return SiteActivation::SiteBusy;
+        };
+        match self.launch(lease.clone(), work, site, target).await {
+            Ok(entry) => {
+                let mut live = self.live.lock().await;
+                if !current()
+                    || !settings
+                        .registry
+                        .list(member)
+                        .is_ok_and(|sites| sites.contains(&entry.site))
+                {
+                    drop(live);
+                    self.close(entry, false).await;
+                    return SiteActivation::SiteUnavailable;
+                }
+                let outcome = if entry.control.ready.load(Ordering::Acquire) {
+                    SiteActivation::Ready
+                } else {
+                    SiteActivation::Login(entry.viewer_url.clone())
+                };
+                let waiting = !entry.control.ready.load(Ordering::Acquire);
+                // The seat is given up in the step that fills it, under the lock admission counts under.
+                live.insert(key, entry);
+                drop(reservation);
+                drop(live);
+                if waiting {
+                    self.attend(member, work, id);
+                }
+                outcome
+            }
+            Err(failure) => {
+                let _ = settings.leases.close_session(&session);
+                crate::observe::event(
+                    "site_open_failed",
+                    &[
+                        ("site", &id),
+                        ("work", &work),
+                        ("outcome", &outcome_word(&failure)),
+                    ],
+                );
+                failure
+            }
+        }
+    }
+
+    /// The sign-in another work session of the member is waiting for on the site, as the answer for this one.
+    async fn held_login(&self, member: &str, work: &str, id: &str) -> Option<SiteActivation> {
+        let (holder, viewer) = self.login_elsewhere(member, work, id).await?;
+        crate::observe::event(
+            "login_held_by_other_work",
+            &[("site", &id), ("work", &work), ("holder", &holder)],
+        );
+        Some(SiteActivation::Login(viewer))
+    }
+
+    /// Takes a seat for one more browser of the work session, closing what may be closed to have one (see `admit`: the
+    /// work session's own idle signed-in browser, the least recently used, and browsers that have already ended). The
+    /// browser closed has its sign-in saved. A browser the person holds (a sign-in or a hand-over), a browser running an
+    /// operation and a live browser of another work session are never taken; when nothing may be closed the opening is
+    /// refused and nothing else is touched.
+    ///
+    /// The seat is decided and held in one step, under the lock that guards the map, so that openings that run at the
+    /// same time never take the same seat; closing the browser that gave it up happens after the lock is let go.
+    async fn make_room(
+        &self,
+        member: &str,
+        work: &str,
+        id: &str,
+    ) -> Result<Reservation, SiteActivation> {
+        let own = (member.to_owned(), work.to_owned(), id.to_owned());
+        self.made_room
+            .lock()
+            .unwrap()
+            .remove(&(member.to_owned(), work.to_owned()));
+        self.evicted.lock().unwrap().remove(&own);
+        self.ended.lock().unwrap().remove(&own);
+        let mut seat: Option<Reservation> = None;
+        loop {
+            let (victim, entry) = {
+                let mut live = self.live.lock().await;
+                let (keys, slots): (Vec<LiveKey>, Vec<Slot>) = live
+                    .iter()
+                    .filter(|((owner, _, _), _)| owner == member)
+                    .map(|(key, entry)| {
+                        (
+                            key.clone(),
+                            Slot {
+                                own: key.1 == work,
+                                closed: entry.control.closed.load(Ordering::Acquire),
+                                ready: entry.control.ready.load(Ordering::Acquire),
+                                running: entry.control.running(),
+                                used: *entry.control.last_activity.lock().unwrap(),
+                            },
+                        )
+                    })
+                    .unzip();
+                let (others_in_work, others_in_member) = self.reserved.others(member, work, &own);
+                match admit(
+                    &slots,
+                    others_in_work,
+                    others_in_member,
+                    self.settings.site_capacity,
+                    self.settings.member_contexts,
+                ) {
+                    Admission::Room => {
+                        return Ok(seat.unwrap_or_else(|| self.reserved.reserve(&own)));
+                    }
+                    Admission::Evict(index) => {
+                        let victim = keys[index].clone();
+                        let Some(entry) = live.remove(&victim) else {
+                            return Err(SiteActivation::OutcomeUnknown);
+                        };
+                        // This opening takes the seat the victim leaves in the same step, so no other opening can.
+                        seat.get_or_insert_with(|| self.reserved.reserve(&own));
+                        (victim, entry)
+                    }
+                    Admission::Full(limit) => {
+                        crate::observe::event(
+                            "site_open_refused",
+                            &[("site", &id), ("work", &work), ("limit", &limit)],
+                        );
+                        return Err(SiteActivation::LimitExceeded);
+                    }
+                }
+            };
+            let signed_in = entry.control.ready.load(Ordering::Acquire)
+                && !entry.control.closed.load(Ordering::Acquire);
+            let (clean, written) = self.close_saved(entry, true).await;
+            let saved = signed_in && clean && written;
+            crate::observe::event(
+                "session_closed_for_room",
+                &[
+                    ("site", &victim.2),
+                    ("work", &victim.1),
+                    ("signed_in", &signed_in),
+                    ("saved", &saved),
+                ],
+            );
+            self.evicted.lock().unwrap().insert(victim.clone(), saved);
+            self.made_room
+                .lock()
+                .unwrap()
+                .entry((member.to_owned(), work.to_owned()))
+                .or_default()
+                .push((victim.2, saved));
+        }
+    }
+
+    /// The browsers open now, as counts only.
+    pub(crate) async fn session_counts(&self) -> SessionCounts {
+        let live = self.live.lock().await;
+        tally(
+            live.values().map(|entry| entry.control.as_ref()),
+            LOGIN_WAIT_GRACE,
+        )
+    }
+
+    /// Why a site the member had open ended on its own, and whether a saved sign-in is kept for it.
+    pub(crate) fn ended(&self, member: &str, work: &str, site: &str) -> Option<(String, bool)> {
+        let reason = self
+            .ended
+            .lock()
+            .unwrap()
+            .get(&(member.to_owned(), work.to_owned(), site.to_owned()))
+            .cloned()?;
+        let saved = self
+            .settings
+            .registry
+            .list(member)
+            .ok()
+            .is_some_and(|sites| {
+                sites.iter().any(|stored| {
+                    stored.site_id.to_string() == site
+                        && self.settings.store.begin().is_ok_and(|tx| {
+                            tx.get("session-state", &state_path(member, stored))
+                                .is_ok_and(|bytes| bytes.is_some())
+                        })
+                })
+            });
+        Some((reason, saved))
+    }
+
+    /// What is saved for the member's site, read without opening it (see `Saved`). A site that is not registered or whose
+    /// record cannot be read is reported as it is: nothing, or a record that cannot be used.
+    pub(crate) fn saved_standing(&self, member: &str, site: &str) -> Saved {
+        let Ok(sites) = self.settings.registry.list(member) else {
+            return Saved::Absent;
+        };
+        let Some(site) = sites
+            .iter()
+            .find(|stored| stored.site_id.to_string() == site)
+        else {
+            return Saved::Absent;
+        };
+        saved_standing(
+            &self.settings.store,
+            &self.settings.state_key,
+            member,
+            site,
+            self.settings.session_max_age_ms,
+        )
+        .unwrap_or(Saved::Ended("unreadable"))
+    }
+
+    /// Whether a site the member had open was closed to make room for another, and kept its sign-in.
+    pub(crate) fn evicted(&self, member: &str, work: &str, site: &str) -> Option<bool> {
+        self.evicted
+            .lock()
+            .unwrap()
+            .get(&(member.to_owned(), work.to_owned(), site.to_owned()))
+            .copied()
+    }
+
+    /// What the member's latest opening closed to make room; reported once.
+    pub(crate) fn take_made_room(&self, member: &str, work: &str) -> Vec<(String, bool)> {
+        self.made_room
+            .lock()
+            .unwrap()
+            .remove(&(member.to_owned(), work.to_owned()))
+            .unwrap_or_default()
+    }
+
+    async fn launch(
+        &self,
+        lease: Lease,
+        work: &str,
+        site: Site,
+        target: reach_netproxy::Target,
+    ) -> Result<Live, SiteActivation> {
+        let settings = &self.settings;
+        let supervisor = Arc::clone(&settings.supervisor);
+        let member = lease.member.clone();
+        let (saved, discarded) = restore_checked(
+            &settings.store,
+            &settings.state_key,
+            &lease.member,
+            &site,
+            settings.session_max_age_ms,
+        )
+        .map_err(|_| SiteActivation::OutcomeUnknown)?;
+        let headless = settings.headless;
+        let native_account = if settings.native_reads && site.kind == reach_gateway::sites::Kind::Dp
+        {
+            site.account.clone()
+        } else {
+            None
+        };
+        let offered = saved.is_some();
+        // The browser reaches the network only through this proxy: it decides every address, pins the site's
+        // certificate and relays every byte. It exists before the worker and ends with it.
+        let connect_address = target
+            .connect_address
+            .parse()
+            .map_err(|_| refused("connect_address", site.site_id, ""))?;
+        let proxy = Arc::new(
+            Proxy::open(ProxyConfig {
+                context: Context::Site {
+                    origin: target.origin.clone(),
+                    pin: target.pin.clone(),
+                    connect_address: Some(connect_address),
+                    native_certificate_exception: target.source
+                        == reach_netproxy::policy::Source::Operator,
+                },
+                destinations: settings.destinations.clone(),
+                probe: settings.probe.clone(),
+                diagnostics: None,
+                now_ms: wall_clock_ms,
+            })
+            .map_err(|_| refused("proxy", site.site_id, ""))?,
+        );
+        let proxy_arguments = {
+            let (username, password) = proxy.credentials();
+            json!({ "port": proxy.address().port(), "username": username, "password": password })
+        };
+        let (worker, ready, browser, restore_report) = tokio::task::spawn_blocking(move || {
+            let worker = supervisor.spawn(WorkerKind::Browser, &member, WorkerLimits {
+                hello_timeout: Duration::from_secs(10),
+                ..WorkerLimits::default()
+            }).map_err(|error| {
+                crate::observe::event(
+                    "site_open_failed",
+                    &[("stage", &"spawn"), ("cause", &format!("{error:?}"))],
+                );
+                spawn_failure(&error)
+            })?;
+            let mut args = json!({
+                "kind":"registered", "origin":target.origin, "pin":target.pin,
+                "connectAddress":target.connect_address,
+                "nativeCertificateException":target.source == reach_netproxy::policy::Source::Operator,
+                "headless":headless, "loginTtlMs":LOGIN_TTL.as_millis() as u64, "sessionTtlMs":86_400_000, "idleTtlMs":null,
+                "proxy":proxy_arguments
+            });
+            if let Some(account) = native_account {
+                args["registeredNativeAccount"] = json!(account);
+            }
+            if let Some(saved) = saved {
+                let allocated = request(&worker, "allocate", json!({}), 10_000);
+                if !allocated.is_ok() {
+                    return Err(refused_reply("allocate", &allocated.status));
+                }
+                args["restore"] = worker.stage_state(&saved).map_err(|_| SiteActivation::OutcomeUnknown)?;
+            }
+            let reply = request(&worker, "open", args, 60_000);
+            if !reply.is_ok() {
+                return Err(refused_reply("open", &reply.status));
+            }
+            let result = worker.read_result(&reply).map_err(|_| SiteActivation::OutcomeUnknown)?;
+            let ready = result["pageIds"].as_array().is_some_and(|ids| !ids.is_empty());
+            if !ready && result["viewer"]["socket"] != "viewer.sock" {
+                return Err(SiteActivation::ViewerUnavailable);
+            }
+            let browser = browser_settings(&result["browserSettings"]);
+            Ok((Arc::new(worker), ready, browser, result["restore"].clone()))
+        }).await.map_err(|_| SiteActivation::OutcomeUnknown)??;
+
+        let control = Arc::new(Control::new(ready));
+        *control.settings.lock().unwrap() = browser;
+        if offered {
+            let verdict = restore_verdict(&restore_report);
+            let (word, reason) = match &verdict {
+                Restore::Restored => ("restored", "none".to_owned()),
+                Restore::Rejected(reason) => ("rejected", reason.clone()),
+                Restore::Unconfirmed(reason) => ("unconfirmed", reason.clone()),
+                Restore::Unreported => ("unreported", "none".to_owned()),
+            };
+            let mut kept = true;
+            if matches!(verdict, Restore::Rejected(_)) {
+                // The application said, in a way that cannot be mistaken, that it does not accept this sign-in:
+                // it is of no further use, and the next sign-in saves a new one.
+                kept = !discard_saved(&settings.store, &lease.member, &site).is_ok();
+            }
+            crate::observe::event(
+                "session_restore",
+                &[
+                    ("site", &site.site_id),
+                    ("session", &lease.session),
+                    ("result", &word),
+                    ("reason", &reason),
+                    ("kept", &kept),
+                ],
+            );
+            if !matches!(verdict, Restore::Restored) && !ready {
+                *control.restore_failure.lock().unwrap() = Some((reason, kept));
+            }
+        }
+        if let Some(reason) = discarded {
+            // A saved sign-in was there and was not usable (it ended upstream, or aged out): say so, so that a sign-in
+            // the application ended is not mistaken for one the service lost, and tell the caller the same.
+            crate::observe::event(
+                "session_restore",
+                &[
+                    ("site", &site.site_id),
+                    ("session", &lease.session),
+                    ("result", &"discarded"),
+                    ("reason", &reason),
+                    ("kept", &false),
+                ],
+            );
+            if !ready {
+                *control.restore_failure.lock().unwrap() = Some((reason.to_owned(), false));
+            }
+        }
+        let mut viewer_url = String::new();
+        if !ready {
+            let path = worker
+                .verified_profile()
+                .ok_or(SiteActivation::ViewerUnavailable)?;
+            let socket = SocketDriver::connect(path.join("viewer.sock"))
+                .await
+                .map_err(|_| SiteActivation::ViewerUnavailable)?;
+            let view = settings
+                .viewer
+                .attach(
+                    LeaseOptions {
+                        owner: lease.member.clone(),
+                        secondary: false,
+                        generic: true,
+                        site_origin: Some(site.origin.clone()),
+                    },
+                    Arc::new(Driver {
+                        socket,
+                        control: control.clone(),
+                    }),
+                )
+                .map_err(|_| SiteActivation::ViewerUnavailable)?;
+            viewer_url = format!("{}/native-login/{}/", settings.auth.origin(), view.id);
+        }
+        let spool = settings.artifact_root.join(&lease.id);
+        private_dir(&spool).map_err(|_| SiteActivation::OutcomeUnknown)?;
+        let usage = self.artifact_usage();
+        let artifacts = Arc::new(std::sync::Mutex::new(
+            ArtifactStore::new(
+                ArtifactSession(control.clone()),
+                StoreConfig {
+                    origin: site.origin.clone(),
+                    evict_delivered: true,
+                    spool: Some(Spool::new(spool.clone(), usage.clone())),
+                    limits: Default::default(),
+                    shared: usage,
+                },
+            )
+            .with_owner(lease.member.clone()),
+        ));
+        self.events(worker.clone(), control.clone(), lease.clone(), site.clone());
+        Ok(Live {
+            work: work.to_owned(),
+            lease,
+            site,
+            proxy,
+            worker,
+            control,
+            artifacts,
+            spool,
+            viewer_url,
+        })
+    }
+
+    fn events(&self, worker: Arc<WorkerHandle>, control: Arc<Control>, lease: Lease, site: Site) {
+        let auth = self.settings.auth.clone();
+        let registry = self.settings.registry.clone();
+        let leases = self.settings.leases.clone();
+        let stopping = self.stopping.clone();
+        let store = self.settings.store.clone();
+        let key = self.settings.state_key.clone();
+        tokio::task::spawn_blocking(move || {
+            while worker.ended().is_none() && !control.closed.load(Ordering::Acquire) {
+                let Some(event) = worker.next_event(Duration::from_millis(200)) else {
+                    continue;
+                };
+                match event.name.as_str() {
+                    "binding_ended" => {
+                        *control.end_reason.lock().unwrap() = reason_token(&event.data["reason"]);
+                        control.closed.store(true, Ordering::Release);
+                    }
+                    // A browser refusal explained by its fixed vocabulary (kind, cause, stage, counters).
+                    "diagnostic" => {
+                        if let Some(kind) = event.data["kind"].as_str() {
+                            let fields: Vec<(String, String)> = event
+                                .data
+                                .as_object()
+                                .into_iter()
+                                .flatten()
+                                .filter(|(name, _)| name.as_str() != "kind")
+                                .map(|(name, value)| {
+                                    (
+                                        name.clone(),
+                                        value
+                                            .as_str()
+                                            .map_or_else(|| value.to_string(), str::to_owned),
+                                    )
+                                })
+                                .collect();
+                            let mut line: Vec<(&str, &dyn std::fmt::Display)> = vec![
+                                ("site", &site.site_id),
+                                ("session", &lease.session),
+                                ("kind", &kind),
+                            ];
+                            for (name, value) in &fields {
+                                line.push((name.as_str(), value));
+                            }
+                            crate::observe::event("browser_diagnostic", &line);
+                        }
+                    }
+                    "hand_back_requested" => {
+                        let is_current = || {
+                            !stopping.load(Ordering::Acquire)
+                                && !control.closed.load(Ordering::Acquire)
+                                && leases.snapshot().is_ok_and(|snapshot| {
+                                    snapshot.leases().any(|stored| stored == &lease)
+                                })
+                                && registry
+                                    .list(&lease.member)
+                                    .is_ok_and(|sites| sites.contains(&site))
+                                && verified_return(
+                                    &auth,
+                                    &lease.member,
+                                    control.return_attempt.lock().unwrap().as_ref(),
+                                )
+                        };
+                        let outcome = decide_hand_back(
+                            is_current,
+                            || {
+                                request(&worker, "return_control", json!({}), 25_000)
+                                    .result
+                                    .is_some_and(|result| result["returned"] == true)
+                            },
+                            |approved| {
+                                request(
+                                    &worker,
+                                    "hand_back_verdict",
+                                    json!({"granted":approved}),
+                                    5_000,
+                                )
+                                .is_ok()
+                            },
+                        );
+                        match outcome {
+                            HandBack::Approved => {
+                                control.returned_to_ai();
+                                // The sign-in is saved as soon as it is handed back, so a crash before the first
+                                // periodic save does not lose it.
+                                crate::observe::event(
+                                    "control_returned",
+                                    &[
+                                        ("site", &site.site_id),
+                                        ("session", &lease.session),
+                                        ("to", &"ai"),
+                                    ],
+                                );
+                                let _saving = control.save_lock.lock().unwrap();
+                                let saved =
+                                    save_state(&store, &key, &registry, &worker, &lease, &site);
+                                note_save(&control, &lease, &site, "hand_back", &saved, true);
+                                *control.last_save.lock().unwrap() = Instant::now();
+                            }
+                            HandBack::Retire => control.closed.store(true, Ordering::Release),
+                            HandBack::Refused => (),
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        });
+    }
+
+    /// The work session's open browser for the site, with its control; nothing once it has ended. Another work
+    /// session's browser is never found here, even for the same member and site.
+    async fn route(
+        &self,
+        member: &str,
+        work: &str,
+        site: &str,
+    ) -> Option<(Arc<WorkerHandle>, Arc<Control>)> {
+        {
+            let live = self.live.lock().await;
+            if let Some(entry) = live
+                .get(&(member.to_owned(), work.to_owned(), site.to_owned()))
+                .filter(|entry| !entry.control.closed.load(Ordering::Acquire))
+            {
+                return Some((entry.worker.clone(), entry.control.clone()));
+            }
+        }
+        self.route_public(member, work, site).await
+    }
+
+    /// The pages the member's open browser for the site has now.
+    pub(crate) async fn pages(&self, member: &str, work: &str, site: &str) -> Option<Vec<String>> {
+        let (worker, control) = self.route(member, work, site).await?;
+        tokio::task::spawn_blocking(move || {
+            let reply = request(&worker, "pages", json!({}), 10_000);
+            let result = reply
+                .is_ok()
+                .then(|| worker.read_result(&reply).ok())
+                .flatten()?;
+            (result["status"] == "OK")
+                .then(|| {
+                    if let Some(settings) = browser_settings(&result["browserSettings"]) {
+                        *control.settings.lock().unwrap() = Some(settings);
+                    }
+                    result["pageIds"].as_array().map(|ids| {
+                        ids.iter()
+                            .filter_map(|id| id.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                })
+                .flatten()
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    /// The locale and time zone of the member's open browser for the site (or of the public context), asked of the
+    /// worker the first time.
+    pub(crate) async fn settings_of(&self, member: &str, work: &str, site: &str) -> Option<Value> {
+        let (_, control) = self.route(member, work, site).await?;
+        if control.settings.lock().unwrap().is_none() {
+            self.pages(member, work, site).await?;
+        }
+        let settings = control.settings.lock().unwrap().clone();
+        settings
+    }
+
+    /// Runs one page operation in the member's open browser for the site. The operation keeps the browser awake;
+    /// it ends with the caller's cancellation, and the worker's own deadline bounds it.
+    pub(crate) async fn page_call(
+        &self,
+        member: &str,
+        work: &str,
+        site: &str,
+        call: PageCall,
+    ) -> PageOutcome {
+        if matches!(call.operation.as_str(), "native_effect" | "native_read") {
+            return PageOutcome::Gone;
+        }
+        let Some((worker, control)) = self.route(member, work, site).await else {
+            return PageOutcome::Gone;
+        };
+        let pin = if reach_lease::work::valid_id(work)
+            && self.route_public(member, work, site).await.is_none()
+        {
+            let Some(record) = self
+                .settings
+                .works
+                .open_of(member)
+                .ok()
+                .and_then(|rows| rows.into_iter().find(|r| r.id == work))
+            else {
+                return PageOutcome::Gone;
+            };
+            let Some(pin) = self.pin_allocation(&(&record).into(), site).await else {
+                return PageOutcome::Gone;
+            };
+            if !Arc::ptr_eq(&pin.worker, &worker) {
+                return PageOutcome::Gone;
+            }
+            Some(Arc::new(pin))
+        } else {
+            None
+        };
+        let operation_guard = if pin.is_none() {
+            Some(Operation::begin(&control))
+        } else {
+            None
+        };
+        let in_flight = pin.clone();
+        let outcome =
+            Self::call_on_worker(worker, control.clone(), call, operation_guard, in_flight).await;
+        if let Some(pin) = pin {
+            if !pin.current(self).await {
+                return PageOutcome::Bare(
+                    json!({"status":"OUTCOME_UNKNOWN","data":{"effect":"unknown","reason":"allocation_ended"}}),
+                );
+            }
+        }
+        control.touch();
+        outcome
+    }
+
+    /// One page operation on an already routed worker. The caller keeps the operation accounted (a guard for an
+    /// unpinned call, the in-flight allocation for a pinned one) until the worker has answered.
+    async fn call_on_worker(
+        worker: Arc<WorkerHandle>,
+        control: Arc<Control>,
+        call: PageCall,
+        operation_guard: Option<Operation>,
+        in_flight: Option<Arc<allocation::Allocation>>,
+    ) -> PageOutcome {
+        control.touch();
+        let cancel = reach_supervisor::CancelToken::new();
+        let forward = {
+            let cancel = cancel.clone();
+            let token = call.cancellation.clone();
+            tokio::spawn(async move {
+                token.cancelled().await;
+                cancel.cancel();
+            })
+        };
+        let operation = call.operation;
+        let args = json!({"pageId": call.page, "input": call.input});
+        let deadline_ms = call.deadline_ms;
+        let outcome = tokio::task::spawn_blocking(move || {
+            let _running = (operation_guard, in_flight);
+            let reply = request_with(&worker, &operation, args, deadline_ms, Some(cancel));
+            match reply.status.as_str() {
+                "OK" => match worker.read_result(&reply) {
+                    Ok(result) if result["body"].is_object() => PageOutcome::Done {
+                        pages: result["pageIds"]
+                            .as_array()
+                            .map(|ids| {
+                                ids.iter()
+                                    .filter_map(|id| id.as_str().map(str::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        body: result["body"].clone(),
+                    },
+                    Ok(result) if result["status"].is_string() => PageOutcome::Bare(result),
+                    _ => PageOutcome::Gone,
+                },
+                "DEADLINE_EXCEEDED" => PageOutcome::Timeout,
+                "CANCELLED" => PageOutcome::Cancelled,
+                "BUSY" => PageOutcome::Busy,
+                _ => PageOutcome::Gone,
+            }
+        })
+        .await
+        .unwrap_or(PageOutcome::Gone);
+        forward.abort();
+        control.touch();
+        outcome
+    }
+
+    /// A connector's member still exists and the Core is not stopping.
+    fn work_open(&self, member: &str, work: &str) -> bool {
+        work == CONSOLE_WORK
+            || self
+                .settings
+                .works
+                .open_of(member)
+                .is_ok_and(|rows| rows.iter().any(|r| r.id == work))
+    }
+
+    pub(crate) fn connection_current(&self, member: &str) -> bool {
+        !self.stopping.load(Ordering::Acquire)
+            && self.settings.auth.member_fingerprint(member).is_some()
+    }
+
+    /// The work session's open registered sites that have not ended, the one used most recently first. A site whose
+    /// sign-in another work session of the member is waiting for is listed as waiting for a sign-in too: this work
+    /// session has no browser for it yet, and the sign-in the person is to complete is that one.
+    pub(crate) async fn live_states(&self, member: &str, work: &str) -> Vec<LiveState> {
+        let live = self.live.lock().await;
+        let mut open: Vec<(Instant, LiveState)> = live
+            .iter()
+            .filter(|((owner, own, _), entry)| {
+                owner == member && own == work && !entry.control.closed.load(Ordering::Acquire)
+            })
+            .map(|(_, entry)| {
+                (
+                    *entry.control.last_activity.lock().unwrap(),
+                    LiveState {
+                        site: entry.site.site_id.to_string(),
+                        ready: entry.control.ready.load(Ordering::Acquire),
+                        restored: entry.control.restored.load(Ordering::Acquire),
+                        restore_failure: entry.control.restore_failure.lock().unwrap().clone(),
+                    },
+                )
+            })
+            .collect();
+        let mine: std::collections::HashSet<String> =
+            open.iter().map(|(_, state)| state.site.clone()).collect();
+        let waiting: Vec<(Instant, LiveState)> = live
+            .iter()
+            .filter(|((owner, own, _), entry)| {
+                owner == member
+                    && own != work
+                    && !entry.control.closed.load(Ordering::Acquire)
+                    && !entry.control.ready.load(Ordering::Acquire)
+                    && !entry.control.handoff.load(Ordering::Acquire)
+                    && !mine.contains(&entry.site.site_id.to_string())
+            })
+            .map(|(_, entry)| {
+                (
+                    *entry.control.last_activity.lock().unwrap(),
+                    LiveState {
+                        site: entry.site.site_id.to_string(),
+                        ready: false,
+                        restored: false,
+                        restore_failure: None,
+                    },
+                )
+            })
+            .collect();
+        open.extend(waiting);
+        open.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        open.into_iter().map(|(_, state)| state).collect()
+    }
+
+    /// Hands the member's signed-in browser for the site to the person: the same browser, page and sign-in. The worker
+    /// shows a viewer for one new lease, the AI has no page until the person returns control (the same hand-back as a
+    /// first sign-in), and the site's stable link opens that viewer.
+    pub(crate) async fn take_control(&self, member: &str, work: &str, site: &str) -> Takeover {
+        let (worker, control, origin) = {
+            let live = self.live.lock().await;
+            let Some(entry) = live
+                .get(&(member.to_owned(), work.to_owned(), site.to_owned()))
+                .filter(|entry| !entry.control.closed.load(Ordering::Acquire))
+            else {
+                return Takeover::Required;
+            };
+            if entry.control.running() {
+                return Takeover::Busy;
+            }
+            // One hand-over at a time; a browser the person already has needs none.
+            if !entry.control.claim_for_person() {
+                return Takeover::Taken;
+            }
+            (
+                entry.worker.clone(),
+                entry.control.clone(),
+                entry.site.origin.clone(),
+            )
+        };
+        let asked = worker.clone();
+        let reply = tokio::task::spawn_blocking(move || {
+            request(&asked, "reauthenticate", json!({}), 30_000)
+        })
+        .await;
+        let answer = match reply {
+            Ok(reply) if reply.is_ok() => reply.result,
+            // The worker did not answer: what it did is unknown, so the session ends rather than guess.
+            _ => {
+                control.closed.store(true, Ordering::Release);
+                return Takeover::Unavailable;
+            }
+        };
+        match answer.as_ref().and_then(|answer| answer["status"].as_str()) {
+            Some("OK") => (),
+            refused => {
+                // The worker handed nothing over: the AI keeps the browser.
+                control.keep_for_ai();
+                return if refused == Some("BUSY") {
+                    Takeover::Busy
+                } else {
+                    Takeover::Unavailable
+                };
+            }
+        }
+        let url = async {
+            let path = worker.verified_profile()?;
+            let socket = SocketDriver::connect(path.join("viewer.sock")).await.ok()?;
+            let view = self
+                .settings
+                .viewer
+                .attach(
+                    LeaseOptions {
+                        owner: member.to_owned(),
+                        secondary: false,
+                        generic: true,
+                        site_origin: Some(origin),
+                    },
+                    Arc::new(Driver {
+                        socket,
+                        control: control.clone(),
+                    }),
+                )
+                .ok()?;
+            Some(format!(
+                "{}/native-login/{}/",
+                self.settings.auth.origin(),
+                view.id
+            ))
+        }
+        .await;
+        // The worker waits for a person nobody can reach: end the session instead of leaving the AI without a browser.
+        let Some(url) = url else {
+            control.closed.store(true, Ordering::Release);
+            return Takeover::Unavailable;
+        };
+        let mut live = self.live.lock().await;
+        match live
+            .get_mut(&(member.to_owned(), work.to_owned(), site.to_owned()))
+            .filter(|entry| Arc::ptr_eq(&entry.worker, &worker))
+        {
+            Some(entry) => {
+                entry.viewer_url = url;
+                drop(live);
+                // The site's stable link now opens this work session's browser.
+                self.attend(member, work, site);
+                Takeover::Taken
+            }
+            None => Takeover::Unavailable,
+        }
+    }
+
+    /// Drops the member's saved sign-in for the site, so the next opening asks the person to sign in again.
+    pub(crate) fn forget_saved_sign_in(&self, member: &str, id: &str) -> bool {
+        let Ok(sites) = self.settings.registry.list(member) else {
+            return false;
+        };
+        let Some(site) = sites.iter().find(|site| site.site_id.to_string() == id) else {
+            return false;
+        };
+        (|| {
+            let mut tx = self.settings.store.begin()?;
+            tx.delete("session-state", &state_path(member, site))?;
+            tx.commit()
+        })()
+        .is_ok()
+    }
+
+    /// The one stable link that opens a site's own sign-in screen for the member (never a viewer address).
+    pub(crate) fn login_link(&self, id: &str) -> String {
+        format!(
+            "{}/native-login/site-add?site_id={id}",
+            self.settings.auth.origin()
+        )
+    }
+
+    pub async fn tick(&self) {
+        self.expire_works().await;
+        self.tick_public().await;
+        self.evidence.tick();
+        let mut live = self.live.lock().await;
+        let expired: Vec<_> = live
+            .iter_mut()
+            .filter_map(|(member, entry)| {
+                entry.artifacts.lock().unwrap().tick();
+                let reason = if entry.control.closed.load(Ordering::Acquire) {
+                    Some(
+                        entry
+                            .control
+                            .end_reason
+                            .lock()
+                            .unwrap()
+                            .clone()
+                            .unwrap_or_else(|| "ended".to_owned()),
+                    )
+                } else if entry.worker.ended().is_some() {
+                    Some("worker_exited".to_owned())
+                } else if entry.control.phase() == Phase::LoginWait
+                    && entry.control.last_activity.lock().unwrap().elapsed() >= LOGIN_TTL
+                {
+                    // Nobody started the sign-in in the time given: the browser holds nothing and goes.
+                    Some("login_wait_expired".to_owned())
+                } else if entry.control.last_activity.lock().unwrap().elapsed()
+                    >= idle_limit(
+                        self.settings.idle,
+                        Duration::from_millis(self.settings.session_max_age_ms),
+                        entry.control.saved_sign_in(),
+                    )
+                    && entry.control.return_attempt.lock().unwrap().is_none()
+                {
+                    Some("idle".to_owned())
+                } else {
+                    None
+                };
+                reason.map(|reason| (member.clone(), reason))
+            })
+            .collect();
+        let mut ending = Vec::new();
+        for (member, reason) in expired {
+            if let Some(entry) = live.remove(&member) {
+                crate::observe::event(
+                    "session_ended",
+                    &[
+                        ("site", &entry.site.site_id),
+                        ("session", &entry.lease.session),
+                        ("reason", &reason),
+                        ("signed_in", &entry.control.ready.load(Ordering::Acquire)),
+                        ("saved", &entry.control.saved_sign_in()),
+                    ],
+                );
+                self.ended.lock().unwrap().insert(member, reason);
+                ending.push(entry);
+            }
+        }
+        let periodic = Duration::from_millis(self.settings.session_periodic_ms);
+        for entry in live.values() {
+            if entry.control.ready.load(Ordering::Acquire)
+                && !entry.control.closed.load(Ordering::Acquire)
+                && entry.control.last_save.lock().unwrap().elapsed() >= periodic
+            {
+                self.save_in_background(entry);
+            }
+        }
+        // The sessions that ended are saved and closed once the map is free again.
+        drop(live);
+        for entry in ending {
+            let _ = self.close(entry, true).await;
+        }
+    }
+
+    /// Saves the session's state without holding up the caller. One save runs at a time per session, and none starts
+    /// once the session is closing: the final save at close is the last word.
+    fn save_in_background(&self, entry: &Live) {
+        if entry.control.saving.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let store = self.settings.store.clone();
+        let key = self.settings.state_key.clone();
+        let registry = self.settings.registry.clone();
+        let (worker, control) = (entry.worker.clone(), entry.control.clone());
+        let (lease, site) = (entry.lease.clone(), entry.site.clone());
+        tokio::task::spawn_blocking(move || {
+            {
+                let _saving = control.save_lock.lock().unwrap();
+                if control.ready.load(Ordering::Acquire) && !control.closed.load(Ordering::Acquire)
+                {
+                    let saved = save_state(&store, &key, &registry, &worker, &lease, &site);
+                    note_save(&control, &lease, &site, "periodic", &saved, false);
+                }
+            }
+            *control.last_save.lock().unwrap() = Instant::now();
+            control.saving.store(false, Ordering::Release);
+        });
+    }
+
+    async fn close(&self, entry: Live, save: bool) -> bool {
+        self.close_saved(entry, save).await.0
+    }
+
+    /// Closes the session; whether everything was released, and whether a sign-in was written for it.
+    async fn close_saved(&self, entry: Live, save: bool) -> (bool, bool) {
+        entry.control.closed.store(true, Ordering::Release);
+        let store = self.settings.store.clone();
+        let key = self.settings.state_key.clone();
+        let registry = self.settings.registry.clone();
+        let manager = self.settings.leases.clone();
+        let native = self.settings.native_reads && crate::native::eligible(&entry.site);
+        tokio::task::spawn_blocking(move || {
+            let eligible = save && entry.control.ready.load(Ordering::Acquire);
+            let saved = if eligible {
+                let _saving = entry.control.save_lock.lock().unwrap();
+                let saved = save_state(
+                    &store,
+                    &key,
+                    &registry,
+                    &entry.worker,
+                    &entry.lease,
+                    &entry.site,
+                );
+                note_save(
+                    &entry.control,
+                    &entry.lease,
+                    &entry.site,
+                    "close",
+                    &saved,
+                    true,
+                );
+                saved
+            } else {
+                Ok(Save::Skipped("not_signed_in"))
+            };
+            let preserved = matches!(saved, Ok(Save::Written | Save::WrittenPartial));
+            let dispose = request(
+                &entry.worker,
+                "close",
+                json!({"phase":"dispose","preserve":preserved}),
+                10_000,
+            );
+            // Dispose has acknowledged the explicit preserve verdict. Finish the
+            // supervisor's process/profile cleanup without issuing a second snapshot.
+            let clean = entry.worker.close(CloseMode::Immediate);
+            // A normal cleanup result is not enough for native recovery.
+            // Require the exact verified profile to have been reaped by the
+            // supervisor, plus an actually drained per-allocation proxy.
+            let reaped = native && clean && entry.worker.native_reap_confirmed();
+            let drained = if reaped {
+                entry.proxy.close_confirmed(Duration::from_secs(2))
+            } else {
+                entry.proxy.close();
+                false
+            };
+            entry.artifacts.lock().unwrap().close();
+            let spool_clean = fs::remove_dir_all(entry.spool).is_ok();
+            let released = clean
+                && (manager.close_session(&entry.lease.session).is_ok()
+                    || manager.snapshot().is_ok_and(|snapshot| {
+                        snapshot.session_state(&entry.lease.session).is_none()
+                    }));
+            if released && drained {
+                let native_key = reach_state::native_intent::NativeIntentKey::from_state_key(&key);
+                let result = if reach_lease::work::valid_id(&entry.work) {
+                    manager.retire_work_native_allocation(&native_key, &entry.lease, &entry.work)
+                } else {
+                    manager.retire_native_allocation(&native_key, &entry.lease)
+                };
+                // A failed publication leaves every ambiguous row pending.
+                // Do not break ordinary browser cleanup or log request data.
+                crate::observe::event(
+                    "native_allocation_retired",
+                    &[
+                        ("site", &entry.site.site_id),
+                        (
+                            "result",
+                            &match result {
+                                Ok(0) => "none",
+                                Ok(_) => "recorded",
+                                Err(_) => "unconfirmed",
+                            },
+                        ),
+                    ],
+                );
+            }
+            (
+                released
+                    && spool_clean
+                    && saved.is_ok()
+                    && (dispose.is_ok() || entry.worker.ended() == Some(true) && !eligible),
+                preserved,
+            )
+        })
+        .await
+        .unwrap_or((false, false))
+    }
+
+    /// One operation on the artifact store of the member's open worker for the site. A take-over moves a worker's artifact
+    /// as a verified file, never as base64, into the lease's own store, and the worker's copy is released only after the
+    /// store holds it; the lease lock is held for the transfer (bounded by the worker's 60 s take deadline): tick, close
+    /// and a second open of the same member wait for it, so a transfer never races a lease that ends.
+    ///
+    /// What the member asked to keep (`Retain`) moves on into the member's evidence store, which no session owns: it is
+    /// listed with the site's own artifacts while the site is open and is all that is left of them once the site closed.
+    /// An empty `site` asks for the member's kept evidence of every site.
+    pub(crate) async fn artifact(
+        &self,
+        member: &str,
+        work: &str,
+        site: &str,
+        operation: ArtifactOp,
+    ) -> Option<ArtifactAnswer> {
+        if !matches!(&operation, ArtifactOp::Return { .. }) && !self.work_open(member, work) {
+            return None;
+        }
+        // The map is only asked which session this is; the transfer holds that session's own store, so one member's download
+        // (bounded by the worker's 60 s take deadline) never holds up another member's call or the health check.
+        let session = {
+            let live = self.live.lock().await;
+            live.get(&(member.to_owned(), work.to_owned(), site.to_owned()))
+                .filter(|entry| !entry.control.closed.load(Ordering::Acquire))
+                .map(|entry| {
+                    entry.control.touch();
+                    (
+                        entry.worker.clone(),
+                        entry.artifacts.clone(),
+                        Operation::begin(&entry.control),
+                    )
+                })
+        };
+        let Some((worker, artifacts, _running)) = session else {
+            return self
+                .evidence
+                .serve_work::<ArtifactSession>(None, member, site, work, operation)
+                .unwrap_or(None);
+        };
+        let mut store = artifacts.lock().unwrap();
+        match self
+            .evidence
+            .serve_work(Some(&mut *store), member, site, work, operation)
+        {
+            Ok(answer) => answer,
+            // A transfer into or out of the browser is the session's own.
+            Err(operation) => Some(match operation {
+                ArtifactOp::Adopt { worker_artifact } => ArtifactAnswer::Reply(
+                    tokio::task::block_in_place(|| {
+                        adopt_artifact(&*worker, &mut store, &worker_artifact)
+                    })
+                    .reply,
+                ),
+                ArtifactOp::Put { input } => ArtifactAnswer::Reply(store.put(&input)),
+                ArtifactOp::Lend { ids } => {
+                    ArtifactAnswer::Lending(tokio::task::block_in_place(|| {
+                        lend_artifacts(&*worker, &mut *store, &ids)
+                    }))
+                }
+                ArtifactOp::Return { lent } => {
+                    // Copies the browser cannot release go with their own expiry or its close.
+                    tokio::task::block_in_place(|| return_lent(&*worker, &lent));
+                    ArtifactAnswer::Returned
+                }
+                _ => return None,
+            }),
+        }
+    }
+
+    /// What the artifact stores hold, for the health check: counts and bytes by kind, never an artifact or a member's name.
+    /// A store a transfer holds at the moment is reported as busy rather than waited for.
+    pub(crate) async fn owner_captures(&self, member: &str) -> Vec<Value> {
+        let stores: Vec<_> = self
+            .live
+            .lock()
+            .await
+            .iter()
+            .filter(|((m, _, _), entry)| {
+                m == member && !entry.control.closed.load(Ordering::Acquire)
+            })
+            .map(|((_, work, site), entry)| (work.clone(), site.clone(), entry.artifacts.clone()))
+            .collect();
+        let mut rows = Vec::new();
+        for (work, site, store) in stores {
+            if !reach_lease::work::valid_id(&work) || !self.work_open(member, &work) {
+                continue;
+            }
+            let reply = store.lock().unwrap().list();
+            rows.extend(crate::artifacts::live_items(reply.data, &work, &site));
+        }
+        rows
+    }
+
+    pub(crate) async fn capacity_report(&self) -> Value {
+        let scheduler = self.settings.supervisor.scheduler();
+        let (used, limit, refused) = scheduler.status();
+        let (released, reused) = scheduler.slot_counters();
+        let mut samples: Vec<_> = self
+            .live
+            .lock()
+            .await
+            .iter()
+            .map(|((_, work, _), entry)| {
+                (
+                    digest(work),
+                    entry.worker.process_id(),
+                    entry.proxy.relayed_bytes(),
+                )
+            })
+            .collect();
+        samples.extend(self.public.lock().await.iter().map(|((_, work), entry)| {
+            (
+                digest(work),
+                entry.worker.process_id(),
+                entry.proxy.relayed_bytes(),
+            )
+        }));
+        let web: Vec<_> = samples
+            .into_iter()
+            .map(|(work, pid, bytes)| crate::capacity::sample(&work, pid, Some(bytes as u64)))
+            .collect();
+        json!({"used":used,"limit":limit,"refused":refused,"released":released,"reused":reused,"web":web})
+    }
+
+    pub(crate) async fn artifact_report(&self) -> Value {
+        let usage = self.artifact_usage();
+        let captures = usage.capture_bytes();
+        let rdp = usage.rdp_capture_bytes();
+        let files = usage.held_bytes();
+        let pinned = usage.pinned_bytes();
+        let (reclaimed_items, reclaimed_bytes) = usage.reclaimed();
+        let sessions: Vec<Value> = {
+            let live = self.live.lock().await;
+            live.iter()
+                .map(|((member, work, site), entry)| match entry.artifacts.try_lock() {
+                    Ok(store) => {
+                        let held = store.capture_usage();
+                        json!({"member":digest(member),"work":digest(work),"site":site,"captures":held.items,
+                               "capture_bytes":held.bytes,"preserved_items":held.pinned_items,
+                               "files":held.file_items,"file_bytes":held.file_bytes})
+                    }
+                    Err(_) => json!({"member":digest(member),"work":digest(work),"site":site,"busy":true}),
+                })
+                .collect()
+        };
+        let kept: Vec<Value> = self
+            .evidence
+            .report()
+            .into_iter()
+            .map(|(member, held)| json!({"member":member,"items":held.items,"bytes":held.bytes,"files":held.file_items,"file_bytes":held.file_bytes}))
+            .collect();
+        let mut members: std::collections::BTreeMap<String, (u64, u64)> = Default::default();
+        for (member, bytes) in usage.captures_by_owner() {
+            members.entry(digest(&member)).or_default().0 += bytes;
+        }
+        for (member, bytes) in usage.files_by_owner() {
+            members.entry(digest(&member)).or_default().1 += bytes;
+        }
+        let members: Vec<Value> = members
+            .into_iter()
+            .map(|(member, (capture_bytes, file_bytes))| {
+                json!({"member":member,"capture_bytes":capture_bytes,"file_bytes":file_bytes})
+            })
+            .collect();
+        json!({
+            // Everything the stores hold: pictures in memory and files on disk, Browser and desktop together.
+            "held_bytes": files + captures,
+            "capture_bytes": captures,
+            "browser_capture_bytes": captures.saturating_sub(rdp),
+            "rdp_capture_bytes": rdp,
+            "file_bytes": files,
+            // What was kept on request, and what only was observed and goes with its session or lifetime.
+            "preserved_bytes": pinned,
+            "temporary_bytes": (files + captures).saturating_sub(pinned),
+            "reclaimed_items": reclaimed_items,
+            "reclaimed_bytes": reclaimed_bytes,
+            "members": members,
+            "sessions": sessions,
+            "evidence": kept,
+        })
+    }
+
+    pub async fn drain_admission(&self) {
+        // An opening that is still starting a browser finishes (or closes it, the Core being stopped) before admission is drained.
+        let mut gates: Vec<_> = self.opening.lock().unwrap().values().cloned().collect();
+        gates.extend(self.signing_in.lock().unwrap().values().cloned());
+        for gate in gates {
+            drop(gate.lock().await);
+        }
+        drop(self.live.lock().await);
+        drop(self.public.lock().await);
+    }
+
+    pub async fn close_all(&self) -> bool {
+        let public = self.close_all_public().await;
+        let entries: Vec<_> = self
+            .live
+            .lock()
+            .await
+            .drain()
+            .map(|(_, entry)| entry)
+            .collect();
+        let results = futures_util::future::join_all(
+            entries.into_iter().map(|entry| self.close(entry, true)),
+        )
+        .await;
+        public && results.into_iter().all(|result| result)
+    }
+}
+
+impl Workers {
+    /// Ends one work session's browser for the site and keeps the saved sign-in for the next opening. `true` when
+    /// nothing of it remains. No other work session's browser is touched.
+    pub(crate) async fn close_work_site(&self, member: &str, work: &str, site: &str) -> bool {
+        let key = (member.to_owned(), work.to_owned(), site.to_owned());
+        let entry = self.live.lock().await.remove(&key);
+        self.evicted.lock().unwrap().remove(&key);
+        self.ended.lock().unwrap().remove(&key);
+        self.attention
+            .lock()
+            .unwrap()
+            .retain(|(owner, id), held| !(owner == member && id == site && held == work));
+        match entry {
+            Some(entry) => self.close(entry, true).await,
+            None => true,
+        }
+    }
+
+    /// Ends every browser of the member for the site, whichever work session had it: a sign-out, a removal or a new
+    /// destination ends what the site's session was, for all of them. `true` when nothing of them remains.
+    pub(crate) async fn close_site_everywhere(&self, member: &str, site: &str) -> bool {
+        let entries: Vec<Live> = {
+            let mut live = self.live.lock().await;
+            let keys: Vec<_> = live
+                .keys()
+                .filter(|(owner, _, id)| owner == member && id == site)
+                .cloned()
+                .collect();
+            keys.iter().filter_map(|key| live.remove(key)).collect()
+        };
+        self.evicted
+            .lock()
+            .unwrap()
+            .retain(|(owner, _, id), _| !(owner == member && id == site));
+        self.ended
+            .lock()
+            .unwrap()
+            .retain(|(owner, _, id), _| !(owner == member && id == site));
+        self.attention
+            .lock()
+            .unwrap()
+            .remove(&(member.to_owned(), site.to_owned()));
+        let results = futures_util::future::join_all(
+            entries.into_iter().map(|entry| self.close(entry, true)),
+        )
+        .await;
+        results.into_iter().all(|clean| clean)
+    }
+
+    /// Ends every browser and the public context of a work session. What the member saved stays saved: closing a job
+    /// signs nobody out of anything.
+    pub(crate) async fn close_work(&self, member: &str, work: &str) -> bool {
+        let public = self.close_public(member, work).await;
+        let entries: Vec<Live> = {
+            let mut live = self.live.lock().await;
+            let keys: Vec<_> = live
+                .keys()
+                .filter(|(owner, own, _)| owner == member && own == work)
+                .cloned()
+                .collect();
+            keys.iter().filter_map(|key| live.remove(key)).collect()
+        };
+        self.evicted
+            .lock()
+            .unwrap()
+            .retain(|(owner, own, _), _| !(owner == member && own == work));
+        self.ended
+            .lock()
+            .unwrap()
+            .retain(|(owner, own, _), _| !(owner == member && own == work));
+        self.made_room
+            .lock()
+            .unwrap()
+            .remove(&(member.to_owned(), work.to_owned()));
+        self.attention
+            .lock()
+            .unwrap()
+            .retain(|(owner, _), held| !(owner == member && held == work));
+        let results = futures_util::future::join_all(
+            entries.into_iter().map(|entry| self.close(entry, true)),
+        )
+        .await;
+        public && results.into_iter().all(|clean| clean)
+    }
+
+    /// Ends the work sessions the registry has let go of (idle past the limit), at most every half minute.
+    async fn expire_works(&self) {
+        {
+            let mut last = self.last_work_check.lock().unwrap();
+            if last.elapsed() < Duration::from_secs(30) {
+                return;
+            }
+            *last = Instant::now();
+        }
+        let Ok(ended) = self.settings.works.expire() else {
+            return;
+        };
+        for record in ended {
+            crate::observe::event(
+                "work_session_ended",
+                &[("work", &record.id), ("reason", &"idle")],
+            );
+            let _ = self.close_work(&record.member, &record.id).await;
+        }
+    }
+}
+
+impl Workspace for Workers {
+    fn revoke<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            self.evidence.forget(member);
+            // Every work session of the member ends with the member's access.
+            let _ = self.settings.works.revoke_member(member);
+            let public = self.close_public_of(member).await;
+            let mine: Vec<Live> = {
+                let mut live = self.live.lock().await;
+                let keys: Vec<_> = live
+                    .keys()
+                    .filter(|(owner, _, _)| owner == member)
+                    .cloned()
+                    .collect();
+                keys.iter().filter_map(|key| live.remove(key)).collect()
+            };
+            let mut clean = public;
+            for entry in mine {
+                clean = self.close(entry, false).await && clean;
+            }
+            self.evicted
+                .lock()
+                .unwrap()
+                .retain(|(owner, _, _), _| owner != member);
+            self.ended
+                .lock()
+                .unwrap()
+                .retain(|(owner, _, _), _| owner != member);
+            self.made_room
+                .lock()
+                .unwrap()
+                .retain(|(owner, _), _| owner != member);
+            self.attention
+                .lock()
+                .unwrap()
+                .retain(|(owner, _), _| owner != member);
+            let deleted = (|| {
+                let sites = self
+                    .settings
+                    .registry
+                    .list(member)
+                    .map_err(io::Error::other)?;
+                let mut tx = self.settings.store.begin()?;
+                for site in sites {
+                    tx.delete("session-state", &state_path(member, &site))?;
+                }
+                tx.commit()
+            })();
+            clean && deleted.is_ok()
+        })
+    }
+
+    fn activate<'a>(&'a self, member: &'a str, site: &'a str) -> BoxFuture<'a, SiteActivation> {
+        Box::pin(self.open(member, site))
+    }
+
+    /// The person closes the site from the console: it ends for every work session of the member.
+    fn close_site<'a>(&'a self, member: &'a str, site: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(self.close_site_everywhere(member, site))
+    }
+
+    fn disconnect<'a>(&'a self, member: &'a str, site: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            // Advance the registration revision and drop saved state atomically.
+            // An opening or snapshot carrying the prior revision cannot republish it.
+            {
+                let _order = SAVED_CAPTURE.lock().unwrap();
+                if self
+                    .settings
+                    .registry
+                    .disconnect(member, site, now())
+                    .is_err()
+                {
+                    return false;
+                }
+            }
+            self.close_site_everywhere(member, site).await
+        })
+    }
+
+    fn site_status(&self, member: &str, site: &str) -> Option<&'static str> {
+        let Ok(live) = self.live.try_lock() else {
+            return Some("unavailable");
+        };
+        // Signed in when any work session's browser for the site is; waiting for a sign-in when one is.
+        let mut found = None;
+        for ((owner, _, id), entry) in live.iter() {
+            if owner != member || id != site || entry.control.closed.load(Ordering::Acquire) {
+                continue;
+            }
+            if entry.control.ready.load(Ordering::Acquire) {
+                if !entry.control.restored.load(Ordering::Acquire) {
+                    return Some("ready");
+                }
+                found.get_or_insert("saved");
+            } else if entry.control.handoff.load(Ordering::Acquire) {
+                found = Some("human");
+            } else {
+                found = Some("login_required");
+            }
+        }
+        drop(live);
+        found.or_else(|| match self.saved_standing(member, site) {
+            Saved::Usable => Some("saved"),
+            Saved::Ended(_) => Some("expired"),
+            Saved::Absent => None,
+        })
+    }
+}
+
+impl site_ticket::Workspace for Workers {
+    fn activate<'a>(
+        &'a self,
+        member: &'a str,
+        site: &'a Site,
+        scope: Option<Uuid>,
+    ) -> BoxFuture<'a, site_ticket::Open> {
+        Box::pin(async move {
+            use site_ticket::Open;
+            if scope.is_some() {
+                return Open::Refused("CONNECT_VIA_ASSISTANT");
+            }
+            match self.open(member, &site.site_id.to_string()).await {
+                SiteActivation::Ready => Open::Ready,
+                SiteActivation::Login(url) => url
+                    .trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                    .map_or(Open::Refused("VIEWER_UNAVAILABLE"), Open::Viewer),
+                SiteActivation::SiteBusy => Open::Refused("SITE_BUSY"),
+                SiteActivation::LimitExceeded => Open::Refused("LIMIT_EXCEEDED"),
+                SiteActivation::OutcomeUnknown => Open::Refused("OUTCOME_UNKNOWN"),
+                _ => Open::Refused("SITE_UNAVAILABLE"),
+            }
+        })
+    }
+
+    fn ticket(&self, _: &str, _: Uuid) -> Option<site_ticket::Ticket> {
+        None
+    }
+
+    fn prepare<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a Site,
+        _: Uuid,
+    ) -> BoxFuture<'a, Result<(), site_ticket::Failure>> {
+        Box::pin(async { Err(site_ticket::Failure::Other) })
+    }
+
+    fn begin<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a Site,
+        _: Uuid,
+        _: tokio_util::sync::CancellationToken,
+    ) -> BoxFuture<'a, site_ticket::Begun> {
+        Box::pin(async { site_ticket::Begun::Consumed })
+    }
+}
+
+fn wall_clock_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+/// How long a browser may wait for a person to sign in (the worker ends it at the same time).
+const LOGIN_TTL: Duration = Duration::from_secs(900);
+
+/// How long a browser that waits for a sign-in nobody has started still counts as a person's: a sign-in link was
+/// just handed out and may be opened any moment (the shortest link lives ten minutes). After that the browser holds
+/// nothing of anyone's, so it does not hold up a restart; it leaves by itself when the sign-in time is over.
+const LOGIN_WAIT_GRACE: Duration = Duration::from_secs(600);
+
+/// What a session is, as far as a restart is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Open on its sign-in page and no person has looked at it: nothing of anyone's is in it.
+    LoginWait,
+    /// A person is signing in (the viewer is open or their input has arrived): a restart would end it.
+    Authenticating,
+    /// The person has the signed-in browser by the AI's asking: a restart would end it.
+    HandedOver,
+    /// Signed in, and the saved copy is current: a restart brings it back.
+    Saved,
+    /// Signed in, and nothing has been saved yet.
+    SavePending,
+    /// Signed in, and the last save did not write all of it (it failed, was refused or is partial).
+    SaveIncomplete,
+    Ended,
+}
+
+/// What an operator may ask before restarting the Core: how many browsers are signed in, how many of those have
+/// their sign-in saved (a restart brings them back), and how many the person holds (a sign-in in progress or a
+/// hand-over, which a restart would end).
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct SessionCounts {
+    pub signed_in: usize,
+    pub saved: usize,
+    /// Sessions a restart would cost a person something: a sign-in in progress, a hand-over, or a sign-in link
+    /// handed out a moment ago (`LOGIN_WAIT_GRACE`). The operator's check reads this and `signed_in - saved`.
+    pub with_person: usize,
+    /// Of those, the ones in the middle of a sign-in or a hand-over.
+    pub authenticating: usize,
+    /// Browsers open on a sign-in page that nobody has started, however long they have waited.
+    pub login_wait: usize,
+    /// Signed in with nothing saved yet.
+    pub save_pending: usize,
+    /// Signed in and the last save was not complete (failed, refused or partial).
+    pub save_incomplete: usize,
+}
+
+fn tally<'a>(controls: impl IntoIterator<Item = &'a Control>, grace: Duration) -> SessionCounts {
+    let mut counts = SessionCounts::default();
+    for control in controls {
+        match control.phase() {
+            Phase::Ended => (),
+            Phase::LoginWait => {
+                counts.login_wait += 1;
+                if control.last_activity.lock().unwrap().elapsed() < grace {
+                    counts.with_person += 1;
+                }
+            }
+            Phase::Authenticating | Phase::HandedOver => {
+                counts.authenticating += 1;
+                counts.with_person += 1;
+            }
+            Phase::Saved => {
+                counts.signed_in += 1;
+                counts.saved += 1;
+            }
+            Phase::SavePending => {
+                counts.signed_in += 1;
+                counts.save_pending += 1;
+            }
+            Phase::SaveIncomplete => {
+                counts.signed_in += 1;
+                counts.save_incomplete += 1;
+            }
+        }
+    }
+    counts
+}
+
+/// How long an unused browser is kept. A browser whose sign-in is saved holds nothing that cannot come back, so
+/// its resources are reclaimed after the short idle time and the next use restores it. A browser whose sign-in
+/// cannot be saved (or not yet) is the only copy of the person's sign-in: it is kept for the sign-in's own life
+/// and leaves only for room, never for idleness.
+fn idle_limit(idle: Duration, unsaved: Duration, saved: bool) -> Duration {
+    if saved {
+        idle
+    } else {
+        unsaved.max(idle)
+    }
+}
+
+/// What the worker said of a saved sign-in it was offered.
+#[derive(Debug, PartialEq, Eq)]
+enum Restore {
+    Restored,
+    /// The application does not accept the sign-in (it is signed out, shows its sign-in form, or is another
+    /// account): the saved state can never be used again.
+    Rejected(String),
+    /// The restore did not finish for a reason that says nothing about the sign-in (the page was still moving,
+    /// the browser could not apply it): the saved state is kept for the next try.
+    Unconfirmed(String),
+    /// The worker gave no report.
+    Unreported,
+}
+
+fn restore_verdict(report: &Value) -> Restore {
+    match report["outcome"].as_str() {
+        Some("RESTORED") => Restore::Restored,
+        Some("FAILED") => {
+            let reason = reason_token(&report["reason"]).unwrap_or_else(|| "unknown".to_owned());
+            if matches!(
+                reason.as_str(),
+                "sign_in_form"
+                    | "not_authenticated"
+                    | "expired"
+                    | "identity_changed"
+                    | "identity_mismatch"
+            ) {
+                Restore::Rejected(reason)
+            } else {
+                Restore::Unconfirmed(reason)
+            }
+        }
+        _ => Restore::Unreported,
+    }
+}
+
+fn discard_saved(store: &StateStore, member: &str, site: &Site) -> io::Result<()> {
+    let mut tx = store.begin()?;
+    tx.delete("session-state", &state_path(member, site))?;
+    tx.commit()
+}
+
+fn state_path(member: &str, site: &Site) -> String {
+    format!("{}/{}.enc", legacy::member_hash(member), site.site_id)
+}
+
+/// A short token the worker gave as its reason (letters, digits and underscores only), nothing else.
+fn reason_token(value: &Value) -> Option<String> {
+    let text = value.as_str()?;
+    (!text.is_empty()
+        && text.len() <= 40
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    .then(|| text.to_owned())
+}
+
+/// A session end the browser or the application gave, in epoch milliseconds. A cookie's `expires` is fractional
+/// seconds, so the end the application gave is a fractional count too: any finite number is a time. `Ok(None)` when
+/// there is no end; `Err` when the value is something other than a time.
+fn session_end(value: &Value) -> Result<Option<f64>, ()> {
+    match value {
+        Value::Null => Ok(None),
+        Value::Number(number) => number
+            .as_f64()
+            .filter(|end| end.is_finite())
+            .map(Some)
+            .ok_or(()),
+        _ => Err(()),
+    }
+}
+
+/// Whether every end a state carries (the native session's and the application's) is still ahead.
+fn valid_expiry(state: &Value) -> bool {
+    ["nativeExpiresAt", "upstreamExpiresAt"]
+        .into_iter()
+        .all(|name| match session_end(&state[name]) {
+            Ok(None) => true,
+            Ok(Some(end)) => end > now() as f64,
+            Err(()) => false,
+        })
+}
+
+/// How long a saved sign-in is kept when the application told us when its own session ends (the Node
+/// `maxUpstreamRetentionMs`).
+const MAX_UPSTREAM_RETENTION_MS: f64 = 48.0 * 60.0 * 60.0 * 1000.0;
+
+/// What is saved for a site while no browser is open for it. A saved sign-in and a running browser are different
+/// things: the first is a sealed record in the state store, the second is a worker. This reads the record only, the
+/// way a restore would judge it, and leaves it where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Saved {
+    /// Nothing is saved.
+    Absent,
+    /// A record is saved and, by its own dates, can be offered to the application again. Whether the application
+    /// accepts it is not known until a browser is opened with it.
+    Usable,
+    /// A record is saved but cannot be used, for one reason word (`judge_reason`, or `unreadable`).
+    Ended(&'static str),
+}
+
+/// Reads what is saved for the site without touching it (a restore removes a record that cannot be used; this does not).
+fn saved_standing(
+    store: &StateStore,
+    key: &[u8; 32],
+    member: &str,
+    site: &Site,
+    max_age_ms: u64,
+) -> io::Result<Saved> {
+    let tx = store.begin()?;
+    let Some(bytes) = tx.get("session-state", &state_path(member, site))? else {
+        return Ok(Saved::Absent);
+    };
+    let aad = legacy::saved_sign_in_aad(member, &site.site_id.to_string(), &site.origin)?;
+    let Ok(record) = legacy::open_envelope(key, &aad, bytes) else {
+        return Ok(Saved::Ended("unreadable"));
+    };
+    Ok(match judge_reason(&record, now(), max_age_ms) {
+        Ok(_) => Saved::Usable,
+        Err(reason) => Saved::Ended(reason),
+    })
+}
+
+/// Reads a saved record the way the Node store does: it is usable only while the application's own session is open
+/// (`upstreamExpiresAt`, `nativeExpiresAt`), while it is younger than the age limit (or, when the application gave an
+/// end, 48 hours), and while it still holds a cookie or an origin after the expired cookies are dropped. Returns the
+/// state to restore, or `None` when the person has to sign in again.
+#[cfg(test)]
+fn judge(record: &Value, now_ms: u64, max_age_ms: u64) -> Option<Value> {
+    judge_reason(record, now_ms, max_age_ms).ok()
+}
+
+/// `judge` with the one word that says why a saved sign-in cannot be used: `upstream_expired` (the application's own
+/// session ended), `too_old` (older than the age limit), `native_expired` (the Reach sign-in window ended), `empty`
+/// (nothing left once expired cookies are dropped) or `unreadable` (no usable record). The word goes in the journal,
+/// so a sign-in that ended upstream is told from one that was lost.
+fn judge_reason(record: &Value, now_ms: u64, max_age_ms: u64) -> Result<Value, &'static str> {
+    let now = now_ms as f64;
+    let saved_at = record["savedAt"]
+        .as_f64()
+        .filter(|at| at.is_finite())
+        .ok_or("unreadable")?;
+    let mut state = record["state"].as_object().ok_or("unreadable")?.clone();
+    let upstream = state
+        .get("upstreamExpiresAt")
+        .and_then(Value::as_f64)
+        .filter(|at| at.is_finite());
+    if upstream.is_some_and(|end| now >= end) {
+        return Err("upstream_expired");
+    }
+    let limit = if upstream.is_some() {
+        MAX_UPSTREAM_RETENTION_MS
+    } else {
+        max_age_ms as f64
+    };
+    if now - saved_at >= limit {
+        return Err("too_old");
+    }
+    if state
+        .get("nativeExpiresAt")
+        .and_then(Value::as_f64)
+        .is_some_and(|end| end.is_finite() && end <= now)
+    {
+        return Err("native_expired");
+    }
+    // Cookies the application gave a lifetime that ran out while the state was stored are dropped; session cookies
+    // (`expires` of -1 or none) stay.
+    let cookies: Vec<Value> = state
+        .get("cookies")
+        .and_then(Value::as_array)
+        .map(|cookies| {
+            cookies
+                .iter()
+                .filter(|cookie| {
+                    cookie.is_object()
+                        && match cookie.get("expires") {
+                            None => true,
+                            Some(expires) => expires
+                                .as_f64()
+                                .is_some_and(|at| at == -1.0 || at * 1000.0 > now),
+                        }
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let origins = state
+        .get("origins")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if cookies.is_empty() && origins.is_empty() {
+        return Err("empty");
+    }
+    state.insert("cookies".to_owned(), Value::Array(cookies));
+    state.insert("origins".to_owned(), Value::Array(origins));
+    Ok(Value::Object(state))
+}
+
+#[cfg(test)]
+fn restore(
+    store: &StateStore,
+    key: &[u8; 32],
+    member: &str,
+    site: &Site,
+    max_age_ms: u64,
+) -> io::Result<Option<Value>> {
+    restore_checked(store, key, member, site, max_age_ms).map(|(state, _)| state)
+}
+
+/// `restore`, and when a saved sign-in was there but could not be used, the word that says why (`judge_reason`).
+fn restore_checked(
+    store: &StateStore,
+    key: &[u8; 32],
+    member: &str,
+    site: &Site,
+    max_age_ms: u64,
+) -> io::Result<(Option<Value>, Option<&'static str>)> {
+    let mut tx = store.begin()?;
+    let path = state_path(member, site);
+    let Some(bytes) = tx.get("session-state", &path)? else {
+        return Ok((None, None));
+    };
+    let aad = legacy::saved_sign_in_aad(member, &site.site_id.to_string(), &site.origin)?;
+    let record = legacy::open_envelope(key, &aad, bytes)?;
+    match judge_reason(&record, now(), max_age_ms) {
+        Ok(state) => Ok((Some(state), None)),
+        Err(reason) => {
+            // Expired or empty: it can never be used again, so it goes (the next sign-in saves a new one).
+            tx.delete("session-state", &path)?;
+            tx.commit()?;
+            Ok((None, Some(reason)))
+        }
+    }
+}
+
+/// Captures the open session's state from its worker and saves it, sealed to the member and site. `false` when there
+/// is nothing to save (no state yet, or the site is no longer registered).
+fn save_state(
+    store: &StateStore,
+    key: &[u8; 32],
+    registry: &Registry,
+    worker: &WorkerHandle,
+    lease: &Lease,
+    site: &Site,
+) -> io::Result<Save> {
+    let captured = Instant::now();
+    let snapshot = request(worker, "close", json!({"phase":"snapshot"}), 10_000);
+    if !snapshot.is_ok() {
+        // Why the browser gave nothing is the one thing a journal line has to say: a worker that did not answer in time, one
+        // that is gone and one that refused are three different faults.
+        let word = match snapshot.status.as_str() {
+            "DEADLINE_EXCEEDED" => "snapshot_timeout",
+            "WORKER_LOST" => "worker_lost",
+            _ => "snapshot_refused",
+        };
+        return Err(io::Error::other(word));
+    }
+    let result = worker
+        .read_result(&snapshot)
+        .map_err(|_| io::Error::other("snapshot_unreadable"))?;
+    persist_in_order(&lease.member, &site.site_id.to_string(), captured, || {
+        let registered = registry
+            .list(&lease.member)
+            .map_err(|_| io::Error::other("registry_unreadable"))?;
+        if !registered.contains(site) {
+            return Ok(Save::Skipped("site_not_registered"));
+        }
+        persist_state(store, key, &lease.member, site, result)
+            .map_err(|error| io::Error::other(known_word(&error, "persist_failed")))
+    })
+}
+
+/// Browsers of several work sessions save the one sign-in of the site. A snapshot taken before another browser's was
+/// written is older than what is saved: written last, it would put an older cookie jar (a refresh token the site has
+/// already replaced) over the newer one. Writes are ordered by when their snapshot was taken, and the older is skipped.
+fn persist_in_order(
+    member: &str,
+    site: &str,
+    captured: Instant,
+    persist: impl FnOnce() -> io::Result<Save>,
+) -> io::Result<Save> {
+    let mut order = SAVED_CAPTURE.lock().unwrap();
+    let key = (member.to_owned(), site.to_owned());
+    if order.get(&key).is_some_and(|saved| *saved > captured) {
+        return Ok(Save::Skipped("stale"));
+    }
+    let saved = persist()?;
+    if matches!(saved, Save::Written | Save::WrittenPartial) {
+        order.insert(key, captured);
+    }
+    Ok(saved)
+}
+
+/// When the snapshot behind each saved sign-in was taken (this run only; a restart has no browser of an earlier run).
+static SAVED_CAPTURE: std::sync::LazyLock<std::sync::Mutex<HashMap<(String, String), Instant>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// The reason words a failed save may carry into the journal; anything else is reported as `fallback`.
+const SAVE_WORDS: [&str; 7] = [
+    "snapshot_timeout",
+    "worker_lost",
+    "snapshot_refused",
+    "snapshot_unreadable",
+    "registry_unreadable",
+    "persist_failed",
+    "snapshot_failed",
+];
+
+fn known_word(error: &io::Error, fallback: &'static str) -> &'static str {
+    let text = error.to_string();
+    SAVE_WORDS
+        .iter()
+        .copied()
+        .find(|word| *word == text)
+        .unwrap_or(fallback)
+}
+
+/// What saving a session's state came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Save {
+    Written,
+    /// The sign-in was saved without its localStorage, which the page did not hand over in time; the localStorage of the last
+    /// good save was kept in its place.
+    WrittenPartial,
+    /// Nothing was written, for one reason: `no_state` (the browser had nothing to hand over), `session_end_passed`
+    /// (the session's own end or the application's has passed or is not a time), `site_not_registered` or `stale`
+    /// (another browser of the site saved a snapshot taken after this one).
+    Skipped(&'static str),
+}
+
+/// Tells the journal what a save came to, once per change of result and always for the saves that matter
+/// (`always`: the hand-back and the close), so a session that cannot be saved is said once, not every minute.
+fn note_save(
+    control: &Control,
+    lease: &Lease,
+    site: &Site,
+    trigger: &str,
+    saved: &io::Result<Save>,
+    always: bool,
+) {
+    let word: &'static str = match saved {
+        Ok(Save::Written) => "saved",
+        Ok(Save::WrittenPartial) => "saved_partial",
+        Ok(Save::Skipped(reason)) => reason,
+        Err(error) => known_word(error, "snapshot_failed"),
+    };
+    let mut last = control.save_note.lock().unwrap();
+    if !always && *last == word {
+        return;
+    }
+    *last = word;
+    crate::observe::event(
+        if word == "saved" || word == "saved_partial" {
+            "session_saved"
+        } else {
+            "session_not_saved"
+        },
+        &[
+            ("site", &site.site_id),
+            ("session", &lease.session),
+            ("trigger", &trigger),
+            ("result", &word),
+        ],
+    );
+}
+
+/// Removes saved sign-ins that nothing can use any more: those of members who left the roster and those of sites
+/// that are no longer registered (the Node startup sweep). Returns how many were removed. When any member's site
+/// list cannot be read nothing is removed.
+pub(crate) fn sweep_saved_sign_ins(
+    store: &StateStore,
+    registry: &Registry,
+    members: &[String],
+) -> io::Result<usize> {
+    let mut wanted = std::collections::HashSet::new();
+    for member in members {
+        for site in registry.list(member).map_err(io::Error::other)? {
+            wanted.insert(format!(
+                "{}/{}.enc",
+                legacy::member_hash(member),
+                site.site_id
+            ));
+        }
+    }
+    prune_saved_sign_ins(store, &wanted)
+}
+
+/// Deletes every saved sign-in whose key is not in `wanted` (the session key itself stays).
+fn prune_saved_sign_ins(
+    store: &StateStore,
+    wanted: &std::collections::HashSet<String>,
+) -> io::Result<usize> {
+    let mut tx = store.begin()?;
+    let stale: Vec<String> = tx
+        .keys("session-state")?
+        .into_iter()
+        .filter(|key| key != "state.key" && !wanted.contains(key))
+        .collect();
+    for key in &stale {
+        tx.delete("session-state", key)?;
+    }
+    if !stale.is_empty() {
+        tx.commit()?;
+    }
+    Ok(stale.len())
+}
+
+#[cfg(test)]
+fn persist(
+    store: &StateStore,
+    key: &[u8; 32],
+    member: &str,
+    site: &Site,
+    result: Value,
+) -> io::Result<bool> {
+    Ok(matches!(
+        persist_state(store, key, member, site, result)?,
+        Save::Written | Save::WrittenPartial
+    ))
+}
+
+fn persist_state(
+    store: &StateStore,
+    key: &[u8; 32],
+    member: &str,
+    site: &Site,
+    mut result: Value,
+) -> io::Result<Save> {
+    let mut state = result["state"].take();
+    if !state.is_object() {
+        // The browser says why it had nothing to hand over, in a fixed word; a bare "no state" is only the answer of a browser
+        // that gave no reason.
+        return Ok(Save::Skipped(
+            match result["reason"].as_str().unwrap_or_default() {
+                "not_ai_phase" => "not_ai_phase",
+                "state_timeout" => "state_timeout",
+                "state_error" => "state_error",
+                "superseded" => "superseded",
+                _ => "no_state",
+            },
+        ));
+    }
+    state["nativeExpiresAt"] = result["sessionExpiresAt"].take();
+    if !valid_expiry(&state) {
+        return Ok(Save::Skipped("session_end_passed"));
+    }
+    let aad = legacy::saved_sign_in_aad(member, &site.site_id.to_string(), &site.origin)?;
+    let mut tx = store.begin()?;
+    let path = state_path(member, site);
+    let partial = result["partial"].as_str() == Some("origins_unreadable");
+    if partial {
+        // The pages did not hand over their localStorage. The cookies are fresh; the localStorage is what the last good save held,
+        // which is more of the sign-in than none. Without an earlier save there is nothing to complete, and the cookies stand alone.
+        let earlier = match tx.get("session-state", &path)? {
+            Some(bytes) => legacy::open_envelope(key, &aad, bytes).ok(),
+            None => None,
+        };
+        if let Some(origins) = earlier
+            .as_ref()
+            .and_then(|record| record["state"]["origins"].as_array())
+        {
+            state["origins"] = Value::Array(origins.clone());
+        }
+    }
+    let ciphertext = legacy::seal_envelope(key, &aad, &json!({"savedAt":now(), "state":state}))?;
+    tx.put("session-state", &path, ciphertext)?;
+    tx.commit()?;
+    Ok(if partial {
+        Save::WrittenPartial
+    } else {
+        Save::Written
+    })
+}
+
+impl Workers {
+    /// What the Core itself holds about a browser's Native capability. Registration as a DP never raises it: only a
+    /// tenant the provider confirmed for this Work generation, worker and control epoch does.
+    fn native_status(&self, entry: &Live, work_generation: u64) -> &'static str {
+        if !crate::native::eligible(&entry.site) {
+            return "unavailable";
+        }
+        if !self.settings.native_reads {
+            return "off";
+        }
+        let current = entry.control.ready.load(Ordering::Acquire)
+            && !entry.control.closed.load(Ordering::Acquire)
+            && entry.worker.ended().is_none()
+            && entry
+                .control
+                .native_tenant
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|binding| {
+                    binding.current(
+                        work_generation,
+                        entry.worker.generation(),
+                        entry.control.native_epoch.load(Ordering::Acquire),
+                    )
+                });
+        if current {
+            "tenant verified"
+        } else {
+            "candidate"
+        }
+    }
+
+    /// The best Native state of a site over the member's open Work. Conservative: a busy table answers `unavailable`.
+    pub(crate) fn portal_native_state(&self, member: &str, site: &str) -> &'static str {
+        let Ok(live) = self.live.try_lock() else {
+            return "unavailable";
+        };
+        let mut best = "unavailable";
+        for ((owner, work, entry_site), entry) in live.iter() {
+            if owner != member || entry_site != site || entry.control.closed.load(Ordering::Acquire)
+            {
+                continue;
+            }
+            let generation = entry
+                .control
+                .native_tenant
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map_or(0, |binding| binding.work_generation());
+            let current = generation != 0 && self.settings.works.is_current(work, generation);
+            let state = self.native_status(entry, if current { generation } else { 0 });
+            let rank = |s: &str| match s {
+                "tenant verified" => 3,
+                "candidate" => 2,
+                "off" => 1,
+                _ => 0,
+            };
+            if rank(state) > rank(best) {
+                best = state;
+            }
+        }
+        best
+    }
+
+    pub(crate) async fn portal_browsers(
+        &self,
+        member: &str,
+        work: &str,
+        work_generation: u64,
+    ) -> Vec<reach_gateway::member::console::portal::Browser> {
+        self.live
+            .lock()
+            .await
+            .iter()
+            .filter(|((owner, w, _), entry)| {
+                owner == member && w == work && !entry.control.closed.load(Ordering::Acquire)
+            })
+            .map(|((_, _, site), entry)| {
+                let c = &entry.control;
+                let state = if c.ready.load(Ordering::Acquire) {
+                    if c.restored.load(Ordering::Acquire) {
+                        "AI · restored, unverified"
+                    } else {
+                        "AI · signed in"
+                    }
+                } else if c.handoff.load(Ordering::Acquire) {
+                    "Human · awaiting return"
+                } else {
+                    "Human · sign-in required"
+                };
+                reach_gateway::member::console::portal::Browser {
+                    site: site.clone(),
+                    ready: c.ready.load(Ordering::Acquire),
+                    control: state,
+                    native: self.native_status(entry, work_generation),
+                }
+            })
+            .collect()
+    }
+    pub(crate) async fn portal_file(
+        &self,
+        a: &reach_gateway::member::console::portal::Actor,
+        s: &reach_gateway::member::console::portal::Scope,
+        op: crate::runtime::portal::Operation,
+    ) -> Result<crate::runtime::portal::Answer, &'static str> {
+        let store = self
+            .live
+            .lock()
+            .await
+            .get(&(a.member.clone(), s.work.clone(), s.site.clone()))
+            .map(|entry| entry.artifacts.clone())
+            .ok_or("DENIED")?;
+        let mut store = store.lock().unwrap();
+        if !self.settings.works.is_current(&s.work, s.generation) {
+            return Err("DENIED");
+        }
+        crate::runtime::portal::access(&mut store, &self.evidence, a, s, op)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_that_passes_with_the_load_is_told_apart_from_a_limit_that_does_not() {
+        let refusal = |reason| {
+            reach_supervisor::SpawnError::Refused(reach_scheduler::Refusal {
+                reason,
+                retry_after_seconds: 5,
+            })
+        };
+        // The load of the host is what refused: the same call succeeds when the other work ends, so the caller is
+        // told to wait, not that a limit was reached.
+        for reason in [
+            "memory_pressure",
+            "memory",
+            "worker_limit",
+            "fds",
+            "spool",
+            "cpu",
+        ] {
+            assert!(
+                matches!(spawn_failure(&refusal(reason)), SiteActivation::SiteBusy),
+                "{reason}"
+            );
+        }
+        // The member's own limit and a host that cannot be measured do not pass by waiting.
+        for reason in ["member_in_use", "invalid_member", "usage_unavailable"] {
+            assert!(
+                matches!(
+                    spawn_failure(&refusal(reason)),
+                    SiteActivation::LimitExceeded
+                ),
+                "{reason}"
+            );
+        }
+        assert!(matches!(
+            spawn_failure(&reach_supervisor::SpawnError::Hello),
+            SiteActivation::SiteUnavailable
+        ));
+    }
+
+    #[test]
+    fn an_older_snapshot_never_replaces_a_newer_saved_sign_in() {
+        let (older, newer) = (Instant::now(), Instant::now() + Duration::from_millis(5));
+        let written = |save: Save| move || -> io::Result<Save> { Ok(save) };
+        // Another site and another member are ordered on their own.
+        assert_eq!(
+            persist_in_order("m-order", "s-1", newer, written(Save::Written)).unwrap(),
+            Save::Written
+        );
+        assert_eq!(
+            persist_in_order("m-order", "s-1", older, || panic!(
+                "an older snapshot is not written"
+            ))
+            .unwrap(),
+            Save::Skipped("stale")
+        );
+        assert_eq!(
+            persist_in_order("m-order", "s-2", older, written(Save::Written)).unwrap(),
+            Save::Written
+        );
+        assert_eq!(
+            persist_in_order("m-other", "s-1", older, written(Save::WrittenPartial)).unwrap(),
+            Save::WrittenPartial
+        );
+        // A snapshot taken later, or the same one again, is written; a failed or skipped write orders nothing.
+        let later = newer + Duration::from_millis(5);
+        assert_eq!(
+            persist_in_order("m-order", "s-1", later, written(Save::Skipped("no_state"))).unwrap(),
+            Save::Skipped("no_state")
+        );
+        assert_eq!(
+            persist_in_order("m-order", "s-1", newer, written(Save::Written)).unwrap(),
+            Save::Written
+        );
+        assert!(persist_in_order("m-order", "s-1", later, || Err(io::Error::other("x"))).is_err());
+        assert_eq!(
+            persist_in_order("m-order", "s-1", later, written(Save::Written)).unwrap(),
+            Save::Written
+        );
+    }
+
+    fn slot(own: bool, closed: bool, ready: bool, running: bool, idle_secs: u64) -> Slot {
+        Slot {
+            own,
+            closed,
+            ready,
+            running,
+            used: Instant::now() - Duration::from_secs(idle_secs),
+        }
+    }
+
+    /// A live, signed-in, idle browser.
+    fn idle(own: bool, idle_secs: u64) -> Slot {
+        slot(own, false, true, false, idle_secs)
+    }
+
+    #[test]
+    fn a_job_never_closes_another_jobs_live_browser_to_open_its_own() {
+        // The member is at its limit, all of it other jobs' signed-in idle browsers, the oldest of them idle for an hour.
+        let slots = [
+            idle(false, 3600),
+            idle(false, 60),
+            idle(false, 5),
+            idle(false, 1),
+        ];
+        assert_eq!(
+            admit(&slots, 0, 0, 3, 4),
+            Admission::Full("member_contexts")
+        );
+        // Their being running or not changes nothing: they are not this job's.
+        let slots = [
+            slot(false, false, true, true, 3600),
+            idle(false, 5),
+            idle(false, 4),
+            idle(false, 3),
+        ];
+        assert_eq!(
+            admit(&slots, 0, 0, 3, 4),
+            Admission::Full("member_contexts")
+        );
+    }
+
+    #[test]
+    fn a_browser_that_has_ended_is_the_seat_given_up_whichever_job_had_it() {
+        let slots = [
+            idle(false, 10),
+            slot(false, true, true, false, 1),
+            idle(false, 20),
+            idle(false, 30),
+        ];
+        assert_eq!(admit(&slots, 0, 0, 3, 4), Admission::Evict(1));
+        // Ended browsers go before the job's own idle ones, even when those are older.
+        let slots = [idle(true, 3600), slot(false, true, false, false, 1)];
+        assert_eq!(admit(&slots, 0, 0, 3, 2), Admission::Evict(1));
+        // When the job's own limit is what is full, another job's ended browser is no help.
+        let slots = [
+            idle(true, 5),
+            idle(true, 4),
+            slot(false, true, true, false, 1),
+        ];
+        assert_eq!(admit(&slots, 0, 0, 2, 16), Admission::Evict(0));
+    }
+
+    #[test]
+    fn a_browser_running_an_operation_or_held_by_the_person_is_never_closed_for_room() {
+        // The job's own limit is full: the idle one goes, not the one running something (though it is older).
+        let slots = [slot(true, false, true, true, 3600), idle(true, 5)];
+        assert_eq!(admit(&slots, 0, 0, 2, 16), Admission::Evict(1));
+        // Both running: nothing may be closed.
+        let slots = [
+            slot(true, false, true, true, 3600),
+            slot(true, false, true, true, 5),
+        ];
+        assert_eq!(
+            admit(&slots, 0, 0, 2, 16),
+            Admission::Full("work_session_sites")
+        );
+        // One the person is signing in on or holds (not ready) is not the AI's to close.
+        let slots = [
+            slot(true, false, false, false, 3600),
+            slot(true, false, false, false, 5),
+        ];
+        assert_eq!(
+            admit(&slots, 0, 0, 2, 16),
+            Admission::Full("work_session_sites")
+        );
+    }
+
+    #[test]
+    fn the_least_recently_used_idle_browser_of_the_job_goes_first() {
+        let slots = [
+            idle(true, 5),
+            idle(true, 500),
+            idle(true, 50),
+            idle(false, 9000),
+        ];
+        assert_eq!(admit(&slots, 0, 0, 3, 16), Admission::Evict(1));
+        // The member's limit can be what is full, with room in the job: its own idle browser is still the only one.
+        let slots = [idle(true, 5), idle(false, 9000), idle(false, 8000)];
+        assert_eq!(admit(&slots, 0, 0, 3, 3), Admission::Evict(0));
+    }
+
+    #[test]
+    fn openings_in_progress_hold_their_seats() {
+        // Nothing is open, but three openings of the job are starting: the fourth has no seat and nothing to close.
+        assert_eq!(
+            admit(&[], 3, 3, 3, 16),
+            Admission::Full("work_session_sites")
+        );
+        assert_eq!(admit(&[], 0, 2, 3, 2), Admission::Full("member_contexts"));
+        assert_eq!(admit(&[], 2, 2, 3, 16), Admission::Room);
+    }
+
+    #[test]
+    fn a_reservation_counts_for_others_until_it_is_dropped() {
+        let reserved = Reserved::default();
+        let key = |work: &str, site: &str| ("alice".to_owned(), work.to_owned(), site.to_owned());
+        let (a, b, c) = (key("w1", "s1"), key("w1", "s2"), key("w2", "s1"));
+        let first = reserved.reserve(&a);
+        let second = reserved.reserve(&b);
+        let third = reserved.reserve(&c);
+        // An opening does not count its own seat; it counts the others'.
+        assert_eq!(reserved.others("alice", "w1", &a), (1, 2));
+        assert_eq!(reserved.others("alice", "w2", &c), (0, 2));
+        assert_eq!(reserved.others("bob", "w1", &key("w1", "s1")), (0, 0));
+        drop(second);
+        assert_eq!(reserved.others("alice", "w1", &a), (0, 1));
+        drop((first, third));
+        assert!(
+            reserved.0.lock().unwrap().is_empty(),
+            "nothing is kept for a member with no openings"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_opening_waits_only_for_the_same_site_of_the_same_work_session() {
+        let gates = std::sync::Mutex::new(HashMap::new());
+        let key = |work: &str, site: &str| ("alice".to_owned(), work.to_owned(), site.to_owned());
+        let held = Gate::enter(&gates, key("w1", "s1")).await;
+        let wait = Duration::from_millis(150);
+        // Another work session, another site of the same one: no wait.
+        let other_job = tokio::time::timeout(wait, Gate::enter(&gates, key("w2", "s1"))).await;
+        assert!(other_job.is_ok(), "another work session waited");
+        let other_site = tokio::time::timeout(wait, Gate::enter(&gates, key("w1", "s2"))).await;
+        assert!(
+            other_site.is_ok(),
+            "another site of the work session waited"
+        );
+        drop((other_job, other_site));
+        // The same site of the same work session waits.
+        assert!(
+            tokio::time::timeout(wait, Gate::enter(&gates, key("w1", "s1")))
+                .await
+                .is_err()
+        );
+        // Once released, it is forgotten: the map does not grow with the work sessions.
+        drop(held);
+        assert!(
+            gates.lock().unwrap().is_empty(),
+            "{} gates kept",
+            gates.lock().unwrap().len()
+        );
+    }
+
+    #[test]
+    fn handback_does_not_restore_a_prior_control_epoch() {
+        let control = Control::new(true);
+        let original = control.native_epoch.load(Ordering::Acquire);
+        assert!(control.claim_for_person());
+        control.returned_to_ai();
+        assert_ne!(control.native_epoch.load(Ordering::Acquire), original);
+        assert!(control.restored.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn an_operation_is_running_for_as_long_as_it_is_held() {
+        let control = Arc::new(Control::new(true));
+        assert!(!control.running());
+        let first = Operation::begin(&control);
+        let second = Operation::begin(&control);
+        drop(first);
+        assert!(control.running(), "one operation is still running");
+        drop(second);
+        assert!(!control.running());
+    }
+
+    #[test]
+    fn artifact_identities_are_in_the_stores_own_form() {
+        // The store refuses to read an identity of another shape, so a Core that issued 32 unbroken digits could take
+        // an artifact over and never serve it.
+        let session = ArtifactSession(Arc::new(Control::new(true)));
+        for _ in 0..8 {
+            let id = session.new_id();
+            assert!(reach_artifact::text::is_file_id(&id), "{id}");
+        }
+    }
+    use reach_gateway::member::{hash_invitation, Config, MemberRecord, SignIn};
+
+    #[test]
+    fn hand_back_requires_current_same_origin_member_session() {
+        let auth = MemberAuth::new(
+            Config::new("https://reach.example".into()),
+            &[MemberRecord {
+                id: "alice".into(),
+                code_hash: hash_invitation("fixture-invitation-12345678901234567890").unwrap(),
+            }],
+        )
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("origin", "https://reach.example".parse().unwrap());
+        assert!(!verified_return(&auth, "alice", None));
+        assert!(!verified_return(&auth, "alice", Some(&headers)));
+        let SignIn::Accepted(cookie) =
+            auth.sign_in(&headers, "alice", "fixture-invitation-12345678901234567890")
+        else {
+            panic!("fixture sign-in refused")
+        };
+        headers.insert(
+            "cookie",
+            cookie
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap(),
+        );
+        assert!(verified_return(&auth, "alice", Some(&headers)));
+        assert!(!verified_return(&auth, "bob", Some(&headers)));
+        auth.close();
+        assert!(!verified_return(&auth, "alice", Some(&headers)));
+    }
+
+    #[test]
+    fn the_browser_goes_to_the_person_once_and_comes_back_to_the_ai_with_its_sign_in() {
+        // A restored session: the AI has the browser and the application's acceptance is not confirmed.
+        let control = Control::new(true);
+        assert!(control.restored.load(Ordering::Acquire));
+        assert!(control.claim_for_person());
+        assert!(!control.ready.load(Ordering::Acquire), "the person has it");
+        assert!(
+            !control.claim_for_person(),
+            "a browser the person has is not handed over again"
+        );
+        control.returned_to_ai();
+        assert!(control.ready.load(Ordering::Acquire));
+        assert!(
+            control.restored.load(Ordering::Acquire),
+            "handing over and back proves no sign-in"
+        );
+        // A hand-over is one trip: the next return is a person's own sign-in again.
+        assert!(!control.handoff.load(Ordering::Acquire));
+        control.ready.store(false, Ordering::Release);
+        control.returned_to_ai();
+        assert!(
+            !control.restored.load(Ordering::Acquire),
+            "a person who signed in replaces the restored state"
+        );
+        // A worker that handed nothing over leaves the browser with the AI.
+        assert!(control.claim_for_person());
+        control.keep_for_ai();
+        assert!(control.ready.load(Ordering::Acquire));
+        assert!(!control.handoff.load(Ordering::Acquire));
+        assert!(control.claim_for_person(), "and it can be asked again");
+    }
+
+    #[test]
+    fn refused_hand_back_sends_false_without_returning_control() {
+        assert_eq!(
+            decide_hand_back(
+                || false,
+                || panic!("unverified return dispatched"),
+                |approved| {
+                    assert!(!approved);
+                    true
+                }
+            ),
+            HandBack::Refused
+        );
+        let verified = std::cell::Cell::new(true);
+        assert_eq!(
+            decide_hand_back(
+                || verified.replace(false),
+                || true,
+                |approved| {
+                    assert!(!approved);
+                    true
+                }
+            ),
+            HandBack::Retire
+        );
+    }
+
+    #[test]
+    fn a_page_that_cannot_hand_over_its_storage_keeps_the_last_good_origins() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        let site = Site {
+            site_id: Uuid::new_v4(),
+            alias: "fixture".into(),
+            origin: "https://site.example".into(),
+            kind: reach_gateway::sites::Kind::Generic,
+            account: None,
+            created: String::new(),
+            updated: String::new(),
+        };
+        let key = [94; 32];
+        let origins =
+            json!([{"origin":"https://site.example","localStorage":[{"name":"k","value":"v"}]}]);
+        let first = json!({
+            "state":{"cookies":[{"value":"one"}],"origins":origins},
+            "sessionExpiresAt":now() + 30_000
+        });
+        assert_eq!(
+            persist_state(&store, &key, "alice", &site, first).unwrap(),
+            Save::Written
+        );
+        // Fresh cookies, no origins: the page did not answer. The earlier origins stand and the save says it was partial.
+        let second = json!({
+            "state":{"cookies":[{"value":"two"}],"origins":[]},
+            "partial":"origins_unreadable",
+            "sessionExpiresAt":now() + 30_000
+        });
+        assert_eq!(
+            persist_state(&store, &key, "alice", &site, second).unwrap(),
+            Save::WrittenPartial
+        );
+        let restored = restore(&store, &key, "alice", &site, 86_400_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored["cookies"][0]["value"], "two");
+        assert_eq!(restored["origins"], origins);
+        // Nothing handed over says why, in the browser's fixed word; an unknown word is only "no_state".
+        let nothing = |reason: &str| {
+            persist_state(
+                &store,
+                &key,
+                "alice",
+                &site,
+                json!({"state":null,"reason":reason}),
+            )
+            .unwrap()
+        };
+        assert_eq!(nothing("state_timeout"), Save::Skipped("state_timeout"));
+        assert_eq!(nothing("anything else"), Save::Skipped("no_state"));
+        // A failed save names its cause when it is one of the known ones.
+        assert_eq!(
+            known_word(&io::Error::other("snapshot_timeout"), "snapshot_failed"),
+            "snapshot_timeout"
+        );
+        assert_eq!(
+            known_word(&io::Error::other("something odd"), "snapshot_failed"),
+            "snapshot_failed"
+        );
+    }
+
+    #[test]
+    fn saved_snapshot_is_encrypted_and_bound_to_the_site() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        let site = Site {
+            site_id: Uuid::new_v4(),
+            alias: "fixture".into(),
+            origin: "https://site.example".into(),
+            kind: reach_gateway::sites::Kind::Generic,
+            account: None,
+            created: String::new(),
+            updated: String::new(),
+        };
+        let key = [93; 32];
+        let snapshot = json!({
+            "state":{"cookies":[{"value":"synthetic-test-marker"}],"origins":[]},
+            "sessionExpiresAt":now() + 30_000
+        });
+        assert!(persist(&store, &key, "alice", &site, snapshot.clone()).unwrap());
+        {
+            let tx = store.begin().unwrap();
+            let ciphertext = tx
+                .get("session-state", &state_path("alice", &site))
+                .unwrap()
+                .unwrap();
+            assert!(!ciphertext
+                .windows(21)
+                .any(|bytes| bytes == b"synthetic-test-marker"));
+        }
+        assert_eq!(
+            restore(&store, &key, "alice", &site, 86_400_000)
+                .unwrap()
+                .unwrap()["cookies"],
+            snapshot["state"]["cookies"]
+        );
+        assert!(restore(&store, &key, "bob", &site, 86_400_000)
+            .unwrap()
+            .is_none());
+        let other_origin = Site {
+            origin: "https://other.example".into(),
+            ..site
+        };
+        assert!(restore(&store, &key, "alice", &other_origin, 86_400_000).is_err());
+    }
+
+    const HOUR: u64 = 3_600_000;
+
+    fn record(saved_ago: u64, state: Value) -> (u64, Value) {
+        let now = 10 * 24 * HOUR;
+        (now, json!({"savedAt": now - saved_ago, "state": state}))
+    }
+
+    fn live_cookie() -> Value {
+        json!({"name":"s","value":"v"})
+    }
+
+    #[test]
+    fn the_counts_say_what_a_restart_would_lose() {
+        let saved = Control::new(true);
+        *saved.save_note.lock().unwrap() = "saved";
+        let unsaved = Control::new(true);
+        let signing_in = Control::new(false);
+        let ended = Control::new(true);
+        ended.closed.store(true, Ordering::Release);
+        signing_in.engage();
+        assert_eq!(
+            tally([&saved, &unsaved, &signing_in, &ended], LOGIN_WAIT_GRACE),
+            SessionCounts {
+                signed_in: 2,
+                saved: 1,
+                with_person: 1,
+                authenticating: 1,
+                save_pending: 1,
+                ..SessionCounts::default()
+            }
+        );
+        assert_eq!(tally([], LOGIN_WAIT_GRACE), SessionCounts::default());
+    }
+
+    #[test]
+    fn a_sign_in_page_nobody_started_stops_counting_as_a_person_once_its_link_has_had_its_time() {
+        let waiting = Control::new(false);
+        assert_eq!(waiting.phase(), Phase::LoginWait);
+        let fresh = tally([&waiting], Duration::from_secs(600));
+        assert_eq!(
+            (fresh.with_person, fresh.login_wait),
+            (1, 1),
+            "a link just handed out may be opened any moment"
+        );
+        let stale = tally([&waiting], Duration::ZERO);
+        assert_eq!(
+            (stale.with_person, stale.login_wait),
+            (0, 1),
+            "past its time it holds nothing of anyone's and does not hold up a restart"
+        );
+        waiting.engage();
+        assert_eq!(waiting.phase(), Phase::Authenticating);
+        let started = tally([&waiting], Duration::ZERO);
+        assert_eq!(
+            (started.with_person, started.authenticating, started.login_wait),
+            (1, 1, 0),
+            "a person who began signing in is never let go, however long ago the link was handed out"
+        );
+    }
+
+    #[test]
+    fn a_hand_over_is_a_person_s_and_the_save_words_tell_what_a_restart_would_lose() {
+        let held = Control::new(true);
+        assert_eq!(held.phase(), Phase::SavePending);
+        assert!(held.claim_for_person());
+        assert_eq!(held.phase(), Phase::HandedOver);
+        held.returned_to_ai();
+        assert_eq!(held.phase(), Phase::SavePending);
+        for (note, phase) in [
+            ("saved", Phase::Saved),
+            ("saved_partial", Phase::SaveIncomplete),
+            ("snapshot_failed", Phase::SaveIncomplete),
+        ] {
+            *held.save_note.lock().unwrap() = note;
+            assert_eq!(held.phase(), phase, "{note}");
+        }
+        held.closed.store(true, Ordering::Release);
+        assert_eq!(held.phase(), Phase::Ended);
+    }
+
+    #[test]
+    fn an_unused_browser_is_reclaimed_early_only_when_its_sign_in_can_come_back() {
+        let (idle, life) = (Duration::from_secs(900), Duration::from_secs(86_400));
+        assert_eq!(
+            idle_limit(idle, life, true),
+            idle,
+            "saved: reclaimed after the idle time"
+        );
+        assert_eq!(
+            idle_limit(idle, life, false),
+            life,
+            "not saved: kept for the sign-in's life"
+        );
+        assert_eq!(
+            idle_limit(Duration::from_secs(7200), Duration::from_secs(60), false),
+            Duration::from_secs(7200),
+            "never shorter than the idle time"
+        );
+    }
+
+    #[test]
+    fn a_failed_restore_discards_the_saved_sign_in_only_when_the_application_refused_it() {
+        assert_eq!(
+            restore_verdict(&json!({"outcome":"RESTORED"})),
+            Restore::Restored
+        );
+        for reason in [
+            "sign_in_form",
+            "not_authenticated",
+            "expired",
+            "identity_changed",
+            "identity_mismatch",
+        ] {
+            assert_eq!(
+                restore_verdict(&json!({"outcome":"FAILED","reason":reason})),
+                Restore::Rejected(reason.to_owned())
+            );
+        }
+        for reason in [
+            "apply_failed",
+            "proof_navigated",
+            "not_settled",
+            "proof_page_closed",
+            "not_ready",
+            "phase_changed",
+        ] {
+            assert_eq!(
+                restore_verdict(&json!({"outcome":"FAILED","reason":reason})),
+                Restore::Unconfirmed(reason.to_owned()),
+                "{reason} says nothing about the sign-in"
+            );
+        }
+        assert_eq!(
+            restore_verdict(&json!({"outcome":"FAILED"})),
+            Restore::Unconfirmed("unknown".to_owned())
+        );
+        assert_eq!(restore_verdict(&Value::Null), Restore::Unreported);
+    }
+
+    #[test]
+    fn the_workers_reason_for_ending_is_kept_only_as_a_short_token() {
+        assert_eq!(
+            reason_token(&json!("UPSTREAM_EXPIRED")).as_deref(),
+            Some("UPSTREAM_EXPIRED")
+        );
+        assert_eq!(reason_token(&json!("idle")).as_deref(), Some("idle"));
+        assert!(reason_token(&json!("has a space")).is_none());
+        assert!(reason_token(&json!("x".repeat(41))).is_none());
+        assert!(reason_token(&json!("")).is_none());
+        assert!(reason_token(&json!(7)).is_none());
+    }
+
+    #[test]
+    fn only_the_locale_and_time_zone_of_a_sane_length_are_taken_from_the_worker() {
+        assert_eq!(
+            browser_settings(
+                &json!({"locale": "ko-KR", "timezone_id": "Asia/Seoul", "cookies": "x"})
+            ),
+            Some(json!({"locale": "ko-KR", "timezone_id": "Asia/Seoul"}))
+        );
+        assert_eq!(
+            browser_settings(&json!({"locale": 5, "timezone_id": ""})),
+            None
+        );
+        assert_eq!(browser_settings(&json!({"locale": "x".repeat(65)})), None);
+        assert_eq!(browser_settings(&json!("ko-KR")), None);
+    }
+
+    #[test]
+    fn a_saved_sign_in_is_usable_only_while_the_application_and_the_age_limit_allow() {
+        let day = 24 * HOUR;
+        let usable = |ago: u64, state: Value, max_age: u64| {
+            let (now, saved) = record(ago, state);
+            judge(&saved, now, max_age)
+        };
+        let plain = json!({"cookies":[live_cookie()],"origins":[]});
+        assert!(usable(HOUR, plain.clone(), day).is_some());
+        // The age limit: strictly younger passes, equal or older does not.
+        assert!(usable(day - 1, plain.clone(), day).is_some());
+        assert!(usable(day, plain.clone(), day).is_none());
+        // The limit does not apply when the application gave its own end: 48 hours instead.
+        let (now, _) = record(0, Value::Null);
+        let with_end =
+            json!({"cookies":[live_cookie()],"origins":[],"upstreamExpiresAt":now + HOUR});
+        assert!(usable(30 * HOUR, with_end.clone(), day).is_some());
+        assert!(usable(48 * HOUR, with_end.clone(), day).is_none());
+        // The application's end, native end: reaching it ends the sign-in, a later one does not.
+        let ended = json!({"cookies":[live_cookie()],"origins":[],"upstreamExpiresAt":now});
+        assert!(usable(HOUR, ended, day).is_none());
+        for (end, ok) in [(now - 1, false), (now, false), (now + 1, true)] {
+            let state = json!({"cookies":[live_cookie()],"origins":[],"nativeExpiresAt":end});
+            assert_eq!(usable(HOUR, state, day).is_some(), ok, "native end {end}");
+        }
+        let null_end = json!({"cookies":[live_cookie()],"origins":[],"nativeExpiresAt":null,"upstreamExpiresAt":null});
+        assert!(usable(HOUR, null_end, day).is_some());
+        // A record without a time or state is unusable; so is a state of the wrong shape.
+        assert!(judge(&json!({"state":plain}), now, day).is_none());
+        assert!(judge(&json!({"savedAt":now,"state":[1]}), now, day).is_none());
+        assert!(judge(&json!({"savedAt":now}), now, day).is_none());
+        // A record saved in the future (clock set back) is not too old.
+        assert!(judge(&json!({"savedAt":now + HOUR,"state":plain}), now, day).is_some());
+    }
+
+    #[test]
+    fn a_session_end_the_application_gave_in_fractional_milliseconds_is_a_time() {
+        // A cookie's `expires` is fractional seconds, so the end taken from it is a fractional millisecond count.
+        let ahead = now() as f64 + 3_600_000.0 + 0.25;
+        let behind = now() as f64 - 3_600_000.0 + 0.25;
+        for (end, ok) in [
+            (json!(ahead), true),
+            (json!(behind), false),
+            (json!(null), true),
+            (json!("later"), false),
+            (json!(true), false),
+        ] {
+            let state = json!({"upstreamExpiresAt":end,"nativeExpiresAt":now() + 3_600_000});
+            assert_eq!(valid_expiry(&state), ok, "{end:?}");
+        }
+        assert!(
+            valid_expiry(&json!({"cookies":[]})),
+            "no end at all is valid"
+        );
+    }
+
+    #[test]
+    fn a_saved_sign_in_that_cannot_be_used_says_why() {
+        let (now, _) = record(0, Value::Null);
+        let live = json!({"cookies":[{"name":"session","expires":-1}],"origins":[]});
+        let why = |saved_at: u64, state: Value, max: u64| {
+            judge_reason(&json!({"savedAt":saved_at,"state":state}), now, max).err()
+        };
+        // The application's own session ended an hour ago: a loss upstream, not one of ours.
+        let mut ended = live.clone();
+        ended["upstreamExpiresAt"] = json!(now - HOUR);
+        assert_eq!(
+            why(now - 2 * HOUR, ended, 24 * HOUR),
+            Some("upstream_expired")
+        );
+        assert_eq!(
+            why(now - 25 * HOUR, live.clone(), 24 * HOUR),
+            Some("too_old")
+        );
+        let mut window = live.clone();
+        window["nativeExpiresAt"] = json!(now - 1);
+        assert_eq!(why(now - HOUR, window, 24 * HOUR), Some("native_expired"));
+        let spent = json!({"cookies":[{"name":"past","expires":now / 1000 - 10}],"origins":[]});
+        assert_eq!(why(now, spent, 24 * HOUR), Some("empty"));
+        assert_eq!(
+            judge_reason(&json!({"state":live}), now, 24 * HOUR).err(),
+            Some("unreadable")
+        );
+        assert!(judge_reason(&json!({"savedAt":now - HOUR,"state":live}), now, 24 * HOUR).is_ok());
+        // `judge` stays what it was.
+        assert!(judge(
+            &json!({"savedAt":now - 25 * HOUR,"state":live}),
+            now,
+            24 * HOUR
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn restoring_a_sign_in_that_aged_out_reports_why_and_removes_it_once() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        let site = fixture_site();
+        let key = [93; 32];
+        let snapshot = json!({
+            "state":{"cookies":[{"value":"synthetic-test-marker"}],"origins":[]},
+            "sessionExpiresAt":now() + 30_000
+        });
+        assert!(persist(&store, &key, "alice", &site, snapshot).unwrap());
+        // A zero age limit makes the record too old the moment it is read.
+        let (state, why) = restore_checked(&store, &key, "alice", &site, 0).unwrap();
+        assert!(state.is_none());
+        assert_eq!(why, Some("too_old"));
+        // It is gone, and a second look says nothing was there rather than saying why again.
+        let (state, why) = restore_checked(&store, &key, "alice", &site, 0).unwrap();
+        assert!(state.is_none());
+        assert_eq!(why, None);
+    }
+
+    #[test]
+    fn a_saved_sign_in_is_read_without_a_worker_and_is_left_where_it_is() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        let site = fixture_site();
+        let key = [91; 32];
+        let standing =
+            |key: &[u8; 32], max: u64| saved_standing(&store, key, "alice", &site, max).unwrap();
+        assert_eq!(standing(&key, 24 * HOUR), Saved::Absent);
+        let snapshot = json!({
+            "state":{"cookies":[{"name":"session","expires":-1}],"origins":[]},
+            "sessionExpiresAt":now() + 30_000
+        });
+        assert!(persist(&store, &key, "alice", &site, snapshot).unwrap());
+        assert_eq!(standing(&key, 24 * HOUR), Saved::Usable);
+        // Too old to use: it says why, and the record is still there (reading is not restoring).
+        assert_eq!(standing(&key, 0), Saved::Ended("too_old"));
+        assert_eq!(standing(&key, 24 * HOUR), Saved::Usable);
+        // A record this service cannot open is not a usable one, and is named as such.
+        assert_eq!(standing(&[7; 32], 24 * HOUR), Saved::Ended("unreadable"));
+    }
+
+    #[test]
+    fn expired_cookies_are_dropped_and_a_state_with_nothing_left_is_unusable() {
+        let (now, _) = record(0, Value::Null);
+        let seconds = now / 1000;
+        let state = json!({
+            "cookies":[
+                {"name":"session","expires":-1},
+                {"name":"none"},
+                {"name":"future","expires":seconds + 10},
+                {"name":"past","expires":seconds - 10},
+                {"name":"edge","expires":seconds},
+                {"name":"null","expires":null},
+                {"name":"text","expires":"later"},
+                "not an object"
+            ],
+            "origins":[],
+            "keep":"other fields stay"
+        });
+        let saved = json!({"savedAt":now - HOUR,"state":state});
+        let restored = judge(&saved, now, 24 * HOUR).unwrap();
+        let names: Vec<_> = restored["cookies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|cookie| cookie["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["session", "none", "future"]);
+        assert_eq!(restored["keep"], "other fields stay");
+        // Only expired cookies and no origin: nothing to restore. An origin alone is enough.
+        let spent = json!({"savedAt":now,"state":{"cookies":[{"name":"past","expires":seconds - 10}],"origins":[]}});
+        assert!(judge(&spent, now, 24 * HOUR).is_none());
+        let origin_only =
+            json!({"savedAt":now,"state":{"origins":[{"origin":"https://site.example"}]}});
+        let restored = judge(&origin_only, now, 24 * HOUR).unwrap();
+        assert_eq!(restored["cookies"], json!([]));
+    }
+
+    fn fixture_site() -> Site {
+        Site {
+            site_id: Uuid::new_v4(),
+            alias: "fixture".into(),
+            origin: "https://site.example".into(),
+            kind: reach_gateway::sites::Kind::Generic,
+            account: None,
+            created: String::new(),
+            updated: String::new(),
+        }
+    }
+
+    #[test]
+    fn an_expired_saved_sign_in_is_removed_when_it_is_found_and_a_current_one_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        let site = fixture_site();
+        let key = [93; 32];
+        let snapshot =
+            json!({"state":{"cookies":[live_cookie()],"origins":[]},"sessionExpiresAt":null});
+        assert!(persist(&store, &key, "alice", &site, snapshot).unwrap());
+        // Younger than the limit: restored and kept. Older: not restored, and gone from the store afterwards.
+        assert!(restore(&store, &key, "alice", &site, 60_000)
+            .unwrap()
+            .is_some());
+        assert!(store
+            .begin()
+            .unwrap()
+            .get("session-state", &state_path("alice", &site))
+            .unwrap()
+            .is_some());
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(restore(&store, &key, "alice", &site, 20).unwrap().is_none());
+        assert!(store
+            .begin()
+            .unwrap()
+            .get("session-state", &state_path("alice", &site))
+            .unwrap()
+            .is_none());
+        assert!(restore(&store, &key, "alice", &site, 20).unwrap().is_none());
+    }
+
+    #[test]
+    fn saved_sign_ins_nobody_can_use_are_pruned_and_the_session_key_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        let key = [93; 32];
+        let mut tx = store.begin().unwrap();
+        tx.put("session-state", "state.key", key.to_vec()).unwrap();
+        tx.put("oauth", "oauth-grants.key", vec![2; 32]).unwrap();
+        tx.commit().unwrap();
+        let snapshot =
+            json!({"state":{"cookies":[live_cookie()],"origins":[]},"sessionExpiresAt":null});
+        let kept = (fixture_site(), fixture_site());
+        let gone = (fixture_site(), fixture_site());
+        for (member, site) in [
+            ("alice", &kept.0),
+            ("bob", &kept.1),
+            ("alice", &gone.0),
+            ("carol", &gone.1),
+        ] {
+            assert!(persist(&store, &key, member, site, snapshot.clone()).unwrap());
+        }
+        let wanted: std::collections::HashSet<String> =
+            [state_path("alice", &kept.0), state_path("bob", &kept.1)].into();
+        assert_eq!(prune_saved_sign_ins(&store, &wanted).unwrap(), 2);
+        let tx = store.begin().unwrap();
+        let mut left = tx.keys("session-state").unwrap();
+        let mut expected: Vec<String> = wanted.iter().cloned().collect();
+        expected.push("state.key".to_owned());
+        left.sort();
+        expected.sort();
+        assert_eq!(left, expected);
+        assert_eq!(tx.keys("oauth").unwrap(), ["oauth-grants.key"]);
+        drop(tx);
+        // Nothing stale: nothing is written.
+        assert_eq!(prune_saved_sign_ins(&store, &wanted).unwrap(), 0);
+        assert!(restore(&store, &key, "alice", &kept.0, 86_400_000)
+            .unwrap()
+            .is_some());
+        assert!(restore(&store, &key, "alice", &gone.0, 86_400_000)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn unavailable_registry_does_not_authorize_a_public_navigation() {
+        assert_eq!(
+            site_lookup(Err("OUTCOME_UNKNOWN"), "https://example.org"),
+            SiteLookup::Unavailable
+        );
+        assert_eq!(
+            site_lookup(Ok(vec![]), "https://example.org"),
+            SiteLookup::Unregistered
+        );
+    }
+}

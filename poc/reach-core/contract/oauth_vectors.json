@@ -1,0 +1,191 @@
+{
+  "resource": "https://fixture.invalid/mcp",
+  "configured": [
+    "https://client.invalid/callback",
+    "http://localhost/callback"
+  ],
+  "callbacks": [
+    {
+      "registered": "https://client.invalid/callback",
+      "requested": "https://client.invalid/callback",
+      "allowed": true,
+      "bound": true
+    },
+    {
+      "registered": "https://client.invalid/callback",
+      "requested": "https://client.invalid/callback?next=1",
+      "allowed": false,
+      "bound": false
+    },
+    {
+      "registered": "https://client.invalid/callback",
+      "requested": "https://client.invalid:443/callback",
+      "allowed": false,
+      "bound": false
+    },
+    {
+      "registered": "https://client.invalid/callback",
+      "requested": "https://client.invalid/callback#",
+      "allowed": false,
+      "bound": false
+    },
+    {
+      "registered": "https://client.invalid/callback",
+      "requested": "https://user@client.invalid/callback",
+      "allowed": false,
+      "bound": false
+    },
+    {
+      "registered": "https://chatgpt.com/connector/oauth/Ab-c_03",
+      "requested": "https://chatgpt.com/connector/oauth/Ab-c_03",
+      "allowed": true,
+      "bound": true
+    },
+    {
+      "registered": "https://chatgpt.com/connector/oauth/Ab-c_03",
+      "requested": "https://chatgpt.com/connector/oauth/%2E",
+      "allowed": false,
+      "bound": false
+    },
+    {
+      "registered": "http://127.0.0.1:5014/cb",
+      "requested": "http://127.0.0.1:5421/cb",
+      "allowed": true,
+      "bound": true
+    },
+    {
+      "registered": "http://127.0.0.1:5014/cb",
+      "requested": "http://localhost:5421/cb",
+      "allowed": true,
+      "bound": false
+    },
+    {
+      "registered": "http://127.0.0.1:5014/cb",
+      "requested": "http://127.0.0.1:5421/cb/",
+      "allowed": true,
+      "bound": false
+    },
+    {
+      "registered": "http://127.0.0.1:5014/cb",
+      "requested": "http://127.0.0.1:0/cb",
+      "allowed": false,
+      "bound": false
+    },
+    {
+      "registered": "http://127.0.0.1:5014/cb",
+      "requested": "http://0x7f000001:5421/cb",
+      "allowed": false,
+      "bound": false
+    },
+    {
+      "registered": "http://[::1]:5014/cb",
+      "requested": "http://[::1]:5421/cb",
+      "allowed": true,
+      "bound": true
+    }
+  ],
+  "pkce": [
+    {
+      "verifier": "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM",
+      "challenge": "AiY5plVG51ZiPpD2ekpfSt842NR4sU6RI8ZAl72GueQ",
+      "valid": true
+    },
+    {
+      "verifier": "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM",
+      "challenge": "XiY5plVG51ZiPpD2ekpfSt842NR4sU6RI8ZAl72GueQ",
+      "valid": false
+    },
+    {
+      "verifier": "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM",
+      "challenge": "AiY5plVG51ZiPpD2ekpfSt842NR4sU6RI8ZAl72GueQ=",
+      "valid": false
+    }
+  ],
+  "discovery": [
+    {
+      "cimd": false,
+      "authorization": {
+        "issuer": "https://fixture.invalid",
+        "authorization_endpoint": "https://fixture.invalid/authorize",
+        "response_types_supported": [
+          "code"
+        ],
+        "code_challenge_methods_supported": [
+          "S256"
+        ],
+        "token_endpoint": "https://fixture.invalid/token",
+        "token_endpoint_auth_methods_supported": [
+          "none"
+        ],
+        "grant_types_supported": [
+          "authorization_code",
+          "refresh_token"
+        ],
+        "scopes_supported": [
+          "mcp:tools"
+        ],
+        "revocation_endpoint": "https://fixture.invalid/revoke",
+        "revocation_endpoint_auth_methods_supported": [
+          "none"
+        ],
+        "registration_endpoint": "https://fixture.invalid/register",
+        "authorization_response_iss_parameter_supported": true
+      },
+      "protectedResource": {
+        "resource": "https://fixture.invalid/mcp",
+        "authorization_servers": [
+          "https://fixture.invalid"
+        ],
+        "bearer_methods_supported": [
+          "header"
+        ],
+        "scopes_supported": [
+          "mcp:tools"
+        ]
+      }
+    },
+    {
+      "cimd": true,
+      "authorization": {
+        "issuer": "https://fixture.invalid",
+        "authorization_endpoint": "https://fixture.invalid/authorize",
+        "response_types_supported": [
+          "code"
+        ],
+        "code_challenge_methods_supported": [
+          "S256"
+        ],
+        "token_endpoint": "https://fixture.invalid/token",
+        "token_endpoint_auth_methods_supported": [
+          "none"
+        ],
+        "grant_types_supported": [
+          "authorization_code",
+          "refresh_token"
+        ],
+        "scopes_supported": [
+          "mcp:tools"
+        ],
+        "revocation_endpoint": "https://fixture.invalid/revoke",
+        "revocation_endpoint_auth_methods_supported": [
+          "none"
+        ],
+        "registration_endpoint": "https://fixture.invalid/register",
+        "authorization_response_iss_parameter_supported": true,
+        "client_id_metadata_document_supported": true
+      },
+      "protectedResource": {
+        "resource": "https://fixture.invalid/mcp",
+        "authorization_servers": [
+          "https://fixture.invalid"
+        ],
+        "bearer_methods_supported": [
+          "header"
+        ],
+        "scopes_supported": [
+          "mcp:tools"
+        ]
+      }
+    }
+  ]
+}

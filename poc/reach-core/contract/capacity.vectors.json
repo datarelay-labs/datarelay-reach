@@ -1,0 +1,295 @@
+{
+  "limits": {
+    "maxWorkers": 2,
+    "minFreeMemoryBytes": 131072,
+    "maxTreeRssBytes": 256,
+    "maxOpenFds": 4,
+    "maxSpoolBytes": 512,
+    "retryAfterSeconds": 7
+  },
+  "steps": [
+    [
+      "admit",
+      ""
+    ],
+    [
+      "admit",
+      "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    ],
+    [
+      "admit",
+      "a"
+    ],
+    [
+      "admit",
+      "a"
+    ],
+    [
+      "admit",
+      "b"
+    ],
+    [
+      "admit",
+      "c"
+    ],
+    [
+      "release",
+      0
+    ],
+    [
+      "admit",
+      "a"
+    ],
+    [
+      "release",
+      0
+    ],
+    [
+      "admit",
+      "a"
+    ],
+    [
+      "release",
+      2
+    ],
+    [
+      "release",
+      1
+    ],
+    [
+      "usage",
+      null
+    ],
+    [
+      "admit",
+      "x"
+    ],
+    [
+      "usage",
+      [
+        130048,
+        256,
+        4,
+        512
+      ]
+    ],
+    [
+      "admit",
+      "x"
+    ],
+    [
+      "usage",
+      [
+        131072,
+        256,
+        4,
+        512
+      ]
+    ],
+    [
+      "admit",
+      "x"
+    ],
+    [
+      "usage",
+      [
+        131072,
+        255,
+        4,
+        512
+      ]
+    ],
+    [
+      "admit",
+      "x"
+    ],
+    [
+      "usage",
+      [
+        131072,
+        255,
+        3,
+        512
+      ]
+    ],
+    [
+      "admit",
+      "x"
+    ],
+    [
+      "usage",
+      [
+        131072,
+        255,
+        3,
+        511
+      ]
+    ],
+    [
+      "admit",
+      "x"
+    ]
+  ],
+  "outcomes": [
+    {
+      "ok": false,
+      "reason": "invalid_member",
+      "retry_after_seconds": 7
+    },
+    {
+      "ok": false,
+      "reason": "invalid_member",
+      "retry_after_seconds": 7
+    },
+    {
+      "ok": true
+    },
+    {
+      "ok": false,
+      "reason": "member_in_use",
+      "retry_after_seconds": 7
+    },
+    {
+      "ok": true
+    },
+    {
+      "ok": false,
+      "reason": "worker_limit",
+      "retry_after_seconds": 7
+    },
+    null,
+    {
+      "ok": true
+    },
+    null,
+    {
+      "ok": false,
+      "reason": "member_in_use",
+      "retry_after_seconds": 7
+    },
+    null,
+    null,
+    null,
+    {
+      "ok": false,
+      "reason": "usage_unavailable",
+      "retry_after_seconds": 7
+    },
+    null,
+    {
+      "ok": false,
+      "reason": "memory",
+      "retry_after_seconds": 7
+    },
+    null,
+    {
+      "ok": false,
+      "reason": "memory",
+      "retry_after_seconds": 7
+    },
+    null,
+    {
+      "ok": false,
+      "reason": "fds",
+      "retry_after_seconds": 7
+    },
+    null,
+    {
+      "ok": false,
+      "reason": "spool",
+      "retry_after_seconds": 7
+    },
+    null,
+    {
+      "ok": true
+    }
+  ],
+  "status": {
+    "workers": 1,
+    "max_workers": 2,
+    "refused": 10
+  },
+  "host": {
+    "cpus": 9,
+    "totalMemoryBytes": 17179869184
+  },
+  "env": {
+    "ISOC_BROWSER_WORKER_MEMBERS": " a, , a, b ",
+    "ISOC_BROWSER_WORKER_MAX": "1",
+    "ISOC_BROWSER_WORKER_RETRY_AFTER_S": "9",
+    "ISOC_BROWSER_WORKER_MAX_FDS": "80"
+  },
+  "settings": {
+    "maxWorkers": 1,
+    "retryAfterSeconds": 9,
+    "minFreeMemoryBytes": 1717986918,
+    "maxTreeRssBytes": 10307921510,
+    "maxOpenFds": 80,
+    "maxSpoolBytes": 2147483648
+  },
+  "defaults": {
+    "maxWorkers": 18,
+    "retryAfterSeconds": 5,
+    "minFreeMemoryBytes": 1717986918,
+    "maxTreeRssBytes": 10307921510,
+    "maxOpenFds": 4096,
+    "maxSpoolBytes": 2147483648
+  },
+  "selected": [
+    "worker",
+    "worker",
+    "inproc"
+  ],
+  "backendSteps": [
+    [
+      "open",
+      "a"
+    ],
+    [
+      "open",
+      "a"
+    ],
+    [
+      "open",
+      "b"
+    ]
+  ],
+  "backendOutcomes": [
+    "NATIVE_CLEANUP_INCOMPLETE",
+    "member_in_use",
+    "worker_limit"
+  ],
+  "cleanupWorkers": [
+    1,
+    1,
+    0,
+    1,
+    0
+  ],
+  "usagePaths": [
+    [
+      "0::/",
+      "/sys/fs/cgroup/memory.current"
+    ],
+    [
+      "0::/service.scope\n",
+      "/sys/fs/cgroup/service.scope/memory.current"
+    ],
+    [
+      "0::/../invalid",
+      null
+    ],
+    [
+      "0::/okay\n1:cpu:/",
+      null
+    ],
+    [
+      "0::/with space",
+      null
+    ],
+    [
+      "0::/a\\b",
+      "/sys/fs/cgroup/a\\b/memory.current"
+    ]
+  ]
+}

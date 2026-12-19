@@ -1,0 +1,43 @@
+# /etc/systemd/system/reach-core-dev.service
+# Development Reach Core for dp.isoc.ooo -> 127.0.0.1:18548 (replaces isoc-mcp-dev.service on the same port; the two
+# never run together). Not a production unit. The members file is the same central roster the Node gateway reads.
+[Unit]
+Description=DataRelay Reach Core (dev-atlas, development)
+After=network-online.target
+Wants=network-online.target
+Conflicts=isoc-mcp-dev.service
+
+[Service]
+Type=simple
+User=aella
+Group=aella
+WorkingDirectory=/home/aella/o14-obs/poc/reach-core
+Environment=PLAYWRIGHT_BROWSERS_PATH=/home/aella/.cache/ms-playwright
+ExecStart=/home/aella/reach-core-release/reach-core /etc/reach-core/core.json
+# SIGHUP re-reads the roster (added, removed and re-keyed members) without a restart.
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=45
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/dev/shm
+StateDirectory=isoc-mcp-core
+StateDirectoryMode=0700
+RuntimeDirectory=reach-core
+RuntimeDirectoryMode=0700
+CapabilityBoundingSet=
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+# Admission watches the service cgroup, so give it a ceiling to watch (see docs/ROADMAP.md MS-6D).
+MemoryHigh=6G
+MemoryMax=7G
+TasksMax=2048
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,24 @@
+import {writeFileSync} from "node:fs";
+import {genericLoginHtml, loginHtml, loginCss, loginScriptFor, viewerHeartbeatMs} from "../../mcp/native_login_view.mjs";
+
+export async function viewerAssets() {
+  const fixture = JSON.stringify({
+    html: loginHtml,
+    genericHtml: genericLoginHtml,
+    css: loginCss,
+    script: loginScriptFor("/REACH_VIEW_CONTINUATION"),
+    genericScript: loginScriptFor("/REACH_VIEW_CONTINUATION", true),
+    secondaryScript: loginScriptFor(null, true),
+    heartbeatMs: viewerHeartbeatMs,
+  }) + "\n";
+  return fixture;
+}
+
+if (import.meta.main) {
+  const data = await viewerAssets();
+  if (process.argv.includes("--write")) {
+    writeFileSync(new URL("./viewer_assets.json", import.meta.url), data);
+  } else {
+    process.stdout.write(data);
+  }
+}

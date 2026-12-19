@@ -1,0 +1,563 @@
+//! Browser-only approval, with a bounded, browser-bound handoff to native login.
+use super::*;
+use crate::member::console::{escape, Console, PREFIX};
+use axum::{
+    extract::Request,
+    http::{HeaderValue, Method},
+    response::IntoResponse,
+};
+use std::sync::Arc;
+
+const COOKIE: &str = "__Host-isoc_oauth_return";
+const APPROVAL_TTL: u64 = 120_000;
+const RETURN_TTL: u64 = 600_000;
+const FLIGHT_TTL: u64 = 330_000;
+const HEAD: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title>";
+const REFRESH_HEAD: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"refresh\" content=\"1\"><title>DataRelay Reach</title>";
+const KNOWN: [&str; 8] = [
+    "client_id",
+    "redirect_uri",
+    "response_type",
+    "code_challenge",
+    "code_challenge_method",
+    "resource",
+    "scope",
+    "state",
+];
+
+#[derive(Clone)]
+pub(super) struct Browser {
+    console: Console,
+    state: Arc<Mutex<State>>,
+}
+
+#[derive(Default)]
+struct State {
+    closed: bool,
+    pending: HashMap<Hash, Timed<(Fields, Identity)>>,
+    returns: HashMap<Hash, Timed<(Fields, Hash)>>,
+    flights: HashMap<String, Flight>,
+}
+
+struct Timed<T> {
+    value: T,
+    expires: u64,
+}
+type Identity = (String, String);
+struct Flight {
+    browser: Hash,
+    fingerprint: String,
+    id: Uuid,
+    expires: u64,
+    cancel: CancellationToken,
+    location: Option<HeaderValue>,
+    ended: bool,
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+impl State {
+    fn sweep(&mut self, now: u64) {
+        self.pending.retain(|_, entry| entry.expires > now);
+        self.returns.retain(|_, entry| entry.expires > now);
+        self.flights.retain(|_, flight| flight.expires > now);
+    }
+}
+
+impl Browser {
+    pub(super) fn new(console: Console) -> Self {
+        Self {
+            console,
+            state: Default::default(),
+        }
+    }
+
+    pub(super) fn sweep(&self, now: u64) {
+        self.state.lock().unwrap().sweep(now);
+    }
+
+    pub(super) fn close(&self) {
+        *self.state.lock().unwrap() = State {
+            closed: true,
+            ..State::default()
+        };
+    }
+
+    fn identity(&self, headers: &HeaderMap) -> Option<(Identity, HeaderValue)> {
+        self.console.auth().renew_identity(headers)
+    }
+}
+
+pub(super) async fn authorize(provider: &Enrollment, request: Request) -> Response {
+    let Some(browser) = provider.browser.as_ref() else {
+        return reject(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let (parts, body) = request.into_parts();
+    if browser.console.auth().is_closed() || browser.state.lock().unwrap().closed {
+        return reject(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    match parts.method {
+        Method::GET => {
+            let identity = browser.identity(&parts.headers);
+            let cookie = identity.as_ref().map(|(_, cookie)| cookie.clone());
+            let reply = get(
+                provider,
+                browser,
+                &parts,
+                identity.map(|(identity, _)| identity),
+            )
+            .await;
+            member_cookie(reply, cookie)
+        }
+        Method::POST if !browser.console.auth().same_origin(&parts.headers) => {
+            reject(StatusCode::FORBIDDEN)
+        }
+        Method::POST => match super::routes::form_parts(&parts.headers, body, 1024).await {
+            Ok(fields) => post(provider, browser, parts, fields).await,
+            Err(_) => reject(StatusCode::BAD_REQUEST),
+        },
+        _ => reject(StatusCode::METHOD_NOT_ALLOWED),
+    }
+}
+
+async fn get(
+    provider: &Enrollment,
+    browser: &Browser,
+    parts: &Parts,
+    identity: Option<Identity>,
+) -> Response {
+    let raw = parts.uri.query().unwrap_or_default();
+    let mut fields = Fields::new();
+    let mut ignored = std::collections::HashSet::new();
+    for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
+        if KNOWN.contains(&name.as_ref())
+            || matches!(name.as_ref(), "resume" | "continue" | "returned")
+        {
+            if value.encode_utf16().count() > 2048
+                || fields
+                    .insert(name.into_owned(), value.into_owned())
+                    .is_some()
+            {
+                return reject(StatusCode::BAD_REQUEST);
+            }
+        } else if ignored.insert(name) && ignored.len() > 32 {
+            return reject(StatusCode::BAD_REQUEST);
+        }
+    }
+    if fields.contains_key("continue") {
+        return continue_flight(
+            provider,
+            browser,
+            &parts.headers,
+            identity,
+            &fields,
+            ignored.len(),
+        );
+    }
+    fields.remove("returned");
+    let now = (provider.config.clock)();
+    let resume = {
+        let mut state = browser.state.lock().unwrap();
+        if state.closed {
+            return reject(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        state.sweep(now);
+        if state.pending.len() >= 32 {
+            return reject(StatusCode::TOO_MANY_REQUESTS);
+        }
+        if let Some(token) = fields.get("resume") {
+            if identity.is_none() || fields.len() + ignored.len() != 1 || !opaque(token) {
+                return reject(StatusCode::FORBIDDEN);
+            }
+            let key = digest(token);
+            let Some(entry) = state.returns.get(&key) else {
+                return reject(StatusCode::FORBIDDEN);
+            };
+            if browser_key(&parts.headers).map(digest).as_ref() != Some(&entry.value.1) {
+                return reject(StatusCode::FORBIDDEN);
+            }
+            fields = entry.value.0.clone();
+            Some(key)
+        } else {
+            None
+        }
+    };
+    let Some(client_id) = fields.get("client_id").filter(|id| !id.is_empty()) else {
+        return reject(StatusCode::BAD_REQUEST);
+    };
+    if fields.get("response_type").is_none_or(|v| v != "code")
+        || fields
+            .get("code_challenge_method")
+            .is_none_or(|v| v != "S256")
+        || !fields.get("code_challenge").is_some_and(|v| opaque(v))
+        || !provider.resource_matches(&fields)
+        || fields
+            .get("state")
+            .is_some_and(|v| v.encode_utf16().count() > 512)
+        || fields
+            .get("scope")
+            .is_some_and(|v| v.split_whitespace().any(|scope| scope != SCOPE))
+    {
+        return reject(StatusCode::BAD_REQUEST);
+    }
+    let Some(client) = provider.client(client_id).await else {
+        return reject(StatusCode::BAD_REQUEST);
+    };
+    if let Some(scope) = fields.get_mut("scope") {
+        *scope = SCOPE.into();
+    }
+    let Some(redirect) = fields
+        .get("redirect_uri")
+        .cloned()
+        .or_else(|| (client.redirect_uris.len() == 1).then(|| client.redirect_uris[0].clone()))
+        .filter(|uri| {
+            provider
+                .config
+                .callbacks
+                .registered(&client.redirect_uris, uri)
+        })
+    else {
+        return reject(StatusCode::BAD_REQUEST);
+    };
+    let Ok(callback) = Url::parse(&redirect) else {
+        return reject(StatusCode::BAD_REQUEST);
+    };
+    fields.insert("redirect_uri".into(), redirect);
+    let Ok(token) = secret() else {
+        return reject(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let now = (provider.config.clock)();
+    let mut state = browser.state.lock().unwrap();
+    if state.closed {
+        return reject(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    state.sweep(now);
+    if state.pending.len() >= 32 {
+        return reject(StatusCode::TOO_MANY_REQUESTS);
+    }
+    if let Some(identity) = identity {
+        if browser
+            .identity(&parts.headers)
+            .is_none_or(|(current, _)| current != identity)
+            || resume.is_some_and(|key| state.returns.remove(&key).is_none())
+        {
+            return reject(StatusCode::FORBIDDEN);
+        }
+        let member = escape(&identity.0);
+        state.pending.insert(
+            digest(&token),
+            Timed {
+                value: (fields, identity),
+                expires: now.saturating_add(APPROVAL_TTL),
+            },
+        );
+        let origin = escape(&provider.config.discovery.issuer);
+        let callback = callback.origin().ascii_serialization();
+        html(StatusCode::OK, Some(&callback), format!("{HEAD}<h1>Approve MCP connection</h1><p>Gateway: <strong>{origin}</strong><br>Client callback: <strong>{}</strong></p><p>Signed in as <strong>{member}</strong></p><p>This permits the requested connection to proceed to normal product authentication. It does not grant Stellar Cyber permissions.</p><p>Never enter your product password or verification code on this page.</p><form method=\"post\" action=\"/authorize\"><input type=\"hidden\" name=\"request\" value=\"{token}\"><button type=\"submit\" name=\"decision\" value=\"approve\">Continue</button> <button type=\"submit\" name=\"decision\" value=\"deny\">Cancel</button></form></html>", escape(&callback)))
+    } else {
+        if state.returns.len() >= 256 {
+            return reject(StatusCode::TOO_MANY_REQUESTS);
+        }
+        let Some(key) = browser_key(&parts.headers)
+            .map(str::to_owned)
+            .or_else(|| secret().ok())
+        else {
+            return reject(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        state.returns.insert(
+            digest(&token),
+            Timed {
+                value: (fields, digest(&key)),
+                expires: now.saturating_add(RETURN_TTL),
+            },
+        );
+        let reply = html(StatusCode::UNAUTHORIZED, None, format!("{HEAD}<h1>Sign in first</h1><p>Open <a href=\"{PREFIX}/?resume={token}\">the team sign-in page</a> and sign in with your own invitation to continue this connection.</p>"));
+        set_browser_cookie(reply, &key, RETURN_TTL)
+    }
+}
+
+async fn post(provider: &Enrollment, browser: &Browser, parts: Parts, fields: Fields) -> Response {
+    let Some(token) = fields.get("request").filter(|token| opaque(token)) else {
+        return reject(StatusCode::BAD_REQUEST);
+    };
+    let Some(decision) = fields
+        .get("decision")
+        .filter(|value| matches!(value.as_str(), "approve" | "deny") && fields.len() == 2)
+    else {
+        return reject(StatusCode::BAD_REQUEST);
+    };
+    let entry = {
+        let mut state = browser.state.lock().unwrap();
+        if state.closed {
+            return reject(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        state.sweep((provider.config.clock)());
+        state.pending.remove(&digest(token))
+    };
+    let Some(entry) = entry else {
+        return reject(StatusCode::FORBIDDEN);
+    };
+    let (params, bound) = entry.value;
+    let Some((identity, cookie)) = browser.identity(&parts.headers) else {
+        return reject(StatusCode::FORBIDDEN);
+    };
+    if identity != bound {
+        return member_cookie(reject(StatusCode::FORBIDDEN), Some(cookie));
+    }
+    member_cookie(
+        finish(provider, browser, parts, params, bound, decision).await,
+        Some(cookie),
+    )
+}
+
+async fn finish(
+    provider: &Enrollment,
+    browser: &Browser,
+    parts: Parts,
+    params: Fields,
+    bound: Identity,
+    decision: &str,
+) -> Response {
+    let Ok(mut callback) = Url::parse(&params["redirect_uri"]) else {
+        return reject(StatusCode::BAD_REQUEST);
+    };
+    let origin = callback.origin().ascii_serialization();
+    if decision == "deny" {
+        callback
+            .query_pairs_mut()
+            .append_pair("error", "access_denied");
+        if let Some(state) = params.get("state") {
+            callback.query_pairs_mut().append_pair("state", state);
+        }
+        callback
+            .query_pairs_mut()
+            .append_pair("iss", &provider.config.discovery.issuer);
+        return redirect(StatusCode::FOUND, callback.as_str(), Some(&origin));
+    }
+    let Some(client) = provider.client(&params["client_id"]).await else {
+        return reject(StatusCode::BAD_REQUEST);
+    };
+    if !provider
+        .config
+        .callbacks
+        .registered(&client.redirect_uris, &params["redirect_uri"])
+    {
+        return reject(StatusCode::BAD_REQUEST);
+    }
+    if browser
+        .identity(&parts.headers)
+        .is_none_or(|(identity, _)| identity != bound)
+    {
+        return reject(StatusCode::FORBIDDEN);
+    }
+    let Some(key) = browser_key(&parts.headers)
+        .map(str::to_owned)
+        .or_else(|| secret().ok())
+    else {
+        return reject(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let Some(session_cancel) = browser.console.auth().cancellation(&parts.headers) else {
+        return reject(StatusCode::FORBIDDEN);
+    };
+    let (member, fingerprint) = bound;
+    let id = Uuid::new_v4();
+    let cancel = CancellationToken::new();
+    {
+        let mut state = browser.state.lock().unwrap();
+        if state.closed {
+            return reject(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        state.sweep((provider.config.clock)());
+        if !state.flights.contains_key(&member) && state.flights.len() >= 64 {
+            return reject(StatusCode::TOO_MANY_REQUESTS);
+        }
+        state.flights.insert(
+            member.clone(),
+            Flight {
+                browser: digest(&key),
+                fingerprint,
+                id,
+                expires: (provider.config.clock)().saturating_add(FLIGHT_TTL),
+                cancel: cancel.clone(),
+                location: None,
+                ended: false,
+            },
+        );
+    }
+    let provider = provider.clone();
+    let browser = browser.clone();
+    tokio::spawn(async move {
+        let reply = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            _ = session_cancel.cancelled() => None,
+            reply = tokio::time::timeout(Duration::from_millis(FLIGHT_TTL), provider.begin(&parts, params)) => reply.ok(),
+        };
+        let mut state = browser.state.lock().unwrap();
+        if let Some(flight) = state
+            .flights
+            .get_mut(&member)
+            .filter(|flight| flight.id == id)
+        {
+            flight.location = reply
+                .and_then(Result::ok)
+                .and_then(|reply| reply.headers().get(header::LOCATION).cloned());
+            flight.ended = flight.location.is_none();
+            flight.expires = flight
+                .expires
+                .min((provider.config.clock)().saturating_add(APPROVAL_TTL));
+        }
+    });
+    set_browser_cookie(
+        redirect(
+            StatusCode::SEE_OTHER,
+            "/authorize?continue=1",
+            Some(&origin),
+        ),
+        &key,
+        FLIGHT_TTL,
+    )
+}
+
+fn continue_flight(
+    provider: &Enrollment,
+    browser: &Browser,
+    headers: &HeaderMap,
+    identity: Option<Identity>,
+    fields: &Fields,
+    ignored: usize,
+) -> Response {
+    let returned = fields.get("returned").is_some_and(|value| value == "1");
+    let Some((member, fingerprint)) = identity.filter(|_| {
+        ignored == 0
+            && fields.len() == 1 + usize::from(returned)
+            && fields.get("continue").is_some_and(|value| value == "1")
+    }) else {
+        return reject(StatusCode::FORBIDDEN);
+    };
+    let key = browser_key(headers).map(digest);
+    let mut state = browser.state.lock().unwrap();
+    state.sweep((provider.config.clock)());
+    let Some(flight) = state.flights.get(&member).filter(|flight| {
+        Some(&flight.browser) == key.as_ref() && flight.fingerprint == fingerprint
+    }) else {
+        return reject(StatusCode::FORBIDDEN);
+    };
+    if let Some(location) = flight
+        .location
+        .as_ref()
+        .and_then(|value| value.to_str().ok())
+    {
+        let response = redirect(StatusCode::FOUND, location, None);
+        state.flights.remove(&member);
+        return response;
+    }
+    if flight.ended {
+        state.flights.remove(&member);
+        return reject(StatusCode::CONFLICT);
+    }
+    if let Some(url) = (!returned)
+        .then(|| browser.console.login_link(&member))
+        .flatten()
+    {
+        return redirect(StatusCode::FOUND, &url, None);
+    }
+    let body = if returned {
+        "<h1>Sign-in complete</h1><p>Finishing the connection to your assistant. This page continues automatically; keep this tab open.</p>"
+    } else {
+        "<h1>Preparing your DP sign-in</h1><p>This page continues automatically to your DP sign-in. Keep this tab open.</p>"
+    };
+    html(StatusCode::OK, None, format!("{REFRESH_HEAD}{body}"))
+}
+
+fn member_cookie(mut reply: Response, cookie: Option<HeaderValue>) -> Response {
+    if let Some(cookie) = cookie {
+        let other = reply
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        reply.headers_mut().insert(header::SET_COOKIE, cookie);
+        for value in other {
+            reply.headers_mut().append(header::SET_COOKIE, value);
+        }
+    }
+    reply
+}
+
+fn browser_key(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .find_map(|part| part.trim().strip_prefix("__Host-isoc_oauth_return="))
+        .filter(|key| opaque(key))
+}
+
+fn set_browser_cookie(mut reply: Response, key: &str, ttl: u64) -> Response {
+    let mut value = HeaderValue::from_str(&format!(
+        "{COOKIE}={key}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={}",
+        ttl.div_ceil(1000)
+    ))
+    .unwrap();
+    value.set_sensitive(true);
+    reply.headers_mut().append(header::SET_COOKIE, value);
+    reply
+}
+
+fn secure(mut reply: Response, callback: Option<&str>) -> Response {
+    let headers = reply.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert("referrer-policy", HeaderValue::from_static("same-origin"));
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    let mut csp = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        .to_owned();
+    if let Some(callback) = callback {
+        csp.push(' ');
+        csp.push_str(callback);
+    }
+    headers.insert(
+        "content-security-policy",
+        HeaderValue::from_str(&csp).unwrap(),
+    );
+    reply
+}
+
+fn reject(status: StatusCode) -> Response {
+    secure(
+        (status, "Connection approval unavailable.").into_response(),
+        None,
+    )
+}
+
+fn html(status: StatusCode, callback: Option<&str>, body: String) -> Response {
+    secure(
+        (
+            status,
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            body,
+        )
+            .into_response(),
+        callback,
+    )
+}
+
+fn redirect(status: StatusCode, location: &str, callback: Option<&str>) -> Response {
+    let Ok(mut location) = HeaderValue::from_str(location) else {
+        return reject(StatusCode::BAD_REQUEST);
+    };
+    location.set_sensitive(true);
+    secure(
+        (status, [(header::LOCATION, location)]).into_response(),
+        callback,
+    )
+}
