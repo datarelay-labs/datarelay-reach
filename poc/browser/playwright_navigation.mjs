@@ -449,7 +449,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           // A document that is still being waited for, and a page that does not answer, are told apart from a check that could not finish.
           return {status:"OUTCOME_UNVERIFIED",data:{reason:stalled?"page_unresponsive":denial.data.reason==="document_loading"?"document_loading":"credential_isolation_unavailable",
             ...(stalled?{}:{credential_isolation:"unavailable"}),
-            effect:"dispatched",...stalledDetail(result.data),outcome_facts:{...result.data?.outcome_facts,dispatched:true},...(downloads?{downloads}:{}),...(downloads_pending?{downloads_pending}:{}),...(download_failures?{download_failures}:{}),
+            effect:"dispatched",outcome_facts:{...(stalled?stalledFacts(result.data?.outcome_facts):{}),dispatched:true},...(downloads?{downloads}:{}),...(downloads_pending?{downloads_pending}:{}),...(download_failures?{download_failures}:{}),
             ...(page_ids?{page_ids,opened_pages}:{})}};
         }
         if(denial)return publicFacts?
@@ -462,12 +462,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return await authorized()?{status:"BROWSER_UNAVAILABLE"}:{status:"AUTH_REQUIRED"};
     }finally{stopWatchingPopups?.();busy.resolve();busy=null;busySince=null;busyKind=null;}
   }
-  // What the call itself established before the page stopped answering is kept in the unverified answer: it was read from the
-  // browser's own events and address, not from the page, so a page that stops answering afterwards does not make it unknown.
-  // A link whose destination address was reached still says so; nothing is invented, and "dispatched" stays the only claim
-  // about the effect.
-  const stalledDetail=data=>({...(data?.outcome_detail==="destination_reached"?{outcome_detail:"destination_reached"}:{}),
-    ...(data?.phase_ms?{phase_ms:data.phase_ms}:{})});
+  // A page that stops answering after the action does not make what the call itself established unknown. Only two booleans of
+  // it are kept, and only for a page that does not answer: that the address moved and that the document is still loading,
+  // both read from the browser's own events. No address, title or text leaves with them: a refusal because the sign-in check
+  // could not finish (credential_isolation) keeps its exact body, {dispatched:true} and nothing else, as before.
+  const stalledFacts=facts=>({...(typeof facts?.url_before==="string"&&typeof facts?.url_after==="string"&&facts.url_before!==facts.url_after?{address_changed:true}:{}),
+    ...(facts?.loading===true?{loading:true}:{})});
   // Pages the action opened. Only what is known is reported: a page that has not started loading has no address
   // or title yet and is reported as loading, never guessed; a page that closed again is not reported. The wait for a
   // new page is short and bounded so a slow page never holds the action.

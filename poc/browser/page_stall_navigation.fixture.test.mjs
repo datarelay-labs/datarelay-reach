@@ -7,7 +7,7 @@ import {createEffectGate} from "./effect_gate.mjs";
 
 // Real use (POC APAC, 2026-12-19): a click on a case link navigated to the detail page, the detail page then kept its main
 // thread busy past the sign-in check's budget, and the click was answered OUTCOME_UNVERIFIED page_unresponsive. The page
-// had in fact moved: the facts that the call itself had already established (the link destination was reached) were dropped from
+// had in fact moved: the facts that the call itself had already established (the address moved to the link's destination) were dropped from
 // the answer, so the caller could not tell "the link worked, the page is slow" from "nothing is known".
 //
 // The destination page is held busy by a synchronous request that the server answers only when the test releases it, never
@@ -47,7 +47,7 @@ async function withHeavyDestination(body){
  }finally{gate.release();await browser.close();server.close();}
 }
 
-test("a link click whose destination then stops answering still reports that the link's destination address was reached",async()=>{
+test("a link click whose destination then stops answering still reports that the address moved and the document is loading, without the address",async()=>{
  await withHeavyDestination(async({ui,hits,gate,click})=>{
   const result=await ui.act_ref(click);
   await gate.arrived();
@@ -56,10 +56,11 @@ test("a link click whose destination then stops answering still reports that the
   assert.equal(result.data.reason,"page_unresponsive",JSON.stringify(result));
   assert.equal(result.data.effect,"dispatched");
   assert.equal(result.data.outcome_facts.dispatched,true);
-  // What the call had already established without reading the page is kept: the address of the link was reached.
-  assert.equal(result.data.outcome_detail,"destination_reached",JSON.stringify(result));
-  assert.ok(String(result.data.outcome_facts.url_after).endsWith("/case"),JSON.stringify(result));
-  assert.ok(String(result.data.outcome_facts.url_before).endsWith("/list"),JSON.stringify(result));
+  // What the call had already established from the browser's own events is kept as two booleans, never as an address.
+  assert.equal(result.data.outcome_facts.address_changed,true,JSON.stringify(result));
+  assert.equal(result.data.outcome_facts.loading,true,JSON.stringify(result));
+  assert.notEqual(result.data.outcome_detail,"destination_reached","the document may still be loading: reached is not claimed");
+  assert.ok(!JSON.stringify(result).includes("/case")&&!JSON.stringify(result).includes("/list"),"no address leaves with the answer: "+JSON.stringify(result));
   // Nothing is replayed, and the session reads again once the page answers.
   gate.release();
   const again=await ui.observe({view:"interactive"});
