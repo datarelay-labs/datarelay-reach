@@ -325,7 +325,9 @@ test("post-login evidence has its own bounded budget and repeated failures still
  assert.equal(failures.length,15);
  assert.deepEqual(logs.filter(e=>e.mode==="AI").map(e=>e.status),[200,403]);
  assert.deepEqual(failures.filter(e=>e.mode==="AI").map(e=>e.status),[403,403,502]);
- assert.ok(failures.every(e=>Object.keys(e).sort().join(",")==="category,mode,source,status"));
+ // A failure names its request by method, destination, route label and duration, in the journal's words; never a URL.
+ assert.ok(failures.every(e=>Object.keys(e).sort().join(",")==="category,destination,method,mode,ms,path,source,status"));
+ assert.ok(failures.every(e=>e.method==="GET"&&e.destination==="empty"&&(e.path==="/api/software_version"||/^route:[a-f0-9]{24}$/u.test(e.path))));
  assert.doesNotMatch(JSON.stringify(logs)+JSON.stringify(failures),/token|secret|private/);
 });
 
