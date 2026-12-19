@@ -625,6 +625,25 @@ fn outcome_word(outcome: &SiteActivation) -> &'static str {
     }
 }
 
+/// What a worker that could not be started tells the caller. A refusal because the host is loaded (memory, memory
+/// pressure, worker count, descriptors, spool, CPU) passes when other work ends, so the caller is told to wait and
+/// try again (`SITE_BUSY`), not that a limit was reached. The member's own limit, or a host whose load cannot be
+/// measured, stays a limit; every other failure leaves the site unavailable.
+fn spawn_failure(error: &reach_supervisor::SpawnError) -> SiteActivation {
+    match error {
+        reach_supervisor::SpawnError::Refused(refusal)
+            if matches!(
+                refusal.reason,
+                "memory_pressure" | "memory" | "worker_limit" | "fds" | "spool" | "cpu"
+            ) =>
+        {
+            SiteActivation::SiteBusy
+        }
+        reach_supervisor::SpawnError::Refused(_) => SiteActivation::LimitExceeded,
+        _ => SiteActivation::SiteUnavailable,
+    }
+}
+
 /// A refusal that says where it came from. The caller still gets one status; the journal gets the step.
 fn refused(stage: &str, site: impl std::fmt::Display, work: &str) -> SiteActivation {
     crate::observe::event(
@@ -1182,10 +1201,7 @@ impl Workers {
                     "site_open_failed",
                     &[("stage", &"spawn"), ("cause", &format!("{error:?}"))],
                 );
-                match error {
-                    reach_supervisor::SpawnError::Refused(_) => SiteActivation::LimitExceeded,
-                    _ => SiteActivation::SiteUnavailable,
-                }
+                spawn_failure(&error)
             })?;
             let mut args = json!({
                 "kind":"registered", "origin":target.origin, "pin":target.pin,
@@ -3153,6 +3169,45 @@ impl Workers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_that_passes_with_the_load_is_told_apart_from_a_limit_that_does_not() {
+        let refusal = |reason| {
+            reach_supervisor::SpawnError::Refused(reach_scheduler::Refusal {
+                reason,
+                retry_after_seconds: 5,
+            })
+        };
+        // The load of the host is what refused: the same call succeeds when the other work ends, so the caller is
+        // told to wait, not that a limit was reached.
+        for reason in [
+            "memory_pressure",
+            "memory",
+            "worker_limit",
+            "fds",
+            "spool",
+            "cpu",
+        ] {
+            assert!(
+                matches!(spawn_failure(&refusal(reason)), SiteActivation::SiteBusy),
+                "{reason}"
+            );
+        }
+        // The member's own limit and a host that cannot be measured do not pass by waiting.
+        for reason in ["member_in_use", "invalid_member", "usage_unavailable"] {
+            assert!(
+                matches!(
+                    spawn_failure(&refusal(reason)),
+                    SiteActivation::LimitExceeded
+                ),
+                "{reason}"
+            );
+        }
+        assert!(matches!(
+            spawn_failure(&reach_supervisor::SpawnError::Hello),
+            SiteActivation::SiteUnavailable
+        ));
+    }
 
     #[test]
     fn an_older_snapshot_never_replaces_a_newer_saved_sign_in() {
