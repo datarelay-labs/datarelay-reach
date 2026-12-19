@@ -351,6 +351,12 @@ fn a_work_session_is_refused_what_belongs_to_another_and_closing_one_leaves_the_
 
 #[test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn moving_and_closing_one_work_session_leave_the_page_and_sign_in_of_another_on_the_same_site() {
+    run("sibling_interference", json!({}), &[]);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
 fn a_full_member_refuses_a_new_browser_and_closes_none_of_its_open_ones() {
     run(
         "limits",

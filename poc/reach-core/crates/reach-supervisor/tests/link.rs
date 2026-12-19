@@ -947,6 +947,32 @@ fn a_browser_diagnostic_forwards_only_its_fixed_vocabulary() {
     assert_eq!(event.data, json!({ "cause": "ok_word", "rounds": 1 }));
 }
 
+#[test]
+fn a_refused_request_is_forwarded_as_words_and_counters_only() {
+    let sup = supervisor(1);
+    let l = launch(&sup, "m1", Hello::default(), echo_handler(), limits());
+    let handle = ok_handle(&l);
+    l.fake.out.event(
+        "diagnostic",
+        json!({
+            "kind": "request_refused", "source": "upstream", "method": "get", "dest": "empty", "category": "read",
+            "asked_as": "ai", "status": 403, "route": 65296, "ms": 41,
+            // none of these may be forwarded
+            "path": "/api/v1/cases?token=SECRET", "url": "https://secret.example/x"
+        }),
+    );
+    let event = handle
+        .next_event(Duration::from_millis(1000))
+        .expect("the diagnostic event");
+    assert_eq!(
+        event.data,
+        json!({
+            "kind": "request_refused", "source": "upstream", "method": "get", "dest": "empty", "category": "read",
+            "asked_as": "ai", "status": 403, "route": 65296, "ms": 41
+        })
+    );
+}
+
 // ---- an RDP worker's frames -------------------------------------------------------------------
 
 /// A capture answer: the frame's description and the handle of the PNG the worker wrote, for the request `id`.

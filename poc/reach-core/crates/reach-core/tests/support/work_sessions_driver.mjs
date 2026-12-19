@@ -688,7 +688,61 @@ async function publicWeb() {
   check("every browser is given back", await eventually(() => browsers().length === 0, 40), `${browsers().length}`);
 }
 
-const scenarios = { public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
+/** Two work sessions on one site: what one does (moves between pages, switches tenant, closes) never changes the page or the sign-in of
+ *  the other. Every step is stamped with the time since the start for both sessions (TIMELINE lines), so a later report of "the other
+ *  work became closed about two seconds after this one closed" can be set against what each session was doing. Not covered: switching
+ *  between tabs of one browser (the fixture site opens none), and a real site's own session handling. */
+async function sibling_interference() {
+  const chat = await connect("chat");
+  const jobs = await twoJobs(chat);
+  if (!jobs) return;
+  const { a, b } = jobs;
+  const started = Date.now();
+  const at = () => `+${String(Date.now() - started).padStart(6)}ms`;
+  const note = (who, what, detail = "") => log(`TIMELINE ${at()} work ${who === a ? "A" : "B"} ${what}${detail ? ` ${detail}` : ""}`);
+  const pageA = await pickTenant(chat, a, "alpha");
+  const pageB = await pickTenant(chat, b, "beta");
+  const standing = async (label) => {
+    const text = await sees(chat, b, pageB);
+    const auth = await tool(chat, "auth_status", { site_id: SITE, work_session: b });
+    const listing = textOf(await tool(chat, "work_list", {}));
+    const intact = holds(text, "beta") && (auth.data.auth_state === "ready" || auth.data.state === "ready") && listing.includes(b) && !/closed/iu.test(textOf(auth));
+    note(b, `standing after ${label}`, intact ? "page beta, signed in, listed" : `CHANGED ${text.slice(0, 120)} | ${textOf(auth).slice(0, 160)}`);
+    return intact;
+  };
+  check("work B stands before anything is done in work A", await standing("setup"), "");
+  const moves = ["/tenant/gamma", "/who", "/tenant/delta", "/who", "/tenant/alpha", "/who"];
+  let stood = true;
+  for (const path of moves) {
+    const moved = await navigate(chat, a, path);
+    note(a, `navigated to ${path}`, `${succeeded(moved) ? "OK" : "REFUSED"} in ${moved.ms}ms`);
+    stood = (await standing(`A at ${path}`)) && stood;
+  }
+  check("work B's page and sign-in are unchanged by every move of work A", stood, "");
+  check("work A shows the tenant it ended on", holds(await sees(chat, a, pageA), "alpha"), "");
+  const closing = Date.now();
+  const closed = await tool(chat, "work_close", { work_session: a });
+  note(a, "closed", `${succeeded(closed) ? "OK" : "REFUSED"} in ${closed.ms}ms`);
+  check("work A is closed", succeeded(closed), textOf(closed));
+  // The same observation of B right after the close and then for several seconds: a sibling that "became closed" would show here.
+  let steady = true;
+  for (const wait of [0, 500, 1000, 2000, 3000, 5000]) {
+    const remaining = wait - (Date.now() - closing);
+    if (remaining > 0) await pause(remaining);
+    steady = (await standing(`A closed ${Date.now() - closing}ms ago`)) && steady;
+  }
+  check("work B is open, on its page and signed in for the seconds after work A closed", steady, "");
+  const after = await navigate(chat, b, "/who");
+  note(b, "navigated to /who after A closed", `${succeeded(after) ? "OK" : "REFUSED"} in ${after.ms}ms`);
+  check("work B can still move after work A closed and keeps its tenant", succeeded(after) && holds(await sees(chat, b, pageOf(after) ?? pageB), "beta"), textOf(after));
+  const readyAgain = await readySite(chat, b, 30);
+  check("work B's site is still ready, with no new sign-in", readyAgain.ok, textOf(readyAgain.last ?? { data: {} }));
+  const closedB = await tool(chat, "work_close", { work_session: b });
+  note(b, "closed", `${succeeded(closedB) ? "OK" : "REFUSED"} in ${closedB.ms}ms`);
+  check("every browser is given back", await eventually(() => browsers().length === 0, 40), `${browsers().length}`);
+}
+
+const scenarios = { sibling_interference, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
 const scenario = scenarios[env.REACH_SCENARIO];
 if (!scenario) { log(`unknown scenario ${env.REACH_SCENARIO}`); process.exit(2); }
 try {

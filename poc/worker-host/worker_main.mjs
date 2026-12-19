@@ -8,6 +8,7 @@ import {createViewerDriverHost} from "../browser/viewer_driver.mjs";
 import {serveViewerDriver} from "../browser/viewer_socket.mjs";
 import {capability,channel,clock,credit,now,object,requireProtocol} from "./channel.mjs";
 import {parkedDecisions} from "./parked_decisions.mjs";
+import {DIAGNOSTIC_WORD,explained} from "./diagnostic_words.mjs";
 import {workerStdio} from "./stdio.mjs";
 import {publishExport,publishResult,readResult,takeImport} from "./result_spool.mjs";
 
@@ -305,28 +306,7 @@ async function operation(name,args,signal){
 let lastDiagnostic=0n,lastExplained=0n;
 // The few diagnostics that explain a refusal leave the worker with their cause: short lowercase words and counters, never
 // page text, addresses or values. The Core validates the same vocabulary again before it writes a journal line.
-const DIAGNOSTIC_WORD=/^[a-z_]{1,32}$/u;
 const FIXED_WORD=DIAGNOSTIC_WORD;
-const NAMED_ATTRIBUTES=new Set(["class","style","aria","data"]);
-function explained(event){
- if(!event||typeof event!=="object")return null;
- let data;
- if(event.kind==="isolation_denied"){
-   data={kind:event.kind,cause:event.cause,stage:event.stage,main:event.main,rounds:event.rounds,attempts:event.attempts,
-     frames:event.frames,ms:event.ms};
- }else if(event.kind==="cursor_stale"){
-   const kinds=event.mutations?.kinds??{},attributes=event.mutations?.attributes??{};
-   const other=Object.entries(attributes).filter(([name])=>!NAMED_ATTRIBUTES.has(name)).reduce((sum,[,value])=>sum+(Number.isSafeInteger(value)?value:0),0);
-   data={kind:event.kind,cause:event.cause,child_list:kinds.childList,attributes:kinds.attributes,character_data:kinds.characterData,
-     class:attributes.class,style:attributes.style,aria:attributes.aria,data:attributes.data,other};
- }else return null;
- const out={};
- for(const [key,value] of Object.entries(data)){
-   if(typeof value==="string"&&DIAGNOSTIC_WORD.test(value))out[key]=value;
-   else if(Number.isSafeInteger(value)&&value>=0)out[key]=value;
- }
- return out.kind===undefined?null:out;
-}
 function diagnostic(event){
  const data=explained(event);
  if(data){
