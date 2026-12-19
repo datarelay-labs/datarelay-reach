@@ -1420,7 +1420,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
                 break;
               }
               trackCause("settle_content");
-              if(performance.now()>=until)return changed;
+              if(performance.now()>=until){
+                // A step of a batch that ran out of time while the page it was asked to wait for kept replacing its document has
+                // not seen the page go elsewhere: it answers "not ready yet" like any other wait that ended, so the caller waits again.
+                if(reservation===null)return changed;
+                hitCeiling=true;ceilingActivity=signals?.activity;
+                break;
+              }
               continue;
             }
             const needsRendering=requested!=="document";
@@ -1440,7 +1446,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             // The context can disappear before Playwright reports the main frame navigation.
             recordNavigation();
             trackCause("settle_content");
-            if(leftTarget||performance.now()>=until)return changed;
+            if(leftTarget||reservation===null&&performance.now()>=until)return changed;
+            if(performance.now()>=until){
+              // Out of time in the middle of a replacement: nothing was measured for the new document, so nothing is confirmed.
+              results=input.witnesses.map(()=>({absent:true,available:false,ready:false}));
+              regions=[];witnessesReady=false;reached=null;pending=["document"];hitCeiling=true;ceilingActivity=undefined;
+              break;
+            }
           }
         }
         trackCause();
