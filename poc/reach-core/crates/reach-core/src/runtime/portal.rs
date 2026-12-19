@@ -3,7 +3,7 @@ use super::*;
 use crate::{evidence::EvidenceVault, workers::Workers};
 use reach_artifact::{ArtifactStore, Env, ReadOptions, ReadOutcome, FILE_CHUNK};
 use reach_gateway::member::console::portal::{
-    Action, Actor, Chunk, Desktop, File, Portal, ResultOf, Scope, Summary, Work,
+    Action, Actor, Chunk, Desktop, DesktopTarget, File, Portal, ResultOf, Scope, Summary, Work,
 };
 use reach_lease::work::{Record, Scope as WorkScope};
 
@@ -195,12 +195,27 @@ impl Portal for MemberPortal {
     fn native_state(&self, member: &str, site: uuid::Uuid) -> &'static str {
         self.workers.portal_native_state(member, &site.to_string())
     }
+    fn desktop_targets(&self, member: &str) -> Vec<DesktopTarget> {
+        self.runtime.desktop.as_ref().map_or_else(Vec::new, |d| {
+            d.targets
+                .for_member(member)
+                .iter()
+                .map(|row| DesktopTarget {
+                    id: row.id.clone(),
+                    alias: row.alias.clone(),
+                })
+                .collect()
+        })
+    }
     fn summary<'a>(&'a self, a: &'a Actor) -> BoxFuture<'a, ResultOf<Summary>> {
         Box::pin(async move {
             let registry = self.current(a)?;
             let mut data = Summary {
                 limit: registry.limit(),
                 grants: self.enrollment.portal_grants(|extra| owns(a, extra)),
+                desktop_targets: self.desktop_targets(&a.member),
+                desktop_deployed: self.runtime.desktop.is_some(),
+                native_deployed: self.workers.portal_native_deployed(),
                 ..Default::default()
             };
             let mut open = Vec::new();

@@ -15,7 +15,17 @@ pub struct Summary {
     pub grants: Vec<(String, String, u64)>,
     pub works: Vec<Work>,
     pub desktops: Vec<Desktop>,
+    /// The member's registered IronRDP targets, whether or not any Work has opened a session on them.
+    pub desktop_targets: Vec<DesktopTarget>,
+    /// Which engines this deployment runs: IronRDP desktop service and Native API reads. Browser is always the base engine.
+    pub desktop_deployed: bool,
+    pub native_deployed: bool,
     pub limit: usize,
+}
+
+pub struct DesktopTarget {
+    pub id: String,
+    pub alias: String,
 }
 
 pub struct Work {
@@ -93,6 +103,10 @@ pub trait Portal: Send + Sync {
         scope: &'a Scope,
         offset: u64,
     ) -> BoxFuture<'a, ResultOf<Chunk>>;
+    /// The member's registered desktop targets (operator roster rows for this member). Empty when the deployment has none.
+    fn desktop_targets(&self, _member: &str) -> Vec<DesktopTarget> {
+        Vec::new()
+    }
     // No native capability is inferred from a DP registration or saved state.
     fn native_state(&self, _member: &str, _site: uuid::Uuid) -> &'static str {
         "unavailable"
@@ -248,7 +262,7 @@ fn controls_on(
     )
 }
 
-fn files(rows: Vec<File>) -> String {
+fn files(rows: Vec<File>, names: &HashMap<String, String>) -> String {
     let mut out=String::from("<h1>Evidence and files</h1><p>Coverage and freshness are unverified. Keeping a capture does not prevent expiry or sign-out cleanup.</p>");
     if rows.is_empty() {
         out.push_str("<p>No available evidence.</p>")
@@ -264,7 +278,7 @@ fn files(rows: Vec<File>) -> String {
         } else {
             "Application"
         };
-        out.push_str(&format!("<article><h2>{} · {}</h2><p>{} {} · Scope {} · {} · {} bytes</p><p>SHA-256 {} · Expires {}</p>",escape(&file.kind),escape(&s.id),surface,escape(&s.site),escape(&s.work),origin,file.bytes,escape(&file.sha),escape(&file.expires)));
+        out.push_str(&format!("<article><h2>{} · {}</h2><p>{} {} · Scope {} · {} · {} bytes</p><p>SHA-256 {} · Expires {}</p>",escape(&file.kind),escape(&s.id),surface,named(names,&s.site),escape(&s.work),origin,file.bytes,escape(&file.sha),escape(&file.expires)));
         for (op, label) in [
             ("acquire", "Download"),
             ("retain", "Keep as member evidence"),
@@ -288,6 +302,115 @@ fn files(rows: Vec<File>) -> String {
     out
 }
 
+/// What the member has done so far, read only from what Reach actually holds. It names the next step; it never starts one:
+/// Work belongs to the AI client connection that opens it, so the console cannot open Work for the member.
+pub(super) fn flow(
+    applications: usize,
+    ready: usize,
+    desktops: usize,
+    grants: usize,
+    works: usize,
+) -> String {
+    let plural = |n: usize, one: &str, many: &str| {
+        if n == 1 {
+            one.to_owned()
+        } else {
+            many.to_owned()
+        }
+    };
+    let mut out = String::from("<h2>Your path</h2><ol><li>Reach sign-in · signed in</li>");
+    if applications == 0 {
+        out.push_str(&format!(
+            r#"<li><a href="{PREFIX}/">Register an application</a></li>"#
+        ));
+    } else {
+        out.push_str(&format!(r#"<li><a href="{PREFIX}/">Applications</a> · {applications} registered · {ready} ready</li>"#));
+    }
+    if desktops > 0 {
+        out.push_str(&format!(
+            "<li>{desktops} {} (IronRDP)</li>",
+            plural(desktops, "desktop target", "desktop targets")
+        ));
+    }
+    if grants > 0 {
+        out.push_str(&format!(
+            r#"<li><a href="{PREFIX}/portal/clients">AI clients</a> · {grants} {}</li>"#,
+            plural(grants, "active grant", "active grants")
+        ));
+    } else if applications > 0 {
+        out.push_str(&format!(
+            r#"<li><a href="{PREFIX}/portal/clients">Connect an AI client</a></li>"#
+        ));
+    }
+    if works > 0 {
+        out.push_str(&format!(
+            r#"<li><a href="{PREFIX}/portal/sessions">Sessions</a> · {works} open Work</li>"#
+        ));
+    } else if grants > 0 {
+        out.push_str(
+            "<li>No open Work. Your AI client starts Work; Reach does not open it for you.</li>",
+        );
+    }
+    out.push_str(&format!(
+        r#"<li><a href="{PREFIX}/portal/files">Evidence</a></li></ol>"#
+    ));
+    out
+}
+
+/// The registered desktop targets as the Applications page lists them: a target exists independently of any Work.
+pub(super) fn desktop_section(targets: &[DesktopTarget]) -> String {
+    if targets.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("<h2>Desktop applications (IronRDP)</h2><p>Independent of Browser. Sign in to a desktop target from a Work that your AI client opened.</p><ul>");
+    for target in targets {
+        out.push_str(&format!("<li>{}</li>", escape(&target.alias)));
+    }
+    out.push_str("</ul>");
+    out
+}
+
+/// An application or desktop target as the member named it. An id the member has no registration for stays as it is: nothing is guessed.
+pub(super) fn named(names: &HashMap<String, String>, id: &str) -> String {
+    escape(names.get(id).map_or(id, String::as_str))
+}
+
+/// The member's own names for registered applications and desktop targets, keyed by the id the Core holds.
+fn app_names(c: &Console, a: &Actor, api: &dyn Portal) -> HashMap<String, String> {
+    let mut names: HashMap<String, String> = api
+        .desktop_targets(&a.member)
+        .into_iter()
+        .map(|target| (target.id, target.alias))
+        .collect();
+    if let Some(sites) = &c.sites {
+        for site in sites.list(&a.member).unwrap_or_default() {
+            names.insert(site.site_id.to_string(), site.alias);
+        }
+    }
+    names
+}
+
+/// The member's read-only administration view. Counts come from what the Core holds: a desktop target exists apart from any Work.
+pub(super) fn administration(member: &str, data: &Summary) -> String {
+    let engine = |deployed: bool, yes: &str, no: &str| {
+        if deployed {
+            yes.to_owned()
+        } else {
+            no.to_owned()
+        }
+    };
+    format!(
+        "<h1>Administration</h1><p>Read-only member view</p><h2>Access &amp; Security</h2><p>Signed in as {}</p><h2>Platform &amp; Network</h2><p>MCP · OAuth · {} connected grants</p><p>Engines: Browser enabled · {} · {}</p><h2>Lifecycle &amp; Recovery</h2><p>Unavailable</p><h2>Operations &amp; Audit</h2><p>{} of {} Work slots in use · {} desktop targets · Operator audit unavailable</p>",
+        escape(member),
+        data.grants.len(),
+        engine(data.desktop_deployed, "IronRDP deployed", "IronRDP not deployed"),
+        engine(data.native_deployed, "Native API deployed", "Native API off"),
+        data.works.len(),
+        data.limit,
+        data.desktop_targets.len()
+    )
+}
+
 async fn page(State(c): State<Console>, Path(page): Path<String>, headers: HeaderMap) -> Response {
     let Some((a, cookie)) = actor(&c, &headers) else {
         return failure("EXPIRED");
@@ -296,11 +419,14 @@ async fn page(State(c): State<Console>, Path(page): Path<String>, headers: Heade
         return failure("DENIED");
     };
     let result = match page.as_str() {
-        "files" => api.files(&a).await.map(files),
+        "files" => api
+            .files(&a)
+            .await
+            .map(|rows| files(rows, &app_names(&c, &a, api.as_ref()))),
         "overview" | "clients" | "sessions" | "administration" | "target" => api
             .summary(&a)
             .await
-            .and_then(|data| summary(&c, &a, &page, data)),
+            .and_then(|data| summary(&c, &a, api.as_ref(), &page, data)),
         _ => Err("INVALID"),
     };
     if a.cancelled.is_cancelled() || c.auth.identify(&headers).as_ref() != Some(&a.member) {
@@ -319,66 +445,136 @@ async fn page(State(c): State<Console>, Path(page): Path<String>, headers: Heade
     }
 }
 
-fn summary(c: &Console, a: &Actor, page: &str, data: Summary) -> ResultOf<String> {
+fn summary(
+    c: &Console,
+    a: &Actor,
+    api: &dyn Portal,
+    page: &str,
+    data: Summary,
+) -> ResultOf<String> {
     let mut out = String::new();
     match page {
-        "target"=>{
+        "target" => {
             out.push_str("<h1>Target login and control</h1><p>Check the target and account in the trusted viewer. Sign in there. When you own input, explicitly return control in the viewer. Signing in alone does not hand back control.</p>");
             out.push_str(&format!(r#"<div id="pending-logins">{}</div><script defer src="{PREFIX}/pending.js"></script>"#,c.pending_html(&a.member)));
-            for site in c.sites.as_ref().ok_or("UNAVAILABLE")?.list(&a.member)?{
-                let id=site.site_id.to_string();
-                let state=c.workspace.site_status(&a.member,&id).unwrap_or("unverified");
+            for site in c.sites.as_ref().ok_or("UNAVAILABLE")?.list(&a.member)? {
+                let id = site.site_id.to_string();
+                let state = c
+                    .workspace
+                    .site_status(&a.member, &id)
+                    .unwrap_or("unverified");
                 out.push_str(&format!(r#"<article><h2>{}</h2><p>{} · {}</p><form method="post" action="{PREFIX}/sites"><input type="hidden" name="site_id" value="{id}"><button name="action" value="login">Open or reconnect</button></form></article>"#,escape(&site.alias),escape(&site.origin),escape(state)));
             }
-            for d in data.desktops{
-                out.push_str(&format!("<article><h2>IronRDP · {}</h2><p>Work {} ({}) · {} · Control {} · {}</p>",escape(&d.alias),escape(&d.work_label),escape(&d.work),escape(&d.state),escape(&d.control),escape(d.login.unwrap_or("No pending login"))));
-                if matches!(d.state.as_str(),"none"|"disconnected"){
+            for d in data.desktops {
+                out.push_str(&format!(
+                    "<article><h2>IronRDP · {}</h2><p>Work {} ({}) · {} · Control {} · {}</p>",
+                    escape(&d.alias),
+                    escape(&d.work_label),
+                    escape(&d.work),
+                    escape(&d.state),
+                    escape(&d.control),
+                    escape(d.login.unwrap_or("No pending login"))
+                ));
+                if matches!(d.state.as_str(), "none" | "disconnected") {
                     out.push_str("<p>One-use desktop sign-in for this Work replaces any earlier link for this target in this Work.</p>");
-                    out.push_str(&controls_on("login","Start desktop login",&d.id,d.generation,&d.work,"",true));
+                    out.push_str(&controls_on(
+                        "login",
+                        "Start desktop login",
+                        &d.id,
+                        d.generation,
+                        &d.work,
+                        "",
+                        true,
+                    ));
                 }
                 out.push_str("</article>");
             }
         }
-        "clients"=>{
-            out.push_str(&format!("<h1>AI clients</h1><p>Common MCP endpoint <code>{}/mcp</code></p>",escape(&c.auth.config.origin)));
+        "clients" => {
+            out.push_str(&format!(
+                "<h1>AI clients</h1><p>Common MCP endpoint <code>{}/mcp</code></p>",
+                escape(&c.auth.config.origin)
+            ));
             out.push_str("<p>ChatGPT · Create an MCP app. Claude · Add a custom connector. Use OAuth and approve your own connection.</p><p>Revoking a grant stops only that connection. Your Reach and target sign-ins stay separate.</p>");
-            if data.grants.is_empty(){out.push_str("<p>No active grants.</p>")}
-            for (id,client,expires) in data.grants{
-                out.push_str(&format!("<article><h2>Client {}</h2><p>Grant {} · Scope mcp:tools</p><p>Expires {}</p>",escape(&client),escape(&id),crate::sites::iso_date(expires)));
-                out.push_str(&controls("revoke","Revoke grant",&id,0,"",""));
+            if data.grants.is_empty() {
+                out.push_str("<p>No active grants.</p>")
+            }
+            for (id, client, expires) in data.grants {
+                out.push_str(&format!(
+                    "<article><h2>Client {}</h2><p>Grant {} · Scope mcp:tools</p><p>Expires {}</p>",
+                    escape(&client),
+                    escape(&id),
+                    crate::sites::iso_date(expires)
+                ));
+                out.push_str(&controls("revoke", "Revoke grant", &id, 0, "", ""));
                 out.push_str("</article>");
             }
         }
-        "sessions"=>{
+        "sessions" => {
+            let names = app_names(c, a, api);
             out.push_str("<h1>Sessions</h1><p>Ending Work closes only its browsers. The application remains registered.</p>");
-            if data.works.is_empty(){out.push_str("<p>No open Work.</p>")}
-            for w in data.works{
-                let elapsed=(c.auth.config.clock)().saturating_sub(w.created)/60000;
+            if data.works.is_empty() {
+                out.push_str("<p>No open Work.</p>")
+            }
+            for w in data.works {
+                let elapsed = (c.auth.config.clock)().saturating_sub(w.created) / 60000;
                 out.push_str(&format!("<article><h2>{}</h2><p>{} · Generation {} · Open {elapsed} min · Last used {}</p>",escape(&w.label),escape(&w.id),w.generation,crate::sites::iso_date(w.last_used)));
-                for browser in w.browsers{
-                    out.push_str(&format!("<p>Browser {} · {} · Native API {}</p>",escape(&browser.site),escape(browser.control),escape(browser.native)))
+                for browser in w.browsers {
+                    out.push_str(&format!(
+                        "<p>Browser {} · {} · Native API {}</p>",
+                        named(&names, &browser.site),
+                        escape(browser.control),
+                        escape(browser.native)
+                    ))
                 }
-                out.push_str(&controls("end","End Work",&w.id,w.generation,"",""));
+                out.push_str(&controls("end", "End Work", &w.id, w.generation, "", ""));
                 out.push_str("</article>");
             }
-            for d in data.desktops.iter().filter(|d| d.state != "none"){
-                out.push_str(&format!("<article><h2>IronRDP · {}</h2><p>Work {} ({}) · {} · Control {}</p>",escape(&d.alias),escape(&d.work_label),escape(&d.work),escape(&d.state),escape(&d.control)));
-                if d.state != "disconnected"{out.push_str(&controls_on("desktop","End desktop",&d.id,d.generation,&d.work,"",true))}
+            for d in data.desktops.iter().filter(|d| d.state != "none") {
+                out.push_str(&format!(
+                    "<article><h2>IronRDP · {}</h2><p>Work {} ({}) · {} · Control {}</p>",
+                    escape(&d.alias),
+                    escape(&d.work_label),
+                    escape(&d.work),
+                    escape(&d.state),
+                    escape(&d.control)
+                ));
+                if d.state != "disconnected" {
+                    out.push_str(&controls_on(
+                        "desktop",
+                        "End desktop",
+                        &d.id,
+                        d.generation,
+                        &d.work,
+                        "",
+                        true,
+                    ))
+                }
                 out.push_str("</article>");
             }
         }
-        "administration"=>out.push_str(&format!("<h1>Administration</h1><p>Read-only member view</p><h2>Access &amp; Security</h2><p>Signed in as {}</p><h2>Platform &amp; Network</h2><p>MCP · OAuth · {} connected grants</p><h2>Lifecycle &amp; Recovery</h2><p>Unavailable</p><h2>Operations &amp; Audit</h2><p>{} of {} Work slots in use · {} desktop targets · Operator audit unavailable</p>",escape(&a.member),data.grants.len(),data.works.len(),data.limit,data.desktops.len())),
-        _=>{
-            let sites=c.sites.as_ref().ok_or("UNAVAILABLE")?.list(&a.member)?;
-            let mut attention=String::new();
-            let mut ready=0;
-            for site in sites{
-                let state=c.workspace.site_status(&a.member,&site.site_id.to_string());
-                if state==Some("ready"){ready+=1}else{
-                    attention.push_str(&format!(r#"<li><a href="{PREFIX}/#site-{}">{}</a> · {}</li>"#,site.site_id,escape(&site.alias),escape(state.unwrap_or("unverified"))))
+        "administration" => out.push_str(&administration(&a.member, &data)),
+        _ => {
+            let sites = c.sites.as_ref().ok_or("UNAVAILABLE")?.list(&a.member)?;
+            let mut attention = String::new();
+            let mut ready = 0;
+            let registered = sites.len();
+            for site in sites {
+                let state = c
+                    .workspace
+                    .site_status(&a.member, &site.site_id.to_string());
+                if state == Some("ready") {
+                    ready += 1
+                } else {
+                    attention.push_str(&format!(
+                        r#"<li><a href="{PREFIX}/#site-{}">{}</a> · {}</li>"#,
+                        site.site_id,
+                        escape(&site.alias),
+                        escape(state.unwrap_or("unverified"))
+                    ))
                 }
             }
-            out.push_str(&format!(r#"<h1>Overview</h1><p>{ready} ready applications · {} active grants · {} open Work sessions</p><h2>Needs attention</h2><ul>{attention}</ul>"#,data.grants.len(),data.works.len()));
+            out.push_str(&format!(r#"<h1>Overview</h1><p>{ready} ready applications · {} active grants · {} open Work sessions</p>{}<h2>Needs attention</h2><ul>{attention}</ul>"#,data.grants.len(),data.works.len(),flow(registered,ready,data.desktop_targets.len(),data.grants.len(),data.works.len())));
         }
     }
     Ok(out)
@@ -581,4 +777,104 @@ async fn portal_public_and_private_route_boundary() {
             assert!(!body.contains(value))
         }
     }
+}
+
+#[test]
+fn overview_flow_names_the_next_real_step() {
+    let none = flow(0, 0, 0, 0, 0);
+    assert!(none.contains("Register an application"), "{none}");
+    assert!(!none.contains("Connect an AI client"), "{none}");
+    let apps = flow(2, 1, 0, 0, 0);
+    assert!(
+        apps.contains("2 registered") && apps.contains("1 ready"),
+        "{apps}"
+    );
+    assert!(apps.contains("Connect an AI client"), "{apps}");
+    let granted = flow(2, 1, 0, 1, 0);
+    assert!(granted.contains("1 active grant"), "{granted}");
+    assert!(granted.contains("Your AI client starts Work"), "{granted}");
+    assert!(!granted.contains("Connect an AI client"), "{granted}");
+    let working = flow(1, 1, 3, 2, 4);
+    assert!(working.contains("4 open Work"), "{working}");
+    assert!(working.contains("3 desktop targets"), "{working}");
+    assert!(working.contains("Evidence"), "{working}");
+    // Only a registered desktop target counts; with none registered the flow never mentions IronRDP.
+    assert!(!flow(1, 1, 0, 1, 1).contains("desktop"));
+}
+
+#[test]
+fn desktop_targets_are_listed_without_any_work_and_escaped() {
+    assert_eq!(desktop_section(&[]), "");
+    let html = desktop_section(&[DesktopTarget {
+        id: "t1".into(),
+        alias: "<b>win</b>".into(),
+    }]);
+    assert!(html.contains("IronRDP"), "{html}");
+    assert!(html.contains("&lt;b&gt;win&lt;/b&gt;"), "{html}");
+    assert!(!html.contains("<b>win"), "{html}");
+    assert!(
+        html.contains("Work"),
+        "a target is signed in to from a Work: {html}"
+    );
+    assert!(!html.contains("t1"), "the target id is not shown: {html}");
+}
+
+#[test]
+fn applications_and_targets_are_shown_by_the_name_the_member_gave() {
+    let names = HashMap::from([("site-1".to_owned(), "Sales <DP>".to_owned())]);
+    assert_eq!(named(&names, "site-1"), "Sales &lt;DP&gt;");
+    assert_eq!(named(&names, "unregistered"), "unregistered");
+    assert_eq!(named(&names, "<x>"), "&lt;x&gt;");
+}
+
+#[test]
+fn administration_counts_targets_not_work_rows_and_names_the_deployed_engines() {
+    let target = |n: &str| DesktopTarget {
+        id: n.into(),
+        alias: n.into(),
+    };
+    let data = Summary {
+        desktop_targets: vec![target("a"), target("b"), target("c")],
+        desktop_deployed: true,
+        native_deployed: false,
+        limit: 4,
+        // Two Work sessions each see all three targets: six rows, still three targets.
+        desktops: (0..6)
+            .map(|i| Desktop {
+                id: format!("t{i}"),
+                alias: "x".into(),
+                work: "w".into(),
+                work_label: "w".into(),
+                generation: 1,
+                state: "none".into(),
+                login: None,
+                control: "none".into(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let html = administration("rick<>", &data);
+    assert!(html.contains("3 desktop targets"), "{html}");
+    assert!(!html.contains("6 desktop"), "{html}");
+    assert!(html.contains("IronRDP deployed"), "{html}");
+    assert!(html.contains("Native API off"), "{html}");
+    assert!(html.contains("rick&lt;&gt;"), "{html}");
+    for group in [
+        "Access &amp; Security",
+        "Platform &amp; Network",
+        "Lifecycle &amp; Recovery",
+        "Operations &amp; Audit",
+    ] {
+        assert!(html.contains(group), "{group}");
+    }
+    let off = administration("m", &Summary::default());
+    assert!(off.contains("IronRDP not deployed"), "{off}");
+    let native = administration(
+        "m",
+        &Summary {
+            native_deployed: true,
+            ..Default::default()
+        },
+    );
+    assert!(native.contains("Native API deployed"), "{native}");
 }

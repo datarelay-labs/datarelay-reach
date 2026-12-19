@@ -47,3 +47,21 @@ F01 contract read at `ea60103aea214831aa225b97170ea1cd0c4c19cd`. Keep its member
 BLOCKED, not mocked: Foundation SDK production wiring (approved distribution and Control, Link, Grant acceptance first); provider-confirmed binding of the Native account to the registered DP account (needs live DP wire evidence); real DP evidence for Alert and Case writers, Summary, Verdict, Key Findings and Tags.
 
 Q1/Q2 still cover the integrated candidate, actual SDK, sign-in, mobile and keyboard behavior, stale generations, live provider equivalence, revocation races, restart and rollback, required user gates, regression and load.
+
+## F06 Screen-by-screen connection status on the integrated candidate
+
+The baseline's nine screens are the existing server-rendered Reach console (`/native-login/member`, `/portal/*`, `/reach`). Nothing was redrawn. PR #98 (`cd25d1d`) and PR #101 (`9b3e2ad`) are ancestors of the integrated branch, so their code is already in this candidate and neither branch was touched. Every row below is read from source, not from a live run.
+
+| Screen | Connected to real Reach state | Not connected / external dependency |
+|---|---|---|
+| 01 Overview | Registered and ready applications (workspace site status, so saved or unverified never counts as ready), active grants, open Work, desktop target count, and a path that names the next real step (register, connect an AI client, wait for the client to start Work, open Evidence). Attention links select a registration. | Foundation ProductShell presentation: no approved SDK artifact. |
+| 02 Applications | Browser registration, edit, test, login, disconnect with per-application Native API state; IronRDP targets of the member are listed even when no Work exists. Same URL with a different account stays a separate row. | Account label is not identity proof. RDP targets come from the operator roster; the member cannot register one here. Public API provider is later scope. Provider-confirmed Native account binding needs live DP wire evidence. |
+| 03 AI Clients | Common endpoint, own grants by opaque id and expiry, own-grant revoke with confirmation. | Real-client OAuth re-approval, supersede and logout L3 (needs a real client and a person). |
+| 04 Sessions | Open Work, per-Work browser control and Native state, per-Work desktop state and control owner, End Work and End desktop. Applications and desktop targets are shown by the member's own name, not by id. | Work is opened only by the AI client connection that owns it (a Work binds member and OAuth principal), so the console shows Work and cannot start it. Multi-user Windows RDP: NOT RUN. |
+| 05 Artifacts | Live stores and kept member evidence listed apart, download, keep, delete, original Work when recorded, application or target by name. Unknown coverage stays unknown. | Real DP evidence for Alert and Case writers, Summary, Verdict, Key Findings and Tags (PR #98 lane). |
+| 06 Administration | Four fixed read-only groups from actual capacity, grants, Work slots, the member's desktop target count (targets, not per-Work rows) and which engines this deployment runs (IronRDP deployed or not, Native API deployed or off). | Lifecycle and Recovery, operator audit and member administration have no backend operation, so they stay unavailable. |
+| 07 Reach Login | Invitation sign-in, consent resume, logout. | MFA, password management and self-registration do not exist and are not offered. |
+| 08 Target login / handback | Trusted pending links, website reconnect, desktop one-use login, explicit handback. | RDP NLA and handback on a real Windows target (NR-T01 to T08). |
+| 09 Public | `/reach` and `/reach/docs`, static, no state lookup. | none |
+
+The single flow is: Reach sign-in, register an application, AI client connection (grant), the client opens Work, the client signs in to the application or desktop target with the member's trusted link, Sessions shows state, Evidence lists captures. Each step above reads the same registry, grant, Work and artifact authority that the MCP tools use. Blocked, not mocked: Foundation SDK production wiring (no approved distribution), provider-confirmed Native account binding and DP writer evidence (live DP), Windows RDP live checks.

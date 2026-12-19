@@ -3077,6 +3077,11 @@ impl Workers {
         }
     }
 
+    /// Whether this deployment runs Native API reads at all (the `off` state of every browser otherwise).
+    pub(crate) fn portal_native_deployed(&self) -> bool {
+        self.settings.native_reads
+    }
+
     /// The best Native state of a site over the member's open Work. Conservative: a busy table answers `unavailable`.
     pub(crate) fn portal_native_state(&self, member: &str, site: &str) -> &'static str {
         let Ok(live) = self.live.try_lock() else {

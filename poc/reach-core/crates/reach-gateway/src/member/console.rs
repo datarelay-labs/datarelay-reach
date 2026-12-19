@@ -739,6 +739,9 @@ fn render_sites(console: &Console, member: &str, sites: Vec<crate::sites::Site>)
         html.push_str(&format!("<form method=\"post\" action=\"{PREFIX}/sites\"><input type=\"hidden\" name=\"site_id\" value=\"{}\"><label>Alias <input name=\"alias\" maxlength=\"300\" value=\"{}\"></label> <label>HTTPS origin <input name=\"origin\" value=\"{}\"></label> {account}<span data-auth=\"{}\">{label}</span> {actions}<button name=\"action\" value=\"update\">Save changes</button> <button name=\"action\" value=\"login\">Start or redo sign-in</button> <button name=\"action\" value=\"close\">End working session for this app across all Work</button> <button name=\"action\" value=\"remove\">Delete</button></form>", site.site_id, escape(&site.alias), escape(&site.origin), escape(auth)));
     }
     html.push_str(&format!("<form method=\"post\" action=\"{PREFIX}/batch\"><label>Web application HTTPS origins (one per line) <textarea name=\"origins\"></textarea></label> <label>DP address and account (one pair per line, separated by a space) <textarea name=\"dp\"></textarea></label> <button>Add sites</button></form>"));
+    if let Some(portal) = &console.portal {
+        html.push_str(&portal::desktop_section(&portal.desktop_targets(member)));
+    }
     html
 }
 
