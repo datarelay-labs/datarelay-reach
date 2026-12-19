@@ -331,6 +331,21 @@ test("post-login evidence has its own bounded budget and repeated failures still
  assert.doesNotMatch(JSON.stringify(logs)+JSON.stringify(failures),/token|secret|private/);
 });
 
+test("a refusal from the upstream says what kind of answer it was, in one fixed word, and nothing it contained",async()=>{
+ const {createRequestDiagnostics}=await import("../browser/request_diagnostics.mjs");
+ const logs=[],failures=[];
+ const emit=createRequestDiagnostics(e=>logs.push(e),{onFailure:e=>failures.push(e)});
+ const send=(path,reply,status=403)=>emit({request:{url:new URL(path,"https://fixture.invalid"),method:"GET",fetchDest:"empty",fetchSite:"same-origin"},
+   mode:"AI",source:"upstream",reason:"http",status,reply,ms:1});
+ send("/api/software_version","json");
+ send("/api/software_version","html");
+ send("/api/software_version","<script>alert(1)</script>");
+ send("/api/software_version",undefined);
+ assert.deepEqual(failures.map(e=>e.reply),["json","html",undefined,undefined]);
+ assert.deepEqual(logs.map(e=>e.reply),["json","html",undefined]);
+ assert.doesNotMatch(JSON.stringify(logs)+JSON.stringify(failures),/script|alert/);
+});
+
 test("a NO_STATE line carries only a reason from the fixed vocabulary, and no other outcome carries one",async()=>{
  const paths=await workspace(),f=fakes();
  try{

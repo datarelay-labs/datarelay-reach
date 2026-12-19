@@ -20,7 +20,7 @@ export function explained(event){
    const alias=typeof event.path==="string"?/^route:([a-f0-9]{6})[a-f0-9]{18}$/u.exec(event.path)?.[1]:undefined;
    data={kind:"request_refused",source:event.source,method:typeof event.method==="string"?event.method.toLowerCase():undefined,
      dest:event.destination,category:event.category,asked_as:typeof event.mode==="string"?event.mode.toLowerCase():undefined,
-     status:event.status,route:alias===undefined?undefined:parseInt(alias,16),ms:event.ms};
+     status:event.status,route:alias===undefined?undefined:parseInt(alias,16),reply:event.reply,ms:event.ms};
  }else return null;
  const out={};
  for(const [key,value] of Object.entries(data)){

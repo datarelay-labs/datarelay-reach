@@ -105,3 +105,20 @@ test("P1 relay a failed browser request carries a fixed failure class and never 
   assert.doesNotMatch(JSON.stringify([events,failures]),/private-route|token|secret|SOMETHING_NEW|ERR_/u);
  }
 });
+
+// Real use (POC APAC, 2026-12-19): a Case's alert table was refused with the upstream's HTTP 403 three times in a row while another
+// tenant's Case loaded through the same route. Nothing said whether the refusal was the application's own answer or a gateway's
+// page; the kind of answer (one fixed word, from its content type alone) tells the two apart.
+test("an upstream refusal says whether the answer was JSON, HTML, text, empty or other, and never what it said",()=>{
+ const context=new EventEmitter(),events=[],failures=[];
+ observeNativeBrowser(context,{origin,mode:()=>"AI",onDiagnostic:event=>events.push(event),downloadResponses:createDownloadResponses(),
+   onLoginResourceFailure:()=>{},onFailure:event=>failures.push(event)});
+ for(const [path,type] of [["/api/a","application/json; charset=utf-8"],["/api/b","text/html"],["/api/c","text/plain"],["/api/d",undefined],["/api/e","application/octet-stream"],["/api/f","application/problem+json"]]){
+  const r=request(path,"fetch");
+  context.emit("request",r);
+  context.emit("response",response(r,403,type===undefined?{}:{"content-type":type,"x-secret":"private-value"}));
+ }
+ assert.deepEqual(failures.map(event=>event.reply),["json","html","text","empty","other","json"]);
+ assert.deepEqual(events.filter(event=>event.kind==="browser_request").map(event=>event.reply),["json","html","text","empty","other","json"]);
+ assert.doesNotMatch(JSON.stringify([events,failures]),/private-value|charset/u);
+});

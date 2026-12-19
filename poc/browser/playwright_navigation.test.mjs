@@ -2022,3 +2022,46 @@ test("a public navigation reads the proxy's verdict only after the questions in 
  assert.equal(result.reason,"destination_not_permitted");
  assert.ok(settles>=1);
 });
+
+// Real use (POC APAC, 2026-12-19): a Case's alert table was refused by the upstream (HTTP 403) every time, and each batch stopped at
+// "PARTIAL" with a hint that said to wait longer and retry, so the caller waited and retried for a minute for data that was never
+// coming. A refusal by the upstream that comes with a stopped readiness step now says to look once, report a confirmed retrieval
+// failure and stop; a refusal that does not touch the page's data never stops a step that is ready.
+function readinessBatch({failures,witnessCount,level}){
+ const origin="https://fixture.invalid",none={count:async()=>0,evaluateAll:async()=>[]},found={count:async()=>witnessCount};
+ const page={url:()=>origin+"/home",goto:async()=>{},locator:()=>none,
+   getByRole:()=>({filter:()=>({...found,and:()=>found})})};
+ const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate(),requestFailures:()=>failures.splice(0)});
+ return ui.batch({steps:[{op:"ready",args:{target:{surface:"page"},witnesses:[{role:"table",name:"Alerts"}],wait_ms:0,...(level?{level}:{})}}]});
+}
+const waitLonger=/wait longer, then retry/u;
+
+test("a stopped readiness step that saw an upstream refusal says to report the retrieval failure and stop, not to wait and retry",async()=>{
+ for(const status of [403,500]){
+  const result=await readinessBatch({failures:[{mode:"AI",source:"upstream",status,category:"read"}],witnessCount:0});
+  assert.equal(result.status,"OK");
+  assert.equal(result.data.complete,false);
+  assert.match(result.data.stop_reason,/^(PARTIAL|STILL_LOADING)$/u);
+  assert.match(result.data.recovery,/report the retrieval failure and stop/u,String(status));
+  assert.match(result.data.recovery,/unrelated background failure does not prove/u);
+  assert.match(result.data.recovery,/Do not replay earlier steps/u);
+  assert.doesNotMatch(result.data.recovery,waitLonger);
+ }
+});
+
+test("a stopped readiness step keeps the wait-and-retry hint when the failures are not upstream refusals or there are none",async()=>{
+ for(const failures of [[],[{mode:"AI",source:"policy",status:403,category:"read"}],[{mode:"AI",source:"relay",status:502,category:"read"}],
+   [{mode:"AI",source:"upstream",status:302,category:"read"}]]){
+  const result=await readinessBatch({failures,witnessCount:0});
+  assert.equal(result.data.complete,false);
+  assert.match(result.data.recovery,waitLonger,JSON.stringify(failures));
+ }
+});
+
+test("an unrelated background 403 never stops a readiness step that is ready",async()=>{
+ const result=await readinessBatch({failures:[{mode:"AI",source:"upstream",status:403,category:"read"}],witnessCount:1,level:"document"});
+ assert.equal(result.status,"OK");
+ assert.equal(result.data.complete,true,JSON.stringify(result).slice(0,500));
+ assert.equal(result.data.results[0].data.state,"READY");
+ assert.equal(result.data.recovery,undefined);
+});

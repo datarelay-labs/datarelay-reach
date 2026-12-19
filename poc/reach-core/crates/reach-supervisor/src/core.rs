@@ -320,8 +320,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The fields of a browser diagnostic that may be forwarded: words of 1..=32 lowercase letters and underscores, and counters
 /// up to a billion. Any other field, or a value of another shape, is dropped.
 fn diagnostic_vocabulary(data: &Value) -> Value {
-    const WORDS: [&str; 9] = [
+    const WORDS: [&str; 10] = [
         "kind", "cause", "stage", "main", "source", "method", "dest", "category", "asked_as",
+        "reply",
     ];
     const COUNTERS: [&str; 14] = [
         "status",

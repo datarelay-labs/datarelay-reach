@@ -83,7 +83,14 @@ function dispatchMarker(op,result){
   return {dispatched:refusedBeforeDispatch.has(result.status)?false:"unknown"};
 }
 export {dispatchMarker};
-function recoveryHint(op,reason,dispatched){
+function recoveryHint(op,reason,dispatched,requestFailures){
+  if(op==="ready"&&(reason==="STILL_LOADING"||reason==="PARTIAL")&&
+     Array.isArray(requestFailures)&&requestFailures.some(failure=>failure?.source==="upstream"&&
+       Number.isInteger(failure.status)&&failure.status>=400&&failure.status<=599)){
+    return "This readiness result includes an upstream request failure. Check the target once for an explicit error. "+
+      "If the error affects the requested data, report the retrieval failure and stop instead of waiting or retrying. "+
+      "An unrelated background failure does not prove the target failed. Do not replay earlier steps.";
+  }
   if(reason==="DIALOG_PENDING")return "A page dialog is waiting. Answer it with browser_dialog (accept or dismiss, by dialog_id) before any other call."+
     (dispatched===true?" The step that opened it was dispatched; its outcome is known once the dialog is answered.":" The step was not dispatched.");
   if(!dispatchingOps.has(op))return "No change was made by the failed step. Observe again or wait longer, then retry the remaining steps.";
@@ -1736,7 +1743,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         }
         const reason=result.status!=="OK"?result.status:result.data?.dialog?"DIALOG_PENDING":step.op==="ready"&&result.data.state!=="READY"?result.data.state:null;
         if(reason)return {status:"OK",data:{complete:false,stopped_at:results.length-1,stop_reason:reason,
-          not_executed:input.steps.length-results.length,recovery:recoveryHint(step.op,reason,marker.dispatched),results}};
+          not_executed:input.steps.length-results.length,recovery:recoveryHint(step.op,reason,marker.dispatched,result.data?.request_failures),results}};
       }
       return {status:"OK",data:{complete:true,results}};
     }finally{batchReservation=null;batchSince=null;reservation.done.resolve();}

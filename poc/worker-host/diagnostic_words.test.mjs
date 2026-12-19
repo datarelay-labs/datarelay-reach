@@ -13,6 +13,13 @@ test("an upstream refusal leaves the worker as words and counters that name the 
   asked_as:"ai",status:403,route:0x00ff10,ms:41});
 });
 
+test("the kind of answer an upstream refusal was leaves as one word, and an unknown kind is dropped",()=>{
+ assert.equal(explained({...refused,reply:"html"}).reply,"html");
+ assert.equal(explained({...refused,reply:"json"}).reply,"json");
+ assert.equal(explained({...refused,reply:"Bad Kind"}).reply,undefined);
+ assert.equal(explained(refused).reply,undefined);
+});
+
 test("a request that succeeded, or whose label is a public path, carries no route and no address",()=>{
  assert.equal(explained({...refused,status:200}),null);
  const publicPath=explained({...refused,path:"/api/v1/cases?token=SECRET"});

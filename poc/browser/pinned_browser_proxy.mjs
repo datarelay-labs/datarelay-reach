@@ -13,7 +13,7 @@ import {Transform} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {fileLimits} from "./file_spool.mjs";
 import {createPinnedTransport} from "./pinned_transport.mjs";
-import {createRequestDiagnostics} from "./request_diagnostics.mjs";
+import {createRequestDiagnostics,replyKind} from "./request_diagnostics.mjs";
 import {upstreamDocumentHeader} from "./universal_policy.mjs";
 
 const exec=promisify(execFile);
@@ -96,8 +96,8 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
      },60000);
      res.once("close",()=>{if(!res.writableFinished)abort.abort("client_closed");});
      let phase="request",request,mode,reserved=0;
-     const note=(source,reason,status,upstream_status)=>{
-       if(request)reportRequest({request,mode,source,reason,status,upstream_status,ms:performance.now()-started});
+     const note=(source,reason,status,upstream_status,reply)=>{
+       if(request)reportRequest({request,mode,source,reason,status,upstream_status,reply,ms:performance.now()-started});
      };
      try{
        if(closed||!admittedPorts.has(req.socket.remotePort)||(req.headers.host!==target.host&&req.headers.host!==authority)||
@@ -170,7 +170,7 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
              if(request.fetchDest==="document"&&(status<200||status>=300))
                responseHeaders[upstreamDocumentHeader]="1";
              if(status>=200&&status<300)observeResponse?.(url.href,responseHeaders["content-type"]);
-             note("upstream","http",status);
+             note("upstream","http",status,undefined,replyKind(responseHeaders["content-type"]));
              res.writeHead(status,responseHeaders);
              let bytes=0;
              const bound=new Transform({transform(chunk,_encoding,done){
@@ -201,7 +201,7 @@ export async function openPinnedBrowserProxy({origin,pin,connectAddress,allowReq
        }
        const responseHeaders=responseHeadersFor(response.status,response.headers);
        if(!responseHeaders)return;
-       note("upstream","http",response.status);
+       note("upstream","http",response.status,undefined,replyKind(responseHeaders["content-type"]));
        res.writeHead(response.status,responseHeaders).end(response.body);
      }catch(error){
        if(error?.code==="PINNED_POLICY_CHANGED"){

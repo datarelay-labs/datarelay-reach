@@ -1,5 +1,5 @@
 import {publicWebUrl} from "./same_site.mjs";
-import {createRequestDiagnostics} from "./request_diagnostics.mjs";
+import {createRequestDiagnostics,replyKind} from "./request_diagnostics.mjs";
 
 const fetchDestinations={document:"document",script:"script",stylesheet:"style",font:"font",
  image:"image",media:"video",manifest:"manifest",xhr:"empty",fetch:"empty",eventsource:"empty"};
@@ -23,7 +23,7 @@ export function observeNativeBrowser(context,{origin,publicContext=false,mode,la
  const started=new WeakMap(),reported=new Map();
  context.on("request",request=>started.set(request,{time:performance.now(),mode:mode()}));
 
- function record(request,source,reason,status){
+ function record(request,source,reason,status,reply){
    if(!(publicContext?publicWebUrl(request.url()):sameOrigin(request.url(),origin)))return;
    const info=started.get(request);
    const fetchDest=fetchDestinations[request.resourceType()]??"other";
@@ -31,7 +31,7 @@ export function observeNativeBrowser(context,{origin,publicContext=false,mode,la
    if(requestMode==="HUMAN"&&status>=500&&["script","document"].includes(fetchDest))
      onLoginResourceFailure();
    report({request:{url:new URL(request.url()),method:request.method(),fetchDest},
-     mode:requestMode,source,reason,status,ms:performance.now()-(info?.time??performance.now())});
+     mode:requestMode,source,reason,status,reply,ms:performance.now()-(info?.time??performance.now())});
  }
 
  context.on("response",response=>{
@@ -41,7 +41,7 @@ export function observeNativeBrowser(context,{origin,publicContext=false,mode,la
      downloadResponses.note(url,headers["content-type"],attachment(headers["content-disposition"]));
    }
    // Preserve native authorization denials and server errors in tool results.
-   if(status>=400)record(request,"upstream","http",status);
+   if(status>=400)record(request,"upstream","http",status,replyKind(response.headers()?.["content-type"]));
  });
  context.on("requestfailed",request=>{
    const failure=request.failure()?.errorText;

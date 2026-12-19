@@ -956,7 +956,7 @@ fn a_refused_request_is_forwarded_as_words_and_counters_only() {
         "diagnostic",
         json!({
             "kind": "request_refused", "source": "upstream", "method": "get", "dest": "empty", "category": "read",
-            "asked_as": "ai", "status": 403, "route": 65296, "ms": 41,
+            "asked_as": "ai", "status": 403, "route": 65296, "ms": 41, "reply": "html",
             // none of these may be forwarded
             "path": "/api/v1/cases?token=SECRET", "url": "https://secret.example/x"
         }),
@@ -968,7 +968,7 @@ fn a_refused_request_is_forwarded_as_words_and_counters_only() {
         event.data,
         json!({
             "kind": "request_refused", "source": "upstream", "method": "get", "dest": "empty", "category": "read",
-            "asked_as": "ai", "status": 403, "route": 65296, "ms": 41
+            "asked_as": "ai", "reply": "html", "status": 403, "route": 65296, "ms": 41
         })
     );
 }
