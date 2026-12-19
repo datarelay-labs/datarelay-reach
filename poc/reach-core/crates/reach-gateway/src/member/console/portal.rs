@@ -75,6 +75,9 @@ pub struct File {
     pub expires: String,
 }
 pub struct Chunk {
+    pub kind: String,
+    pub sha: String,
+    pub mime: String,
     pub bytes: Vec<u8>,
     pub total: u64,
 }
@@ -212,7 +215,7 @@ fn failure(error: &str) -> Response {
     )
 }
 
-fn actor(console: &Console, headers: &HeaderMap) -> Option<(Actor, HeaderValue)> {
+pub(super) fn actor(console: &Console, headers: &HeaderMap) -> Option<(Actor, HeaderValue)> {
     let ((member, fingerprint), cookie) = console.auth.renew_identity(headers)?;
     Some((
         Actor {
@@ -357,14 +360,48 @@ pub(super) fn flow(
     out
 }
 
-/// The registered desktop targets as the Applications page lists them: a target exists independently of any Work.
-pub(super) fn desktop_section(targets: &[DesktopTarget]) -> String {
+/// Match stable registration IDs. Desktop state also requires the exact open Work generation.
+pub(super) fn work_line(data: Option<&Summary>, site: &str, desktop: bool) -> String {
+    let Some(data) = data else {
+        return "<p>Work state unavailable</p>".into();
+    };
+    let mut rows = Vec::new();
+    for w in &data.works {
+        if desktop {
+            if let Some(d) = data
+                .desktops
+                .iter()
+                .find(|d| d.id == site && d.work == w.id && d.generation == w.generation)
+            {
+                rows.push(format!(
+                    "{} · {} · Control {}",
+                    escape(&w.label),
+                    escape(&d.state),
+                    escape(&d.control)
+                ));
+            }
+        } else if w.browsers.iter().any(|b| b.site == site) {
+            rows.push(escape(&w.label));
+        }
+    }
+    if rows.is_empty() {
+        "<p>No open Work</p>".into()
+    } else {
+        format!("<p>{} open Work · {}</p>", rows.len(), rows.join(", "))
+    }
+}
+
+pub(super) fn desktop_section(targets: &[DesktopTarget], data: Option<&Summary>) -> String {
     if targets.is_empty() {
         return String::new();
     }
     let mut out = String::from("<h2>Desktop applications (IronRDP)</h2><p>Independent of Browser. Sign in to a desktop target from a Work that your AI client opened.</p><ul>");
     for target in targets {
-        out.push_str(&format!("<li>{}</li>", escape(&target.alias)));
+        out.push_str(&format!(
+            "<li>{}{}</li>",
+            escape(&target.alias),
+            work_line(data, &target.id, true)
+        ));
     }
     out.push_str("</ul>");
     out
@@ -391,24 +428,68 @@ fn app_names(c: &Console, a: &Actor, api: &dyn Portal) -> HashMap<String, String
 }
 
 /// The member's read-only administration view. Counts come from what the Core holds: a desktop target exists apart from any Work.
+enum Capability {
+    ReadOnly(String),
+    Unavailable(&'static str),
+}
+impl Capability {
+    fn render(self) -> String {
+        let (state, reason) = match self {
+            Self::ReadOnly(reason) => ("read_only", reason),
+            Self::Unavailable(reason) => ("unavailable", reason.to_owned()),
+        };
+        format!("<p>{state} · {reason}</p>")
+    }
+}
 pub(super) fn administration(member: &str, data: &Summary) -> String {
-    let engine = |deployed: bool, yes: &str, no: &str| {
-        if deployed {
-            yes.to_owned()
-        } else {
-            no.to_owned()
-        }
-    };
-    format!(
-        "<h1>Administration</h1><p>Read-only member view</p><h2>Access &amp; Security</h2><p>Signed in as {}</p><h2>Platform &amp; Network</h2><p>MCP · OAuth · {} connected grants</p><p>Engines: Browser enabled · {} · {}</p><h2>Lifecycle &amp; Recovery</h2><p>Unavailable</p><h2>Operations &amp; Audit</h2><p>{} of {} Work slots in use · {} desktop targets · Operator audit unavailable</p>",
-        escape(member),
-        data.grants.len(),
-        engine(data.desktop_deployed, "IronRDP deployed", "IronRDP not deployed"),
-        engine(data.native_deployed, "Native API deployed", "Native API off"),
-        data.works.len(),
-        data.limit,
-        data.desktop_targets.len()
-    )
+    use Capability::*;
+    let groups = [
+        (
+            "Access &amp; Security",
+            ReadOnly(format!(
+                "Signed in as {} · {} connected grants",
+                escape(member),
+                data.grants.len()
+            )),
+        ),
+        (
+            "Platform &amp; Network",
+            ReadOnly(format!(
+                "MCP · OAuth · Engines: Browser enabled · {} · {}",
+                if data.desktop_deployed {
+                    "IronRDP deployed"
+                } else {
+                    "IronRDP not deployed"
+                },
+                if data.native_deployed {
+                    "Native API deployed"
+                } else {
+                    "Native API off"
+                }
+            )),
+        ),
+        (
+            "Lifecycle &amp; Recovery",
+            Unavailable("Operator-only recovery"),
+        ),
+        (
+            "Operations &amp; Audit",
+            ReadOnly(format!(
+                "{} of {} Work slots in use · {} desktop targets",
+                data.works.len(),
+                data.limit,
+                data.desktop_targets.len()
+            )),
+        ),
+    ];
+    let mut html = String::from("<h1>Administration</h1><p>Read-only member view</p>");
+    for (name, capability) in groups {
+        html.push_str(&format!("<h2>{name}</h2>{}", capability.render()));
+    }
+    html.push_str(
+        &Unavailable("Operator audit is process-wide and cannot be scoped to a member").render(),
+    );
+    html
 }
 
 /// Open Work that waits for the person: a browser under human control and a desktop sign-in that is pending. Read from the
@@ -612,6 +693,14 @@ fn summary(
 }
 
 fn parse(fields: &HashMap<String, String>) -> ResultOf<(Option<Action>, Scope, &'static str)> {
+    if fields.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "action" | "work" | "generation" | "site" | "id" | "surface" | "confirm"
+        )
+    }) {
+        return Err("INVALID");
+    }
     let get = |key: &str| fields.get(key).cloned().ok_or("INVALID");
     let scope = Scope {
         work: get("work")?,
@@ -639,6 +728,28 @@ fn parse(fields: &HashMap<String, String>) -> ResultOf<(Option<Action>, Scope, &
         _ => return Err("INVALID"),
     };
     Ok((action, scope, back))
+}
+
+fn disposition(chunk: &Chunk) -> HeaderValue {
+    let kind = match chunk.kind.as_str() {
+        "capture" => "capture",
+        "download" => "download",
+        "upload" => "upload",
+        _ => "artifact",
+    };
+    let ext = if kind == "capture" && chunk.mime == "image/png" {
+        "png"
+    } else {
+        "bin"
+    };
+    if chunk.sha.len() != 64 || !chunk.sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return HeaderValue::from_static("attachment; filename=reach-artifact.bin");
+    }
+    HeaderValue::from_str(&format!(
+        "attachment; filename=reach-{kind}-{}.{ext}",
+        &chunk.sha[..12]
+    ))
+    .expect("fixed ASCII and hex")
 }
 
 async fn action(State(c): State<Console>, request: Request) -> Response {
@@ -690,6 +801,7 @@ async fn action(State(c): State<Console>, request: Request) -> Response {
         Ok(chunk) => chunk,
         Err(e) => return failure(e),
     };
+    let filename = disposition(&first);
     let total = first.total;
     let auth = c.auth;
     let chunks = stream::try_unfold((0, Some(first)), move |(offset, first)| {
@@ -731,10 +843,9 @@ async fn action(State(c): State<Console>, request: Request) -> Response {
         ),
         false,
     );
-    reply.headers_mut().insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_static("attachment; filename=reach-artifact.bin"),
-    );
+    reply
+        .headers_mut()
+        .insert(header::CONTENT_DISPOSITION, filename);
     reply
         .headers_mut()
         .insert(header::CONTENT_LENGTH, HeaderValue::from(total));
@@ -835,12 +946,16 @@ fn overview_flow_names_the_next_real_step() {
 
 #[test]
 fn desktop_targets_are_listed_without_any_work_and_escaped() {
-    assert_eq!(desktop_section(&[]), "");
-    let html = desktop_section(&[DesktopTarget {
-        id: "t1".into(),
-        alias: "<b>win</b>".into(),
-    }]);
+    assert_eq!(desktop_section(&[], None), "");
+    let html = desktop_section(
+        &[DesktopTarget {
+            id: "t1".into(),
+            alias: "<b>win</b>".into(),
+        }],
+        Some(&Summary::default()),
+    );
     assert!(html.contains("IronRDP"), "{html}");
+    assert!(html.contains("No open Work"));
     assert!(html.contains("&lt;b&gt;win&lt;/b&gt;"), "{html}");
     assert!(!html.contains("<b>win"), "{html}");
     assert!(
@@ -885,6 +1000,19 @@ fn administration_counts_targets_not_work_rows_and_names_the_deployed_engines() 
         ..Default::default()
     };
     let html = administration("rick<>", &data);
+    for (group, state) in [
+        ("Access &amp; Security", "read_only"),
+        ("Platform &amp; Network", "read_only"),
+        ("Lifecycle &amp; Recovery", "unavailable"),
+        ("Operations &amp; Audit", "read_only"),
+    ] {
+        assert!(html.contains(&format!("<h2>{group}</h2><p>{state}")));
+    }
+    assert_eq!(html.matches("read_only").count(), 3);
+    assert_eq!(html.matches("unavailable").count(), 2);
+    for forbidden in ["<form", "<button", "<input", "bob"] {
+        assert!(!html.contains(forbidden));
+    }
     assert!(html.contains("3 desktop targets"), "{html}");
     assert!(!html.contains("6 desktop"), "{html}");
     assert!(html.contains("IronRDP deployed"), "{html}");
@@ -954,6 +1082,16 @@ fn work_waiting_for_the_person_is_listed_with_names_and_only_then() {
         login: None,
         control: "none".into(),
     });
+    assert!(work_line(None, "s1", false).contains("Work state unavailable"));
+    assert!(work_line(Some(&data), "s1", false).contains("1 open Work · Report"));
+    assert!(work_line(Some(&data), "s3", false).contains("No open Work"));
+    assert!(work_line(Some(&data), "t1", true).contains("Report · none · Control none"));
+    data.works[0].label = "<unsafe>".into();
+    assert!(work_line(Some(&data), "s1", false).contains("&lt;unsafe&gt;"));
+    data.desktops[0].generation += 1;
+    assert!(work_line(Some(&data), "t1", true).contains("No open Work"));
+    data.desktops[0].generation -= 1;
+    data.works[0].label = "Report".into();
     let html = session_attention(&names, &data);
     assert!(
         html.contains("Sales") && html.contains("Human · awaiting return"),
@@ -969,4 +1107,333 @@ fn work_waiting_for_the_person_is_listed_with_names_and_only_then() {
         "{html}"
     );
     assert_eq!(session_attention(&names, &Summary::default()), "");
+}
+
+#[test]
+fn portal_rejects_extra_fields() {
+    let f = HashMap::from_iter(
+        ["work", "generation", "site", "id", "action", "unexpected"].map(|k| {
+            (
+                k.to_owned(),
+                match k {
+                    "generation" => "1",
+                    "action" => "acquire",
+                    _ => "x",
+                }
+                .to_owned(),
+            )
+        }),
+    );
+    assert!(parse(&f).is_err());
+}
+
+#[tokio::test]
+async fn portal_http_permissions_and_stream_integrity() {
+    use crate::member::{hash_invitation, Config, SignIn};
+    use tower::ServiceExt;
+    struct Fixture(Option<&'static str>);
+    impl Workspace for Fixture {
+        fn revoke<'a>(&'a self, _: &'a str) -> BoxFuture<'a, bool> {
+            panic!("unexpected revoke")
+        }
+    }
+    impl Portal for Fixture {
+        fn summary<'a>(&'a self, a: &'a Actor) -> BoxFuture<'a, ResultOf<Summary>> {
+            assert_eq!(a.member, "alice");
+            Box::pin(async move {
+                match self.0 {
+                    Some(error) => Err(error),
+                    None => Ok(Summary::default()),
+                }
+            })
+        }
+        fn files<'a>(&'a self, _: &'a Actor) -> BoxFuture<'a, ResultOf<Vec<File>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn act<'a>(&'a self, _: &'a Actor, _: Action) -> BoxFuture<'a, ResultOf<()>> {
+            panic!("unexpected act")
+        }
+        fn desktop_login<'a>(
+            &'a self,
+            _: &'a Actor,
+            _: &'a Scope,
+        ) -> BoxFuture<'a, ResultOf<String>> {
+            panic!("unexpected login")
+        }
+        fn acquire<'a>(
+            &'a self,
+            _: &'a Actor,
+            s: &'a Scope,
+            offset: u64,
+        ) -> BoxFuture<'a, ResultOf<Chunk>> {
+            Box::pin(async move {
+                Ok(Chunk {
+                    kind: "capture".into(),
+                    sha: "a".repeat(64),
+                    mime: "image/png".into(),
+                    bytes: vec![42],
+                    total: if s.id == "changing" && offset > 0 {
+                        3
+                    } else {
+                        2
+                    },
+                })
+            })
+        }
+    }
+    let origin = "https://fixture.invalid";
+    let code = "fixture".repeat(8);
+    let auth = MemberAuth::new(
+        Config::new(origin.into()),
+        &[MemberRecord {
+            id: "alice".into(),
+            code_hash: hash_invitation(&code).unwrap(),
+        }],
+    )
+    .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(header::ORIGIN, HeaderValue::from_static(origin));
+    let SignIn::Accepted(cookie) = auth.sign_in(&headers, "alice", &code) else {
+        panic!("fixture sign in")
+    };
+    let cookie = cookie.to_str().unwrap().split(';').next().unwrap();
+    use reach_netproxy::{DpPolicy, Observed, PolicyConfig, Prober, Resolver, Unavailable};
+    impl Resolver for Fixture {
+        fn resolve(&self, _: &str) -> Result<Vec<String>, Unavailable> {
+            panic!("unexpected resolution")
+        }
+    }
+    impl Prober for Fixture {
+        fn probe(&self, _: &str, _: &str, _: u16, _: u64) -> Result<Observed, Unavailable> {
+            panic!("unexpected probe")
+        }
+    }
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let sites = crate::sites::Registry::new(
+        reach_state::StateStore::open(&root).unwrap(),
+        Arc::new(
+            DpPolicy::new(&PolicyConfig {
+                timeout_ms: 1000,
+                ..Default::default()
+            })
+            .unwrap(),
+        ),
+        Arc::new(Fixture(None)),
+        Arc::new(Fixture(None)),
+    );
+    let console = Console::new(auth, Arc::new(Fixture(None)), 1000, 1, 1)
+        .unwrap()
+        .with_sites(sites)
+        .with_portal(Arc::new(Fixture(None)));
+    let rows: Vec<_> = ["one", "two"]
+        .into_iter()
+        .map(|account| crate::sites::Site {
+            site_id: uuid::Uuid::new_v4(),
+            alias: account.into(),
+            origin: "https://same.example".into(),
+            kind: crate::sites::Kind::Dp,
+            account: Some(account.into()),
+            created: String::new(),
+            updated: String::new(),
+        })
+        .collect();
+    console
+        .sites
+        .as_ref()
+        .unwrap()
+        .add("alice", rows.clone())
+        .unwrap();
+    let data = Summary {
+        works: vec![Work {
+            id: "w".into(),
+            label: "<own>".into(),
+            generation: 1,
+            created: 0,
+            last_used: 0,
+            browsers: vec![Browser {
+                site: rows[1].site_id.to_string(),
+                ready: true,
+                control: "AI",
+                native: "off",
+            }],
+        }],
+        ..Default::default()
+    };
+    let html = render_sites(&console, "alice", rows, Some(&data));
+    let (first, second) = html.split_once(">two</h3>").unwrap();
+    assert!(first.contains("No open Work") && !first.contains("&lt;own&gt;"));
+    assert!(second.contains("1 open Work · &lt;own&gt;"));
+    for error in ["EXPIRED", "UNAVAILABLE"] {
+        let r = console
+            .clone()
+            .with_portal(Arc::new(Fixture(Some(error))))
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri(PREFIX)
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let body =
+            String::from_utf8(to_bytes(r.into_body(), 65536).await.unwrap().to_vec()).unwrap();
+        for label in [
+            "Registered · Browser enabled",
+            "Not signed in",
+            "Work state unavailable",
+        ] {
+            assert_eq!(body.matches(label).count(), 2);
+        }
+        assert!(!body.contains("No open Work"));
+    }
+    let app = console.router();
+    let send = |method: &str, path: &str, origin: &str, cookie: &str, body: String| {
+        app.clone().oneshot(
+            Request::builder()
+                .method(method)
+                .uri(format!("{PREFIX}/portal{path}"))
+                .header(header::ORIGIN, origin)
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+    };
+    let secure = |r: &Response| {
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(r.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert!(r.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+    };
+    let clean = |b: &[u8]| {
+        let body = String::from_utf8_lossy(b);
+        for secret in [
+            cookie.split_once('=').unwrap().1,
+            "fixture-token",
+            "/private/storage",
+            &code,
+        ] {
+            assert!(!body.contains(secret));
+        }
+    };
+    let base = "work=w&generation=1&site=s&id=fixture-token%2Fprivate%2Fstorage&action=";
+    for path in [
+        "",
+        "/overview",
+        "/clients",
+        "/files",
+        "/sessions",
+        "/target",
+        "/administration",
+    ] {
+        for method in ["GET", "POST"] {
+            let r = send(method, path, origin, "", format!("{base}acquire"))
+                .await
+                .unwrap();
+            assert_eq!(
+                r.status(),
+                if (method == "GET") == path.is_empty() {
+                    StatusCode::METHOD_NOT_ALLOWED
+                } else {
+                    StatusCode::UNAUTHORIZED
+                }
+            );
+            let b = to_bytes(r.into_body(), 65536).await.unwrap();
+            clean(&b);
+            assert!(!String::from_utf8_lossy(&b).contains("alice"));
+        }
+        if !path.is_empty() {
+            let r = send("GET", path, origin, cookie, String::new())
+                .await
+                .unwrap();
+            secure(&r);
+            clean(&to_bytes(r.into_body(), 65536).await.unwrap());
+        }
+    }
+    assert_eq!(
+        send(
+            "POST",
+            "",
+            "https://other.invalid",
+            cookie,
+            format!("{base}acquire")
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    for suffix in [
+        "revoke",
+        "end",
+        "desktop&surface=desktop",
+        "delete",
+        "acquire&id=x",
+        "acquire&extra=x",
+        &format!("acquire&confirm={}", "x".repeat(2049)),
+    ] {
+        assert_eq!(
+            send("POST", "", origin, cookie, format!("{base}{suffix}"))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let r = send("POST", "", origin, cookie, format!("{base}acquire"))
+        .await
+        .unwrap();
+    secure(&r);
+    assert_eq!(
+        r.headers()[header::CONTENT_TYPE],
+        "application/octet-stream"
+    );
+    assert_eq!(
+        r.headers()[header::CONTENT_DISPOSITION],
+        "attachment; filename=reach-capture-aaaaaaaaaaaa.png"
+    );
+    let b = to_bytes(r.into_body(), 16).await.unwrap();
+    clean(&b);
+    assert_eq!(&b[..], &[42, 42]);
+    let r = send(
+        "POST",
+        "",
+        origin,
+        cookie,
+        "work=w&generation=1&site=s&id=changing&action=acquire".into(),
+    )
+    .await
+    .unwrap();
+    secure(&r);
+    assert!(to_bytes(r.into_body(), 16).await.is_err());
+    drop(app);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn portal_filename_allowlist() {
+    let mut chunk = Chunk {
+        kind: "capture".into(),
+        sha: "b".repeat(64),
+        mime: "image/png\r\n".into(),
+        bytes: vec![],
+        total: 0,
+    };
+    assert_eq!(
+        disposition(&chunk),
+        "attachment; filename=reach-capture-bbbbbbbbbbbb.bin"
+    );
+    chunk.kind = "../evil".into();
+    assert_eq!(
+        disposition(&chunk),
+        "attachment; filename=reach-artifact-bbbbbbbbbbbb.bin"
+    );
+    chunk.sha = "bad".into();
+    assert_eq!(
+        disposition(&chunk),
+        "attachment; filename=reach-artifact.bin"
+    );
 }

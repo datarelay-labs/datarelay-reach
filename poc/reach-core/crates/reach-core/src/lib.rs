@@ -153,6 +153,8 @@ async fn capture_member_request(request: Request, next: Next) -> Response {
 }
 
 struct Application {
+    #[cfg(test)]
+    runtime: Arc<runtime::CoreRuntime>,
     router: Router,
     workers: Arc<Workers>,
     stopping: Arc<AtomicBool>,
@@ -557,6 +559,8 @@ fn assemble_with(
     .layer(middleware::from_fn(capture_member_request));
 
     Ok(Application {
+        #[cfg(test)]
+        runtime: runtime.clone(),
         router,
         workers,
         stopping,
@@ -619,6 +623,8 @@ pub async fn run(
     let listener = TcpListener::bind(config.listen).await?;
     let addr = listener.local_addr()?;
     let Application {
+        #[cfg(test)]
+            runtime: _,
         router,
         workers,
         stopping,
@@ -1592,7 +1598,7 @@ mod tests {
         );
     }
 
-    mod central {
+    pub(crate) mod central {
         use super::*;
         use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
@@ -1648,6 +1654,16 @@ mod tests {
             Config::load(&file).unwrap()
         }
 
+        pub(crate) fn portal_fixture(root: &std::path::Path) -> Application {
+            let mut desktop = desktop_block();
+            desktop["targets"][0]["members"] = json!(["alice"]);
+            build(config(
+                root,
+                &roster(&[("alice", "a"), ("bob", "b")], Some(desktop)),
+                true,
+            ))
+            .unwrap()
+        }
         fn build(config: Config) -> io::Result<Application> {
             assemble(config, "127.0.0.1:4000".parse().unwrap())
         }

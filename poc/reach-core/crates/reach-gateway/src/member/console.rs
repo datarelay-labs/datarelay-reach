@@ -537,9 +537,10 @@ async fn home(
         .map(String::as_str)
         .filter(|v| opaque(v));
     let hidden = resume_field(resume);
-    let Some((member, cookie)) = console.auth.renew(&headers) else {
+    let Some((actor, cookie)) = portal::actor(&console, &headers) else {
         return portal::styled(&console,StatusCode::OK, format!("<h1>Team sign-in</h1><p>Gateway: <strong>{}</strong></p><form method=\"post\" action=\"{PREFIX}/session\">{hidden}<label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter your DP password on this page.</p>", escape(&console.auth.config.origin)), false);
     };
+    let member = actor.member.clone();
     let profile = console.profile(&member);
     if let Some(resume) = resume.filter(|_| console.sites.is_some() || profile.is_some()) {
         return set_cookie(
@@ -549,7 +550,13 @@ async fn home(
     }
     let manager = match &console.sites {
         Some(sites) => match sites.list(&member) {
-            Ok(sites) => render_sites(&console, &member, sites),
+            Ok(sites) => {
+                let data = match &console.portal {
+                    Some(api) => api.summary(&actor).await.ok(),
+                    None => None,
+                };
+                render_sites(&console, &member, sites, data.as_ref())
+            }
             Err(_) => return set_cookie(secured(status(StatusCode::INTERNAL_SERVER_ERROR), false), cookie),
         },
         None => match profile {
@@ -692,7 +699,12 @@ async fn logout(State(console): State<Console>, headers: HeaderMap) -> Response 
     )
 }
 
-fn render_sites(console: &Console, member: &str, sites: Vec<crate::sites::Site>) -> String {
+fn render_sites(
+    console: &Console,
+    member: &str,
+    sites: Vec<crate::sites::Site>,
+    data: Option<&portal::Summary>,
+) -> String {
     let mut html = "<h2>Registered sites</h2><p>Settings and management. To sign in to a site, open the link your assistant gives you; you do not need this page.</p>".to_owned();
     for site in sites {
         let auth = console
@@ -737,10 +749,16 @@ fn render_sites(console: &Console, member: &str, sites: Vec<crate::sites::Site>)
             escape(&site.alias)
         ));
         html.push_str(&format!("<form method=\"post\" action=\"{PREFIX}/sites\"><input type=\"hidden\" name=\"site_id\" value=\"{}\"><label>Alias <input name=\"alias\" maxlength=\"300\" value=\"{}\"></label> <label>HTTPS origin <input name=\"origin\" value=\"{}\"></label> {account}<span data-auth=\"{}\">{label}</span> {actions}<button name=\"action\" value=\"update\">Save changes</button> <button name=\"action\" value=\"login\">Start or redo sign-in</button> <button name=\"action\" value=\"close\">End working session for this app across all Work</button> <button name=\"action\" value=\"remove\">Delete</button></form>", site.site_id, escape(&site.alias), escape(&site.origin), escape(auth)));
+        if console.portal.is_some() {
+            html.push_str(&portal::work_line(data, &site.site_id.to_string(), false));
+        }
     }
     html.push_str(&format!("<form method=\"post\" action=\"{PREFIX}/batch\"><label>Web application HTTPS origins (one per line) <textarea name=\"origins\"></textarea></label> <label>DP address and account (one pair per line, separated by a space) <textarea name=\"dp\"></textarea></label> <button>Add sites</button></form>"));
     if let Some(portal) = &console.portal {
-        html.push_str(&portal::desktop_section(&portal.desktop_targets(member)));
+        html.push_str(&portal::desktop_section(
+            &portal.desktop_targets(member),
+            data,
+        ));
     }
     html
 }

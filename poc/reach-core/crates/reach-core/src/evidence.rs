@@ -589,7 +589,7 @@ impl EvidenceVault {
 mod durable_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::tools::ArtifactAnswer;
     use reach_artifact::{Capture, ReadOptions, ReadOutcome};
@@ -608,7 +608,7 @@ mod tests {
         }
     }
 
-    fn session(usage: &Arc<SharedUsage>, member: &str) -> ArtifactStore<VaultEnv> {
+    pub(crate) fn session(usage: &Arc<SharedUsage>, member: &str) -> ArtifactStore<VaultEnv> {
         ArtifactStore::new(
             VaultEnv,
             StoreConfig {
@@ -622,7 +622,7 @@ mod tests {
         .with_owner(member)
     }
 
-    fn take(store: &mut ArtifactStore<VaultEnv>, mark: u8) -> String {
+    pub(crate) fn take(store: &mut ArtifactStore<VaultEnv>, mark: u8) -> String {
         let reply = store.store_captures(&[picture(mark)], "page", None, None, None);
         reply.data.unwrap()["id"].as_str().unwrap().to_owned()
     }

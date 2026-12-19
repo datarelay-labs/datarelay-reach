@@ -54,7 +54,7 @@ The baseline's nine screens are the existing server-rendered Reach console (`/na
 
 | Screen | Connected to real Reach state | Not connected / external dependency |
 |---|---|---|
-| 01 Overview | Registered and ready applications (workspace site status, so saved or unverified never counts as ready), active grants, open Work, desktop target count, and a path that names the next real step (register, connect an AI client, wait for the client to start Work, open Evidence). Attention links select a registration. | Foundation ProductShell presentation: no approved SDK artifact. |
+| 01 Overview | Registered and ready applications (workspace site status, so saved or unverified never counts as ready), active grants, open Work, desktop target count, and a path that names the next real step (register, connect an AI client, wait for the client to start Work, open Evidence). Needs attention links select a registration or take the member to Target login for human-control browsers and desktops waiting for sign-in. | Foundation ProductShell presentation: no approved SDK artifact. |
 | 02 Applications | Browser registration, edit, test, login, disconnect with per-application Native API state; IronRDP targets of the member are listed even when no Work exists. Same URL with a different account stays a separate row. | Account label is not identity proof. RDP targets come from the operator roster; the member cannot register one here. Public API provider is later scope. Provider-confirmed Native account binding needs live DP wire evidence. |
 | 03 AI Clients | Common endpoint, own grants by opaque id and expiry, own-grant revoke with confirmation. | Real-client OAuth re-approval, supersede and logout L3 (needs a real client and a person). |
 | 04 Sessions | Open Work, per-Work browser control and Native state, per-Work desktop state and control owner, End Work and End desktop. Applications and desktop targets are shown by the member's own name, not by id. | Work is opened only by the AI client connection that owns it (a Work binds member and OAuth principal), so the console shows Work and cannot start it. Multi-user Windows RDP: NOT RUN. |
@@ -65,3 +65,23 @@ The baseline's nine screens are the existing server-rendered Reach console (`/na
 | 09 Public | `/reach` and `/reach/docs`, static, no state lookup. | none |
 
 The single flow is: Reach sign-in, register an application, AI client connection (grant), the client opens Work, the client signs in to the application or desktop target with the member's trusted link, Sessions shows state, Evidence lists captures. Each step above reads the same registry, grant, Work and artifact authority that the MCP tools use. Blocked, not mocked: Foundation SDK production wiring (no approved distribution), provider-confirmed Native account binding and DP writer evidence (live DP), Windows RDP live checks.
+
+## F07 Portal connections
+
+Source review of the integrated server-rendered console. Synthetic tests do not establish live acceptance.
+
+| Screen | Connected | Not connected or external dependency |
+|---|---|---|
+| 01 Overview | Registration readiness, grants, open Work, desktop targets and attention links for human control and pending desktop login | Foundation ProductShell |
+| 02 Applications | Registration and authentication, Browser and Native status, open Work counts and labels by site ID, IronRDP state and control per matching Work generation. Summary failure shows “Work state unavailable”. | Operator-managed desktop roster, provider-confirmed Native account binding |
+| 03 AI Clients | Common endpoint, member grants, confirmed revoke | Real-client OAuth L3 |
+| 04 Sessions | Work, browser control, Native status, desktop state, End Work and End desktop | Windows RDP live checks |
+| 05 Artifacts | Live and retained evidence, keep, delete and attachment download. Names use a fixed kind and SHA prefix. Only PNG captures with stored image/png receive .png. | Live DP writer evidence |
+| 06 Administration | Access, deployed engines and capacity are read_only. Recovery is operator-only and unavailable. Process-wide audit is unavailable to members. | No member management, backup, restore or audit controls |
+| 07 Reach Login | Invitation sign-in, consent resume and logout | No self-registration, MFA or password management |
+| 08 Target login and handback | Trusted links, website reconnect, one-use desktop login and explicit handback | Windows RDP live checks |
+| 09 Public | Static /reach and /reach/docs | No private state |
+
+The console cannot start Work. Work is opened by the AI client. Member-side application selection for Work would change the O-22 contract and requires an Owner decision. It is not implemented.
+
+**BLOCKED** pending approved Foundation SDK production wiring, provider-confirmed Native account binding and live DP writer evidence, Windows RDP live checks, and real-client OAuth L3.

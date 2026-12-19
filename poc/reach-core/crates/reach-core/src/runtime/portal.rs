@@ -30,6 +30,21 @@ pub(crate) enum Answer {
     Done,
 }
 
+// Memory captures carry their kind in the store-generated URI, unlike spooled files.
+// Only recognize the exact capture URI for this record, never a name or caller-provided path.
+fn artifact_kind(item: &Value) -> String {
+    match item["kind"].as_str() {
+        Some(kind) => kind.to_owned(),
+        None if item["id"]
+            .as_str()
+            .is_some_and(|id| item["uri"] == format!("isoc-artifact://capture/{id}")) =>
+        {
+            "capture".into()
+        }
+        None => "unknown".into(),
+    }
+}
+
 // A live store and member evidence never fall back to one another. In particular,
 // knowing a kept ID does not make it an artifact of a different Work or target.
 pub(crate) fn access<E: Env>(
@@ -63,7 +78,7 @@ pub(crate) fn access<E: Env>(
             files.push(File {
                 origin,
                 scope,
-                kind: text("kind"),
+                kind: artifact_kind(item),
                 sha: text("sha256"),
                 bytes: item["bytes"].as_u64().ok_or("UNAVAILABLE")?,
                 expires: text("expires_at"),
@@ -103,7 +118,13 @@ pub(crate) fn access<E: Env>(
                         None => offset == 0 && bytes.len() as u64 == total,
                     } =>
                 {
-                    Ok(Answer::Chunk(Chunk { bytes, total }))
+                    Ok(Answer::Chunk(Chunk {
+                        bytes,
+                        total,
+                        kind: artifact_kind(item),
+                        sha: item["sha256"].as_str().unwrap_or_default().to_owned(),
+                        mime: item["mime_type"].as_str().unwrap_or_default().to_owned(),
+                    }))
                 }
                 _ => Err("DENIED"),
             }
@@ -445,3 +466,6 @@ fn portal_work_owner_generation_and_close() {
     assert!(owned_work(&registry, "alice", &target.id, target.generation).is_err());
     assert!(owned_work(&registry, "alice", &other.id, other.generation).is_ok());
 }
+
+#[cfg(test)]
+mod tests;

@@ -2978,7 +2978,7 @@ fn prune_saved_sign_ins(
 }
 
 #[cfg(test)]
-fn persist(
+pub(crate) fn persist(
     store: &StateStore,
     key: &[u8; 32],
     member: &str,
