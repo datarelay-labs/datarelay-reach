@@ -119,7 +119,7 @@ pub trait Portal: Send + Sync {
 pub(super) fn routes() -> Router<Console> {
     Router::new()
         .route("/reach", get(public))
-        .route("/reach/docs", get(public))
+        .route("/reach/docs", get(documentation))
         .route("/native-login/member/portal/{page}", get(page))
         .route("/native-login/member/portal", post(action))
         .route(
@@ -138,14 +138,41 @@ pub(super) fn routes() -> Router<Console> {
 }
 
 const PUBLIC: &str = r#"<main><h1>DataRelay Reach</h1>
-<p>Connect an AI client to applications you can access. Sign in to each target yourself and decide when to return control.</p>
-<h2>Setup guide</h2><ol><li>Ask your administrator for a member invitation.</li>
-<li>Sign in to Reach and register an HTTPS application. Use a separate registration for each account.</li>
-<li>Complete target sign-in in the trusted viewer. A desktop requires a separate one-use sign-in.</li>
-<li>In ChatGPT, create an MCP app. In Claude, add a custom connector. Copy the endpoint from AI clients and approve the requested connection.</li>
-<li>Review your Work and download evidence before expiry.</li></ol>
-<h2>Support and license</h2><p>Browser and desktop availability depends on deployment. Contact your Reach operator for access, license terms and support.</p>
+<p>Reach lets invited members use an AI client with applications they can access. You sign in to each target and decide when to return control.</p>
+<h2>Get started</h2>
+<ol>
+<li>Sign in to Reach with your invitation and register an application.</li>
+<li>Sign in to the target in the trusted viewer.</li>
+<li>Connect your AI client and review its Work in Reach.</li>
+</ol>
+<p><a href="/reach/docs">Setup and client guides</a></p>
 <a href="/native-login/member">Member sign-in</a></main>"#;
+
+const DOCUMENTATION: &str = r#"<main><h1>Reach documentation</h1>
+<h2>Setup guide</h2>
+<ol>
+<li>Ask your Reach operator for a member invitation.</li>
+<li>Use your invitation at <a href="/native-login/member">Member sign-in</a>.</li>
+<li>In Applications, register an HTTPS application. Create a separate registration for each account.</li>
+<li>Open the trusted viewer and sign in to the target application.</li>
+<li>Open AI clients and follow the guide below for your client.</li>
+<li>After your client starts a job, review its Work in Sessions and its files in Evidence.</li>
+</ol>
+<h2>Client guides</h2>
+<p>Your Reach sign-in identifies you to the portal. Your target sign-in gives you access to the application. An OAuth grant authorizes an AI client connection. Revoking a grant in AI clients stops only that connection.</p>
+<h3>ChatGPT</h3>
+<p>Copy the endpoint from AI clients in Reach. In ChatGPT, create an MCP app, paste the endpoint and choose OAuth. Sign in to Reach with your own invitation and approve the connection.</p>
+<h3>Claude</h3>
+<p>In Claude, add a custom connector. Paste the endpoint you copied from AI clients in Reach. Connect with OAuth, sign in to Reach with your own invitation and approve the connection.</p>
+<h2>Work and evidence</h2>
+<p>A Work is one job opened by your AI client. The console cannot start Work. Ending a Work closes only that job’s browsers and removes its temporary files. Other Work and saved sign-ins stay intact.</p>
+<p>Reach keeps live evidence separate for each member and Work. Before ending Work, open Evidence and choose Keep as member evidence for supported captures. You can delete your own evidence. Even retained evidence expires, so download what you need before expiry.</p>
+<h2>Safety</h2>
+<p>Never type a target password or one-time code into an AI chat. Sign in to the target only in the trusted viewer. Check the application and account before you decide to return control. Desktop targets require a separate one-use sign-in.</p>
+<h2>Availability and support</h2>
+<p>Browser, IronRDP desktop and Native API availability depends on the deployment. Check Administration to see which are available. Contact your Reach operator for access, license terms and support.</p>
+<a href="/reach">About Reach</a></main>"#;
+
 pub(super) fn styled(c: &Console, code: StatusCode, body: String, poll: bool) -> Response {
     if c.portal.is_some() {
         view(code, body, poll)
@@ -168,6 +195,10 @@ fn view(code: StatusCode, body: String, poll: bool) -> Response {
 }
 async fn public() -> Response {
     view(StatusCode::OK, PUBLIC.into(), false)
+}
+
+async fn documentation() -> Response {
+    view(StatusCode::OK, DOCUMENTATION.into(), false)
 }
 
 pub(super) fn links() -> String {
@@ -862,7 +893,8 @@ fn portal_projection_safety() {
         "login_url",
         "site_id",
     ] {
-        assert!(!PUBLIC.contains(private))
+        assert!(!PUBLIC.contains(private));
+        assert!(!DOCUMENTATION.contains(private));
     }
     let mut fields = HashMap::from([
         ("action".into(), "revoke".into()),
@@ -897,8 +929,14 @@ async fn portal_public_and_private_route_boundary() {
     let auth = MemberAuth::new(Config::new("https://fixture.invalid".into()), &[member]).unwrap();
     let c = Console::new(auth, Arc::new(NoWorkspace), 1000, 1, 1).unwrap();
     let app = routes().with_state(c);
+    let mut pages = HashMap::new();
     for (method, path, status) in [
+        ("GET", "/reach", 200),
         ("GET", "/reach/docs", 200),
+        ("HEAD", "/reach", 200),
+        ("HEAD", "/reach/docs", 200),
+        ("POST", "/reach", 405),
+        ("POST", "/reach/docs", 405),
         ("GET", "/native-login/member/portal/clients", 401),
         ("GET", "/native-login/member/portal/files", 401),
         ("GET", "/native-login/member/portal/sessions", 401),
@@ -913,11 +951,51 @@ async fn portal_public_and_private_route_boundary() {
         let reply = app.clone().oneshot(req).await.unwrap();
         assert_eq!(reply.status().as_u16(), status);
         assert!(!reply.headers().contains_key(header::SET_COOKIE));
+        if status == 200 {
+            assert_eq!(reply.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(
+                reply.headers()[header::CONTENT_SECURITY_POLICY],
+                format!("{CSP}; style-src 'self'")
+            );
+        }
         let body = to_bytes(reply.into_body(), 16384).await.unwrap();
         let body = std::str::from_utf8(&body).unwrap();
         for value in ["synthetic-member", "fixture.invalid", "/mcp", "login_url"] {
             assert!(!body.contains(value))
         }
+        if method == "HEAD" {
+            assert!(body.is_empty());
+        } else if status == 200 {
+            for marker in [
+                "http://",
+                "https://",
+                "session_id",
+                "?resume",
+                "token=",
+                "site_id",
+                "fixture",
+                "<script",
+            ] {
+                assert!(!body.contains(marker), "{path} contains {marker}");
+            }
+            assert!(body.contains(&format!(r#"href="{PREFIX}/reach.css""#)));
+            assert!(body.contains(r#"href="/native-login/member""#));
+            pages.insert(path, body.to_owned());
+        }
+    }
+    let product = &pages["/reach"];
+    let docs = &pages["/reach/docs"];
+    assert_ne!(product, docs);
+    assert!(product.contains(r#"href="/reach/docs""#));
+    for heading in [
+        "<h2>Setup guide</h2>",
+        "<h3>ChatGPT</h3>",
+        "<h3>Claude</h3>",
+        "<h2>Work and evidence</h2>",
+        "<h2>Safety</h2>",
+        "<h2>Availability and support</h2>",
+    ] {
+        assert!(docs.contains(heading), "missing {heading}");
     }
 }
 

@@ -14,7 +14,7 @@ All paths below except the public documents and CSS are under `/native-login/mem
 
 | View | Data and allowed operations |
 | --- | --- |
-| GET /reach and /reach/docs at the gateway root | Static product and setup guide with member entry. No state lookup. |
+| GET /reach and /reach/docs at the gateway root | Separate static product and documentation pages with member entry. No state lookup. |
 | GET / and POST /session, /logout | Invitation sign-in and existing consent resume. No self-registration or password management. |
 | GET /portal/overview | Ready count excludes unverified restores. Attention links select a registration UUID. |
 | GET / and POST /target, /batch, /sites | Application registration, edit, network validation, login, close, disconnect and removal. Network validation establishes no account identity. |
@@ -62,7 +62,7 @@ The baseline's nine screens are the existing server-rendered Reach console (`/na
 | 06 Administration | Four fixed read-only groups from actual capacity, grants, Work slots, the member's desktop target count (targets, not per-Work rows) and which engines this deployment runs (IronRDP deployed or not, Native API deployed or off). | Lifecycle and Recovery, operator audit and member administration have no backend operation, so they stay unavailable. |
 | 07 Reach Login | Invitation sign-in, consent resume, logout. | MFA, password management and self-registration do not exist and are not offered. |
 | 08 Target login / handback | Trusted pending links, website reconnect, desktop one-use login, explicit handback. | RDP NLA and handback on a real Windows target (NR-T01 to T08). |
-| 09 Public | `/reach` and `/reach/docs`, static, no state lookup. | none |
+| 09 Public | `/reach` links to the distinct `/reach/docs` guide and member sign-in. Both pages are static with no state lookup. | Dev ingress returns 404 |
 
 The single flow is: Reach sign-in, register an application, AI client connection (grant), the client opens Work, the client signs in to the application or desktop target with the member's trusted link, Sessions shows state, Evidence lists captures. Each step above reads the same registry, grant, Work and artifact authority that the MCP tools use. Blocked, not mocked: Foundation SDK production wiring (no approved distribution), provider-confirmed Native account binding and DP writer evidence (live DP), Windows RDP live checks.
 
@@ -80,8 +80,14 @@ Source review of the integrated server-rendered console. Synthetic tests do not 
 | 06 Administration | Access, deployed engines and capacity are read_only. Recovery is operator-only and unavailable. Process-wide audit is unavailable to members. | No member management, backup, restore or audit controls |
 | 07 Reach Login | Invitation sign-in, consent resume and logout | No self-registration, MFA or password management |
 | 08 Target login and handback | Trusted links, website reconnect, one-use desktop login and explicit handback | Windows RDP live checks |
-| 09 Public | Static /reach and /reach/docs | No private state |
+| 09 Public | Product page at `/reach` and separate setup, ChatGPT, Claude, Work, evidence, safety and support guides at `/reach/docs`. Both link to member sign-in. | Dev ingress returns 404 |
 
 The console cannot start Work. Work is opened by the AI client. Member-side application selection for Work would change the O-22 contract and requires an Owner decision. It is not implemented.
 
 **BLOCKED** pending approved Foundation SDK production wiring, provider-confirmed Native account binding and live DP writer evidence, Windows RDP live checks, and real-client OAuth L3.
+
+## F08 — Public product and documentation (screen 09)
+
+The gateway serves a three-step introduction at `/reach`. The guide at `/reach/docs` covers invitation setup, application registration, trusted sign-in, ChatGPT and Claude OAuth connections, Work and evidence expiry, safety, deployment availability and operator contacts for licensing and support. Both pages use the existing stylesheet, CSP and no-store policy. Neither reads member state or sets a cookie.
+
+**Open deployment item.** The unversioned dev nginx configuration for `dp.isoc.ooo` is outside this repository. The supervisor reports HTTP 404 for both paths there. Gateway tests do not establish ingress publication.
