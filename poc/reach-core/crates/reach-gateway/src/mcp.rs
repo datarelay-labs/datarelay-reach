@@ -568,8 +568,10 @@ impl Mcp {
                 };
                 let name = tool["name"].as_str().unwrap();
                 let start = Instant::now();
+                let described = arguments.clone();
                 let mut value = match self.run_tool(pending, token, name, arguments).await {
                     BindingReply::Status(mut status) => {
+                        catalog::attach_invalid_field(&mut status, tool, &described);
                         catalog::attach_error(&mut status);
                         json!({"isError":status["status"] != "OK", "content":[{"type":"text","text":status.to_string()}]})
                     }

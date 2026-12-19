@@ -339,10 +339,22 @@ pub(crate) async fn current_status(plane: &dyn Plane, member: &str, site: &Site)
     let id = site.site_id.to_string();
     let live = plane.live_site(member, &id).await;
     let mut record = site_status(plane, member, site, live.as_ref());
+    if live.is_some() {
+        with_pages(plane, member, &id, &mut record).await;
+    }
     if live.as_ref().is_some_and(|state| state.ready) {
         with_browser_settings(plane, member, &id, &mut record).await;
     }
     record
+}
+
+/// Adds the pages of the site's open browser to its status record. A browser that cannot say which pages it has (the worker
+/// did not answer in time) is told as such with `page_ids_known: false`, never as a browser with no pages.
+async fn with_pages(plane: &dyn Plane, member: &str, id: &str, record: &mut Value) {
+    match plane.pages(member, id).await {
+        Some(pages) => record["page_ids"] = json!(pages),
+        None => record["page_ids_known"] = json!(false),
+    }
 }
 
 /// Adds the browser's own locale and time zone to a status record, as the Node gateway's status carries them.
@@ -592,8 +604,7 @@ async fn list(plane: &dyn Plane, member: &str, args: &Map<String, Value>) -> Val
         let live = lives.iter().find(|state| state.site == id);
         let mut record = site_status(plane, member, site, live);
         if record["active"] == true {
-            let pages = plane.pages(member, &site.site_id.to_string()).await;
-            record["page_ids"] = json!(pages.unwrap_or_default());
+            with_pages(plane, member, &site.site_id.to_string(), &mut record).await;
             if record["auth_state"] == "ready" {
                 with_browser_settings(plane, member, &site.site_id.to_string(), &mut record).await;
             }
@@ -2323,6 +2334,31 @@ pub(crate) mod tests {
         assert!(
             listed["sites"][0]["page_ids"].is_null() || listed["sites"][0]["page_ids"] == json!([])
         );
+    }
+
+    // Real use (2026-12-19): auth_status and site_list showed an empty page_ids while the work's browser had pages open.
+    #[tokio::test]
+    async fn an_open_browsers_pages_are_listed_by_the_status_and_an_unknown_answer_is_not_an_empty_one() {
+        let docs = site("Docs", "https://docs.example", Kind::Generic, None);
+        let open = Fake::new(vec![docs.clone()])
+            .with_live(true, true, &docs)
+            .with_pages(&["p1", "p2"]);
+        let status = call(&open, "auth_status", json!({"site_id": "Docs"})).await;
+        assert_eq!(status["page_ids"], json!(["p1", "p2"]), "{status}");
+        assert!(status.get("page_ids_known").is_none(), "{status}");
+        // The browser is open but could not say which pages it has: that is not "no pages".
+        let silent = Fake::new(vec![docs.clone()]).with_live(true, true, &docs);
+        let status = call(&silent, "auth_status", json!({"site_id": "Docs"})).await;
+        assert_eq!(status["page_ids"], json!([]), "{status}");
+        assert_eq!(status["page_ids_known"], json!(false), "{status}");
+        let listed = call(&silent, "site_list", json!({})).await;
+        assert_eq!(listed["sites"][0]["page_ids"], json!([]), "{listed}");
+        assert_eq!(listed["sites"][0]["page_ids_known"], json!(false), "{listed}");
+        // A site with no browser open has no pages to be unknown about.
+        let closed = Fake::new(vec![docs.clone()]).with_pages(&["p9"]);
+        let status = call(&closed, "auth_status", json!({"site_id": "Docs"})).await;
+        assert_eq!(status["page_ids"], json!([]), "{status}");
+        assert!(status.get("page_ids_known").is_none(), "{status}");
     }
 
     #[tokio::test]

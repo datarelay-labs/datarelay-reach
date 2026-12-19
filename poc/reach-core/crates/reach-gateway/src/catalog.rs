@@ -244,6 +244,164 @@ pub fn attach_error(result: &mut Value) {
     }
 }
 
+/// Which argument made a call INVALID_INPUT, found by reading the call's arguments against the schema the tool was listed with.
+/// It answers "which field, and what is wrong with it" for the caller; it never repeats a value, and a name that is not a
+/// plain identifier is not echoed either. Only the keywords the listed schemas use are read (type, enum, required,
+/// additionalProperties, bounds, the `if`/`then`/`else` of `allOf`); anything else is left to the worker, which stays
+/// the authority: a rejection this cannot explain is returned as the worker gave it.
+pub fn diagnose_arguments(schema: &Value, arguments: &Value) -> Option<(String, &'static str)> {
+    diagnose_value(schema, arguments, "")
+}
+
+fn plain_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    name.len() <= 48
+        && chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn joined(prefix: &str, name: &str) -> String {
+    let name = if plain_name(name) { name } else { "(unsafe_name)" };
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{prefix}.{name}")
+    }
+}
+
+fn diagnose_value(schema: &Value, value: &Value, path: &str) -> Option<(String, &'static str)> {
+    let found = |reason: &'static str| Some((path.to_owned(), reason));
+    if let Some(kind) = schema["type"].as_str() {
+        let fits = match kind {
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            "string" => value.is_string(),
+            "boolean" => value.is_boolean(),
+            "integer" => value.is_i64() || value.is_u64(),
+            "number" => value.is_number(),
+            _ => true,
+        };
+        if !fits {
+            return found("wrong_type");
+        }
+    }
+    if let Some(allowed) = schema["enum"].as_array() {
+        if !allowed.contains(value) {
+            return found("not_allowed_value");
+        }
+    }
+    if let Some(text) = value.as_str() {
+        let length = text.chars().count() as u64;
+        if schema["maxLength"].as_u64().is_some_and(|max| length > max) {
+            return found("too_long");
+        }
+        if schema["minLength"].as_u64().is_some_and(|min| length < min) {
+            return found("too_short");
+        }
+    }
+    if let Some(number) = value.as_f64().filter(|_| value.is_number()) {
+        let below = schema["minimum"].as_f64().is_some_and(|min| number < min);
+        let above = schema["maximum"].as_f64().is_some_and(|max| number > max);
+        if below || above {
+            return found("out_of_range");
+        }
+    }
+    if let Some(items) = value.as_array() {
+        if schema["maxItems"].as_u64().is_some_and(|max| items.len() as u64 > max) {
+            return found("out_of_range");
+        }
+        if schema["items"].is_object() {
+            for (index, item) in items.iter().enumerate() {
+                let at = format!("{path}[{index}]");
+                if let Some(found) = diagnose_value(&schema["items"], item, &at) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    let Some(fields) = value.as_object() else {
+        return None;
+    };
+    let properties = schema["properties"].as_object();
+    // The conditional parts that apply to this object: what they additionally require and what they rule out.
+    let mut required: Vec<&str> = schema["required"]
+        .as_array()
+        .map(|names| names.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut ruled_out: Vec<&str> = Vec::new();
+    for clause in schema["allOf"].as_array().into_iter().flatten() {
+        if !clause["if"].is_object() {
+            continue;
+        }
+        let branch = if condition_holds(&clause["if"], fields) {
+            &clause["then"]
+        } else {
+            &clause["else"]
+        };
+        required.extend(branch["required"].as_array().into_iter().flatten().filter_map(Value::as_str));
+        for (name, rule) in branch["properties"].as_object().into_iter().flatten() {
+            if rule == &Value::Bool(false) {
+                ruled_out.push(name);
+            }
+        }
+    }
+    if schema["additionalProperties"] == Value::Bool(false) {
+        for name in fields.keys() {
+            if !properties.is_some_and(|known| known.contains_key(name)) {
+                return Some((joined(path, name), "unknown_field"));
+            }
+        }
+    }
+    for name in &ruled_out {
+        if fields.contains_key(*name) {
+            return Some((joined(path, name), "not_allowed_here"));
+        }
+    }
+    for (name, member) in fields {
+        let Some(rule) = properties.and_then(|known| known.get(name)) else {
+            continue;
+        };
+        if let Some(found) = diagnose_value(rule, member, &joined(path, name)) {
+            return Some(found);
+        }
+    }
+    required
+        .into_iter()
+        .find(|name| !fields.contains_key(*name))
+        .map(|name| (joined(path, name), "missing"))
+}
+
+/// Whether an `if` of the listed schemas holds: every property it names is present and one of the values it allows. A
+/// property that is absent does not hold the condition, so a missing discriminator is reported as missing and not as
+/// whatever the vacuous branch would require.
+fn condition_holds(condition: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    condition["properties"].as_object().is_some_and(|named| {
+        named.iter().all(|(name, rule)| {
+            fields.get(name).is_some_and(|value| {
+                rule["enum"]
+                    .as_array()
+                    .map_or_else(|| rule.get("const").is_none_or(|only| only == value), |allowed| allowed.contains(value))
+            })
+        })
+    })
+}
+
+/// Names the argument behind an INVALID_INPUT answer. The worker's own detail is never replaced, and a rejection the
+/// schema cannot explain stays as it was.
+pub fn attach_invalid_field(result: &mut Value, tool: &Value, arguments: &Value) {
+    if result["status"] != "INVALID_INPUT" || result["data"].get("field").is_some() {
+        return;
+    }
+    let Some((field, reason)) = diagnose_arguments(&tool["inputSchema"], arguments) else {
+        return;
+    };
+    if !result["data"].is_object() {
+        result["data"] = json!({});
+    }
+    result["data"]["field"] = json!(field);
+    result["data"]["reason"] = json!(reason);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,5 +614,79 @@ mod tests {
             .as_str()
             .unwrap_or_default()
             .contains("work_open"));
+    }
+
+    // ---- the argument that made a call INVALID_INPUT is named -------------------------------------------------------
+
+    fn capture_tool() -> &'static Value {
+        ["registered_native_workspace", "desktop", "registered_workspace_with_public_context"]
+            .iter()
+            .find_map(|profile| {
+                tools(profile)?
+                    .iter()
+                    .find(|tool| tool["name"] == "browser_capture")
+            })
+            .expect("browser_capture is listed")
+    }
+
+    fn diagnosis(arguments: Value) -> Option<(String, &'static str)> {
+        diagnose_arguments(&capture_tool()["inputSchema"], &arguments)
+    }
+
+    #[test]
+    fn the_argument_that_failed_validation_is_named_without_its_value() {
+        let named = |arguments: Value, field: &str, reason: &str| {
+            assert_eq!(
+                diagnosis(arguments.clone()),
+                Some((field.to_owned(), reason_of(reason))),
+                "{arguments}"
+            );
+        };
+        fn reason_of(reason: &str) -> &'static str {
+            ["unknown_field", "missing", "wrong_type", "not_allowed_value", "out_of_range", "not_allowed_here", "too_long"]
+                .into_iter()
+                .find(|known| *known == reason)
+                .expect("a known reason")
+        }
+        named(json!({"kind":"viewport","colour":"red"}), "colour", "unknown_field");
+        named(json!({}), "kind", "missing");
+        named(json!({"kind":5}), "kind", "wrong_type");
+        named(json!({"kind":"page"}), "kind", "not_allowed_value");
+        named(json!({"kind":"region"}), "rect", "missing");
+        named(json!({"kind":"viewport","rect":{"x":0,"y":0,"width":1,"height":1}}), "rect", "not_allowed_here");
+        named(json!({"kind":"region","rect":{"x":0,"y":0,"width":0,"height":5}}), "rect.width", "out_of_range");
+        named(json!({"kind":"region","rect":{"x":0,"y":0,"width":5}}), "rect.height", "missing");
+        named(json!({"kind":"element","revision":"x".repeat(40),"ref":"y"}), "revision", "too_long");
+        assert_eq!(
+            diagnosis(json!({"kind":"region","rect":{"x":0,"y":0,"width":3,"height":4}})),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unusable_argument_name_is_not_echoed_and_values_never_are() {
+        let (field, reason) = diagnosis(json!({"kind":"viewport","token abc=SECRET":"SECRET"})).unwrap();
+        assert_eq!((field.as_str(), reason), ("(unsafe_name)", "unknown_field"));
+        let (field, _) = diagnosis(json!({"kind":"viewport","a".repeat(80):1})).unwrap();
+        assert_eq!(field, "(unsafe_name)");
+    }
+
+    #[test]
+    fn invalid_input_answers_carry_the_field_and_other_answers_are_left_alone() {
+        let tool = capture_tool();
+        let mut invalid = json!({"status":"INVALID_INPUT"});
+        attach_invalid_field(&mut invalid, tool, &json!({"kind":"viewport","colour":"red"}));
+        assert_eq!(invalid["data"], json!({"field":"colour","reason":"unknown_field"}));
+        assert!(!invalid.to_string().contains("red"));
+        // The worker stays authoritative: a rejection the schema cannot explain stays bare, and nothing it already said is replaced.
+        let mut bare = json!({"status":"INVALID_INPUT"});
+        attach_invalid_field(&mut bare, tool, &json!({"kind":"viewport"}));
+        assert_eq!(bare, json!({"status":"INVALID_INPUT"}));
+        let mut said = json!({"status":"INVALID_INPUT","data":{"field":"worker_field"}});
+        attach_invalid_field(&mut said, tool, &json!({"kind":"viewport","colour":"red"}));
+        assert_eq!(said["data"], json!({"field":"worker_field"}));
+        let mut other = json!({"status":"AUTH_REQUIRED"});
+        attach_invalid_field(&mut other, tool, &json!({"kind":"viewport","colour":"red"}));
+        assert_eq!(other, json!({"status":"AUTH_REQUIRED"}));
     }
 }
