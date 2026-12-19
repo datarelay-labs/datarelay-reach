@@ -52,7 +52,13 @@ export function createRequestDiagnostics(emit,{successLimit=64,errorLimit=128,on
    const failed=source!=="upstream"||code>=400;
    // Readiness receives a bounded, private stream of actual failures, independent
    // of the journal's deduplication or exhausted logging quota.
-   if(code>=400)try{onFailure?.({mode:event.mode,source:event.source,status:code,category:event.category});}catch{}
+   // The record names which request failed in the same words the journal uses (method, destination, the keyed route alias or fixed
+   // public route, and a route shape where the site has a vocabulary for one), never a URL, query or identity: the alias
+   // is the one the relay's own journal line carries, so the two can be matched.
+   if(code>=400)try{
+     onFailure?.({mode:event.mode,source:event.source,status:code,category:event.category,method:event.method,
+       destination:event.destination,path:event.path,ms:event.ms,...(shape===null?{}:{shape})});
+   }catch{}
    if(typeof emit!=="function")return;
    const phase=counts.get(event.mode)??{successes:0,errors:0};
    if(failed?phase.errors>=errorLimit:phase.successes>=successLimit)return;

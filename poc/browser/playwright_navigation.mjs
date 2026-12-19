@@ -1333,9 +1333,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const addressed=input.target.path!==undefined||input.target.url!==undefined;
       const startingOrigin=new URL(page.url()).origin;
       let navigation=0,leftTarget=false;
+      // Inside a batch the next step observes whatever document is there, so a page that replaces its own document at the same
+      // origin (an application shell that reloads itself) is still the page this step was asked to wait for. Alone, the call
+      // reports the replacement and leaves the caller to look again.
+      const followsReplacement=addressed||reservation!==null;
       const recordNavigation=()=>{
         navigation++;
-        if(!addressed||new URL(page.url()).origin!==startingOrigin||!targetIsCurrent(input.target,true))leftTarget=true;
+        if(!followsReplacement||new URL(page.url()).origin!==startingOrigin||!targetIsCurrent(input.target,true))leftTarget=true;
       };
       const documentChanged=frame=>{
         if(frame!==page.mainFrame?.()||!addressed&&restatedMainDocument(page,frame))return;
@@ -1407,7 +1411,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
               const final=await protectedBrowserView(page,{waitMs:Math.max(0,until-performance.now())});
               if(final.denial)return final.denial;
               if(leftTarget||navigation&&!targetIsCurrent(input.target,true)||
-                 !addressed&&mark?.origin!=null&&signals?.activity&&signals.activity.origin!==mark.origin)return changed;
+                 !followsReplacement&&mark?.origin!=null&&signals?.activity&&signals.activity.origin!==mark.origin)return changed;
               if(!targetIsCurrent(input.target,true))return {status:"SURFACE_NOT_OBSERVED",data:{reason:"target_mismatch"}};
               // A replacement at the same requested address needs its own readiness and witness sample.
               if(sampledNavigation===navigation){

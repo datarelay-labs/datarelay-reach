@@ -256,12 +256,18 @@ pub fn diagnose_arguments(schema: &Value, arguments: &Value) -> Option<(String, 
 fn plain_name(name: &str) -> bool {
     let mut chars = name.chars();
     name.len() <= 48
-        && chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn joined(prefix: &str, name: &str) -> String {
-    let name = if plain_name(name) { name } else { "(unsafe_name)" };
+    let name = if plain_name(name) {
+        name
+    } else {
+        "(unsafe_name)"
+    };
     if prefix.is_empty() {
         name.to_owned()
     } else {
@@ -307,7 +313,13 @@ fn diagnose_value(schema: &Value, value: &Value, path: &str) -> Option<(String, 
         }
     }
     if let Some(items) = value.as_array() {
-        if schema["maxItems"].as_u64().is_some_and(|max| items.len() as u64 > max) {
+        if schema["maxItems"]
+            .as_u64()
+            .is_some_and(|max| items.len() as u64 > max)
+            || schema["minItems"]
+                .as_u64()
+                .is_some_and(|min| (items.len() as u64) < min)
+        {
             return found("out_of_range");
         }
         if schema["items"].is_object() {
@@ -319,9 +331,29 @@ fn diagnose_value(schema: &Value, value: &Value, path: &str) -> Option<(String, 
             }
         }
     }
-    let Some(fields) = value.as_object() else {
-        return None;
-    };
+    let fields = value.as_object()?;
+    // One of several shapes, told apart by a property that each shape fixes to one value (a batch step's `op`).
+    // Only when the schema is nothing but those alternatives: one that also lists properties of its own is read by them.
+    let alternatives = schema["oneOf"]
+        .as_array()
+        .or_else(|| schema["anyOf"].as_array());
+    if let Some(shapes) = alternatives.filter(|_| !schema["properties"].is_object()) {
+        let mut chosen = shapes
+            .iter()
+            .filter(|shape| discriminators_hold(shape, fields));
+        return match (chosen.next(), chosen.next()) {
+            (Some(shape), None) => diagnose_value(shape, value, path),
+            (None, _) => shared_discriminator(shapes).map(|name| {
+                let reason = if fields.contains_key(name) {
+                    "not_allowed_value"
+                } else {
+                    "missing"
+                };
+                (joined(path, name), reason)
+            }),
+            _ => None,
+        };
+    }
     let properties = schema["properties"].as_object();
     // The conditional parts that apply to this object: what they additionally require and what they rule out.
     let mut required: Vec<&str> = schema["required"]
@@ -338,7 +370,13 @@ fn diagnose_value(schema: &Value, value: &Value, path: &str) -> Option<(String, 
         } else {
             &clause["else"]
         };
-        required.extend(branch["required"].as_array().into_iter().flatten().filter_map(Value::as_str));
+        required.extend(
+            branch["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        );
         for (name, rule) in branch["properties"].as_object().into_iter().flatten() {
             if rule == &Value::Bool(false) {
                 ruled_out.push(name);
@@ -371,6 +409,43 @@ fn diagnose_value(schema: &Value, value: &Value, path: &str) -> Option<(String, 
         .map(|name| (joined(path, name), "missing"))
 }
 
+/// The properties a shape fixes to exactly one value (`{"enum":["observe"]}`), with that value.
+fn fixed_values(shape: &Value) -> impl Iterator<Item = (&String, &Value)> {
+    shape["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, rule)| {
+            rule["enum"]
+                .as_array()
+                .filter(|allowed| allowed.len() == 1)
+                .map(|allowed| (name, &allowed[0]))
+        })
+}
+
+fn discriminators_hold(shape: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let mut any = false;
+    for (name, only) in fixed_values(shape) {
+        any = true;
+        if fields.get(name) != Some(only) {
+            return false;
+        }
+    }
+    any
+}
+
+/// The name of the property that every shape fixes to one value, if there is one.
+fn shared_discriminator(shapes: &[Value]) -> Option<&str> {
+    let first = shapes.first()?;
+    fixed_values(first)
+        .map(|(name, _)| name.as_str())
+        .find(|name| {
+            shapes
+                .iter()
+                .all(|shape| fixed_values(shape).any(|(other, _)| other == name))
+        })
+}
+
 /// Whether an `if` of the listed schemas holds: every property it names is present and one of the values it allows. A
 /// property that is absent does not hold the condition, so a missing discriminator is reported as missing and not as
 /// whatever the vacuous branch would require.
@@ -378,9 +453,10 @@ fn condition_holds(condition: &Value, fields: &serde_json::Map<String, Value>) -
     condition["properties"].as_object().is_some_and(|named| {
         named.iter().all(|(name, rule)| {
             fields.get(name).is_some_and(|value| {
-                rule["enum"]
-                    .as_array()
-                    .map_or_else(|| rule.get("const").is_none_or(|only| only == value), |allowed| allowed.contains(value))
+                rule["enum"].as_array().map_or_else(
+                    || rule.get("const").is_none_or(|only| only == value),
+                    |allowed| allowed.contains(value),
+                )
             })
         })
     })
@@ -619,14 +695,18 @@ mod tests {
     // ---- the argument that made a call INVALID_INPUT is named -------------------------------------------------------
 
     fn capture_tool() -> &'static Value {
-        ["registered_native_workspace", "desktop", "registered_workspace_with_public_context"]
-            .iter()
-            .find_map(|profile| {
-                tools(profile)?
-                    .iter()
-                    .find(|tool| tool["name"] == "browser_capture")
-            })
-            .expect("browser_capture is listed")
+        [
+            "registered_native_workspace",
+            "desktop",
+            "registered_workspace_with_public_context",
+        ]
+        .iter()
+        .find_map(|profile| {
+            tools(profile)?
+                .iter()
+                .find(|tool| tool["name"] == "browser_capture")
+        })
+        .expect("browser_capture is listed")
     }
 
     fn diagnosis(arguments: Value) -> Option<(String, &'static str)> {
@@ -643,20 +723,48 @@ mod tests {
             );
         };
         fn reason_of(reason: &str) -> &'static str {
-            ["unknown_field", "missing", "wrong_type", "not_allowed_value", "out_of_range", "not_allowed_here", "too_long"]
-                .into_iter()
-                .find(|known| *known == reason)
-                .expect("a known reason")
+            [
+                "unknown_field",
+                "missing",
+                "wrong_type",
+                "not_allowed_value",
+                "out_of_range",
+                "not_allowed_here",
+                "too_long",
+            ]
+            .into_iter()
+            .find(|known| *known == reason)
+            .expect("a known reason")
         }
-        named(json!({"kind":"viewport","colour":"red"}), "colour", "unknown_field");
+        named(
+            json!({"kind":"viewport","colour":"red"}),
+            "colour",
+            "unknown_field",
+        );
         named(json!({}), "kind", "missing");
         named(json!({"kind":5}), "kind", "wrong_type");
         named(json!({"kind":"page"}), "kind", "not_allowed_value");
         named(json!({"kind":"region"}), "rect", "missing");
-        named(json!({"kind":"viewport","rect":{"x":0,"y":0,"width":1,"height":1}}), "rect", "not_allowed_here");
-        named(json!({"kind":"region","rect":{"x":0,"y":0,"width":0,"height":5}}), "rect.width", "out_of_range");
-        named(json!({"kind":"region","rect":{"x":0,"y":0,"width":5}}), "rect.height", "missing");
-        named(json!({"kind":"element","revision":"x".repeat(40),"ref":"y"}), "revision", "too_long");
+        named(
+            json!({"kind":"viewport","rect":{"x":0,"y":0,"width":1,"height":1}}),
+            "rect",
+            "not_allowed_here",
+        );
+        named(
+            json!({"kind":"region","rect":{"x":0,"y":0,"width":0,"height":5}}),
+            "rect.width",
+            "out_of_range",
+        );
+        named(
+            json!({"kind":"region","rect":{"x":0,"y":0,"width":5}}),
+            "rect.height",
+            "missing",
+        );
+        named(
+            json!({"kind":"element","revision":"x".repeat(40),"ref":"y"}),
+            "revision",
+            "too_long",
+        );
         assert_eq!(
             diagnosis(json!({"kind":"region","rect":{"x":0,"y":0,"width":3,"height":4}})),
             None
@@ -665,7 +773,8 @@ mod tests {
 
     #[test]
     fn an_unusable_argument_name_is_not_echoed_and_values_never_are() {
-        let (field, reason) = diagnosis(json!({"kind":"viewport","token abc=SECRET":"SECRET"})).unwrap();
+        let (field, reason) =
+            diagnosis(json!({"kind":"viewport","token abc=SECRET":"SECRET"})).unwrap();
         assert_eq!((field.as_str(), reason), ("(unsafe_name)", "unknown_field"));
         let (field, _) = diagnosis(json!({"kind":"viewport","a".repeat(80):1})).unwrap();
         assert_eq!(field, "(unsafe_name)");
@@ -675,8 +784,15 @@ mod tests {
     fn invalid_input_answers_carry_the_field_and_other_answers_are_left_alone() {
         let tool = capture_tool();
         let mut invalid = json!({"status":"INVALID_INPUT"});
-        attach_invalid_field(&mut invalid, tool, &json!({"kind":"viewport","colour":"red"}));
-        assert_eq!(invalid["data"], json!({"field":"colour","reason":"unknown_field"}));
+        attach_invalid_field(
+            &mut invalid,
+            tool,
+            &json!({"kind":"viewport","colour":"red"}),
+        );
+        assert_eq!(
+            invalid["data"],
+            json!({"field":"colour","reason":"unknown_field"})
+        );
         assert!(!invalid.to_string().contains("red"));
         // The worker stays authoritative: a rejection the schema cannot explain stays bare, and nothing it already said is replaced.
         let mut bare = json!({"status":"INVALID_INPUT"});
@@ -688,5 +804,71 @@ mod tests {
         let mut other = json!({"status":"AUTH_REQUIRED"});
         attach_invalid_field(&mut other, tool, &json!({"kind":"viewport","colour":"red"}));
         assert_eq!(other, json!({"status":"AUTH_REQUIRED"}));
+    }
+
+    fn batch_diagnosis(arguments: Value) -> Option<(String, &'static str)> {
+        let tool = [
+            "registered_native_workspace",
+            "desktop",
+            "registered_workspace_with_public_context",
+        ]
+        .iter()
+        .find_map(|profile| {
+            tools(profile)?
+                .iter()
+                .find(|tool| tool["name"] == "browser_batch")
+        })
+        .expect("browser_batch is listed");
+        diagnose_arguments(&tool["inputSchema"], &arguments)
+    }
+
+    // Real use (2026-12-19): an INVALID_INPUT from a browser_batch step still carried no field name, because a step is one of
+    // several shapes (oneOf) chosen by its `op`.
+    #[test]
+    fn a_batch_step_is_read_against_the_shape_its_op_names() {
+        let named = |arguments: Value, field: &str, reason: &'static str| {
+            assert_eq!(
+                batch_diagnosis(arguments.clone()),
+                Some((field.to_owned(), reason)),
+                "{arguments}"
+            );
+        };
+        named(
+            json!({"steps":[{"op":"observe","args":{"view":"nope"}}]}),
+            "steps[0].args.view",
+            "not_allowed_value",
+        );
+        named(
+            json!({"steps":[{"op":"observe","args":{"bogus":1}}]}),
+            "steps[0].args.bogus",
+            "unknown_field",
+        );
+        named(
+            json!({"steps":[{"op":"observe","args":{"view":"text"}},{"op":"teleport"}]}),
+            "steps[1].op",
+            "not_allowed_value",
+        );
+        named(json!({"steps":[]}), "steps", "out_of_range");
+        // The two shapes of a ready step that a caller gets wrong most: no witness, and no wait.
+        let target = json!({"surface":"page"});
+        named(
+            json!({"steps":[{"op":"ready","args":{"target":target,"wait_ms":3000}}]}),
+            "steps[0].args.witnesses",
+            "missing",
+        );
+        named(
+            json!({"steps":[{"op":"ready","args":{"target":target,"witnesses":[],"wait_ms":3000}}]}),
+            "steps[0].args.witnesses",
+            "out_of_range",
+        );
+        named(
+            json!({"steps":[{"op":"ready","args":{"target":target,"witnesses":[{"role":"heading","name":"Cases"}]}}]}),
+            "steps[0].args.wait_ms",
+            "missing",
+        );
+        assert_eq!(
+            batch_diagnosis(json!({"steps":[{"op":"observe","args":{"view":"text"}}]})),
+            None
+        );
     }
 }

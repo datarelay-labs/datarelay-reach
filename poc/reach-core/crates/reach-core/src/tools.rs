@@ -2338,7 +2338,8 @@ pub(crate) mod tests {
 
     // Real use (2026-12-19): auth_status and site_list showed an empty page_ids while the work's browser had pages open.
     #[tokio::test]
-    async fn an_open_browsers_pages_are_listed_by_the_status_and_an_unknown_answer_is_not_an_empty_one() {
+    async fn an_open_browsers_pages_are_listed_by_the_status_and_an_unknown_answer_is_not_an_empty_one(
+    ) {
         let docs = site("Docs", "https://docs.example", Kind::Generic, None);
         let open = Fake::new(vec![docs.clone()])
             .with_live(true, true, &docs)
@@ -2353,7 +2354,11 @@ pub(crate) mod tests {
         assert_eq!(status["page_ids_known"], json!(false), "{status}");
         let listed = call(&silent, "site_list", json!({})).await;
         assert_eq!(listed["sites"][0]["page_ids"], json!([]), "{listed}");
-        assert_eq!(listed["sites"][0]["page_ids_known"], json!(false), "{listed}");
+        assert_eq!(
+            listed["sites"][0]["page_ids_known"],
+            json!(false),
+            "{listed}"
+        );
         // A site with no browser open has no pages to be unknown about.
         let closed = Fake::new(vec![docs.clone()]).with_pages(&["p9"]);
         let status = call(&closed, "auth_status", json!({"site_id": "Docs"})).await;

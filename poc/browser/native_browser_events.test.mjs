@@ -33,6 +33,25 @@ test("UB11 browser evidence preserves native status, masks routes and ignores do
  assert.doesNotMatch(JSON.stringify(events),/private-path|secret|interrupted|foreign\.invalid/u);
 });
 
+test("a refused request is named in the failure record by method, destination, route alias and duration, never by its URL",()=>{
+ const context=new EventEmitter(),failures=[],events=[];
+ observeNativeBrowser(context,{origin,mode:()=>"AI",onDiagnostic:event=>events.push(event),downloadResponses:createDownloadResponses(),
+   onLoginResourceFailure:()=>{},onFailure:event=>failures.push(event)});
+ const read=request("/api/alerts/search?tenant=acme&token=secret-value","fetch");
+ context.emit("request",read);
+ context.emit("response",response(read,403));
+ assert.equal(failures.length,1);
+ const [failure]=failures;
+ assert.deepEqual({method:failure.method,destination:failure.destination,status:failure.status,source:failure.source,category:failure.category},
+   {method:"GET",destination:"empty",status:403,source:"upstream",category:"read"},JSON.stringify(failure));
+ assert.match(failure.path,/^route:[a-f0-9]{24}$/u);
+ assert.ok(Number.isInteger(failure.ms)&&failure.ms>=0);
+ // The alias is the one the journal event carries, so a failure shown to the AI can be matched to the relay's own line.
+ const journal=events.find(event=>event.kind==="browser_request");
+ assert.equal(failure.path,journal.path);
+ assert.doesNotMatch(JSON.stringify(failure),/alerts|acme|secret|token|search/u);
+});
+
 test("UB11 download metadata uses AI-phase response headers and CDP navigation fallbacks",async()=>{
  const context=new EventEmitter(),downloadResponses=createDownloadResponses();
  const session=new EventEmitter();
