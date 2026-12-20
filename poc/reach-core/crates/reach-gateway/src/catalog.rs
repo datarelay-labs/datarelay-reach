@@ -50,10 +50,7 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
             .unwrap()
             .push(json!("site_id"));
         tools.push(tool);
-        tools.push(
-            serde_json::from_str(include_str!("../../../../mcp/contract/work_operation.json"))
-                .expect("Work operation schema"),
-        );
+        tools.push(rest["work_operation"].clone());
         listed.insert(name.to_owned(), json!(tools));
     }
     let profiles = listed
@@ -207,6 +204,7 @@ pub fn error_contract(status: &str, data: &Value) -> Option<&'static Value> {
     }
     let special = &CATALOG.rest["special"];
     Some(match status {
+        "WRITE_NOT_ENABLED" | "REQUEST_ID_IN_USE" => &CATALOG.rest["statuses"]["FORBIDDEN"],
         "AUTH_REQUIRED" if data["reason"] == "site_registration_required" => &special["register"],
         "FORBIDDEN"
             if data["credential_isolation"] == "unavailable"
@@ -567,6 +565,14 @@ mod tests {
         ))
         .unwrap();
         assert!(work_scoped("execute_operation"));
+        for code in ["WRITE_NOT_ENABLED", "REQUEST_ID_IN_USE"] {
+            assert_eq!(error_contract(code, &json!({})).unwrap()["retry"], "never");
+        }
+        assert_eq!(CATALOG.rest["work_operation"], frozen["work_operation"]);
+        assert_eq!(
+            frozen["work_operation"]["annotations"]["readOnlyHint"],
+            false
+        );
         let mut expected = frozen["work_operation"].clone();
         add_argument(&mut expected["inputSchema"]);
         assert!(tools("desktop_with_native_preview")

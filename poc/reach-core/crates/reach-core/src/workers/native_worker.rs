@@ -67,7 +67,7 @@ pub(super) struct PinnedNative<'a> {
     pub(super) lease: Lease,
     pub(super) record: Site,
     pub(super) generation: u64,
-    control_epoch: u64,
+    pub(super) control_epoch: u64,
     _operation: Operation,
 }
 
@@ -1875,6 +1875,23 @@ impl Workers {
         ser_batch: Option<Vec<Value>>,
         followup: Option<&crate::native::SourceFollowup>,
     ) -> Value {
+        self.collect_soc(
+            transport, page, input, bounds, max_pages, ser_batch, followup, false,
+        )
+        .await
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn collect_soc(
+        &self,
+        transport: &PinnedNative<'_>,
+        page: &str,
+        input: Value,
+        bounds: crate::pages::Bounds,
+        max_pages: usize,
+        ser_batch: Option<Vec<Value>>,
+        followup: Option<&crate::native::SourceFollowup>,
+        inline: bool,
+    ) -> Value {
         let scope = transport.scope;
         let site = transport.site;
         let lease = &transport.lease;
@@ -1948,6 +1965,9 @@ impl Workers {
             };
             if body["status"] != "OK" {
                 return crate::tools::status(body["status"].as_str().unwrap_or("UPSTREAM_ERROR"));
+            }
+            if inline && serde_json::to_vec(&body).is_ok_and(|b| b.len() <= 16384) {
+                return crate::pages::annotate(body, site, Some(page));
             }
             if followup.is_some_and(|plan| !plan.matches(&next["parameters"], &body)) {
                 return crate::tools::status("REVISION_CHANGED");

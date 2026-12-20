@@ -28,3 +28,18 @@ test("the snapshot shares the existing 66-operation Native freeze baseline", () 
   assert.equal(actual.native_catalog_sha256, BASELINE_SHA256);
   assert.equal(expected.native_catalog_sha256, BASELINE_SHA256);
 });
+
+test("Work SOC contract is closed and discloses comment effects", () => {
+  assert.deepEqual(actual.work_operation, expected.work_operation);
+  const {annotations,inputSchema} = actual.work_operation;
+  assert.deepEqual(annotations,{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true});
+  const names = new Set();
+  for (const form of inputSchema.oneOf) {
+    assert.equal(form.additionalProperties,false);
+    assert.equal(form.properties.parameters.additionalProperties,false);
+    names.add(form.properties.operation_id.enum[0]);
+  }
+  assert.deepEqual(names,new Set(["work.tenant.verify","ath.inventory","ath.detail","ath.lifecycle",
+    "soc.original_reference","soc.case.list","soc.case.inventory","soc.alert.detail","soc.case.evidence",
+    "soc.analysis.admit","soc.case.comment.plan","soc.case.comment.write"]));
+});

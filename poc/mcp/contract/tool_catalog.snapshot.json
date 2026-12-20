@@ -1258,11 +1258,11 @@
   },
   "work_operation": {
     "name": "execute_operation",
-    "description": "Verify a tenant against the native roster, then read ATH assignments in the same Work and page. Verification grants no write authority. ath.lifecycle reads definition and history. Optional expected_revision pins readback. Calculation writes, Custom Alert publication and Run Now are unsupported. soc.original_reference reads a tenant-scoped SER locator and digest only. No original document or DP verdict is implied. No public writes.",
+    "description": "Verify selected_tenant_id in this Work and page before ATH or SOC reads. Use Core artifact id and sha256 pairs for evidence continuation, external analysis and comment plans. Only soc.case.comment.write can post, once per plan on enabled tenants. recover_only reconciles without posting. External assessments and proposed tags are never DP verdicts or native field updates.",
     "annotations": {
-      "readOnlyHint": true,
-      "destructiveHint": false,
-      "idempotentHint": true,
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
       "openWorldHint": true
     },
     "inputSchema": {
@@ -1479,6 +1479,985 @@
                 "selected_tenant_id",
                 "id",
                 "index"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "site_id",
+            "page_id",
+            "operation_id",
+            "parameters"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "site_id": {
+              "type": "string",
+              "maxLength": 36
+            },
+            "page_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "operation_id": {
+              "type": "string",
+              "enum": [
+                "soc.case.list"
+              ]
+            },
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "selected_tenant_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                }
+              },
+              "required": [
+                "selected_tenant_id"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "site_id",
+            "page_id",
+            "operation_id",
+            "parameters"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "site_id": {
+              "type": "string",
+              "maxLength": 36
+            },
+            "page_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "operation_id": {
+              "type": "string",
+              "enum": [
+                "soc.case.inventory"
+              ]
+            },
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "selected_tenant_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                }
+              },
+              "required": [
+                "selected_tenant_id",
+                "id"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "site_id",
+            "page_id",
+            "operation_id",
+            "parameters"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "site_id": {
+              "type": "string",
+              "maxLength": 36
+            },
+            "page_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "operation_id": {
+              "type": "string",
+              "enum": [
+                "soc.alert.detail"
+              ]
+            },
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "selected_tenant_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "index": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "include_source": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "selected_tenant_id",
+                "id",
+                "index"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "site_id",
+            "page_id",
+            "operation_id",
+            "parameters"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "site_id": {
+              "type": "string",
+              "maxLength": 36
+            },
+            "page_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "operation_id": {
+              "type": "string",
+              "enum": [
+                "soc.case.evidence"
+              ]
+            },
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "selected_tenant_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                }
+              },
+              "required": [
+                "selected_tenant_id",
+                "id"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "site_id",
+            "page_id",
+            "operation_id",
+            "parameters"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "site_id": {
+              "type": "string",
+              "maxLength": 36
+            },
+            "page_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "operation_id": {
+              "type": "string",
+              "enum": [
+                "soc.case.evidence"
+              ]
+            },
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "selected_tenant_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                },
+                "target": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "sha256"
+                  ],
+                  "additionalProperties": false
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "sha256"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "maxItems": 128,
+                  "minItems": 1
+                },
+                "resume": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "selected_tenant_id",
+                "target",
+                "sources",
+                "resume"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "site_id",
+            "page_id",
+            "operation_id",
+            "parameters"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "site_id": {
+              "type": "string",
+              "maxLength": 36
+            },
+            "page_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "operation_id": {
+              "type": "string",
+              "enum": [
+                "soc.analysis.admit"
+              ]
+            },
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "selected_tenant_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                },
+                "target": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "sha256"
+                  ],
+                  "additionalProperties": false
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "sha256"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "maxItems": 256
+                },
+                "analysis": {
+                  "type": "object",
+                  "properties": {
+                    "tenant_id": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                    },
+                    "target": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "enum": [
+                                "case"
+                              ]
+                            },
+                            "id": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "id"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "enum": [
+                                "alert"
+                              ]
+                            },
+                            "alert": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 256
+                                },
+                                "index": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 256
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "index"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "alert"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "analysis_timestamp_ms": {
+                      "type": "integer"
+                    },
+                    "model": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "model_version": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "assessment": {
+                      "type": "object",
+                      "properties": {
+                        "summary": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 16384
+                        },
+                        "verdict": {
+                          "type": "string",
+                          "enum": [
+                            "malicious_true_positive",
+                            "benign_true_positive",
+                            "false_positive",
+                            "unknown_inconclusive"
+                          ]
+                        },
+                        "confidence": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 100
+                        },
+                        "key_findings": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 4096
+                              },
+                              "evidence": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 256
+                                    },
+                                    "index": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 256
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "index"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 256
+                              }
+                            },
+                            "required": [
+                              "text",
+                              "evidence"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "maxItems": 64
+                        },
+                        "supporting_evidence": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "index": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "index"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "maxItems": 256
+                        },
+                        "mitre_attack": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          },
+                          "maxItems": 256
+                        },
+                        "investigation_reasoning": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 65536
+                        },
+                        "impact_assessment": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 16384
+                        },
+                        "timeline": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "timestamp_ms": {
+                                "type": "integer"
+                              },
+                              "description": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 4096
+                              },
+                              "evidence": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 256
+                                    },
+                                    "index": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 256
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "index"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 256
+                              }
+                            },
+                            "required": [
+                              "timestamp_ms",
+                              "description",
+                              "evidence"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "maxItems": 256
+                        },
+                        "related_entities": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 1024
+                          },
+                          "maxItems": 256
+                        },
+                        "recommended_actions": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 4096
+                          },
+                          "maxItems": 256
+                        }
+                      },
+                      "required": [
+                        "summary",
+                        "verdict",
+                        "confidence",
+                        "key_findings",
+                        "supporting_evidence",
+                        "mitre_attack",
+                        "investigation_reasoning",
+                        "impact_assessment",
+                        "timeline",
+                        "related_entities",
+                        "recommended_actions"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "alerts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "alert": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "index": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "index"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "assessment": {
+                            "type": "object",
+                            "properties": {
+                              "summary": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 16384
+                              },
+                              "verdict": {
+                                "type": "string",
+                                "enum": [
+                                  "malicious_true_positive",
+                                  "benign_true_positive",
+                                  "false_positive",
+                                  "unknown_inconclusive"
+                                ]
+                              },
+                              "confidence": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 100
+                              },
+                              "key_findings": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "text": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 4096
+                                    },
+                                    "evidence": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "id": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 256
+                                          },
+                                          "index": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 256
+                                          }
+                                        },
+                                        "required": [
+                                          "id",
+                                          "index"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "maxItems": 256
+                                    }
+                                  },
+                                  "required": [
+                                    "text",
+                                    "evidence"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 64
+                              },
+                              "supporting_evidence": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 256
+                                    },
+                                    "index": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 256
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "index"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 256
+                              },
+                              "mitre_attack": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 256
+                                },
+                                "maxItems": 256
+                              },
+                              "investigation_reasoning": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 65536
+                              },
+                              "impact_assessment": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 16384
+                              },
+                              "timeline": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "timestamp_ms": {
+                                      "type": "integer"
+                                    },
+                                    "description": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 4096
+                                    },
+                                    "evidence": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "id": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 256
+                                          },
+                                          "index": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 256
+                                          }
+                                        },
+                                        "required": [
+                                          "id",
+                                          "index"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "maxItems": 256
+                                    }
+                                  },
+                                  "required": [
+                                    "timestamp_ms",
+                                    "description",
+                                    "evidence"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 256
+                              },
+                              "related_entities": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 1024
+                                },
+                                "maxItems": 256
+                              },
+                              "recommended_actions": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 4096
+                                },
+                                "maxItems": 256
+                              }
+                            },
+                            "required": [
+                              "summary",
+                              "verdict",
+                              "confidence",
+                              "key_findings",
+                              "supporting_evidence",
+                              "mitre_attack",
+                              "investigation_reasoning",
+                              "impact_assessment",
+                              "timeline",
+                              "related_entities",
+                              "recommended_actions"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "alert",
+                          "assessment"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "maxItems": 256
+                    },
+                    "proposed_tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "maxItems": 32
+                    }
+                  },
+                  "required": [
+                    "tenant_id",
+                    "target",
+                    "analysis_timestamp_ms",
+                    "model",
+                    "model_version",
+                    "assessment",
+                    "alerts"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "selected_tenant_id",
+                "target",
+                "sources",
+                "analysis"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "site_id",
+            "page_id",
+            "operation_id",
+            "parameters"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "site_id": {
+              "type": "string",
+              "maxLength": 36
+            },
+            "page_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "operation_id": {
+              "type": "string",
+              "enum": [
+                "soc.case.comment.plan"
+              ]
+            },
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "selected_tenant_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                },
+                "analysis": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "sha256"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "selected_tenant_id",
+                "analysis"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "site_id",
+            "page_id",
+            "operation_id",
+            "parameters"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "site_id": {
+              "type": "string",
+              "maxLength": 36
+            },
+            "page_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            },
+            "operation_id": {
+              "type": "string",
+              "enum": [
+                "soc.case.comment.write"
+              ]
+            },
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "selected_tenant_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                },
+                "plan": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "sha256"
+                  ],
+                  "additionalProperties": false
+                },
+                "recover_only": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "selected_tenant_id",
+                "plan"
               ],
               "additionalProperties": false
             }

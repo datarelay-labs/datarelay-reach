@@ -96,6 +96,7 @@ struct Chunk {
 }
 
 struct Read {
+    native_json: bool,
     summary: Map<String, Value>,
     uri: String,
     mime: String,
@@ -187,7 +188,15 @@ async fn read<S: ArtifactSource + ?Sized>(
     if !consistent {
         return Err(unavailable());
     }
-    if request.preview && !matches!(descriptor.mime.as_str(), "image/png" | "image/jpeg") {
+    let native_json = descriptor.spooled
+        && descriptor.mime == "application/json"
+        && metadata["source"] == "native_api"
+        && metadata["mime_source"] == "core_generated"
+        && metadata["scope"]["surface"] == "native_api";
+    if request.preview
+        && !native_json
+        && !matches!(descriptor.mime.as_str(), "image/png" | "image/jpeg")
+    {
         return Err(unavailable());
     }
     if request.preview && held > PREVIEW_LIMIT {
@@ -253,6 +262,7 @@ async fn read<S: ArtifactSource + ?Sized>(
             .await;
     }
     Ok(Read {
+        native_json,
         summary,
         uri: descriptor.uri,
         mime: descriptor.mime,
@@ -878,7 +888,7 @@ pub(crate) async fn serve<S: ArtifactSource + ?Sized>(
         offset,
         limit,
     };
-    let read = match read(source, member, &site, id, &request).await {
+    let mut read = match read(source, member, &site, id, &request).await {
         Ok(read) => read,
         Err(mut answer) => {
             // The kind is for a resource read to match against its URI; the tool's answer never shows it.
@@ -888,7 +898,21 @@ pub(crate) async fn serve<S: ArtifactSource + ?Sized>(
             return reply(answer);
         }
     };
-    if view {
+    // Native JSON files are Work/site resources even when served as chunks.
+    // Preserve the unqualified descriptor used by the store and resource reader.
+    if read.native_json {
+        let qualified = crate::pages::annotate(
+            json!({"data":{"uri":read.uri},"resource_uri":read.resource["uri"]}),
+            &site,
+            None,
+        );
+        read.uri = qualified["data"]["uri"]
+            .as_str()
+            .expect("qualified descriptor")
+            .to_owned();
+        read.resource["uri"] = qualified["resource_uri"].clone();
+    }
+    if view && !read.native_json {
         let mut facts = read.summary.clone();
         facts.insert("status".into(), json!("OK"));
         return BindingReply::Result(json!({

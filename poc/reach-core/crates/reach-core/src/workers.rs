@@ -8,6 +8,7 @@ mod native_fixture;
 mod native_worker;
 use native_worker::PinnedNative;
 mod public;
+mod public_soc;
 mod soc_analysis;
 use crate::evidence::{digest, Durable, EvidenceVault};
 use axum::http::HeaderMap;
@@ -97,6 +98,7 @@ pub(crate) struct Settings {
     pub idle: Duration,
     pub headless: bool,
     pub native_reads: bool,
+    pub native_write_tenants: Vec<String>,
     /// Saved sign-ins older than this are dropped (the Node `sessionState.maxAgeMs`).
     pub session_max_age_ms: u64,
     /// An open, signed-in session is saved this often while it runs (the Node `sessionState.periodicMs`).
@@ -428,6 +430,8 @@ struct Control {
     native_tenant: Mutex<Option<native_worker::NativeTenantBinding>>,
     native_scope_gate: tokio::sync::Mutex<()>,
     native_epoch: AtomicU64,
+    #[cfg(test)]
+    native_dispatches: AtomicUsize,
 }
 
 impl Control {
@@ -451,6 +455,8 @@ impl Control {
             native_tenant: Mutex::new(None),
             native_scope_gate: tokio::sync::Mutex::new(()),
             native_epoch: AtomicU64::new(0),
+            #[cfg(test)]
+            native_dispatches: AtomicUsize::new(0),
         }
     }
 
@@ -1566,6 +1572,10 @@ impl Workers {
         operation_guard: Option<Operation>,
         in_flight: Option<Arc<allocation::Allocation>>,
     ) -> PageOutcome {
+        #[cfg(test)]
+        if matches!(call.operation.as_str(), "native_read" | "native_effect") {
+            control.native_dispatches.fetch_add(1, Ordering::SeqCst);
+        }
         control.touch();
         let cancel = reach_supervisor::CancelToken::new();
         let forward = {

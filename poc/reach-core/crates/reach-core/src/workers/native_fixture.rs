@@ -1,4 +1,4 @@
-//! Real private Core -> Node Worker -> Chromium fixture. No public tool exposure.
+//! Synthetic Core -> Node Worker -> Chromium fixture, including Work dispatch.
 use super::*;
 use reach_gateway::{member::hash_invitation, sites::Kind};
 use sha2::{Digest, Sha256};
@@ -527,6 +527,7 @@ enum Fault {
     HistoricalPreviewBatch,
     HistoricalComparison,
     WorkTenantBinding,
+    PublicSoc(&'static str),
     SelectedInvestigation,
     CaseEvidence,
     ConfigReview(bool),
@@ -560,7 +561,8 @@ async fn run_fixture(mode: Fault) {
     let case_evidence = mode == Fault::CaseEvidence;
     let config_review = matches!(mode, Fault::ConfigReview(_));
     let selected_config = mode == Fault::ConfigReview(true);
-    let investigation = mode == Fault::SelectedInvestigation || receipt_epoch;
+    let public_soc = matches!(mode, Fault::PublicSoc(_));
+    let investigation = mode == Fault::SelectedInvestigation || receipt_epoch || public_soc;
     let selected_leaves = mode == Fault::SelectedAthLeaves;
     let review = mode == Fault::SelectedQueryReview || selected_leaves;
     let work_tenant = mode == Fault::WorkTenantBinding;
@@ -723,7 +725,7 @@ async fn run_fixture(mode: Fault) {
     let mut members = vec![
         json!({"id":"fixture-member","code_hash":hash_invitation("fixture-invitation-for-native-worker").unwrap()}),
     ];
-    if competing {
+    if competing || public_soc {
         members.push(json!({"id":"fixture-peer-member","code_hash":hash_invitation("fixture-invitation-for-native-peer").unwrap()}));
     }
     private_file(&roster, json!(members).to_string().as_bytes());
@@ -731,7 +733,7 @@ async fn run_fixture(mode: Fault) {
     fs::write(&config, json!({
         "listen":"127.0.0.1:0","origin":"https://reach.example","state_dir":root.path().join("state"),
         "state_key_file":key_file,"members_file":roster,"node":node,"openssl":openssl,
-        "worker_script":worker,"native_reads":true,
+        "worker_script":worker,"native_reads":true,"native_write_tenants":(if public_soc && mode!=Fault::PublicSoc("disabled") {vec!["tenant-a"]}else{vec![]}),
         "network":{"allow_cidrs":["127.0.0.1/32"],"allow_hosts":["127.0.0.1"],"approved_pins":[{"address":format!("127.0.0.1:{port}"),"pin_file":pin_file}]}
     }).to_string()).unwrap();
     let app = crate::assemble(
@@ -1154,6 +1156,19 @@ async fn run_fixture(mode: Fault) {
             .await
             .unwrap()
             .remove(0);
+        if let Fault::PublicSoc(variant) = mode {
+            Box::pin(public_fixture(
+                &app,
+                &scope,
+                &id,
+                &page,
+                variant,
+                &mut fixture,
+                &mut output,
+            ))
+            .await;
+            return;
+        }
         // Independent explicit native roster proof on two work allocations.
         // The saved browser sign-in is identical but does not confer proof.
         let selected_peer = if selected {
@@ -8431,4 +8446,406 @@ async fn run_fixture(mode: Fault) {
             std::panic::resume_unwind(error);
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "synthetic loopback DP and Chromium"]
+async fn public_soc_workflow() {
+    run_fixture(Fault::PublicSoc("normal")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "synthetic loopback DP and Chromium"]
+async fn public_soc_faults() {
+    for mode in ["disabled", "mismatch", "lost", "close"] {
+        run_fixture(Fault::PublicSoc(mode)).await;
+    }
+}
+
+async fn public_fixture(
+    app: &crate::Application,
+    scope: &reach_lease::work::Scope,
+    site: &str,
+    page: &str,
+    mode: &str,
+    fixture: &mut Fixture,
+    output: &mut BufReader<std::process::ChildStdout>,
+) {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use reach_gateway::{
+        mcp::{BindingReply, BindingRuntime, Identity, ToolCall},
+        member::console::portal::{Actor, Portal},
+    };
+    let workers = &app.workers;
+    let identity = Identity {
+        member: scope.member.clone(),
+        connection: "native-fixture".into(),
+    };
+    let call = |name, arguments| {
+        app.runtime.tool(ToolCall {
+            identity: &identity,
+            session: "synthetic",
+            name,
+            arguments,
+            deadline: fixture_bounds().deadline,
+            cancellation: fixture_bounds().cancellation,
+            resource_links: false,
+        })
+    };
+    let args = |op: &str, mut p: Value| {
+        p["selected_tenant_id"] = json!("tenant-a");
+        json!({"work_session":scope.work,"site_id":site,"page_id":page,"operation_id":op,"parameters":p})
+    };
+    let execute = |op: &str, p: Value| {
+        let pending = call("execute_operation", args(op, p));
+        async move {
+            let BindingReply::Status(body) = pending.await else {
+                panic!("expected status")
+            };
+            body
+        }
+    };
+    let pair = |r: &Value| json!({"id":r["id"],"sha256":r["sha256"]});
+    let reference = json!({"id":"12345678-1234-4123-8123-123456789aba1797468000000-YWVsbGEtc2VyLWZpeHR1cmU=","index":"aella-ser-fixture"});
+    let assessment = json!({"summary":"Synthetic observation","verdict":"unknown_inconclusive","confidence":40,
+        "key_findings":[{"text":"Observed","evidence":[reference]}],"supporting_evidence":[reference],"mitre_attack":[],
+        "investigation_reasoning":"Fixture only","impact_assessment":"Unknown","timeline":[],"related_entities":[],"recommended_actions":[]});
+    let analysis = json!({"tenant_id":"tenant-a","target":{"kind":"case","id":"case-tenant-a"},"analysis_timestamp_ms":now(),"model":"fixture","model_version":"1","assessment":assessment,"alerts":[{"alert":reference,"assessment":assessment}],"proposed_tags":["review"]});
+    let case = json!({"id":"case-tenant-a"});
+    let dummy = json!({"id":Uuid::new_v4(),"sha256":"a".repeat(64)});
+    let operations = [
+        ("soc.case.list", json!({})),
+        ("soc.case.inventory", case.clone()),
+        ("soc.alert.detail", reference.clone()),
+        ("soc.case.evidence", case.clone()),
+        (
+            "soc.analysis.admit",
+            json!({"analysis":analysis,"target":dummy,"sources":[]}),
+        ),
+        ("soc.case.comment.plan", json!({"analysis":dummy})),
+        ("soc.case.comment.write", json!({"plan":dummy})),
+    ];
+    let registry = &workers.settings.works;
+    let peer = registry.open(&scope.member, "other", "peer").unwrap();
+    let closed = registry
+        .open(&scope.member, &identity.connection, "closed")
+        .unwrap();
+    registry
+        .close(&scope.member, &identity.connection, &closed.id)
+        .unwrap();
+    let off = crate::runtime::CoreRuntime::new(app.auth.clone())
+        .with_works(registry.clone())
+        .with_plane(Arc::new(crate::tools::CorePlane {
+            registry: workers.settings.registry.clone(),
+            workers: workers.clone(),
+            work: String::new(),
+        }));
+    let stranger = Identity {
+        member: "fixture-peer-member".into(),
+        connection: identity.connection.clone(),
+    };
+    let control = workers
+        .pin_native(scope, site)
+        .await
+        .unwrap()
+        .control
+        .clone();
+    let dispatches = || control.native_dispatches.load(Ordering::SeqCst);
+    let before = dispatches();
+    for (op, p) in &operations {
+        let request = args(op, p.clone());
+        for (rt, who, code) in [
+            (&off, &identity, "ROUTE_UNAVAILABLE"),
+            (app.runtime.as_ref(), &stranger, "NOT_FOUND"),
+        ] {
+            let BindingReply::Status(v) = rt
+                .tool(ToolCall {
+                    identity: who,
+                    session: "synthetic",
+                    name: "execute_operation",
+                    arguments: request.clone(),
+                    deadline: fixture_bounds().deadline,
+                    cancellation: fixture_bounds().cancellation,
+                    resource_links: false,
+                })
+                .await
+            else {
+                panic!()
+            };
+            assert_eq!(v["status"], code, "{op} {v}");
+        }
+        for (work, code) in [(&peer.id, "FORBIDDEN"), (&closed.id, "NOT_FOUND")] {
+            let mut crossed = request.clone();
+            crossed["work_session"] = json!(work);
+            let BindingReply::Status(v) = call("execute_operation", crossed).await else {
+                panic!()
+            };
+            assert_eq!(v["status"], code, "{op} {v}");
+        }
+        let mut stale = scope.clone();
+        stale.generation += 1;
+        assert_eq!(
+            workers
+                .public_soc(&stale, &request, Value::Null, fixture_bounds())
+                .await["data"]["reason"],
+            "work_session_ended"
+        );
+        let mut extra = p.clone();
+        extra["extra"] = json!(true);
+        assert_eq!(execute(op, extra).await["status"], "INVALID_INPUT");
+        assert_eq!(
+            execute(&format!("internal.{op}"), p.clone()).await["status"],
+            "INVALID_INPUT"
+        );
+        let denied = execute(op, p.clone()).await;
+        assert_eq!(
+            denied["status"],
+            if mode == "disabled" && op.ends_with(".write") {
+                "WRITE_NOT_ENABLED"
+            } else {
+                "FORBIDDEN"
+            },
+            "{op} {denied}"
+        );
+        assert_eq!(
+            dispatches(),
+            before,
+            "{op} reached the Worker before verification"
+        );
+    }
+    assert_eq!(
+        execute("work.tenant.verify", json!({})).await["status"],
+        "OK"
+    );
+    assert_eq!(dispatches(), before + 1);
+    for (op, p) in &operations {
+        let mut foreign = args(op, p.clone());
+        foreign["parameters"]["selected_tenant_id"] = json!("tenant-b");
+        if op == &"soc.analysis.admit" {
+            foreign["parameters"]["analysis"]["tenant_id"] = json!("tenant-b");
+        }
+        let BindingReply::Status(v) = call("execute_operation", foreign).await else {
+            panic!()
+        };
+        assert_eq!(
+            v["status"],
+            if op.ends_with(".write") {
+                "WRITE_NOT_ENABLED"
+            } else {
+                "FORBIDDEN"
+            },
+            "{op} {v}"
+        );
+        assert_eq!(
+            dispatches(),
+            before + 1,
+            "{op} dispatched for a foreign tenant"
+        );
+    }
+    let read = |out: &mut BufReader<std::process::ChildStdout>| {
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    let stdin = fixture.0.stdin.as_mut().unwrap();
+    writeln!(stdin, "public-comment {mode}").unwrap();
+    assert_eq!(read(output)["ready"], true);
+    if mode == "normal" {
+        for (op, p) in &operations[..3] {
+            let v = execute(op, p.clone()).await;
+            assert_eq!(v["status"], "OK", "{op} {v}");
+        }
+        let mut src = reference.clone();
+        src["include_source"] = json!(true);
+        let raw = execute("soc.alert.detail", src).await;
+        assert_eq!(raw["status"], "OK", "{raw}");
+        assert!(raw["data"]["sha256"].is_string());
+    }
+    let evidence = execute("soc.case.evidence", case).await;
+    assert_eq!(evidence["status"], "OK", "{evidence}");
+    let inventory = &evidence["data"]["target_receipt"];
+    let bundle = &evidence["data"]["source_receipts"][0];
+    if mode == "normal" {
+        let id = bundle["id"].as_str().unwrap();
+        let uri = format!("isoc-artifact://download/{}/{site}/{id}", scope.work);
+        assert_eq!(bundle["uri"], uri);
+        let fetch = json!({"work_session":scope.work,"site_id":site,"id":id});
+        let BindingReply::Result(result) = call("artifact_fetch", fetch.clone()).await else {
+            panic!("expected resource")
+        };
+        let resource = &result["content"][0]["resource"];
+        assert_eq!(resource["uri"], format!("{uri}?offset=0"));
+        assert_eq!(result["structuredContent"]["uri"], uri);
+        let BindingReply::Result(view) = call("artifact_view", fetch.clone()).await else {
+            panic!("expected JSON resource")
+        };
+        assert_eq!(view["content"][0]["resource"]["uri"], uri);
+        assert_eq!(view["content"][0]["resource"]["blob"], resource["blob"]);
+        let bytes = STANDARD.decode(resource["blob"].as_str().unwrap()).unwrap();
+        assert_eq!(bundle["sha256"], format!("{:x}", Sha256::digest(&bytes)));
+        let doc: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(doc["work_session"], scope.work);
+        assert_eq!(doc["parameters"]["selected_tenant_id"], "tenant-a");
+        assert_eq!(
+            doc["request_sha256"],
+            format!(
+                "{:x}",
+                Sha256::digest(
+                    serde_json::to_vec(
+                        &json!({"operation":doc["operation"],"parameters":doc["parameters"]})
+                    )
+                    .unwrap()
+                )
+            )
+        );
+        for who in [
+            &stranger,
+            &Identity {
+                member: scope.member.clone(),
+                connection: "other".into(),
+            },
+        ] {
+            let BindingReply::Status(v) = app
+                .runtime
+                .tool(ToolCall {
+                    identity: who,
+                    session: "synthetic",
+                    name: "artifact_fetch",
+                    arguments: fetch.clone(),
+                    deadline: fixture_bounds().deadline,
+                    cancellation: fixture_bounds().cancellation,
+                    resource_links: false,
+                })
+                .await
+            else {
+                panic!()
+            };
+            assert!(matches!(
+                v["status"].as_str(),
+                Some("NOT_FOUND" | "FORBIDDEN")
+            ));
+        }
+        let sibling = registry
+            .open(&scope.member, &identity.connection, "separate")
+            .unwrap();
+        let mut other = fetch.clone();
+        other["work_session"] = json!(sibling.id);
+        let BindingReply::Status(refused) = call("artifact_fetch", other).await else {
+            panic!("cross-Work resource")
+        };
+        assert_eq!(refused["status"], "ARTIFACT_UNAVAILABLE");
+        let portal = crate::runtime::portal::MemberPortal {
+            runtime: app.runtime.clone(),
+            workers: workers.clone(),
+            enrollment: app.enrollment.clone(),
+        };
+        let actor = Actor {
+            member: scope.member.clone(),
+            fingerprint: app.auth.member_fingerprint(&scope.member).unwrap(),
+            cancelled: fixture_bounds().cancellation,
+        };
+        assert!(portal
+            .files(&actor)
+            .await
+            .unwrap()
+            .iter()
+            .any(|f| f.scope.work == scope.work && f.scope.id == id && f.sha == bundle["sha256"]));
+        let prefix = execute(
+            "soc.case.evidence",
+            json!({"target":pair(inventory),"sources":[pair(bundle)],"resume":false}),
+        )
+        .await;
+        assert_eq!(prefix["status"], "OK", "{prefix}");
+    }
+    let mut analysis = analysis;
+    analysis["analysis_timestamp_ms"] = json!(now());
+    let admitted = execute(
+        "soc.analysis.admit",
+        json!({"target":pair(inventory),"sources":[pair(bundle)],"analysis":analysis}),
+    )
+    .await;
+    assert_eq!(admitted["status"], "OK", "{admitted}");
+    for k in ["analysis", "review", "handoff"] {
+        assert!(admitted["data"][k]["sha256"].is_string())
+    }
+    let plan = execute(
+        "soc.case.comment.plan",
+        json!({"analysis":pair(&admitted["data"]["analysis"])}),
+    )
+    .await;
+    assert_eq!(plan["status"], "OK", "{plan}");
+    writeln!(stdin, "case-comment-count").unwrap();
+    assert_eq!(read(output)["writes"], 0);
+    let write = json!({"plan":pair(&plan["data"]["plan"])});
+    if mode == "normal" {
+        let before = dispatches();
+        let mut changed = write.clone();
+        changed["plan"]["sha256"] = json!("0".repeat(64));
+        assert_eq!(
+            execute("soc.case.comment.write", changed).await["status"],
+            "ARTIFACT_UNAVAILABLE"
+        );
+        assert_eq!(
+            execute("soc.case.comment.write", json!({"plan":pair(inventory)})).await["status"],
+            "FORBIDDEN"
+        );
+        assert_eq!(dispatches(), before);
+    }
+    let submit = || execute("soc.case.comment.write", write.clone());
+    let answer = if mode == "close" {
+        let runtime = app.runtime.clone();
+        let arguments = args("soc.case.comment.write", write.clone());
+        let pending = async move {
+            let who = Identity {
+                member: "fixture-member".into(),
+                connection: "native-fixture".into(),
+            };
+            let BindingReply::Status(v) = runtime
+                .tool(ToolCall {
+                    identity: &who,
+                    session: "synthetic",
+                    name: "execute_operation",
+                    arguments,
+                    deadline: fixture_bounds().deadline,
+                    cancellation: fixture_bounds().cancellation,
+                    resource_links: false,
+                })
+                .await
+            else {
+                panic!()
+            };
+            v
+        };
+        let close = async {
+            tokio::task::block_in_place(|| assert_eq!(read(output)["posted"], true));
+            registry
+                .close(&scope.member, &identity.connection, &scope.work)
+                .unwrap();
+            writeln!(stdin, "release-comment").unwrap();
+        };
+        let handle = tokio::spawn(pending);
+        close.await;
+        handle.await.unwrap()
+    } else {
+        submit().await
+    };
+    match mode {
+        "normal" => {
+            assert_eq!(answer["status"], "OK", "{answer}");
+            assert_eq!(answer["data"]["id"], "fixture-ai-comment");
+            assert_eq!(submit().await["status"], "REQUEST_ID_IN_USE");
+        }
+        "disabled" => assert_eq!(answer["status"], "WRITE_NOT_ENABLED"),
+        "close" => assert_eq!(answer["data"]["reason"], "work_session_ended"),
+        _ => {
+            assert_eq!(answer["status"], "OUTCOME_UNKNOWN", "{answer}");
+            assert_eq!(submit().await["status"], "OUTCOME_UNKNOWN");
+            let mut recover = write.clone();
+            recover["recover_only"] = json!(true);
+            let v = execute("soc.case.comment.write", recover).await;
+            assert_eq!(v["status"], "OUTCOME_UNKNOWN", "{v}");
+        }
+    }
+    writeln!(stdin, "case-comment-count").unwrap();
+    assert_eq!(read(output)["writes"], u64::from(mode != "disabled"));
 }

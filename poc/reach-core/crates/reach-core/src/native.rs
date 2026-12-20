@@ -17,10 +17,10 @@ pub(crate) use soc::{
     load_alert_comment_observations, load_alert_comment_plans, load_analysis_review,
     load_case_comment_plan, load_case_evidence_prefix, load_original_reference_projection,
     load_period_source_followup, load_selected_report_period, load_soc_handoff,
-    load_source_followup, package_from_receipts, valid_ser_source_batch, valid_source_bundle,
-    verify_soc_handoff, AlertCommentObservation, AnalysisSource, NativeSourceWitness, SocRead,
-    SourceFollowup, DURABLE_ANALYSIS_REVIEW_LIMIT, INLINE_ANALYSIS_REVIEW_LIMIT,
-    MAX_SER_SOURCE_BATCH,
+    load_source_followup, package_from_receipts, read_admitted_analysis, valid_ser_source_batch,
+    valid_source_bundle, verify_soc_handoff, writeback_capabilities, AlertCommentObservation,
+    AnalysisSource, NativeSourceWitness, SocRead, SourceFollowup, DURABLE_ANALYSIS_REVIEW_LIMIT,
+    INLINE_ANALYSIS_REVIEW_LIMIT, MAX_SER_SOURCE_BATCH,
 };
 
 use crate::{
@@ -354,6 +354,15 @@ fn public_preview_result(body: &Value, ath: bool, id: &str, start: u64, end: u64
         })
 }
 
+pub(crate) fn source(v: &Value) -> Option<AnalysisSource<'_>> {
+    Some(AnalysisSource {
+        id: v["id"].as_str().filter(|id| valid_id(id))?,
+        sha256: v["sha256"].as_str().filter(|s| valid_revision(s))?,
+    })
+}
+fn receipt(v: &Value) -> bool {
+    v.as_object().is_some_and(|o| o.len() == 2) && source(v).is_some()
+}
 fn operation_input(args: &Value) -> Option<Value> {
     if args.as_object()?.len() != 4 || !valid_id(args["page_id"].as_str()?) {
         return None;
@@ -377,6 +386,60 @@ fn operation_input(args: &Value) -> Option<Value> {
                 },
             }
             .input()
+        }
+        ("soc.case.list", 1) => SocRead::SelectedCases(tenant).input(),
+        ("soc.case.inventory", 2) => SocRead::SelectedCaseInventory {
+            tenant,
+            id: p["id"].as_str()?,
+        }
+        .input(),
+        ("soc.alert.detail", n) if n == 3 + usize::from(p.get("include_source").is_some()) => {
+            let id = p["id"].as_str()?;
+            let index = p["index"].as_str()?;
+            // Dated logical SER indexes carry a tenant. Opaque indexes still require
+            // an independently validated selected Alert and result tenant.
+            if index
+                .strip_prefix("aella-ser-")?
+                .starts_with(|c: char| c.is_ascii_digit())
+            {
+                soc::original_input(tenant, id, index)?;
+            }
+            match p.get("include_source") {
+                None | Some(Value::Bool(false)) => {
+                    SocRead::SelectedAlert { tenant, id, index }.input()
+                }
+                Some(Value::Bool(true)) => {
+                    SocRead::SelectedAlertSource { tenant, id, index }.input()
+                }
+                _ => None,
+            }
+        }
+        ("soc.case.evidence", 2) if valid_id(p["id"].as_str()?) => Some(p.clone()),
+        ("soc.case.evidence", 4)
+            if receipt(&p["target"])
+                && p["resume"].is_boolean()
+                && p["sources"]
+                    .as_array()
+                    .is_some_and(|a| (1..=128).contains(&a.len()) && a.iter().all(receipt)) =>
+        {
+            Some(p.clone())
+        }
+        ("soc.analysis.admit", 4)
+            if receipt(&p["target"])
+                && p["sources"]
+                    .as_array()
+                    .is_some_and(|a| a.len() <= 256 && a.iter().all(receipt))
+                && soc::valid_public_analysis(&p["analysis"], tenant) =>
+        {
+            Some(p.clone())
+        }
+        ("soc.case.comment.plan", 2) if receipt(&p["analysis"]) => Some(p.clone()),
+        ("soc.case.comment.write", n)
+            if n == 2 + usize::from(p.get("recover_only").is_some())
+                && p.get("recover_only").is_none_or(Value::is_boolean)
+                && receipt(&p["plan"]) =>
+        {
+            Some(p.clone())
         }
         ("soc.original_reference", 3) => {
             soc::original_input(tenant, p["id"].as_str()?, p["index"].as_str()?)
@@ -479,6 +542,13 @@ pub(crate) async fn public_read(
     else {
         return status("ROUTE_UNAVAILABLE");
     };
+    if name == "execute_operation"
+        && args["operation_id"]
+            .as_str()
+            .is_some_and(|op| op.starts_with("soc.") && op != "soc.original_reference")
+    {
+        return BindingReply::Status(plane.public_soc(scope, &args, input, bounds).await);
+    }
     if let Err(answer) = pages::ready_site(plane, member, site).await {
         return answer;
     }
@@ -752,5 +822,38 @@ mod tests {
             assert_ne!(answer["status"], "OK");
         }
         assert!(fake.world.lock().unwrap().page_calls.is_empty());
+    }
+}
+
+#[test]
+fn public_soc_allowlist() {
+    let foreign = json!({"site_id":"s","page_id":"p","operation_id":"soc.alert.detail","parameters":{
+        "selected_tenant_id":"1".repeat(32),"id":"a","index":format!("aella-ser-2026.12.17-{}","2".repeat(32))}});
+    assert!(operation_input(&foreign).is_none());
+    for (op, p) in [
+        ("soc.case.list", json!({})),
+        ("soc.case.inventory", json!({"id":"case-a"})),
+        ("soc.case.evidence", json!({"id":"case-a"})),
+        (
+            "soc.alert.detail",
+            json!({"id":"a","index":"aella-ser-fixture"}),
+        ),
+        (
+            "soc.case.comment.plan",
+            json!({"analysis":{"id":"a","sha256":"a".repeat(64)}}),
+        ),
+        (
+            "soc.case.comment.write",
+            json!({"plan":{"id":"a","sha256":"a".repeat(64)}}),
+        ),
+    ] {
+        let mut a = json!({"site_id":"s","page_id":"p","operation_id":op,"parameters":p});
+        a["parameters"]["selected_tenant_id"] = json!("tenant-a");
+        assert!(operation_input(&a).is_some(), "{op}");
+        a["parameters"]["extra"] = json!(true);
+        assert!(operation_input(&a).is_none());
+        a["parameters"].as_object_mut().unwrap().remove("extra");
+        a["operation_id"] = json!(format!("internal.{op}"));
+        assert!(operation_input(&a).is_none());
     }
 }

@@ -1,0 +1,299 @@
+//! Public Work operations. Only validated SocRead inputs cross the Worker boundary.
+use super::*;
+use crate::{
+    native::{source, NativeScheduleTransport},
+    pages::Bounds,
+    tools::status,
+};
+use reach_lease::work::Scope;
+use sha2::{Digest, Sha256};
+
+const PLAN: &str = "reach-case-comment-plan-v1";
+
+impl Workers {
+    pub(crate) async fn public_soc(
+        &self,
+        scope: &Scope,
+        args: &Value,
+        input: Value,
+        bounds: Bounds,
+    ) -> Value {
+        let op = args["operation_id"].as_str().unwrap_or_default();
+        let site = args["site_id"].as_str().unwrap_or_default();
+        let page = args["page_id"].as_str().unwrap_or_default();
+        let p = &args["parameters"];
+        let tenant = p["selected_tenant_id"].as_str().unwrap_or_default();
+        let write = op == "soc.case.comment.write";
+        if !self.settings.native_reads {
+            return status("ROUTE_UNAVAILABLE");
+        }
+        if !self.settings.works.current(scope) {
+            return crate::work::ended(&scope.work);
+        }
+        let enabled = self
+            .settings
+            .native_write_tenants
+            .iter()
+            .any(|t| t == tenant);
+        if write && !enabled {
+            return status("WRITE_NOT_ENABLED");
+        }
+        let Some(pin) = self.pin_native(scope, site).await else {
+            return self.finish_native_scope(scope, status("ROUTE_UNAVAILABLE"));
+        };
+        let current = || pin.tenant_current(page, tenant);
+        if !current() {
+            return status("FORBIDDEN");
+        }
+        let check = || {
+            if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
+                Err("DEADLINE_REACHED")
+            } else if !current() {
+                Err("ROUTE_UNAVAILABLE")
+            } else {
+                Ok(())
+            }
+        };
+        let result = self.dispatch_soc(&pin, args, input, &bounds, check).await;
+        let mut answer = result.unwrap_or_else(status);
+        if !pin.current().await || check().is_err() {
+            return self.finish_native_scope(
+                scope,
+                status(if write {
+                    "OUTCOME_UNKNOWN"
+                } else {
+                    check().err().unwrap_or("ROUTE_UNAVAILABLE")
+                }),
+            );
+        }
+        if write && answer["status"] == "VERIFIED" {
+            answer["status"] = json!("OK");
+            answer["data"]["readback"] = json!("VERIFIED");
+        }
+        if answer["status"] == "OK" {
+            answer["data"]["writeback"] = crate::native::writeback_capabilities();
+            if enabled {
+                answer["data"]["writeback"]["case"]["public_writable_fields"] = json!(["comment"]);
+            }
+            answer["data"]["provenance_scope"] = json!({"work_session":scope.work,"selected_tenant_id":tenant,"operation":op,
+                "request_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(args).expect("JSON request")))});
+            answer["site_id"] = json!(site);
+            answer["page_id"] = json!(page);
+        }
+        self.finish_native_artifact(scope, answer)
+    }
+
+    async fn dispatch_soc(
+        &self,
+        pin: &PinnedNative<'_>,
+        args: &Value,
+        input: Value,
+        bounds: &Bounds,
+        check: impl Fn() -> Result<(), &'static str> + Copy,
+    ) -> Result<Value, &'static str> {
+        let scope = pin.scope;
+        let site = pin.site;
+        let page = args["page_id"].as_str().ok_or("INVALID_INPUT")?;
+        let p = &args["parameters"];
+        let tenant = p["selected_tenant_id"].as_str().ok_or("INVALID_INPUT")?;
+        let op = args["operation_id"].as_str().ok_or("INVALID_INPUT")?;
+        let allocation = soc_analysis::allocation_digest(scope, &pin.lease, &pin.record);
+        let sources = || {
+            p["sources"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(source)
+                .collect::<Option<Vec<_>>>()
+                .ok_or("INVALID_INPUT")
+        };
+        check()?;
+
+        let value = match op {
+            "soc.case.list" | "soc.case.inventory" | "soc.alert.detail" => {
+                self.collect_soc(
+                    pin,
+                    page,
+                    input,
+                    bounds.clone(),
+                    1,
+                    None,
+                    None,
+                    p["include_source"] != true,
+                )
+                .await
+            }
+            "soc.case.evidence" => {
+                if let Some(id) = p["id"].as_str() {
+                    self.native_soc_case_evidence(scope, site, page, tenant, id, bounds.clone())
+                        .await
+                } else {
+                    let target = source(&p["target"]).ok_or("INVALID_INPUT")?;
+                    let prefix = sources()?;
+                    let answer = self
+                        .native_soc_case_evidence_prefix(
+                            scope,
+                            site,
+                            page,
+                            tenant,
+                            &target,
+                            &prefix,
+                            bounds.clone(),
+                        )
+                        .await;
+                    if answer["status"] != "OK" || p["resume"] != true {
+                        answer
+                    } else {
+                        check()?;
+                        self.native_soc_resume_case_evidence(
+                            scope,
+                            site,
+                            page,
+                            tenant,
+                            &target,
+                            prefix.last().ok_or("INVALID_INPUT")?,
+                            bounds.clone(),
+                        )
+                        .await
+                    }
+                }
+            }
+            "soc.analysis.admit" => {
+                let target = source(&p["target"]).ok_or("INVALID_INPUT")?;
+                let analysis = self
+                    .native_soc_analysis_artifact(
+                        scope,
+                        site,
+                        page,
+                        tenant,
+                        &target,
+                        &sources()?,
+                        &serde_json::to_vec(&p["analysis"]).map_err(|_| "INVALID_INPUT")?,
+                        bounds.clone(),
+                    )
+                    .await;
+                if analysis["status"] != "OK" {
+                    return Ok(analysis);
+                }
+                check()?;
+                let a = source(&analysis["data"]).ok_or("ARTIFACT_UNAVAILABLE")?;
+                let review = self
+                    .native_soc_analysis_review_artifact(
+                        scope,
+                        site,
+                        page,
+                        tenant,
+                        &a,
+                        bounds.clone(),
+                    )
+                    .await;
+                if review["status"] != "OK" {
+                    return Ok(review);
+                }
+                check()?;
+                let r = source(&review["data"]).ok_or("ARTIFACT_UNAVAILABLE")?;
+                let handoff = self
+                    .native_soc_reviewed_handoff(scope, site, page, tenant, &a, &r, bounds.clone())
+                    .await;
+                if handoff["status"] != "OK" {
+                    return Ok(handoff);
+                }
+                json!({"status":"OK","data":{"analysis":analysis["data"],"review":review["data"],"handoff":handoff["data"],"provenance":"external_analysis","native_verdict":false,"effect":"none"}})
+            }
+            "soc.case.comment.plan" => {
+                let a = source(&p["analysis"]).ok_or("INVALID_INPUT")?;
+                let plan = self
+                    .case_comment_pinned(pin, page, tenant, &a, bounds.clone(), true, None)
+                    .await;
+                if plan["status"] != "OK" {
+                    return Ok(plan);
+                }
+                let request = Uuid::new_v4();
+                let doc = json!({"format":PLAN,"request_id":request,"work_session":scope.work,"work_generation":scope.generation,
+                        "allocation_sha256":allocation,"worker_generation":pin.generation,"control_epoch":pin.control_epoch,
+                        "site_id":site,"page_id":page,"tenant":tenant,"analysis":p["analysis"],"case_id":plan["data"]["preview"]["parameters"]["id"],"worker_plan":plan["data"]["worker_plan"]});
+                let artifacts = pin.artifacts().await.ok_or("ROUTE_UNAVAILABLE")?;
+                check()?;
+                let reply = tokio::task::block_in_place(|| {
+                    artifacts.lock().unwrap().store_generated_json(&doc, check)
+                });
+                let receipt = reply
+                    .data
+                    .filter(|_| reply.status == "OK")
+                    .ok_or(reply.status)?;
+                let receipt = crate::pages::annotate(json!({"data":receipt}), site, Some(page))
+                    ["data"]
+                    .clone();
+                json!({"status":"OK","data":{"plan":receipt,"request_id":request,"preview":plan["data"]["preview"],"effect":"none"}})
+            }
+            "soc.case.comment.write" => {
+                let receipt = source(&p["plan"]).ok_or("INVALID_INPUT")?;
+                let artifacts = pin.artifacts().await.ok_or("ROUTE_UNAVAILABLE")?;
+                let doc = tokio::task::block_in_place(|| {
+                    crate::native::read_admitted_analysis(&mut artifacts.lock().unwrap(), &receipt)
+                })?;
+                if doc["format"] != PLAN
+                    || doc["allocation_sha256"] != allocation
+                    || doc["tenant"] != tenant
+                    || doc["site_id"] != site
+                    || doc["page_id"] != page
+                    || doc["work_session"] != scope.work
+                    || doc["work_generation"] != scope.generation
+                {
+                    return Err("FORBIDDEN");
+                }
+                let request = serde_json::from_value::<Uuid>(doc["request_id"].clone())
+                    .map_err(|_| "INVALID_INPUT")?;
+                let a = source(&doc["analysis"]).ok_or("INVALID_INPUT")?;
+                let id = doc["case_id"].as_str().ok_or("INVALID_INPUT")?;
+                check()?;
+                if p["recover_only"] == true {
+                    self.native_soc_comment_batch(
+                        scope,
+                        site,
+                        page,
+                        tenant,
+                        &[(request, id, a)],
+                        true,
+                        bounds.clone(),
+                    )
+                    .await
+                } else {
+                    if doc["worker_generation"] != pin.generation
+                        || doc["control_epoch"] != pin.control_epoch
+                    {
+                        return Err("FORBIDDEN");
+                    }
+                    let key = reach_state::native_intent::NativeIntentKey::from_state_key(
+                        &self.settings.state_key,
+                    );
+                    match pin.ledger().native_receipt(&key, request) {
+                        Ok(Some(_)) => return Err("REQUEST_ID_IN_USE"),
+                        Ok(None) => {}
+                        Err(_) => return Err("OUTCOME_UNKNOWN"),
+                    }
+                    if !matches!(pin.ledger().recover_native(&key, request), Ok(None)) {
+                        return Err("OUTCOME_UNKNOWN");
+                    }
+                    let answer = self
+                        .case_comment_pinned(
+                            pin,
+                            page,
+                            tenant,
+                            &a,
+                            bounds.clone(),
+                            false,
+                            Some((request, Some(&doc["worker_plan"]))),
+                        )
+                        .await;
+                    if answer["status"] == "PENDING" {
+                        return Err("OUTCOME_UNKNOWN");
+                    }
+                    answer
+                }
+            }
+            _ => return Err("INVALID_INPUT"),
+        };
+        Ok(value)
+    }
+}

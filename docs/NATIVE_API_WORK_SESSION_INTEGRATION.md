@@ -88,3 +88,53 @@ Until all five are done on the exact PR #98 candidate, WS4 stays open.
 ## 7. Native development integration update (2026-12-17)
 
 Owner-approved PR #92 (ace0597) incorporation into PR #98 now connects the shared registry, Native Scope routing, exact work lease/ledger transactions, temporary artifact provenance and the existing opt-in native_preview_query to work_scoped. Private effect methods and the historical execute_operation catalog are not promoted to the public Core tool surface. The required-mode native omission test is included in the runtime suite. No production change. The strict inherited-tenant/verified-tenant binding and real two-work approved DP acceptance remain outstanding. The earlier section records the platform lane's historical pre-integration state. WS4 and WS5 remain open.
+
+## 8. N5W public Work operations (F0, synthetic only)
+
+The opt-in Core profiles serve one Work-scoped `execute_operation`. Set
+`native_reads` to true only for approved DP use. With it off the operation is
+unavailable. Browser and IronRDP remain independent. First run
+`work.tenant.verify` with `selected_tenant_id` on the same Work, site and page.
+A saved browser sign-in supplies no proof. Pass that tenant on every call.
+The closed parameter shapes live in `poc/mcp/contract/work_operation.json`.
+ATH inventory, detail and lifecycle and `soc.original_reference` remain available.
+
+| Operation | Parameters beyond the tenant and result |
+|---|---|
+| `soc.case.list` | Bounded selected Case list |
+| `soc.case.inventory` | Case `id`, associated Alerts and relation revision |
+| `soc.alert.detail` | Exact SER `index` and `id`. Optional `include_source: true` stores bounded native JSON |
+| `soc.case.evidence` | Case `id` returns inventory and ordered source bundle receipts. For a retained prefix supply `target`, ordered `sources` and `resume: false`. Use `resume: true` to collect the next segment and append its source receipts. Caller offsets have no authority |
+| `soc.analysis.admit` | Inventory or Alert `target`, ordered `sources`, external `analysis` including model, timestamp, assessment, evidence references, Alert assessments and optional proposed tags. Returns analysis, review and handoff receipts. Review may re-read evidence. No DP mutation |
+| `soc.case.comment.plan` | An admitted Case `analysis` receipt produces a preview and immutable plan. No POST |
+| `soc.case.comment.write` | A `plan` receipt selects one ledger request. Only `recover_only: true` requests read-only reconciliation |
+
+Pass only `id` and `sha256` from each Core receipt. Small reads return inline
+(up to 16 KiB). Larger reads and requested sources use the Work Artifact Engine.
+Fetch with `artifact_fetch` in that Work, or use `artifact_view` for supported
+media. Member Portal Evidence lists the same live files. N6 scopes each URI as
+`isoc-artifact://download/<ws_…>/<site>/<id>`. Evidence records Work, tenant,
+operation and request digest. The receipt SHA-256 covers the actual stored bytes.
+Coverage describes observed evidence only. SER source does not prove original
+event coverage. External verdicts and proposed tags remain analyst content.
+
+`native_write_tenants` is a Core JSON array of exact DP tenant IDs. Omitted or
+`[]` denies every comment write with `WRITE_NOT_ENABLED`. It grants no authority.
+The live allocation, page proof, source checks, actor, build and revisions must
+still match. A verified POST returns the assigned ID and independent readback.
+A used plan cannot POST again. On `OUTCOME_UNKNOWN` preserve the plan and use
+recovery only. Never automatically submit a replacement. A missing assigned ID
+or mismatched readback cannot establish success. Closing Work mid-call returns
+`work_session_ended` with unknown effect.
+
+| DP field | Case | Alert |
+|---|---|---|
+| Summary | unsupported | unsupported |
+| Verdict | unsupported | unsupported |
+| Key Findings | unsupported | unsupported |
+| Tags | unverified | unverified |
+| Comment | supported (comment), gated | observation only |
+
+Only synthetic loopback fixtures exercise this integration. Real DP qualification,
+a dedicated test tenant ID, dev login, config changes and any real POST require
+separate Owner approval. No deployment or real tenant is selected here.

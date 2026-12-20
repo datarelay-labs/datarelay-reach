@@ -84,6 +84,8 @@ enum Target {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct AgentAnalysis {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    proposed_tags: Vec<String>,
     tenant_id: String,
     target: Target,
     analysis_timestamp_ms: u64,
@@ -228,7 +230,9 @@ fn package_iter(
         return None;
     }
     let analysis: AgentAnalysis = serde_json::from_slice(analysis_json).ok()?;
-    if analysis.tenant_id != tenant
+    if analysis.proposed_tags.len() > 32
+        || !analysis.proposed_tags.iter().all(|s| bounded_text(s, 128))
+        || analysis.tenant_id != tenant
         || analysis.analysis_timestamp_ms == 0
         || analysis.analysis_timestamp_ms > now_ms
         || now_ms > MAX_SAFE
@@ -880,12 +884,20 @@ pub(crate) fn original_evidence(p: &Value, body: &Value) -> Result<Value, &'stat
     )
 }
 
+pub(crate) fn valid_public_analysis(v: &Value, tenant: &str) -> bool {
+    serde_json::from_value::<AgentAnalysis>(v.clone()).is_ok_and(|a| {
+        a.tenant_id == tenant
+            && a.proposed_tags.len() <= 32
+            && a.proposed_tags.iter().all(|t| bounded_text(t, 128))
+    })
+}
+
 pub(crate) fn writeback_capabilities() -> Value {
     let path = |comment: &str| {
         json!({"summary":"unsupported","verdict":"unsupported","key_findings":"unsupported",
         "tags":"unverified","comment":comment,"public_writable_fields":[]})
     };
-    json!({"case":path("private_create_and_reconcile"),"alert":path("observation_only"),
+    json!({"case":path("supported (comment)"),"alert":path("observation_only"),
         "external_analysis_is_dp_verdict":false})
 }
 

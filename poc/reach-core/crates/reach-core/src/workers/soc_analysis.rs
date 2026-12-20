@@ -1,5 +1,5 @@
 //! Private admission of externally authored analysis against Core-produced
-//! source receipts. No DP write permit or public MCP registration.
+//! source receipts. Public comment dispatch additionally requires a sealed plan.
 use super::*;
 use crate::native::{
     load_alert_comment_observation, load_alert_comment_observation_page,
@@ -189,13 +189,13 @@ impl Workers {
             source,
             bounds,
             worker_plan,
-            execute,
+            execute.map(|id| (id, None)),
         )
         .await
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn case_comment_pinned(
+    pub(super) async fn case_comment_pinned(
         &self,
         transport: &PinnedNative<'_>,
         page: &str,
@@ -203,7 +203,7 @@ impl Workers {
         source: &AnalysisSource<'_>,
         bounds: crate::pages::Bounds,
         worker_plan: bool,
-        execute: Option<Uuid>,
+        execute: Option<(Uuid, Option<&Value>)>,
     ) -> Value {
         let scope = transport.scope;
         let site = transport.site;
@@ -289,19 +289,22 @@ impl Workers {
                         let key = reach_state::native_intent::NativeIntentKey::from_state_key(
                             &self.settings.state_key,
                         );
-                        let answer = crate::native::ScheduleExecution {
+                        let (request, expected) = execute.expect("checked");
+                        let execution = crate::native::ScheduleExecution {
                             store: &self.settings.store,
                             ledger: transport.ledger(),
                             key: &key,
                             lease: &transport.lease,
                             site: &transport.record,
                             page,
-                            request: execute.expect("checked"),
+                            request,
                             parameters,
                             bounds,
-                        }
-                        .run_case_comment(transport)
-                        .await;
+                        };
+                        let answer = match expected {
+                            Some(plan) => execution.run_planned_comment(transport, plan).await,
+                            None => execution.run_case_comment(transport).await,
+                        };
                         self.finish_native_scope(scope, answer)
                     }
                     Ok(data) if worker_plan => {
@@ -451,7 +454,7 @@ impl Workers {
                     source,
                     bounds.clone(),
                     false,
-                    Some(*request),
+                    Some((*request, None)),
                 )
                 .await
             };

@@ -37,10 +37,11 @@ const evidenceRefs=tenant=>Array.from({length:caseEvidenceFault==="empty"||caseE
   ({_id:"case-evidence-"+tenant+"-"+i,_index:i===4?"aella-ser-fixture-other":"aella-ser-fixture"}));
 // Only the explicitly enabled loopback test has a writable Case and an
 // explicit tenant-detail organization witness. All other selected fixtures remain read-only.
-let commentFixture=false,commentWrites=0;
+let commentFixture=false,commentWrites=0,commentFault="normal";
 let alertReadbackComments;
 const analystNote={_id:"analyst-note",case_id:"case-tenant-a",user:"fixture-analyst",comment:"Existing analyst note"};
 const fixtureComments=[analystNote];
+let releaseComment;
 
 const primaryIdentity={name:"fixture",user_id:"fixture-user",user_role:selectedMode?"root":"tenant",
  ...(selectedMode?{}:{cust_id:"tenant-fixture"}),org_id:"org-fixture"};
@@ -225,7 +226,14 @@ const server=https.createServer({key,cert},async(req,res)=>{
           !/^DataRelay Reach \| External AI assessment \(not native AI verdict\)\nArtifact SHA-256: [a-f0-9]{64}\n/u.test(body.comment)||
           fixtureComments.length!==1)return json({},409);
        const item={_id:"fixture-ai-comment",case_id:"case-tenant-a",user:identity.user_id,comment:body.comment};
-       fixtureComments.push(item);return json({data:item},201);
+       fixtureComments.push(item);
+       if(commentFault==="lost")return json({},503);
+       if(commentFault==="mismatch")fixtureComments[1]={...item,comment:"different text"};
+       if(commentFault==="close"){
+         process.stdout.write(JSON.stringify({posted:true})+"\n");
+         await new Promise(resolve=>releaseComment=resolve);
+       }
+       return json({data:item},201);
      }
    }
    if(req.method!=="GET"){selectedEffects++;return json({},403);}
@@ -590,6 +598,11 @@ commands.on("line",line=>{
  if(line.startsWith("alert-readback ")){
    const value=JSON.parse(line.slice("alert-readback ".length));
    alertReadbackComments=value===null?undefined:value;
+   process.stdout.write(JSON.stringify({ready:true})+"\n");
+ }
+ if(line==="release-comment")releaseComment?.();
+ if(line.startsWith("public-comment ")){
+   commentFixture=true;commentFault=line.split(" ")[1];
    process.stdout.write(JSON.stringify({ready:true})+"\n");
  }
  if(line==="case-comment-fixture"){commentFixture=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}

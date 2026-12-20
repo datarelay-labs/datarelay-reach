@@ -121,6 +121,16 @@ pub(crate) trait Plane: Send + Sync {
     fn link(&self, id: &str) -> String;
     /// The pages the member's open browser for the site has now; `None` when that site is not open.
     fn pages<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, Option<Vec<String>>>;
+    fn public_soc<'a>(
+        &'a self,
+        scope: &'a reach_lease::work::Scope,
+        args: &'a Value,
+        input: Value,
+        bounds: crate::pages::Bounds,
+    ) -> BoxFuture<'a, Value> {
+        let _ = (scope, args, input, bounds);
+        Box::pin(async { status("ROUTE_UNAVAILABLE") })
+    }
     fn native_page_call<'a>(
         &'a self,
         scope: &'a reach_lease::work::Scope,
@@ -1086,6 +1096,18 @@ impl Plane for CorePlane {
         Box::pin(self.workers.close_public(member, &self.work))
     }
 
+    fn public_soc<'a>(
+        &'a self,
+        scope: &'a reach_lease::work::Scope,
+        args: &'a Value,
+        input: Value,
+        bounds: crate::pages::Bounds,
+    ) -> BoxFuture<'a, Value> {
+        if scope.work != self.work {
+            return Box::pin(async { status("ROUTE_UNAVAILABLE") });
+        }
+        Box::pin(self.workers.public_soc(scope, args, input, bounds))
+    }
     fn native_page_call<'a>(
         &'a self,
         scope: &'a reach_lease::work::Scope,
