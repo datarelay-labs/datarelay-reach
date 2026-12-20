@@ -4,7 +4,7 @@ F03 extends the existing server-rendered member console. This branch is unqualif
 
 ## G1 development consumer
 
-The Owner approved `@datarelay-labs/foundation@0.1.0-rc.3` for development and verification. Earlier distribution findings below describe previous stages. Production adoption, release approval and real-user qualification remain open.
+The Owner approved `@datarelay-labs/foundation@0.1.0-rc.3` for development and verification, then approved a private `0.1.0-rc.4` (Foundation main `8aac1c76e9cdf418ef3fcacacecf4684ff361d7c`, `UNLICENSED`, Private RC Publication run 50604212318) that adds AdministrationHub. Reach pins `0.1.0-rc.4`. Earlier distribution findings below describe previous stages. Production adoption, release approval and real-user qualification remain open.
 
 The island in `poc/reach-core/portal-ui` expects a server-rendered fallback in `#reach-root`, a sibling `script#reach-model[type="application/json"]`, deferred script `/native-login/member/assets/portal.js` and stylesheet `/native-login/member/assets/portal.css`. G2 must escape every less-than character in serialized JSON as `\u003c`, use the exact header in `csp.json`, and serve the reviewed dist bytes. The bundle uses no inline bootstrap, client API or session store. Missing, malformed and out-of-version models leave the fallback intact. The viewer remains separate.
 

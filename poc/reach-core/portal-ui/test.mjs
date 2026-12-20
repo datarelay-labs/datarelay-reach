@@ -287,8 +287,37 @@ test("Chromium", async (t) => {
             ...m.cards.map((c) => c.title),
             ...(m.readiness?.length ? ["Readiness"] : []),
           ]);
-        if (m.tasks)
-          assert.deepEqual(headings, [...new Set(m.tasks.map((t) => t.group))]);
+        if (m.tasks && !m.tasks.length) {
+          assert.equal(await p.locator("[data-testid=foundation-administration-hub]").count(), 0);
+          assert.deepEqual(headings, []);
+        }
+        if (m.tasks?.length) {
+          // The Foundation Administration Hub owns the four group headings and their order.
+          assert.deepEqual(headings, [
+            "Access & security",
+            "Platform & network",
+            "Lifecycle & recovery",
+            "Operations & audit",
+          ]);
+          assert.equal(await p.locator("[data-testid=foundation-administration-hub]").count(), 1);
+          assert.equal(await p.locator(".dr-admin-hub__group").count(), 4);
+          // Members can only read this view: no Open or Manage action may be offered.
+          assert.equal(await p.locator(".dr-admin-hub button").count(), 0);
+          assert.equal(await p.locator(".dr-admin-hub a").count(), 0);
+          // Every task stays in the group the Core put it in, with the Core's own text.
+          const ids = {
+            "Access & Security": "access-security",
+            "Platform & Network": "platform-network",
+            "Lifecycle & Recovery": "lifecycle-recovery",
+            "Operations & Audit": "operations-audit",
+          };
+          for (const task of m.tasks) {
+            const group = p.locator(`.dr-admin-hub__group[data-group-id="${ids[task.group]}"]`);
+            const text = await group.locator(".dr-card", { hasText: task.label }).textContent();
+            assert.ok(text.includes(task.description));
+            assert.ok(text.includes(task.availability.replace("_", " ")));
+          }
+        }
         if (m.nav.length)
           assert.equal(
             await p.locator("[aria-current=page]").innerText(),

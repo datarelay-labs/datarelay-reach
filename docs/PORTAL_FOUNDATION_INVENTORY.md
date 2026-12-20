@@ -4,7 +4,7 @@ Historical PH1 observation: source inventory for the sampled boundaries; PH1 rem
 
 ## G1 verified package surface for development
 
-The approved GitHub Packages umbrella is `@datarelay-labs/foundation@0.1.0-rc.3` with React 19.3.1. This supersedes the distribution uncertainty in the historical source survey below for development only. See [the G1 adapter and build procedure](PORTAL_F03.md#g1-development-consumer). ThemeRoot and the umbrella stylesheet provide theme and tokens throughout. Member routes use ProductShell with server navigation and a sign-out form.
+The approved GitHub Packages umbrella is `@datarelay-labs/foundation@0.1.0-rc.4` (Foundation main `8aac1c76`, private, `UNLICENSED`; rc.3 before it) with React 19.3.1. This supersedes the distribution uncertainty in the historical source survey below for development only. See [the G1 adapter and build procedure](PORTAL_F03.md#g1-development-consumer). ThemeRoot and the umbrella stylesheet provide theme and tokens throughout. Member routes use ProductShell with server navigation and a sign-out form.
 
 | Screen | Foundation use and server projection |
 | --- | --- |
@@ -13,12 +13,12 @@ The approved GitHub Packages umbrella is `@datarelay-labs/foundation@0.1.0-rc.3`
 | 03 AI clients | Card and Button for address copy, guides and confirmed grant revocation |
 | 04 Sessions | Alert, Card, StatusBadge and Button for Work and desktop control |
 | 05 Evidence | Alert, Card and Button for scoped download, retention and deletion |
-| 06 Administration | AdminTaskCatalog per group with showUnavailable and no onOpen |
+| 06 Administration | AdministrationHub (productId reach, showUnavailable, showHeader=false, no onOpen); Core group titles map to the four Foundation group ids; read-only tasks use access view, unsupported ones stay unavailable |
 | 07 Login | AuthLayout, TextField, Button and Alert for invitation POST. LoginForm assumes a password |
 | 08 Target login | Card, Button and EmptyState for trusted links and reconnect. No viewer replacement |
 | 09 Product and docs | Card around the existing public constants outside ProductShell |
 
-AdministrationHub, STANDARD_ADMINISTRATION_TASKS and createStandardAdministrationTasks need a newer published RC. The rc.3 catalog accepts group but does not display group headings. The four headings and catalog calls are isolated in src/pages/administration.tsx. English copy differs from the Korean mock. Reauthentication deadlines, approval times, revocation previews and tab hints have no backing projection. There are no MFA, role, member-management, upgrade, backup or restore actions. Native availability follows Core. Fixtures are synthetic and establish no live interoperability.
+AdministrationHub is applied from rc.4. Its four group titles and descriptions are fixed Foundation (Control reference) text, so a group description can be wider than what the Reach member view offers; the task cards carry the Reach status and text. STANDARD_ADMINISTRATION_TASKS and createStandardAdministrationTasks are not used because Reach has no Control task ids. The four headings and the Hub call are isolated in src/pages/administration.tsx. English copy differs from the Korean mock. Reauthentication deadlines, approval times, revocation previews and tab hints have no backing projection. There are no MFA, role, member-management, upgrade, backup or restore actions. Native availability follows Core. Fixtures are synthetic and establish no live interoperability.
 
 ## Observed Reach authority and gaps
 
