@@ -80,6 +80,7 @@ pub(crate) fn access<E: Env>(
                 scope,
                 kind: artifact_kind(item),
                 sha: text("sha256"),
+                mime: text("mime_type"),
                 bytes: item["bytes"].as_u64().ok_or("UNAVAILABLE")?,
                 expires: text("expires_at"),
             });
@@ -250,6 +251,7 @@ impl Portal for MemberPortal {
                 }
                 open.push(r.clone());
                 data.works.push(Work {
+                    client: data.work_client(&r.principal),
                     id: r.id,
                     label: r.label,
                     generation: r.generation,
@@ -441,6 +443,25 @@ fn portal_grant_owner_and_rotation() {
         cancelled: CancellationToken::new(),
     };
     assert!(owns(&a, &record("alice", "synthetic")));
+    let mut summary = Summary::default();
+    for (id, member, fingerprint, host) in [
+        ("owned", "alice", "synthetic", "claude.ai"),
+        ("other", "bob", "synthetic", "chatgpt.com"),
+        ("rotated", "alice", "old", "chatgpt.com"),
+    ] {
+        if owns(&a, &record(member, fingerprint)) {
+            summary
+                .grants
+                .push((id.into(), String::new(), 1, host.into()));
+        }
+    }
+    assert_eq!(
+        serde_json::to_value(summary.work_client("owned")).unwrap(),
+        "Claude"
+    );
+    for id in ["other", "rotated", "missing"] {
+        assert!(summary.work_client(id).is_none());
+    }
     for extra in [
         record("other", "synthetic"),
         record("alice", "old"),

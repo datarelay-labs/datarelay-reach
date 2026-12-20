@@ -81,7 +81,7 @@
           "title": "Your path",
           "lines": [
             "Reach sign-in · signed in",
-            "2 registered · 1 ready applications · 1 active grants · 1 open Work sessions"
+            "7 registered · 1 ready applications · 1 active grants · 1 open Work sessions"
           ],
           "links": [
             {
@@ -95,27 +95,132 @@
   ],
   "readiness": [
     {
-      "title": "Example",
+      "title": "Sales analytics",
+      "kind": "Web application",
+      "lines": [
+        "ready"
+      ],
+      "auth": "ready",
+      "links": [
+        {
+          "label": "Sales analytics",
+          "path": "/native-login/member/?app=site2"
+        }
+      ]
+    },
+    {
+      "title": "Incident reports",
+      "kind": "DP",
       "lines": [
         "login_required"
       ],
+      "auth": "login_required",
       "links": [
         {
-          "label": "Review application",
-          "path": "/native-login/member/#site-site1"
+          "label": "Incident reports",
+          "path": "/native-login/member/?app=site1"
+        }
+      ],
+      "account": "analyst"
+    },
+    {
+      "title": "Regional archive AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "kind": "Web application",
+      "lines": [
+        "expired"
+      ],
+      "auth": "expired",
+      "links": [
+        {
+          "label": "Regional archive AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "path": "/native-login/member/?app=site3"
+        }
+      ]
+    },
+    {
+      "title": "Library",
+      "kind": "Web application",
+      "lines": [
+        "none"
+      ],
+      "auth": "none",
+      "links": [
+        {
+          "label": "Library",
+          "path": "/native-login/member/?app=site4"
+        }
+      ]
+    },
+    {
+      "title": "Finance",
+      "kind": "Web application",
+      "lines": [
+        "saved"
+      ],
+      "auth": "saved",
+      "links": [
+        {
+          "label": "Finance",
+          "path": "/native-login/member/?app=site5"
+        }
+      ]
+    },
+    {
+      "title": "Research",
+      "kind": "Web application",
+      "lines": [
+        "human"
+      ],
+      "auth": "human",
+      "links": [
+        {
+          "label": "Research",
+          "path": "/native-login/member/?app=site6"
+        }
+      ]
+    },
+    {
+      "title": "Archive",
+      "kind": "Web application",
+      "lines": [
+        "unavailable"
+      ],
+      "auth": "unavailable",
+      "links": [
+        {
+          "label": "Archive",
+          "path": "/native-login/member/?app=site7"
+        }
+      ]
+    },
+    {
+      "title": "Studio",
+      "kind": "Desktop target",
+      "lines": [],
+      "links": [
+        {
+          "label": "Studio",
+          "path": "/native-login/member/?app=desktop-studio"
+        }
+      ]
+    },
+    {
+      "title": "Office",
+      "kind": "Desktop target",
+      "lines": [],
+      "links": [
+        {
+          "label": "Office",
+          "path": "/native-login/member/?app=desktop-office"
         }
       ]
     }
   ],
-  "notice": {
-    "tone": "warning",
-    "title": "Attention needed",
-    "text": "Review application sign-in."
-  },
   "stats": [
     {
       "label": "Ready applications",
-      "value": "1"
+      "value": "1",
+      "detail": "Sales analytics"
     },
     {
       "label": "Connected AI clients",
@@ -124,13 +229,12 @@
     },
     {
       "label": "Open Work sessions",
-      "value": "1",
-      "detail": "Report"
+      "value": "1"
     }
   ],
   "attention": {
-    "title": "Sign-in needed for 1 application",
-    "text": "Example. Start sign-in from Applications.",
+    "title": "Sign-in needed for 2 applications",
+    "text": "Incident reports · Regional archive AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA. Start sign-in from Applications.",
     "path": "/native-login/member/"
   }
 }

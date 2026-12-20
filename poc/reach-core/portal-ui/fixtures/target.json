@@ -75,12 +75,44 @@
   "empty": "No items available.",
   "cards": [
     {
-      "title": "Example",
+      "title": "Sales analytics",
       "sections": [
         {
-          "title": "https://example.invalid",
+          "title": "Authentication",
           "lines": [
-            "Expired sign-in"
+            "https://sales.example.invalid"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site2"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                }
+              ],
+              "submit": {
+                "label": "Open or reconnect",
+                "variant": "primary"
+              }
+            }
+          ],
+          "auth": "ready"
+        }
+      ]
+    },
+    {
+      "title": "Incident reports",
+      "sections": [
+        {
+          "title": "Authentication",
+          "lines": [
+            "https://reports.example.invalid"
           ],
           "forms": [
             {
@@ -101,17 +133,189 @@
                 "variant": "primary"
               }
             }
-          ]
+          ],
+          "auth": "login_required"
         }
       ]
     },
     {
-      "title": "IronRDP · Office",
+      "title": "Regional archive AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "sections": [
         {
-          "title": "Research (w1)",
+          "title": "Authentication",
           "lines": [
-            "Disconnected · No pending login"
+            "https://regionalarchive.regionalarchive.regionalarchive.regionalarchive.regionalarchive.regionalarchive.regionalarchive.regionalarchive.regionalarchive.example.invalid"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site3"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                }
+              ],
+              "submit": {
+                "label": "Open or reconnect",
+                "variant": "primary"
+              }
+            }
+          ],
+          "auth": "expired"
+        }
+      ]
+    },
+    {
+      "title": "Library",
+      "sections": [
+        {
+          "title": "Authentication",
+          "lines": [
+            "https://library.example.invalid"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site4"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                }
+              ],
+              "submit": {
+                "label": "Open or reconnect",
+                "variant": "primary"
+              }
+            }
+          ],
+          "auth": "none"
+        }
+      ]
+    },
+    {
+      "title": "Finance",
+      "sections": [
+        {
+          "title": "Authentication",
+          "lines": [
+            "https://finance.example.invalid"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site5"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                }
+              ],
+              "submit": {
+                "label": "Open or reconnect",
+                "variant": "primary"
+              }
+            }
+          ],
+          "auth": "saved"
+        }
+      ]
+    },
+    {
+      "title": "Research",
+      "sections": [
+        {
+          "title": "Authentication",
+          "lines": [
+            "https://research.example.invalid"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site6"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                }
+              ],
+              "submit": {
+                "label": "Open or reconnect",
+                "variant": "primary"
+              }
+            }
+          ],
+          "auth": "human"
+        }
+      ]
+    },
+    {
+      "title": "Archive",
+      "sections": [
+        {
+          "title": "Authentication",
+          "lines": [
+            "https://archive.example.invalid"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site7"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                }
+              ],
+              "submit": {
+                "label": "Open or reconnect",
+                "variant": "primary"
+              }
+            }
+          ],
+          "auth": "unavailable"
+        }
+      ]
+    },
+    {
+      "title": "Future application",
+      "sections": [
+        {
+          "title": "Authentication",
+          "auth": "future",
+          "lines": []
+        }
+      ]
+    },
+    {
+      "title": "IronRDP · Studio",
+      "sections": [
+        {
+          "title": "Work",
+          "lines": [
+            "Research: Not signed in · No one has control",
+            "One-use desktop sign-in for this Work replaces any earlier link for this target in this Work."
           ],
           "forms": [
             {
@@ -120,11 +324,11 @@
               "fields": [
                 {
                   "name": "id",
-                  "value": "desk1"
+                  "value": "studio"
                 },
                 {
                   "name": "work",
-                  "value": "w1"
+                  "value": "ws_11111111111111111111111111111111"
                 },
                 {
                   "name": "site",
@@ -145,13 +349,249 @@
               ],
               "submit": {
                 "label": "Start desktop login",
-                "variant": "danger"
-              },
-              "confirm": {
-                "name": "confirm",
-                "label": "Confirm this item only"
-              },
-              "dangerous": true
+                "variant": "primary"
+              }
+            }
+          ],
+          "sessions": [
+            {
+              "work_id": "ws_11111111111111111111111111111111",
+              "work_label": "Research",
+              "state": "none",
+              "control": "none",
+              "created_ms": 1797580800000,
+              "client": "Claude"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "IronRDP · Office",
+      "sections": [
+        {
+          "title": "Work",
+          "lines": [
+            "Research: Disconnected · Sign-in link issued, not opened yet · No one has control",
+            "One-use desktop sign-in for this Work replaces any earlier link for this target in this Work."
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "office"
+                },
+                {
+                  "name": "work",
+                  "value": "ws_11111111111111111111111111111111"
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "generation",
+                  "value": "1"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                },
+                {
+                  "name": "surface",
+                  "value": "desktop"
+                }
+              ],
+              "submit": {
+                "label": "Start desktop login",
+                "variant": "primary"
+              }
+            }
+          ],
+          "sessions": [
+            {
+              "work_id": "ws_11111111111111111111111111111111",
+              "work_label": "Research",
+              "state": "disconnected",
+              "control": "none",
+              "login": "link_pending",
+              "created_ms": 1797580800000,
+              "client": "Claude"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "IronRDP · Studio",
+      "sections": [
+        {
+          "title": "Work",
+          "lines": [
+            "Research: Not signed in · No one has control",
+            "One-use desktop sign-in for this Work replaces any earlier link for this target in this Work."
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "studio"
+                },
+                {
+                  "name": "work",
+                  "value": "ws_22222222222222222222222222222222"
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "generation",
+                  "value": "2"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                },
+                {
+                  "name": "surface",
+                  "value": "desktop"
+                }
+              ],
+              "submit": {
+                "label": "Start desktop login",
+                "variant": "primary"
+              }
+            }
+          ],
+          "sessions": [
+            {
+              "work_id": "ws_22222222222222222222222222222222",
+              "work_label": "Research",
+              "state": "none",
+              "control": "none",
+              "created_ms": 1797580860000,
+              "client": "Claude"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "IronRDP · Studio",
+      "sections": [
+        {
+          "title": "Work",
+          "lines": [
+            "Research: Not signed in · No one has control",
+            "One-use desktop sign-in for this Work replaces any earlier link for this target in this Work."
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "studio"
+                },
+                {
+                  "name": "work",
+                  "value": "ws_33333333333333333333333333333333"
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "generation",
+                  "value": "3"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                },
+                {
+                  "name": "surface",
+                  "value": "desktop"
+                }
+              ],
+              "submit": {
+                "label": "Start desktop login",
+                "variant": "primary"
+              }
+            }
+          ],
+          "sessions": [
+            {
+              "work_id": "ws_33333333333333333333333333333333",
+              "work_label": "Research",
+              "state": "none",
+              "control": "none",
+              "created_ms": 1797580920000
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "IronRDP · Studio",
+      "sections": [
+        {
+          "title": "Work",
+          "lines": [
+            "Research: Not signed in · No one has control",
+            "One-use desktop sign-in for this Work replaces any earlier link for this target in this Work."
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "studio"
+                },
+                {
+                  "name": "work",
+                  "value": "ws_44444444444444444444444444444444"
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "generation",
+                  "value": "4"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                },
+                {
+                  "name": "surface",
+                  "value": "desktop"
+                }
+              ],
+              "submit": {
+                "label": "Start desktop login",
+                "variant": "primary"
+              }
+            }
+          ],
+          "sessions": [
+            {
+              "work_id": "ws_44444444444444444444444444444444",
+              "work_label": "Research",
+              "state": "none",
+              "control": "none",
+              "created_ms": 1797580924000
             }
           ]
         }
@@ -159,12 +599,7 @@
     },
     {
       "title": "Pending trusted logins",
-      "sections": [
-        {
-          "title": "No pending login",
-          "lines": []
-        }
-      ],
+      "sections": [],
       "id": "pending-logins"
     }
   ],

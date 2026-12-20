@@ -205,6 +205,244 @@
           "items": {
             "$ref": "#/definitions/form"
           }
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "Web application",
+            "DP",
+            "Desktop target"
+          ]
+        },
+        "engines": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "grant": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "client",
+            "id",
+            "callback",
+            "scope",
+            "expires"
+          ],
+          "properties": {
+            "client": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "id": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "callback": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "scope": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "expires": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          }
+        },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "filename",
+            "kind",
+            "sha",
+            "bytes",
+            "source",
+            "work",
+            "expires",
+            "retention"
+          ],
+          "properties": {
+            "filename": {
+              "type": "string",
+              "maxLength": 2048,
+              "pattern": "^reach-(artifact\\.bin|(capture|download|upload|artifact)-[a-fA-F0-9]{12}\\.(bin|png))$"
+            },
+            "kind": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "sha": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "bytes": {
+              "type": "string",
+              "maxLength": 2048,
+              "pattern": "^[0-9]{1,20}$"
+            },
+            "source": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "work": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "expires": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "retention": {
+              "type": "string",
+              "maxLength": 2048,
+              "enum": [
+                "Kept",
+                "Temporary"
+              ]
+            }
+          }
+        },
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "sessions": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "work_label",
+              "work_id",
+              "state",
+              "control",
+              "created_ms"
+            ],
+            "properties": {
+              "work_label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "work_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "state": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "control": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "login": {
+                "type": "string",
+                "enum": [
+                  "link_pending",
+                  "form_open"
+                ]
+              },
+              "created_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8640000000000000
+              },
+              "client": {
+                "type": "string",
+                "enum": [
+                  "Claude",
+                  "ChatGPT",
+                  "Unrecognized client"
+                ]
+              }
+            }
+          }
+        },
+        "work": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "label",
+            "generation",
+            "created_ms",
+            "last_used_ms"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "created_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 8640000000000000
+            },
+            "last_used_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 8640000000000000
+            },
+            "client": {
+              "type": "string",
+              "enum": [
+                "Claude",
+                "ChatGPT",
+                "Unrecognized client"
+              ]
+            }
+          }
+        },
+        "browsers": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "site",
+              "control",
+              "native"
+            ],
+            "properties": {
+              "site": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "control": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "native": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              }
+            }
+          }
         }
       }
     },

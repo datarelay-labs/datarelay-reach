@@ -28,7 +28,22 @@ pub struct DesktopTarget {
     pub alias: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(transparent)]
+pub struct ClientLabel(&'static str);
+
+impl Summary {
+    /// Only match the active grants already scoped to this member and fingerprint.
+    pub fn work_client(&self, principal: &str) -> Option<ClientLabel> {
+        self.grants
+            .iter()
+            .find(|g| g.0 == principal)
+            .map(|g| ClientLabel(model::client_label(&g.3)))
+    }
+}
+
 pub struct Work {
+    pub client: Option<ClientLabel>,
     pub id: String,
     pub label: String,
     pub generation: u64,
@@ -72,6 +87,7 @@ pub struct File {
     pub kind: String,
     pub sha: String,
     pub bytes: u64,
+    pub mime: String,
     pub expires: String,
 }
 pub struct Chunk {
@@ -120,11 +136,15 @@ pub(super) fn routes() -> Router<Console> {
     Router::new()
         .route(
             "/native-login/member/assets/portal.js",
-            get(|| async { model::asset(true) }),
+            get(|| async { model::asset("portal.js") }),
         )
         .route(
             "/native-login/member/assets/portal.css",
-            get(|| async { model::asset(false) }),
+            get(|| async { model::asset("portal.css") }),
+        )
+        .route(
+            "/native-login/member/assets/reach-favicon.svg",
+            get(|| async { model::asset("reach-favicon.svg") }),
         )
         .route("/reach", get(public))
         .route("/reach/docs", get(documentation))
@@ -334,6 +354,12 @@ fn files(rows: Vec<File>, names: &HashMap<String, String>, model: &mut Model) ->
             ],
             vec![],
         );
+        block.evidence = Some(serde_json::json!({
+            "filename": filename(&file.kind, &file.sha, &file.mime),
+            "kind": file.kind, "sha": file.sha, "bytes": file.bytes.to_string(),
+            "source": format!("{surface} {name}"), "work": source, "expires": file.expires,
+            "retention": if s.work == "member" { "Kept" } else { "Temporary" }
+        }));
         for (op, label) in [
             ("acquire", "Download"),
             ("retain", "Keep as member evidence"),
@@ -660,19 +686,17 @@ fn summary(
                     .workspace
                     .site_status(&a.member, &id)
                     .unwrap_or("unverified");
-                model.card(
-                    None,
-                    &site.alias,
-                    vec![Block::new(
-                        "Authentication",
-                        vec![format!("{} · {state}", site.origin)],
-                        vec![Post::site(&id, "login", "Open or reconnect")],
-                    )],
+                let mut block = Block::new(
+                    "Authentication",
+                    vec![site.origin.to_string()],
+                    vec![Post::site(&id, "login", "Open or reconnect")],
                 );
+                block.auth = Some(super::normalized_auth(Some(state)).into());
+                model.card(None, &site.alias, vec![block]);
                 out.push_str(&format!(r#"<article><h2>{}</h2><p>{} · {}</p><form method="post" action="{PREFIX}/sites"><input type="hidden" name="site_id" value="{id}"><button name="action" value="login">Open or reconnect</button></form></article>"#,escape(&site.alias),escape(&site.origin),escape(state)));
             }
             for d in data.desktops {
-                model.desktop(&d, true);
+                model.desktop(&d, true, &data.works);
                 out.push_str(&format!(
                     "<article><h2>IronRDP · {}</h2><p>Work {} ({}) · {} · Control {} · {}</p>",
                     escape(&d.alias),
@@ -718,30 +742,31 @@ fn summary(
                 } else {
                     &host
                 };
-                model.card(
-                    None,
-                    label,
-                    vec![Block::new(
-                        "Grant",
-                        vec![
-                            format!("Registered callback host · {callback}"),
-                            format!("Client {client}"),
-                            format!("Grant {id} · Scope mcp:tools"),
-                            format!("Expires {}", crate::sites::iso_date(expires)),
-                        ],
-                        vec![Post::control(
-                            "revoke",
-                            "Revoke grant",
-                            &Scope {
-                                id: id.clone(),
-                                generation: 0,
-                                work: String::new(),
-                                site: String::new(),
-                                desktop: false,
-                            },
-                        )],
+                let mut block = Block::new(
+                    "Grant",
+                    vec![
+                        format!("Registered callback host · {callback}"),
+                        format!("Client {client}"),
+                        format!("Grant {id} · Scope mcp:tools"),
+                        format!("Expires {}", crate::sites::iso_date(expires)),
+                    ],
+                    vec![Post::control(
+                        "revoke",
+                        "Revoke grant",
+                        &Scope {
+                            id: id.clone(),
+                            generation: 0,
+                            work: String::new(),
+                            site: String::new(),
+                            desktop: false,
+                        },
                     )],
                 );
+                block.grant = Some(serde_json::json!({
+                    "client": client, "id": id, "callback": callback,
+                    "scope": "mcp:tools", "expires": crate::sites::iso_date(expires)
+                }));
+                model.card(None, label, vec![block]);
                 let host = if host.is_empty() {
                     "Unavailable".into()
                 } else {
@@ -763,17 +788,12 @@ fn summary(
             if data.works.is_empty() {
                 out.push_str("<p>No open Work.</p>")
             }
-            for w in data.works {
+            for w in &data.works {
                 let elapsed = (c.auth.config.clock)().saturating_sub(w.created) / 60000;
                 out.push_str(&format!("<article><h2>{}</h2><p>{} · Generation {} · Open {elapsed} min · Last used {}</p>",escape(&w.label),escape(&w.id),w.generation,crate::sites::iso_date(w.last_used)));
                 let mut block = Block::new(
                     "Work",
-                    vec![format!(
-                        "{} · Generation {} · Open {elapsed} min · Last used {}",
-                        w.id,
-                        w.generation,
-                        crate::sites::iso_date(w.last_used)
-                    )],
+                    vec![],
                     vec![Post::control(
                         "end",
                         "End Work",
@@ -786,13 +806,9 @@ fn summary(
                         },
                     )],
                 );
-                for browser in w.browsers {
-                    block.lines.push(format!(
-                        "Browser {} · {} · Native API {}",
-                        names.get(&browser.site).unwrap_or(&browser.site),
-                        browser.control,
-                        browser.native
-                    ));
+                block.set_work(w);
+                for browser in &w.browsers {
+                    block.add_browser(names.get(&browser.site).unwrap_or(&browser.site), browser);
                     out.push_str(&format!(
                         "<p>Browser {} · {} · Native API {}</p>",
                         named(&names, &browser.site),
@@ -805,7 +821,7 @@ fn summary(
                 out.push_str("</article>");
             }
             for d in data.desktops.iter().filter(|d| d.state != "none") {
-                model.desktop(d, false);
+                model.desktop(d, false, &data.works);
                 out.push_str(&format!(
                     "<article><h2>IronRDP · {}</h2><p>Work {} ({}) · {} · Control {}</p>",
                     escape(&d.alias),
@@ -840,16 +856,10 @@ fn summary(
                 let state = c
                     .workspace
                     .site_status(&a.member, &site.site_id.to_string());
+                readiness.push(Block::readiness(&site, super::normalized_auth(state)));
                 if state == Some("ready") {
                     ready += 1
                 } else {
-                    let mut b = Block::new(
-                        &site.alias,
-                        vec![state.unwrap_or("unverified").into()],
-                        vec![],
-                    );
-                    b.link(&site.alias, format!("{PREFIX}/#site-{}", site.site_id));
-                    readiness.push(b);
                     attention.push_str(&format!(
                         r#"<li><a href="{PREFIX}/#site-{}">{}</a> · {}</li>"#,
                         site.site_id,
@@ -858,7 +868,7 @@ fn summary(
                     ))
                 }
             }
-            model.overview(registered, ready, &data, &names, readiness);
+            model.overview(registered, ready, &data, readiness);
             attention.push_str(&session_attention(&names, &data));
             out.push_str(&format!(r#"<h1>Overview</h1><p>{ready} ready applications · {} active grants · {} open Work sessions</p>{}<h2>Needs attention</h2><ul>{attention}</ul>"#,data.grants.len(),data.works.len(),flow(registered,ready,data.desktop_targets.len(),data.grants.len(),data.works.len())));
         }
@@ -890,9 +900,7 @@ fn parse(fields: &HashMap<String, String>) -> ResultOf<(Option<Action>, Scope, &
             Some(Action::End(scope.id.clone(), scope.generation)),
             "sessions",
         ),
-        "login" if confirmed && scope.desktop => {
-            (Some(Action::LoginDesktop(scope.clone())), "target")
-        }
+        "login" if scope.desktop => (Some(Action::LoginDesktop(scope.clone())), "target"),
         "desktop" if confirmed && scope.desktop => {
             (Some(Action::EndDesktop(scope.clone())), "sessions")
         }
@@ -905,25 +913,26 @@ fn parse(fields: &HashMap<String, String>) -> ResultOf<(Option<Action>, Scope, &
 }
 
 fn disposition(chunk: &Chunk) -> HeaderValue {
-    let kind = match chunk.kind.as_str() {
+    let name = filename(&chunk.kind, &chunk.sha, &chunk.mime);
+    HeaderValue::from_str(&format!("attachment; filename={name}")).expect("fixed ASCII and hex")
+}
+
+fn filename(kind: &str, sha: &str, mime: &str) -> String {
+    let kind = match kind {
         "capture" => "capture",
         "download" => "download",
         "upload" => "upload",
         _ => "artifact",
     };
-    let ext = if kind == "capture" && chunk.mime == "image/png" {
+    let ext = if kind == "capture" && mime == "image/png" {
         "png"
     } else {
         "bin"
     };
-    if chunk.sha.len() != 64 || !chunk.sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return HeaderValue::from_static("attachment; filename=reach-artifact.bin");
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return "reach-artifact.bin".into();
     }
-    HeaderValue::from_str(&format!(
-        "attachment; filename=reach-{kind}-{}.{ext}",
-        &chunk.sha[..12]
-    ))
-    .expect("fixed ASCII and hex")
+    format!("reach-{kind}-{}.{ext}", &sha[..12])
 }
 
 async fn action(State(c): State<Console>, request: Request) -> Response {
@@ -1276,6 +1285,7 @@ fn work_waiting_for_the_person_is_listed_with_names_and_only_then() {
         id: "w1".into(),
         label: "Report".into(),
         generation: 1,
+        client: None,
         created: 0,
         last_used: 0,
         browsers: vec![
@@ -1388,6 +1398,7 @@ async fn portal_http_permissions_and_stream_integrity() {
                             id: "work-alice".into(),
                             label: "Report <own>".into(),
                             generation: 7,
+                            client: Some(ClientLabel("Claude")),
                             created: 0,
                             last_used: 0,
                             browsers: vec![Browser {
@@ -1405,7 +1416,7 @@ async fn portal_http_permissions_and_stream_integrity() {
                             work_label: "Report <own>".into(),
                             generation: 7,
                             state: "disconnected".into(),
-                            login: Some("pending"),
+                            login: Some("link_pending"),
                             control: "none".into(),
                         }],
                         grants: ["claude.ai", "chatgpt.com", "chatgpt.com.invalid"]
@@ -1449,6 +1460,7 @@ async fn portal_http_permissions_and_stream_integrity() {
                         kind: "capture".into(),
                         sha: "a".repeat(64),
                         bytes: 123,
+                        mime: "image/png".into(),
                         expires: "2027-01-01".into(),
                     })
                     .collect())
@@ -1562,6 +1574,7 @@ async fn portal_http_permissions_and_stream_integrity() {
             id: "w".into(),
             label: "<own>".into(),
             generation: 1,
+            client: None,
             created: 0,
             last_used: 0,
             browsers: vec![Browser {
@@ -1723,6 +1736,10 @@ async fn portal_http_permissions_and_stream_integrity() {
                 "applications" => {
                     assert_eq!(m["cards"][0]["title"], "one");
                     assert_eq!(m["cards"][2]["title"], "IronRDP · Office <own>");
+                    assert_eq!(
+                        m["cards"][2]["sections"][1]["sessions"][0]["login"],
+                        "link_pending"
+                    );
                     for i in 0..3 {
                         assert_eq!(m["cards"][i]["sections"].as_array().unwrap().len(), 3)
                     }
@@ -1731,8 +1748,10 @@ async fn portal_http_permissions_and_stream_integrity() {
                     assert!(
                         raw.contains("2 registered")
                             && raw.contains("3 active grants")
-                            && raw.contains("Human control")
-                            && raw.contains("desktop sign-in pending")
+                            && !raw.contains("Human control")
+                            && !raw.contains("desktop sign-in")
+                            && m["readiness"].as_array().unwrap().len() == 3
+                            && m["readiness"][0]["auth"] == "none"
                     )
                 }
                 "clients" => {
@@ -1742,6 +1761,10 @@ async fn portal_http_permissions_and_stream_integrity() {
                         .enumerate()
                     {
                         assert_eq!(m["cards"][i]["title"], *label);
+                        let grant = &m["cards"][i]["sections"][0]["grant"];
+                        assert_eq!(grant["id"], format!("grant-{i}"));
+                        assert_eq!(grant["client"], "abcdef123456");
+                        assert_eq!(grant["scope"], "mcp:tools");
                         assert_eq!(
                             m["cards"][i]["sections"][0]["forms"][0]["confirm"]["name"],
                             "confirm"
@@ -1751,6 +1774,11 @@ async fn portal_http_permissions_and_stream_integrity() {
                 "files" => {
                     assert!(raw.contains("2027-01-01"));
                     for (i, n) in [2, 3].into_iter().enumerate() {
+                        let evidence = &m["cards"][i]["sections"][0]["evidence"];
+                        assert_eq!(evidence["filename"], "reach-capture-aaaaaaaaaaaa.png");
+                        assert_eq!(evidence["sha"], "a".repeat(64));
+                        assert_eq!(evidence["retention"], ["Kept", "Temporary"][i]);
+                        assert_eq!(evidence["work"], "Original Work work-alice");
                         assert_eq!(
                             m["cards"][i]["sections"][0]["forms"]
                                 .as_array()
@@ -1761,10 +1789,18 @@ async fn portal_http_permissions_and_stream_integrity() {
                     }
                 }
                 "sessions" => {
-                    assert!(raw.contains("Report <own>") && raw.contains("Human control"))
+                    assert!(raw.contains("Report <own>") && raw.contains("Human control"));
+                    let work = &m["cards"][0]["sections"][0]["work"];
+                    assert_eq!(
+                        work,
+                        &serde_json::json!({"id":"work-alice","label":"Report <own>","generation":7,"client":"Claude","created_ms":0,"last_used_ms":0})
+                    );
+                    assert!(!raw.contains("grant-") && !raw.contains("work_principal"));
+                    assert_eq!(m["cards"][1]["sections"][0]["sessions"][0]["created_ms"], 0);
                 }
                 "target" => {
-                    assert!(raw.contains("Office <own>") && raw.contains("Start desktop login"))
+                    assert!(raw.contains("Office <own>") && raw.contains("Start desktop login"));
+                    assert!(raw.contains("link_pending") && raw.contains("No one has control"))
                 }
                 "administration" => {
                     assert_eq!(m["tasks"].as_array().unwrap().len(), 5);
