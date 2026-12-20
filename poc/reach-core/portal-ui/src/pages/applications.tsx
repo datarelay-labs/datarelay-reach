@@ -64,6 +64,7 @@ function Detail({ app }: { app: App }) {
     login,
   } = app;
   const primary = !!state && (needsSignIn(state) || state === "none" || state === "saved");
+  const reason = state && authReason(state);
   const sessions = authentication.sessions;
   const rows: [string, string][] = [
     ["Kind", kind],
@@ -78,14 +79,14 @@ function Detail({ app }: { app: App }) {
           <h2>{name}</h2>
           <StatusPill state={state} />
         </div>
-        {state && <div>{authReason(state)}</div>}
+        {reason && <div>{reason}</div>}
         {state === "login_required" && authentication.links?.map((link) => (
           <a key={link.path} href={link.path === "/native-login/member/#pending-logins" ? "#pending-logins" : link.path}>
             {link.label}
           </a>
         ))}
         {origin && <div className="reach-meta">{origin}</div>}
-        {registration.account && <div>Requested account {registration.account} (not identity proof)</div>}
+        {registration.account && <div>Requested account {registration.account} (not verified)</div>}
         {login && <Form form={login} variant={primary ? "primary" : "secondary"}
           label={state === "expired" ? "Sign in again" : primary ? "Start sign-in" : "Redo sign-in"} />}
       </header>
@@ -100,6 +101,7 @@ function Detail({ app }: { app: App }) {
           )}
         </header>
         <KeyValueList rows={rows} />
+        {registration.account && <div>Requested DP account {registration.account} (not verified)</div>}
         {registration.lines
           .slice(registration.account ? 2 : registration.engines || app.desktop ? 1 : 0)
           .map((line) => (
@@ -111,17 +113,14 @@ function Detail({ app }: { app: App }) {
         <header className="reach-line">
           <h3>Authentication</h3>
           {app.disconnect && <ActionMenu label="Authentication">
-            <Form form={app.disconnect} variant="danger" />
+            <Form form={app.disconnect} variant="danger"
+              note="Disconnecting forgets the saved sign-in and keeps the registration." />
           </ActionMenu>}
         </header>
+        {reason && <div>{reason}</div>}
         {app.desktop && (sessions?.length
           ? <DesktopFacts sessions={sessions} section="authentication" />
           : authentication.lines.map(line => <div key={line}>{line}</div>))}
-        {!app.desktop && (
-          <div className="reach-meta">
-            Disconnecting forgets the saved sign-in and keeps the registration.
-          </div>
-        )}
       </section>
       <section className="reach-stack">
         <header className="reach-line">

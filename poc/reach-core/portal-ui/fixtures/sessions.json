@@ -79,10 +79,7 @@
       "sections": [
         {
           "title": "Work",
-          "lines": [
-            "w1 · Generation 1 · Open 4 min · Last used 2026-12-18",
-            "Browser Example · AI · signed in · Native API off"
-          ],
+          "lines": [],
           "badge": {
             "label": "Waiting for the person",
             "tone": "warning"
@@ -94,7 +91,7 @@
               "fields": [
                 {
                   "name": "id",
-                  "value": "w1"
+                  "value": "ws_11111111111111111111111111111111"
                 },
                 {
                   "name": "work",
@@ -123,19 +120,31 @@
               },
               "dangerous": true
             }
+          ],
+          "work": {
+            "id": "ws_11111111111111111111111111111111",
+            "label": "Research",
+            "generation": 1,
+            "created_ms": 1797580800000,
+            "last_used_ms": 1797581100000,
+            "client": "Claude"
+          },
+          "browsers": [
+            {
+              "site": "Example",
+              "control": "AI · signed in",
+              "native": "off"
+            }
           ]
         }
       ]
     },
     {
-      "title": "Quarterly review",
+      "title": "Research",
       "sections": [
         {
           "title": "Work",
-          "lines": [
-            "w2 · Generation 1 · Open 4 min · Last used 2026-12-18",
-            "Browser Example · Human · awaiting return · Native API off"
-          ],
+          "lines": [],
           "badge": {
             "label": "Waiting for the person",
             "tone": "warning"
@@ -147,7 +156,7 @@
               "fields": [
                 {
                   "name": "id",
-                  "value": "w2"
+                  "value": "ws_22222222222222222222222222222222"
                 },
                 {
                   "name": "work",
@@ -159,7 +168,7 @@
                 },
                 {
                   "name": "generation",
-                  "value": "1"
+                  "value": "2"
                 },
                 {
                   "name": "action",
@@ -175,6 +184,149 @@
                 "label": "Confirm this item only"
               },
               "dangerous": true
+            }
+          ],
+          "work": {
+            "id": "ws_22222222222222222222222222222222",
+            "label": "Research",
+            "generation": 2,
+            "created_ms": 1797580860000,
+            "last_used_ms": 1797581100000,
+            "client": "Claude"
+          },
+          "browsers": [
+            {
+              "site": "Example",
+              "control": "AI · signed in",
+              "native": "off"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Research",
+      "sections": [
+        {
+          "title": "Work",
+          "lines": [],
+          "badge": {
+            "label": "Waiting for the person",
+            "tone": "warning"
+          },
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "ws_33333333333333333333333333333333"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "generation",
+                  "value": "3"
+                },
+                {
+                  "name": "action",
+                  "value": "end"
+                }
+              ],
+              "submit": {
+                "label": "End Work",
+                "variant": "danger"
+              },
+              "confirm": {
+                "name": "confirm",
+                "label": "Confirm this item only"
+              },
+              "dangerous": true
+            }
+          ],
+          "work": {
+            "id": "ws_33333333333333333333333333333333",
+            "label": "Research",
+            "generation": 3,
+            "created_ms": 1797580920000,
+            "last_used_ms": 1797581100000
+          },
+          "browsers": [
+            {
+              "site": "Example",
+              "control": "Human · awaiting return",
+              "native": "off"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Research",
+      "sections": [
+        {
+          "title": "Work",
+          "lines": [],
+          "badge": {
+            "label": "Waiting for the person",
+            "tone": "warning"
+          },
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "ws_44444444444444444444444444444444"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "generation",
+                  "value": "4"
+                },
+                {
+                  "name": "action",
+                  "value": "end"
+                }
+              ],
+              "submit": {
+                "label": "End Work",
+                "variant": "danger"
+              },
+              "confirm": {
+                "name": "confirm",
+                "label": "Confirm this item only"
+              },
+              "dangerous": true
+            }
+          ],
+          "work": {
+            "id": "ws_44444444444444444444444444444444",
+            "label": "Research",
+            "generation": 4,
+            "created_ms": 1797580924000,
+            "last_used_ms": 1797581100000
+          },
+          "browsers": [
+            {
+              "site": "Example",
+              "control": "AI · signed in",
+              "native": "off"
             }
           ]
         }
@@ -184,9 +336,9 @@
       "title": "IronRDP · Office",
       "sections": [
         {
-          "title": "Work Research (w1)",
+          "title": "Work",
           "lines": [
-            "Connected · Human control"
+            "Research: Connected · Human has control"
           ],
           "forms": [
             {
@@ -199,7 +351,7 @@
                 },
                 {
                   "name": "work",
-                  "value": "w1"
+                  "value": "ws_11111111111111111111111111111111"
                 },
                 {
                   "name": "site",
@@ -227,6 +379,16 @@
                 "label": "Confirm this item only"
               },
               "dangerous": true
+            }
+          ],
+          "sessions": [
+            {
+              "work_id": "ws_11111111111111111111111111111111",
+              "work_label": "Research",
+              "created_ms": 1797580800000,
+              "client": "Claude",
+              "state": "Connected",
+              "control": "human"
             }
           ]
         }

@@ -33,12 +33,13 @@ export function Overview({
             <h2>{m.attention?.title ?? "Sign-in needed"}</h2>
             {needed.map((row) => (
               <a key={row.path} href={row.path}
-                className={needed.length === 1 ? "dr-button dr-button--md dr-button--primary" : "dr-button dr-button--md dr-button--secondary"}>
+                aria-label={`${row.title}, ${row.reason}, view app`}>
                 <span>
                   <strong>{row.title}</strong>
-                  {row.account && <> · DP · account {row.account} (requested)</>}
-                  {" · "}{row.reason}
+                  <span>{row.reason}</span>
+                  {row.account && <small>Requested account {row.account} · not verified</small>}
                 </span>
+                <span>View app <span aria-hidden="true">→</span></span>
               </a>
             ))}
           </div>

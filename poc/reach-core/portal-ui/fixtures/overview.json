@@ -229,8 +229,7 @@
     },
     {
       "label": "Open Work sessions",
-      "value": "1",
-      "detail": "Report"
+      "value": "1"
     }
   ],
   "attention": {

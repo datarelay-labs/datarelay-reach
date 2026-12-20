@@ -307,6 +307,9 @@ body {
   .reach-list > li > .reach-grow > .reach-label {
     flex: 1 1 4rem;
   }
+  .reach-list > li > .reach-grow:has(.reach-start) > .reach-label {
+    flex-basis: max-content;
+  }
   .reach-list > li > .reach-grow > .reach-meta {
     order: 1;
     flex-basis: 100%;
@@ -324,8 +327,43 @@ body {
   color: color-mix(in srgb, var(--dr-status-success) 85%, var(--dr-text-primary));
 }
 
-.reach-attention .dr-button {
-  justify-self: start;
-  text-align: start;
+.reach-width .reach-attention > a:any-link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--dr-space-3);
+  min-height: 44px;
+  padding-block: var(--dr-space-2);
+  border-top: 1px solid var(--dr-border-divider);
+  color: var(--dr-text-primary);
+  text-decoration: none;
+}
+.reach-attention > a:hover {
+  background: var(--dr-surface-hover);
+}
+.reach-attention > a > span:first-child {
+  display: grid;
   overflow-wrap: anywhere;
+}
+.reach-attention > a > span:first-child > span {
+  color: var(--dr-text-secondary);
+}
+.reach-attention > a:is(:hover, :focus-visible) > span:last-child {
+  text-decoration: underline;
+}
+.reach-attention > a > span:last-child {
+  color: var(--dr-status-info);
+  white-space: nowrap;
+}
+.reach-work-id {
+  background: transparent;
+  color: var(--dr-text-primary);
+  border: 1px solid var(--dr-border-divider);
+  border-radius: var(--dr-radius-control);
+  padding: var(--dr-space-2);
+  font-family: monospace;
+  cursor: pointer;
+}
+.reach-work-id:hover {
+  background: var(--dr-surface-hover);
 }

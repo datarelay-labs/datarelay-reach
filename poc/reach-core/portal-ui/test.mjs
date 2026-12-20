@@ -14,14 +14,37 @@ const fixtures = readdirSync("fixtures").map((name) => [
 const applications = json("fixtures/applications.json");
 const reasons = {
   login_required: "Waiting for you to sign in", expired: "Saved sign-in expired",
-  none: "Not signed in", saved: "Saved sign-in, account not verified",
+  none: "No saved sign-in", saved: "Saved sign-in, account not verified",
   human: "You hold control in the trusted viewer", unavailable: "Status unavailable right now",
   ready: "Signed in",
 };
+const pills = {ready:"Signed in", login_required:"Waiting for sign-in", expired:"Sign-in expired",
+  none:"Not signed in", saved:"Saved sign-in", human:"Human control", unavailable:"Unavailable"};
+test("Work identity uses local calendar days and distinct Work IDs", async () => {
+  const {transformSync} = await import("esbuild");
+  const {code} = transformSync(read("src/ui/work.ts"), {loader:"ts",format:"esm"});
+  const {workIdentity} = await import("data:text/javascript," + encodeURIComponent(code));
+  const now = Date.UTC(2026,11,20,15,0);
+  const a = {label:"Same",id:"ws_abcdef011234",created_ms:now};
+  const b = {...a,id:"ws_12345678abcd",created_ms:now+1000};
+  const identify = (...items) => workIdentity(items,now,"Asia/Seoul").get(a.id);
+  assert.equal(identify(a).line,"Started 00:00");
+  assert.equal(identify(a,a).short,undefined);
+  assert.equal(identify(a,b).short,"ws_abcdef01");
+  assert.equal(identify(a,{...b,label:"Other"}).short,undefined);
+  assert.equal(identify(a,{...b,client:"Claude"}).short,undefined);
+  assert.equal(identify(a,{...b,created_ms:now+60000}).short,undefined);
+  assert.equal(identify({...a,created_ms:now-1,client:"Claude"}).line,"Started 20 Dec 2026, 23:59 · Claude");
+});
 test("status translations preserve unknown values and separate control from sign-in", async () => {
   const { transformSync } = await import("esbuild");
   const { code } = transformSync(read("src/ui/status.ts"), {loader:"ts",format:"esm"});
   const status = await import("data:text/javascript," + encodeURIComponent(code));
+  for (const [state,label] of Object.entries({...pills,future:"future"})) {
+    const result = status.authStatus(state);
+    assert.equal(result.label,label);
+    assert.equal(result.tone,({ready:"success",login_required:"warning",expired:"critical"})[state]);
+  }
   for (const [fn, labels] of [
     [status.authReason,reasons],
     [status.desktopSignIn,{none:"Not signed in",disconnected:"Disconnected",connecting:"Connecting"}],
@@ -67,8 +90,14 @@ for (const [page,key,change] of [["clients","grant",{client:"x".repeat(2049)}],
   Object.assign(model.cards[0].sections[0][key],change);
   invalid.push(model);
 }
-const session = {work_label:"Report",work_id:"id",state:"none",control:"none"};
+for (const change of [{principal:"private"},{client:"private"},{generation:1.5},{created_ms:-1},{last_used_ms:"0"}]) {
+  const m = json("fixtures/sessions.json");
+  Object.assign(m.cards[0].sections[0].work,change);
+  invalid.push(m);
+}
+const session = {created_ms:0,work_label:"Report",work_id:"id",state:"none",control:"none"};
 for (const change of [{account:""},{account:"x".repeat(257)},{sessions:[{}]},
+  {sessions:[{...session,client:"private"}]}, {sessions:[{...session,created_ms:-1}]},
   {sessions:[{...session,extra:true}]},{sessions:[{...session,login:"pending"}]},
   {sessions:[{...session,work_id:""}]},{sessions:[{...session,control:42}]}])
   invalid.push({...overview,readiness:[{...overview.readiness[0],...change}]});
@@ -162,6 +191,11 @@ async function checkDesktop(root, session, section) {
   assert.equal(await details.evaluate(d => d.open),false);
   const values = await details.locator("dd").allTextContents();
   const expected = [session.work_id];
+  if (section === "target") {
+    assert.equal(await details.locator("code").textContent(),session.work_id);
+    expected[0] = await root.locator(".reach-start").getAttribute("title");
+    assert.ok(expected[0]);
+  }
   const text = await root.innerText();
   if (section !== "work") {
     expected.push(session.state);
@@ -177,6 +211,71 @@ async function checkDesktop(root, session, section) {
   } else assert.doesNotMatch(text,/control/i);
   assert.deepEqual(values, expected);
 }
+async function checkIdentities(p,items,page) {
+  const rows = p.locator(".reach-list > li");
+  const chips = p.getByRole("button",{name:"Copy Work ID for Research",exact:true});
+  assert.deepEqual(await chips.allTextContents(),["ws_33333333","ws_44444444"]);
+  await p.evaluate(() => Object.defineProperty(navigator,"clipboard",{configurable:true,value:{
+    writeText:async value => { window.copied = value; },
+  }}));
+  const starts = new Map();
+  for (const [i,c] of items.entries()) {
+    const b = c.sections[0], d = b.sessions?.[0];
+    if (!b.work && !d) continue;
+    const id = b.work?.id ?? d.work_id;
+    const row = rows.nth(i), line = row.locator(".reach-start");
+    assert.ok(await line.isVisible());
+    assert.match(await line.innerText(),/^Started .*\d\d:\d\d/);
+    starts.set(id,await line.innerText());
+    assert.ok(await line.evaluate(el => {
+      const action = el.closest("li").querySelector("form button");
+      return el.title && !!(el.compareDocumentPosition(action) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }));
+    const visible = await row.innerText();
+    assert.ok(!visible.includes(id));
+    assert.doesNotMatch(visible,/Generation|Last used|\d{4}-\d\d-\d\dT/);
+    assert.equal(await row.locator("details:not(.reach-menu) code").textContent(),id);
+    if (page === "target") {
+      assert.equal(await row.getByText("Human control",{exact:true}).count(),0);
+      const data = await row.locator("form").evaluate(f => Object.fromEntries(new FormData(f)));
+      assert.deepEqual([data.work,data.id,data.generation],[id,c.title.endsWith("Office")?"office":"studio",id[3]]);
+    } else if (b.work) {
+      const human = id[3] === "1" || id[3] === "3";
+      assert.equal(await row.getByText("Human control",{exact:true}).count(),Number(human));
+      if (human) assert.ok(visible.includes("You have control") && visible.includes(id[3]==="1"?"Office":"Example"));
+      assert.ok((await row.locator("details:not(.reach-menu)").textContent()).includes(b.browsers[0].control));
+    }
+    const chip = row.locator(".reach-work-id");
+    if (await chip.count()) {
+      await chip.click();
+      assert.equal(await p.evaluate(() => window.copied),id);
+      assert.equal(await row.getByRole("status").innerText(),"Copied");
+    }
+  }
+  const times = [...starts.values()];
+  assert.notEqual(times[0],times[1]);
+  assert.equal(times[2],times[3]);
+  assert.match(times[0],/ · Claude$/);
+  await p.evaluate(() => Object.defineProperty(navigator,"clipboard",{value:undefined}));
+  await chips.first().click();
+  assert.equal(await p.evaluate(() => getSelection().toString()),"ws_"+"3".repeat(32));
+  assert.ok(await p.getByText("Press Ctrl+C",{exact:true}).isVisible());
+  await p.locator(".reach-list details[open] > summary").click();
+}
+async function checkAuthentication(detail) {
+  const header = detail.locator(".reach-panel > header > .reach-line + div");
+  const section = detail.locator("section").filter({has: detail.page().getByRole("heading", {name:"Authentication", exact:true})});
+  const body = section.locator(":scope > div");
+  assert.ok(await body.isVisible());
+  assert.equal(await body.innerText(), await header.innerText());
+  const note = detail.getByText("Disconnecting forgets the saved sign-in and keeps the registration.",{exact:true});
+  assert.equal(await note.count(),1);
+  assert.ok(await note.evaluate(el => el.closest(".reach-menu form")?.getAttribute("aria-describedby") === el.id &&
+    el.nextElementSibling.matches("button,label.reach-confirm") && el.closest("form").querySelector('input[value="disconnect"]')));
+  assert.equal(await note.isVisible(),false);
+  return note;
+}
+
 async function checkApplications(p, m, width) {
   const apps = m.cards.filter(c => c.sections[0]?.title === "Registration");
   const list = p.locator(".reach-master"), detail = p.locator(".reach-detail");
@@ -213,6 +312,7 @@ async function checkApplications(p, m, width) {
     const expected = [...shared];
     if (r.forms) {
       assert.equal(await p.locator("#"+app.id+" [data-auth]").getAttribute("data-auth"), a.auth);
+      assert.equal(await p.locator("#"+app.id+" [data-auth]").textContent(),pills[a.auth]);
       const primary = ["none","saved","expired","login_required"].includes(a.auth);
       assert.equal(await detail.locator("header .dr-button--primary").count(), Number(primary));
       const login = detail.locator('form:has(input[name=action][value=login])');
@@ -220,7 +320,10 @@ async function checkApplications(p, m, width) {
       assert.ok(await login.isVisible());
       assert.equal(await login.locator("button").innerText(),a.auth === "expired" ? "Sign in again" : primary ? "Start sign-in" : "Redo sign-in");
       assert.equal(await detail.locator(".reach-panel > header > div:not(.reach-line)").filter({hasText:reasons[a.auth]}).count(),1);
-      if (r.account) assert.ok((await detail.innerText()).includes("Requested account " + r.account + " (not identity proof)"));
+      assert.ok(await detail.locator(".reach-panel > header .reach-line").getByText(pills[a.auth],{exact:true}).isVisible());
+      if (r.account) for (const label of ["Requested account ", "Requested DP account "])
+        assert.ok((await detail.innerText()).includes(label + r.account + " (not verified)"));
+      const note = await checkAuthentication(detail);
       if (a.links) assert.equal(await detail.locator("header a").getAttribute("href"),"#pending-logins");
       expected.push(a.forms[0],r.forms[0],r.forms[2],r.forms[1],a.forms[1],...w.forms);
       const summaries = await detail.locator(".reach-menu > summary").all();
@@ -229,6 +332,7 @@ async function checkApplications(p, m, width) {
         await summary.focus();
         await p.keyboard.press("Enter");
         assert.ok(await summary.evaluate(el => el.parentElement.open));
+        if (await summary.locator("..").locator('input[value="disconnect"]').count()) assert.ok(await note.isVisible());
         await p.keyboard.press("Tab");
         assert.ok(await summary.evaluate(el => el.parentElement.contains(document.activeElement)));
         assert.equal(await summary.locator("..").locator(".dr-button--danger:visible").count(), 1);
@@ -429,6 +533,19 @@ test("Chromium", async (t) => {
   const url = "http://127.0.0.1:" + server.address().port;
   for (const width of [360, 390, 430, 768, 1024, 1280, 2576]) {
     await p.setViewportSize({ width, height: 840 });
+    await t.test("Unknown application status " + width, async () => {
+      model = structuredClone(applications);
+      model.cards[0].sections[1].auth = "future";
+      await p.goto(url + "/?app=site2");
+      const header = p.locator(".reach-detail .reach-panel > header");
+      await header.waitFor();
+      assert.equal(await header.locator(".reach-pill").innerText(),"future");
+      assert.equal(await header.locator(":scope > div:not(.reach-line)").filter({hasText:/^future$/}).count(),1);
+      await checkAuthentication(p.locator(".reach-detail"));
+      assert.equal(await p.locator("#site-site2 [data-auth]").textContent(),"future");
+      await geometry(p);
+      assert.deepEqual(await p.evaluate(() => window.violations), []);
+    });
     for (const [name, m] of fixtures) {
       await t.test(name + " " + width, async () => {
         model = m;
@@ -453,6 +570,7 @@ test("Chromium", async (t) => {
           assert.equal(await p.locator(".dr-auth-layout__product-subtitle, .dr-shell__product-subtitle").textContent(), "Member portal");
         }
         if (m.page === "overview") {
+          assert.doesNotMatch(await p.locator(".reach-width").innerText(),/\bReport\b|ws_|Started \d/);
           const cards = p.locator('[data-columns="3"] .dr-card');
           assert.equal(await cards.count(), m.stats ? 3 : 0);
           if (m.stats) {
@@ -472,8 +590,8 @@ test("Chromium", async (t) => {
           assert.equal(await warning.count(), Number(needed.length > 0));
           if (needed.length) {
             assert.ok((await warning.innerText()).includes(m.attention.title));
-            assert.equal(await warning.locator(".dr-button--primary").count(), Number(needed.length === 1));
-            assert.equal(await warning.locator(".dr-button--secondary").count(), needed.length > 1 ? needed.length : 0);
+            assert.equal(await warning.locator(".dr-button--primary").count(), 0);
+            assert.equal(await warning.locator(".dr-button--secondary").count(), 0);
             assert.ok((await warning.boundingBox()).y < (await cards.first().boundingBox()).y);
             const links = warning.locator("a");
             assert.equal(await links.count(),needed.length);
@@ -485,9 +603,19 @@ test("Chromium", async (t) => {
               assert.equal(await link.getAttribute("href"),"/native-login/member/?app="+app.id.slice(5));
               assert.ok((await link.innerText()).includes(row.title));
               assert.ok((await link.innerText()).includes(reasons[row.auth]));
-              if (row.account) assert.ok((await link.innerText()).includes("DP · account "+row.account+" (requested)"));
+              if (row.account) assert.ok((await link.innerText()).includes("Requested account "+row.account+" · not verified"));
+              assert.equal(await link.getAttribute("aria-label"),row.title+", "+reasons[row.auth]+", view app");
+              if (!i) { await link.focus(); await p.keyboard.press("Shift+Tab"); }
+              await p.keyboard.press("Tab");
+              assert.ok(await link.evaluate(el => {
+                const cta = el.lastElementChild, box = cta.getBoundingClientRect();
+                return document.activeElement === el && getComputedStyle(el).outlineStyle !== "none" &&
+                  el.getBoundingClientRect().height >= 44 && box.left >= el.firstElementChild.getBoundingClientRect().right &&
+                  box.right <= innerWidth && box.width > 0 && cta.innerText === "View app →" &&
+                  cta.querySelector("[aria-hidden=true]")?.textContent === "→";
+              }));
             }
-            assert.ok(await p.getByText("Sign-in needed", { exact: true }).isVisible());
+            assert.ok(await p.getByText("Waiting for sign-in", { exact: true }).isVisible());
           }
         }
         if (m.tasks) {
@@ -507,7 +635,7 @@ test("Chromium", async (t) => {
           assert.equal(await p.locator(".reach-steps li").count(),3);
           assert.ok((await p.locator(".reach-width").innerText()).includes("Signing in alone does not hand back control."));
           assert.equal(await p.locator("#pending-logins a").count(), pendingCount);
-          assert.equal(await p.locator(".reach-inline-confirm").count(), name === "target.json" ? 2 : 0);
+          assert.equal(await p.locator(".reach-inline-confirm").count(), name === "target.json" ? 5 : 0);
         }
         if (name === "target.json") {
           for (const unit of await p.locator(".reach-inline-confirm").all()) {
@@ -542,6 +670,8 @@ test("Chromium", async (t) => {
           assert.equal(await rows.locator(".dr-button").count(),0);
           for (const row of await rows.all()) assert.doesNotMatch(await row.innerText(),/Report:|No desktop session|has control|link issued|open Work/);
           for (const [i,row] of m.readiness.entries()) {
+            assert.ok(!("sessions" in row) && !("work" in row));
+            if (row.auth) assert.ok(await rows.nth(i).getByText(pills[row.auth],{exact:true}).isVisible());
             const text = await rows.nth(i).textContent();
             assert.ok(text.includes(row.title) && text.includes(row.kind));
             assert.equal(await rows.nth(i).locator("a").getAttribute("href"), row.links[0].path);
@@ -561,6 +691,7 @@ test("Chromium", async (t) => {
             const row = rows.nth(i), b = c.sections[0];
             assert.equal(await row.locator(".reach-label").innerText(),b.evidence?.filename ?? c.title);
             const text = await row.textContent();
+            if (m.page === "target" && b.auth) assert.ok(await row.getByText(pills[b.auth] ?? b.auth,{exact:true}).isVisible());
             if (m.page === "target" && b.sessions) await checkDesktop(row,b.sessions[0],"target");
             for (const value of [...b.lines,...Object.values(b.grant ?? {}),...Object.values(b.evidence ?? {})])
               assert.ok(text.includes(value),value);
@@ -575,6 +706,7 @@ test("Chromium", async (t) => {
               assert.deepEqual(await row.locator("button:visible").allTextContents(),["Download"]);
             }
           }
+          if (["target.json","sessions.json"].includes(name)) await checkIdentities(p,items,m.page);
           if (!items.length && m.page !== "target") {
             const empty = {clients:"No connected clients yet",sessions:"No open Work",files:"No available evidence"};
             assert.ok(await p.getByText(empty[m.page],{exact:true}).isVisible());
@@ -727,6 +859,22 @@ test("Chromium", async (t) => {
               state: "attached",
             });
           await geometry(p);
+          if (m.page === "overview" && [360,1280].includes(width)) {
+            const rows = root.locator(".reach-attention > a");
+            assert.equal(await rows.count(), m.readiness.filter(b => ["login_required","expired"].includes(b.auth)).length);
+            for (const row of await rows.all()) {
+              const style = await row.evaluate(el => ({
+                decoration: getComputedStyle(el).textDecorationLine,
+                color: getComputedStyle(el).color,
+                primary: getComputedStyle(el.closest(".dr-card")).color,
+                reason: getComputedStyle(el.querySelector("strong + span")).color,
+                action: getComputedStyle(el.lastElementChild).color,
+              }));
+              assert.equal(style.decoration, "none");
+              assert.equal(style.color, style.primary);
+              assert.notEqual(style.action, style.reason);
+            }
+          }
           await contrast(p);
           for (const summary of await p.locator(".reach-menu > summary:visible").all()) {
             await summary.press("Enter");

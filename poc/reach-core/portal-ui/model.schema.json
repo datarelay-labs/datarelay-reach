@@ -321,7 +321,8 @@
               "work_label",
               "work_id",
               "state",
-              "control"
+              "control",
+              "created_ms"
             ],
             "properties": {
               "work_label": {
@@ -350,6 +351,95 @@
                   "link_pending",
                   "form_open"
                 ]
+              },
+              "created_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8640000000000000
+              },
+              "client": {
+                "type": "string",
+                "enum": [
+                  "Claude",
+                  "ChatGPT",
+                  "Unrecognized client"
+                ]
+              }
+            }
+          }
+        },
+        "work": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "label",
+            "generation",
+            "created_ms",
+            "last_used_ms"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "created_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 8640000000000000
+            },
+            "last_used_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 8640000000000000
+            },
+            "client": {
+              "type": "string",
+              "enum": [
+                "Claude",
+                "ChatGPT",
+                "Unrecognized client"
+              ]
+            }
+          }
+        },
+        "browsers": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "site",
+              "control",
+              "native"
+            ],
+            "properties": {
+              "site": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "control": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "native": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
               }
             }
           }

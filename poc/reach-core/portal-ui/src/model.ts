@@ -15,7 +15,18 @@ export type Post = {
   submit: { label: string; variant: "primary" | "secondary" | "danger" };
   dangerous?: boolean;
 };
+type Client = "Claude" | "ChatGPT" | "Unrecognized client";
+export type Work = {
+  id: string;
+  label: string;
+  generation: number;
+  created_ms: number;
+  last_used_ms: number;
+  client?: Client;
+};
 export type DesktopSession = {
+  created_ms: number;
+  client?: Client;
   work_label: string;
   work_id: string;
   state: string;
@@ -23,6 +34,8 @@ export type DesktopSession = {
   login?: "link_pending" | "form_open";
 };
 export type Block = {
+  work?: Work;
+  browsers?: { site: string; control: string; native: string }[];
   account?: string;
   sessions?: DesktopSession[];
   title: string;
@@ -95,6 +108,8 @@ type Rule = {
   const?: number;
   enum?: string[];
   pattern?: string;
+  minimum?: number;
+  maximum?: number;
   minItems?: number;
   maxItems?: number;
   minLength?: number;
@@ -129,6 +144,7 @@ function matches(r: Rule, v: unknown): boolean {
           Object.hasOwn(r.properties!, k) && matches(r.properties![k]!, x),
       )
     );
+  if (r.type === "integer") return typeof v === "number" && Number.isSafeInteger(v) && v >= r.minimum! && v <= r.maximum!;
   if (r.type === "boolean") return typeof v === "boolean";
   return (
     r.type === "string" &&

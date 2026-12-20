@@ -117,6 +117,9 @@ pub(super) fn confirm(op: &str) -> bool {
 }
 #[derive(Serialize)]
 struct DesktopSession {
+    created_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client: Option<portal::ClientLabel>,
     work_label: String,
     work_id: String,
     state: String,
@@ -124,9 +127,11 @@ struct DesktopSession {
     #[serde(skip_serializing_if = "Option::is_none")]
     login: Option<&'static str>,
 }
-impl From<&portal::Desktop> for DesktopSession {
-    fn from(d: &portal::Desktop) -> Self {
+impl DesktopSession {
+    fn new(d: &portal::Desktop, w: &portal::Work) -> Self {
         Self {
+            created_ms: w.created,
+            client: w.client,
             work_label: d.work_label.clone(),
             work_id: d.work.clone(),
             state: d.state.clone(),
@@ -160,8 +165,47 @@ impl DesktopSession {
     }
 }
 
+#[derive(Serialize)]
+struct WorkFacts {
+    id: String,
+    label: String,
+    generation: u64,
+    created_ms: u64,
+    last_used_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client: Option<portal::ClientLabel>,
+}
+#[derive(Serialize)]
+struct BrowserFacts {
+    site: String,
+    control: &'static str,
+    native: &'static str,
+}
+impl Block {
+    pub fn set_work(&mut self, w: &portal::Work) {
+        self.work = Some(WorkFacts {
+            id: w.id.clone(),
+            label: w.label.clone(),
+            generation: w.generation,
+            created_ms: w.created,
+            last_used_ms: w.last_used,
+            client: w.client,
+        });
+    }
+    pub fn add_browser(&mut self, site: &str, b: &portal::Browser) {
+        self.browsers.push(BrowserFacts {
+            site: site.into(),
+            control: b.control,
+            native: b.native,
+        });
+    }
+}
 #[derive(Serialize, Default)]
 pub(super) struct Block {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    work: Option<WorkFacts>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    browsers: Vec<BrowserFacts>,
     pub title: String,
     pub lines: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -408,9 +452,7 @@ impl Model {
         let post = |op, label| Post::site(&id, op, label);
         let mut lines = vec![format!("{} · {engines}", Block::site_kind(site))];
         if let Some(account) = &site.account {
-            lines.push(format!(
-                "Requested DP account {account} (not identity proof)"
-            ))
+            lines.push(format!("Requested DP account {account} (not verified)"))
         }
         let mut registration = Block::new(
             "Registration",
@@ -491,22 +533,17 @@ impl Model {
     }
 }
 impl Model {
-    pub fn desktop(&mut self, d: &portal::Desktop, target: bool) {
-        let mut b = if target {
-            let session = DesktopSession::from(d);
-            let line = format!("{} · {}", session.sign_in(), session.controller());
-            let mut block = Block::new("Work", vec![line], vec![]);
-            block.sessions = Some(vec![session]);
-            block
-        } else {
-            let line = format!(
-                "Work {} ({}) · {} · Control {}",
-                d.work_label, d.work, d.state, d.control
-            );
-            let mut block = Block::new("Work", vec![line], vec![]);
-            block.auth = Some(d.state.clone());
-            block
+    pub fn desktop(&mut self, d: &portal::Desktop, target: bool, works: &[portal::Work]) {
+        let Some(w) = works
+            .iter()
+            .find(|w| w.id == d.work && w.generation == d.generation)
+        else {
+            return;
         };
+        let session = DesktopSession::new(d, w);
+        let line = format!("{} · {}", session.sign_in(), session.controller());
+        let mut b = Block::new("Work", vec![line], vec![]);
+        b.sessions = Some(vec![session]);
         let scope = portal::Scope {
             id: d.id.clone(),
             work: d.work.clone(),
@@ -538,7 +575,7 @@ impl Model {
                         .find(|d| {
                             d.id == target.id && d.work == w.id && d.generation == w.generation
                         })
-                        .map(DesktopSession::from)
+                        .map(|d| DesktopSession::new(d, w))
                 })
                 .collect::<Vec<_>>()
         });
@@ -595,11 +632,7 @@ impl Model {
                 grants,
                 labels(data.grants.iter().map(|g| client_label(&g.3))),
             ),
-            stat(
-                "Open Work sessions",
-                works,
-                labels(data.works.iter().map(|w| w.label.as_str())),
-            ),
+            stat("Open Work sessions", works, String::new()),
         ]);
         let required = readiness
             .iter()
@@ -687,6 +720,7 @@ fn overview_member_details_and_attention() {
         id: "private".into(),
         label: "Report".into(),
         generation: 1,
+        client: None,
         created: 0,
         last_used: 0,
         browsers: vec![],
@@ -725,7 +759,7 @@ fn overview_member_details_and_attention() {
     });
     let mut desktop = Model::member("applications", "alice");
     desktop.desktop_registration(&data.desktop_targets[0], Some(&data));
-    desktop.desktop(&data.desktops[0], true);
+    desktop.desktop(&data.desktops[0], true, &data.works);
     let cards = serde_json::to_value(desktop).unwrap();
     for block in [
         &cards["cards"][0]["sections"][1],
@@ -733,7 +767,7 @@ fn overview_member_details_and_attention() {
     ] {
         assert_eq!(
             block["sessions"],
-            json!([{"work_label":"Report","work_id":"private","state":"none","control":"none","login":"link_pending"}])
+            json!([{"created_ms":0,"work_label":"Report","work_id":"private","state":"none","control":"none","login":"link_pending"}])
         );
         assert!(!block["lines"].to_string().contains("private"));
     }
@@ -758,7 +792,7 @@ fn overview_member_details_and_attention() {
     let rich = serde_json::to_value(&m).unwrap();
     assert_eq!(rich["stats"][0]["detail"], "Analytics");
     assert_eq!(rich["stats"][1]["detail"], "Claude");
-    assert_eq!(rich["stats"][2]["detail"], "Report");
+    assert!(rich["stats"][2].get("detail").is_none());
     assert_eq!(
         rich["attention"]["title"],
         "Sign-in needed for 2 applications"
@@ -884,6 +918,8 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
             m["stats"][0]["value"]
         );
         assert!(rows.iter().all(|r| r["kind"].is_string()
+            && r.get("work").is_none()
+            && r.get("sessions").is_none()
             && (r["kind"] != "Desktop target"
                 || (r["lines"] == json!([]) && r.get("sessions").is_none()))));
         let stats = &m["stats"];

@@ -1,4 +1,4 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, useId } from "react";
 import { Button, StatusBadge, TextField } from "@datarelay-labs/foundation";
 import type { Block, Post } from "../model";
 
@@ -9,17 +9,21 @@ export function Form({
   variant,
   inlineConfirmation,
   label,
+  note,
 }: {
+  note?: string;
   form: Post;
   inlineConfirmation?: boolean;
   variant?: Post["submit"]["variant"];
   label?: string;
 }) {
+  const noteId = useId();
   const resume = useContext(Continuations).get(f.action);
   return (
     <form
       className={inlineConfirmation ? "reach-stack reach-inline-confirm" : "reach-stack"}
       aria-label={f.submit.label}
+      aria-describedby={note ? noteId : undefined}
       method={f.method}
       action={f.action}
     >
@@ -82,9 +86,10 @@ export function Form({
           />
         ),
       )}
+      {note && <div id={noteId}>{note}</div>}
       {f.confirm && (
         <label className="reach-confirm">
-          <input required type="checkbox" name={f.confirm.name} value="yes" />
+          <input aria-describedby={note ? noteId : undefined} required type="checkbox" name={f.confirm.name} value="yes" />
           {f.confirm.label}
         </label>
       )}

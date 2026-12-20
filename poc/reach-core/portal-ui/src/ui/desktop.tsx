@@ -1,9 +1,12 @@
+import { WorkIdentity } from "./workFacts";
+import type { Identity } from "./work";
 import type { DesktopSession } from "../model";
 import { KeyValueList } from "./index";
 import { desktopControl, desktopLogin, desktopSignIn } from "./status";
 
-export function DesktopFacts({ sessions, section }: {
+export function DesktopFacts({ sessions, section, identity }: {
   sessions: DesktopSession[];
+  identity?: Identity;
   section: "authentication" | "work" | "target";
 }) {
   return sessions.map((session) => {
@@ -26,10 +29,10 @@ export function DesktopFacts({ sessions, section }: {
     return (
       <div key={work_id}>
         {work_label}: {clauses.join(" · ")}
-        <details>
+        {identity ? <WorkIdentity identity={identity} id={work_id} label={work_label} rows={rows.slice(1)} /> : <details>
           <summary>Details</summary>
           <KeyValueList rows={rows} />
-        </details>
+        </details>}
       </div>
     );
   });

@@ -23,6 +23,8 @@ for (const name of files) {
     for (const row of model.readiness) {
       assert.ok(row.kind && row.links.length === 1, name);
       assert.equal(row.sessions, undefined);
+      assert.equal(row.work, undefined);
+      assert.equal(row.browsers, undefined);
       if (row.kind === "Desktop target") {
         assert.deepEqual(row.lines, []);
         assert.equal(row.auth, undefined);
@@ -32,10 +34,21 @@ for (const name of files) {
       }
     }
   }
-  if (["applications","target"].includes(model.page)) {
+  if (model.page === "sessions") {
+    for (const block of model.cards.flatMap(c => c.sections)) {
+      if (!block.work) continue;
+      const fields = Object.fromEntries(block.forms[0].fields.map(f => [f.name, f.value]));
+      assert.equal(block.work.id, fields.id);
+      assert.equal(String(block.work.generation), fields.generation);
+      assert.equal(block.work.client, "Claude");
+      assert.doesNotMatch(JSON.stringify(block), /principal|grant-0|abcdef123456/);
+    }
+  }
+  if (["applications","target","sessions"].includes(model.page)) {
     for (const card of model.cards) {
       for (const block of card.sections) {
         for (const session of block.sessions ?? []) {
+          assert.ok(Number.isSafeInteger(session.created_ms));
           assert.ok(!block.lines.join(" ").includes(session.work_id));
           if (model.page === "target") {
             for (const form of block.forms ?? [])

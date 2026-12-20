@@ -1,3 +1,4 @@
+import { authStatus } from "./status";
 import { useEffect } from "react";
 import type { ReactNode } from "react";
 import { Card, StatusBadge } from "@datarelay-labs/foundation";
@@ -114,16 +115,6 @@ export function KeyValueList({ rows }: { rows: [string, string][] }) {
     </dl>
   );
 }
-const states: Record<string, string> = {
-  ready: "Ready",
-  login_required: "Sign-in needed",
-  expired: "Expired",
-  none: "Not signed in",
-  saved: "Saved · unverified",
-  human: "Human control",
-  unavailable: "Unavailable",
-  unverified: "Unverified",
-};
 export function StatusPill({
   state,
   label,
@@ -131,17 +122,10 @@ export function StatusPill({
   state?: string;
   label?: string;
 }) {
-  const text =
-    label ?? (state && Object.hasOwn(states, state) ? states[state] : state);
+  const status = state && authStatus(state);
+  const text = label ?? (status && status.label);
   if (!text) return null;
-  const tone =
-    state === "ready"
-      ? "success"
-      : state === "login_required"
-        ? "warning"
-        : state === "expired"
-          ? "critical"
-          : undefined;
+  const tone = status && status.tone;
   return tone ? (
     <StatusBadge tone={tone}>{text}</StatusBadge>
   ) : (

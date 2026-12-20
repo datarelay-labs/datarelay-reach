@@ -1,3 +1,5 @@
+import { WorkFacts } from "../ui/workFacts";
+import { workIdentity, type Identity } from "../ui/work";
 import { DesktopFacts } from "../ui/desktop";
 import { useRef, useState } from "react";
 import { Button, Card } from "@datarelay-labs/foundation";
@@ -106,7 +108,13 @@ function Facts({block: b, title}: {block: Block; title: string}) {
   );
 }
 
-function ActivityRow({page, title, block}: {page: ActivityModel["page"]; title: string; block: Block}) {
+function ActivityRow({page, title, block, identity, desktops}: {
+  page: ActivityModel["page"];
+  title: string;
+  block: Block;
+  identity?: Identity;
+  desktops: string[];
+}) {
   const name = block.evidence?.filename ?? title;
   const visible: React.ReactNode[] = [], more: React.ReactNode[] = [];
   for (const form of block.forms ?? []) {
@@ -121,13 +129,21 @@ function ActivityRow({page, title, block}: {page: ActivityModel["page"]; title: 
     const list = danger || op === "retain" ? more : visible;
     list.push(<Form key={form.submit.label} form={form} variant={danger ? "danger" : "secondary"} />);
   }
-  const state = block.evidence?.retention ?? block.auth ??
+  const human = page === "sessions" &&
+    (desktops.length > 0 || block.browsers?.some(b => b.control.startsWith("Human")));
+  const state = human ? "human" : block.evidence?.retention ?? block.auth ??
     (block.grant ? "Active" : block.forms?.some(f => f.fields.some(x => x.name === "action" && x.value === "end")) ? "Open" : undefined);
-  return (
-    <ListRow title={name} meta={page === "target" && block.sessions ? <>
-      <DesktopFacts sessions={block.sessions} section="target" />
+  let meta = <Facts block={block} title={title} />;
+  if (identity && block.work) {
+    meta = <WorkFacts block={block} identity={identity} desktops={desktops} />;
+  } else if (identity && block.sessions) {
+    meta = <>
+      <DesktopFacts sessions={block.sessions} section="target" identity={identity} />
       {block.lines.slice(1).map(line => <div key={line}>{line}</div>)}
-    </> : <Facts block={block} title={title} />}
+    </>;
+  }
+  return (
+    <ListRow title={name} meta={meta}
       status={<StatusPill state={state} />}
       action={<>{visible}{more.length > 0 && <ActionMenu label={name}>{more}</ActionMenu>}</>}
     />
@@ -142,6 +158,20 @@ type ActivityModel = Extract<Model, { cards: unknown }> & {page: keyof typeof he
 
 export function Activity({model: m, pending}: {model: ActivityModel; pending: HTMLElement | null}) {
   const cards = m.cards.filter(c => c.id !== "pending-logins");
+  const workCards = m.page === "sessions" || m.page === "target" ? cards : [];
+  const blocks = workCards.flatMap(card => card.sections);
+  const identities = workIdentity([
+    ...blocks.flatMap(b => b.sessions ?? []),
+    ...blocks.flatMap(b => b.work ?? []),
+  ]);
+  const controlled = new Map<string, string[]>();
+  for (const card of workCards) for (const block of card.sections) {
+    for (const session of block.sessions ?? []) if (session.control === "human") {
+      const targets = controlled.get(session.work_id) ?? [];
+      targets.push(card.title);
+      controlled.set(session.work_id, targets);
+    }
+  }
   const address = m.page === "clients" && m.address;
   if (!cards.length && m.notice?.tone === "critical" && !pending) return null;
   return (
@@ -153,7 +183,9 @@ export function Activity({model: m, pending}: {model: ActivityModel; pending: HT
           {cards.length ? (
             <ItemList>
               {cards.flatMap((card,i) => card.sections.map((block,j) =>
-                <ActivityRow page={m.page} key={i+"-"+j} title={card.title} block={block} />
+                <ActivityRow page={m.page} key={i+"-"+j} title={card.title} block={block}
+                  identity={identities.get(block.work?.id ?? block.sessions?.[0]?.work_id ?? "")}
+                  desktops={block.work ? controlled.get(block.work.id) ?? [] : []} />
               ))}
             </ItemList>
           ) : address ? (

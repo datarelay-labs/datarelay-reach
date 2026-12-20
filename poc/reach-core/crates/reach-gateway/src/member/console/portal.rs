@@ -28,7 +28,22 @@ pub struct DesktopTarget {
     pub alias: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(transparent)]
+pub struct ClientLabel(&'static str);
+
+impl Summary {
+    /// Only match the active grants already scoped to this member and fingerprint.
+    pub fn work_client(&self, principal: &str) -> Option<ClientLabel> {
+        self.grants
+            .iter()
+            .find(|g| g.0 == principal)
+            .map(|g| ClientLabel(model::client_label(&g.3)))
+    }
+}
+
 pub struct Work {
+    pub client: Option<ClientLabel>,
     pub id: String,
     pub label: String,
     pub generation: u64,
@@ -677,7 +692,7 @@ fn summary(
                 out.push_str(&format!(r#"<article><h2>{}</h2><p>{} · {}</p><form method="post" action="{PREFIX}/sites"><input type="hidden" name="site_id" value="{id}"><button name="action" value="login">Open or reconnect</button></form></article>"#,escape(&site.alias),escape(&site.origin),escape(state)));
             }
             for d in data.desktops {
-                model.desktop(&d, true);
+                model.desktop(&d, true, &data.works);
                 out.push_str(&format!(
                     "<article><h2>IronRDP · {}</h2><p>Work {} ({}) · {} · Control {} · {}</p>",
                     escape(&d.alias),
@@ -769,17 +784,12 @@ fn summary(
             if data.works.is_empty() {
                 out.push_str("<p>No open Work.</p>")
             }
-            for w in data.works {
+            for w in &data.works {
                 let elapsed = (c.auth.config.clock)().saturating_sub(w.created) / 60000;
                 out.push_str(&format!("<article><h2>{}</h2><p>{} · Generation {} · Open {elapsed} min · Last used {}</p>",escape(&w.label),escape(&w.id),w.generation,crate::sites::iso_date(w.last_used)));
                 let mut block = Block::new(
                     "Work",
-                    vec![format!(
-                        "{} · Generation {} · Open {elapsed} min · Last used {}",
-                        w.id,
-                        w.generation,
-                        crate::sites::iso_date(w.last_used)
-                    )],
+                    vec![],
                     vec![Post::control(
                         "end",
                         "End Work",
@@ -792,13 +802,9 @@ fn summary(
                         },
                     )],
                 );
-                for browser in w.browsers {
-                    block.lines.push(format!(
-                        "Browser {} · {} · Native API {}",
-                        names.get(&browser.site).unwrap_or(&browser.site),
-                        browser.control,
-                        browser.native
-                    ));
+                block.set_work(w);
+                for browser in &w.browsers {
+                    block.add_browser(names.get(&browser.site).unwrap_or(&browser.site), browser);
                     out.push_str(&format!(
                         "<p>Browser {} · {} · Native API {}</p>",
                         named(&names, &browser.site),
@@ -811,7 +817,7 @@ fn summary(
                 out.push_str("</article>");
             }
             for d in data.desktops.iter().filter(|d| d.state != "none") {
-                model.desktop(d, false);
+                model.desktop(d, false, &data.works);
                 out.push_str(&format!(
                     "<article><h2>IronRDP · {}</h2><p>Work {} ({}) · {} · Control {}</p>",
                     escape(&d.alias),
@@ -1277,6 +1283,7 @@ fn work_waiting_for_the_person_is_listed_with_names_and_only_then() {
         id: "w1".into(),
         label: "Report".into(),
         generation: 1,
+        client: None,
         created: 0,
         last_used: 0,
         browsers: vec![
@@ -1389,6 +1396,7 @@ async fn portal_http_permissions_and_stream_integrity() {
                             id: "work-alice".into(),
                             label: "Report <own>".into(),
                             generation: 7,
+                            client: Some(ClientLabel("Claude")),
                             created: 0,
                             last_used: 0,
                             browsers: vec![Browser {
@@ -1564,6 +1572,7 @@ async fn portal_http_permissions_and_stream_integrity() {
             id: "w".into(),
             label: "<own>".into(),
             generation: 1,
+            client: None,
             created: 0,
             last_used: 0,
             browsers: vec![Browser {
@@ -1778,7 +1787,14 @@ async fn portal_http_permissions_and_stream_integrity() {
                     }
                 }
                 "sessions" => {
-                    assert!(raw.contains("Report <own>") && raw.contains("Human control"))
+                    assert!(raw.contains("Report <own>") && raw.contains("Human control"));
+                    let work = &m["cards"][0]["sections"][0]["work"];
+                    assert_eq!(
+                        work,
+                        &serde_json::json!({"id":"work-alice","label":"Report <own>","generation":7,"client":"Claude","created_ms":0,"last_used_ms":0})
+                    );
+                    assert!(!raw.contains("grant-") && !raw.contains("work_principal"));
+                    assert_eq!(m["cards"][1]["sections"][0]["sessions"][0]["created_ms"], 0);
                 }
                 "target" => {
                     assert!(raw.contains("Office <own>") && raw.contains("Start desktop login"));
