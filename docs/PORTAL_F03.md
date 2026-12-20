@@ -8,6 +8,12 @@ The Owner approved `@datarelay-labs/foundation@0.1.0-rc.3` for development and v
 
 The island in `poc/reach-core/portal-ui` expects a server-rendered fallback in `#reach-root`, a sibling `script#reach-model[type="application/json"]`, deferred script `/native-login/member/assets/portal.js` and stylesheet `/native-login/member/assets/portal.css`. G2 must escape every less-than character in serialized JSON as `\u003c`, use the exact header in `csp.json`, and serve the reviewed dist bytes. The bundle uses no inline bootstrap, client API or session store. Missing, malformed and out-of-version models leave the fallback intact. The viewer remains separate.
 
+### G3 presentation
+
+ProductShell and AuthLayout identify Reach as the Member portal. Target guidance moves into the body. AdminTaskCatalog hides only empty card bodies. Existing confirmation fields sit above their buttons.
+
+Overview v1 optionally supplies exactly three `stats` entries with `label`, decimal string `value` and optional `detail` (64, 20 and 1024 characters maximum). Ready applications use the fallback count only. Active grants and open Work use the same member’s client and session labels. Lists that exceed the display budget end in an ellipsis. Only `login_required` applications trigger `attention` with `title` (80), `text` (1100) and the fixed Applications `path`. Readiness state labels are presentation only. Older models omit these optional fields.
+
 ### G2 gateway integration
 
 With the portal enabled, the gateway renders the ten v1 pages from the same request-scoped facts as the no-JS HTML. It embeds escaped JSON beside the fallback and serves the bundled files with manifest SHA-256 ETags, nosniff and no-cache. The Foundation mount disables the fallback stylesheet only after a valid render. The existing hidden resume field and pending viewer links stay out of serialized JSON. The client carries the continuation into the corresponding form and moves the original pending region into the mounted page. Applications shows a snapshot. Target keeps pending.js polling and changes only connect-src from 'none' to 'self' in the shared csp.json policy.

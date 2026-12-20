@@ -18,6 +18,22 @@ const invalid = [
   structuredClone(login),
 ];
 delete invalid[2].login.action;
+const overview = json("fixtures/overview.json");
+for (const stats of [overview.stats.slice(1), [...overview.stats, overview.stats[0]]])
+  invalid.push({ ...overview, stats });
+for (const [key, value] of [
+  ["label", ""], ["label", "a".repeat(65)], ["value", "1".repeat(21)],
+  ["value", "-1"], ["detail", "a".repeat(1025)],
+]) {
+  const bad = structuredClone(overview);
+  bad.stats[0][key] = value;
+  invalid.push(bad);
+}
+for (const change of [
+  { title: "" }, { title: "a".repeat(81) }, { text: "a".repeat(1101) },
+  { path: "https://example.invalid/" },
+])
+  invalid.push({ ...overview, attention: { ...overview.attention, ...change } });
 test("schema", () => {
   const validate = new Ajv().compile(json("model.schema.json"));
   assert.equal(fixtures.length, 30);
@@ -113,6 +129,12 @@ async function geometry(p) {
         continue;
       if (x.matches(".dr-shell__skip-link")) x.focus();
       const r = x.getBoundingClientRect();
+      if (x.matches('input[name="confirm"]')) {
+        const button = x.form.querySelector("button").getBoundingClientRect();
+        if (r.left !== button.left || r.bottom >= button.top ||
+            r.width < 24 || r.height < 24)
+          bad.push(["confirmation", r.left, button.left, r.width, r.height]);
+      }
       if (
         r.left < -0.5 ||
         r.right > innerWidth + 0.5 ||
@@ -217,6 +239,47 @@ test("Chromium", async (t) => {
           });
         assert.equal(await p.locator("#fallback").count(), 0);
         assert.equal(await p.locator("h1").innerText(), m.title);
+        if (m.nav.length || m.page === "login") {
+          const brand = m.page === "login" ? ".dr-auth-layout__product" : ".dr-shell__product-name";
+          assert.equal(await p.locator(brand).textContent(), "Reach");
+          assert.equal(await p.locator(".dr-auth-layout__product-subtitle, .dr-shell__product-subtitle").textContent(), "Member portal");
+        }
+        if (m.page === "overview") {
+          const cards = p.locator(".reach-stats .dr-card");
+          assert.equal(await cards.count(), m.stats ? 3 : 0);
+          if (m.stats) {
+            const boxes = await cards.evaluateAll(xs => xs.map(x => x.getBoundingClientRect().toJSON()));
+            for (const [i, stat] of m.stats.entries()) {
+              assert.equal(await cards.nth(i).locator(".dr-card__title").innerText(), stat.label);
+              assert.equal(await cards.nth(i).locator("strong").innerText(), stat.value);
+              if (stat.detail) assert.ok((await cards.nth(i).innerText()).includes(stat.detail));
+              if (i && width < 768) {
+                assert.equal(boxes[i].left, boxes[0].left);
+                assert.ok(boxes[i].top >= boxes[i - 1].bottom);
+              } else if (i) assert.equal(boxes[i].top, boxes[0].top);
+            }
+          }
+          const warning = p.locator(".dr-alert--warning").filter({ hasText: "Sign-in needed for" });
+          const needed = m.readiness.some(b => b.lines.includes("login_required"));
+          assert.equal(await warning.count(), Number(needed));
+          if (needed) {
+            assert.ok((await warning.innerText()).includes(m.attention.text));
+            assert.equal(await warning.locator("a").getAttribute("href"), m.attention.path);
+            assert.ok(await p.getByText("Sign-in required", { exact: true }).isVisible());
+          }
+        }
+        if (m.tasks) {
+          const tasks = p.locator(".dr-admin__task-grid .dr-card");
+          assert.equal(await tasks.count(), m.tasks.length);
+          assert.equal(await tasks.locator(".dr-card__body:empty:visible").count(), 0);
+          for (const [i, task] of m.tasks.entries()) {
+            const text = await tasks.nth(i).textContent();
+            assert.ok(text.includes(task.description));
+            assert.ok(text.includes(task.availability.replace("_", " ")));
+          }
+        }
+        if (m.page === "target" && m.subtitle)
+          assert.ok((await p.locator(".dr-alert--info").allTextContents()).includes(m.subtitle));
         const headings = await p.locator("h2").allTextContents();
         if (m.cards)
           assert.deepEqual(headings, [

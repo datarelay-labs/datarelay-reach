@@ -65,7 +65,7 @@ function Form({ form: f }: { form: Post }) {
         ),
       )}
       {f.confirm && (
-        <label>
+        <label className="reach-confirm">
           <input required type="checkbox" name={f.confirm.name} value="yes" />
           {f.confirm.label}
         </label>
@@ -165,8 +165,8 @@ function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
   if (m.page === "login")
     return (
       <AuthLayout
-        productName="DataRelay"
-        productSubtitle="Reach"
+        productName="Reach"
+        productSubtitle="Member portal"
         title={m.title}
         subtitle={m.subtitle}
         description="Use your own invitation code. Never enter your DP password here."
@@ -192,7 +192,7 @@ function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
   return (
     <ProductShell
       product={{
-        name: "DataRelay",
+        name: "Reach",
         shortName: "Reach",
         subtitle: "Member portal",
         homePath: "/native-login/member/portal/overview",
@@ -202,7 +202,7 @@ function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
       currentPath={m.nav.find((n) => n.current)?.path ?? location.pathname}
       onNavigate={(path) => location.assign(path)}
       pageTitle={m.title}
-      pageSubtitle={m.subtitle}
+      pageSubtitle={m.page === "target" ? undefined : m.subtitle}
       principal={m.principal}
       userActions={m.logout && <Form form={m.logout} />}
     >
@@ -212,6 +212,24 @@ function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
           <Administration tasks={m.tasks} />
         ) : (
           <>
+            {m.page === "target" && m.subtitle && (
+              <Alert tone="info">{m.subtitle}</Alert>
+            )}
+            {m.page === "overview" && m.attention && (
+              <Alert tone="warning" title={m.attention.title}>
+                {m.attention.text} <a href={m.attention.path}>Applications</a>
+              </Alert>
+            )}
+            {m.page === "overview" && m.stats && (
+              <div className="reach-summary reach-stats">
+                {m.stats.map(({ label, value, detail }) => (
+                  <Card key={label} title={label}>
+                    <strong>{value}</strong>
+                    {detail && <div>{detail}</div>}
+                  </Card>
+                ))}
+              </div>
+            )}
             {m.page === "clients" && m.address && (
               <Address address={m.address} />
             )}
@@ -250,10 +268,16 @@ function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
             {m.page === "overview" && m.readiness.length > 0 && (
               <Card>
                 <h2>Readiness</h2>
-                <ul>
+                <ul className="reach-stack">
                   {m.readiness.map((b, i) => (
                     <li key={i}>
-                      <Section data={b} />
+                      <Section data={{
+                        ...b,
+                        lines: b.lines.map((line) =>
+                          line === "login_required" ? "Sign-in required" :
+                          line === "ready" ? "Ready" : line,
+                        ),
+                      }} />
                     </li>
                   ))}
                 </ul>

@@ -47,7 +47,12 @@ export type Model = {
       cards: { id?: string; title: string; sections: Block[] }[];
       empty: string;
     } & (
-      | { page: "overview"; readiness: Block[] }
+      | {
+          page: "overview";
+          readiness: Block[];
+          stats?: { label: string; value: string; detail?: string }[];
+          attention?: { title: string; text: string; path: string };
+        }
       | { page: "clients"; address?: string }
       | { page: "applications" | "target" | "sessions" | "files" }
     ))
@@ -61,6 +66,10 @@ type Rule = {
   const?: number;
   enum?: string[];
   pattern?: string;
+  minItems?: number;
+  maxItems?: number;
+  minLength?: number;
+  maxLength?: number;
   items?: Rule;
   required?: string[];
   properties?: Record<string, Rule | undefined>;
@@ -74,7 +83,12 @@ function matches(r: Rule, v: unknown): boolean {
   if (r.oneOf) return r.oneOf.filter((x) => matches(x, v)).length === 1;
   if (r.const !== undefined) return v === r.const;
   if (r.type === "array")
-    return Array.isArray(v) && v.every((x) => matches(r.items!, x));
+    return (
+      Array.isArray(v) &&
+      (r.minItems === undefined || v.length >= r.minItems) &&
+      (r.maxItems === undefined || v.length <= r.maxItems) &&
+      v.every((x) => matches(r.items!, x))
+    );
   if (r.type === "object")
     return (
       !!v &&
@@ -90,6 +104,8 @@ function matches(r: Rule, v: unknown): boolean {
   return (
     r.type === "string" &&
     typeof v === "string" &&
+    (r.minLength === undefined || Array.from(v).length >= r.minLength) &&
+    (r.maxLength === undefined || Array.from(v).length <= r.maxLength) &&
     (!r.enum || r.enum.includes(v)) &&
     (!r.pattern || new RegExp(r.pattern).test(v))
   );

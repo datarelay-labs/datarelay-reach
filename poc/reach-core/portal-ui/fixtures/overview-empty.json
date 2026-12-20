@@ -74,5 +74,19 @@
   },
   "empty": "No items available.",
   "cards": [],
-  "readiness": []
+  "readiness": [],
+  "stats": [
+    {
+      "label": "Ready applications",
+      "value": "0"
+    },
+    {
+      "label": "Connected AI clients",
+      "value": "0"
+    },
+    {
+      "label": "Open Work sessions",
+      "value": "0"
+    }
+  ]
 }

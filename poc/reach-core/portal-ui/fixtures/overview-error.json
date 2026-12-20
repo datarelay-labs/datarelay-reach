@@ -72,7 +72,7 @@
       "variant": "primary"
     }
   },
-  "empty": "No items available.",
+  "empty": "Overview unavailable.",
   "cards": [],
   "readiness": [],
   "notice": {

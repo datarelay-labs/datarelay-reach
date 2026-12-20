@@ -712,11 +712,7 @@ fn summary(
                 out.push_str("<p>No active grants.</p>")
             }
             for (id, client, expires, host) in data.grants {
-                let label = match host.as_str() {
-                    "claude.ai" | "claude.com" => "Claude",
-                    "chatgpt.com" | "chat.openai.com" | "openai.com" => "ChatGPT",
-                    _ => "Unrecognized client",
-                };
+                let label = model::client_label(&host);
                 let callback = if host.is_empty() {
                     "Unavailable"
                 } else {

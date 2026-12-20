@@ -75,45 +75,18 @@
   "empty": "No items available.",
   "cards": [
     {
-      "title": "Ready applications",
+      "title": "Overview",
       "sections": [
         {
-          "title": "1",
-          "lines": [],
+          "title": "Your path",
+          "lines": [
+            "Reach sign-in · signed in",
+            "2 registered · 1 ready applications · 1 active grants · 1 open Work sessions"
+          ],
           "links": [
             {
-              "label": "View Ready applications",
+              "label": "Applications",
               "path": "/native-login/member/"
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "title": "Connected AI clients",
-      "sections": [
-        {
-          "title": "1",
-          "lines": [],
-          "links": [
-            {
-              "label": "View Connected AI clients",
-              "path": "/native-login/member/portal/clients"
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "title": "Open Work",
-      "sections": [
-        {
-          "title": "1",
-          "lines": [],
-          "links": [
-            {
-              "label": "View Open Work",
-              "path": "/native-login/member/portal/sessions"
             }
           ]
         }
@@ -124,7 +97,7 @@
     {
       "title": "Example",
       "lines": [
-        "Sign-in required"
+        "login_required"
       ],
       "links": [
         {
@@ -138,5 +111,26 @@
     "tone": "warning",
     "title": "Attention needed",
     "text": "Review application sign-in."
+  },
+  "stats": [
+    {
+      "label": "Ready applications",
+      "value": "1"
+    },
+    {
+      "label": "Connected AI clients",
+      "value": "1",
+      "detail": "Claude"
+    },
+    {
+      "label": "Open Work sessions",
+      "value": "1",
+      "detail": "Report"
+    }
+  ],
+  "attention": {
+    "title": "Sign-in needed for 1 application",
+    "text": "Example. Start sign-in from Applications.",
+    "path": "/native-login/member/"
   }
 }

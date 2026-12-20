@@ -175,8 +175,43 @@ pub(super) struct Model {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readiness: Option<Vec<Block>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    stats: Option<[Value; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attention: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tasks: Option<Vec<Value>>,
 }
+pub(super) fn client_label(host: &str) -> &'static str {
+    match host {
+        "claude.ai" | "claude.com" => "Claude",
+        "chatgpt.com" | "chat.openai.com" | "openai.com" => "ChatGPT",
+        _ => "Unrecognized client",
+    }
+}
+
+// Leave room for the guidance in attention.text. Never split a UTF-8 code point.
+fn labels<'a>(items: impl Iterator<Item = &'a str>) -> String {
+    let mut result = String::new();
+    for item in items.filter(|s| !s.is_empty()) {
+        let separator = if result.is_empty() { "" } else { " · " };
+        if result.len() + separator.len() + item.len() > 1021 {
+            result.push('…');
+            break;
+        }
+        result.push_str(separator);
+        result.push_str(item);
+    }
+    result
+}
+
+fn stat(label: &str, count: usize, detail: String) -> Value {
+    let mut entry = json!({"label":label, "value":count.to_string()});
+    if !detail.is_empty() {
+        entry["detail"] = Value::String(detail);
+    }
+    entry
+}
+
 impl Model {
     fn new(page: &str, title: &str) -> Self {
         Self {
@@ -419,6 +454,33 @@ impl Model {
     ) {
         let grants = data.grants.len();
         let works = data.works.len();
+        // Ready aliases are absent from the overview fallback.
+        self.stats = Some([
+            stat("Ready applications", ready, String::new()),
+            stat(
+                "Connected AI clients",
+                grants,
+                labels(data.grants.iter().map(|g| client_label(&g.3))),
+            ),
+            stat(
+                "Open Work sessions",
+                works,
+                labels(data.works.iter().map(|w| w.label.as_str())),
+            ),
+        ]);
+        let required = readiness
+            .iter()
+            .filter(|b| b.lines.first().is_some_and(|s| s == "login_required"))
+            .map(|b| b.title.as_str());
+        let count = required.clone().count();
+        self.attention = (count > 0).then(|| {
+            let suffix = if count == 1 { "" } else { "s" };
+            json!({
+                "title": format!("Sign-in needed for {count} application{suffix}"),
+                "text": format!("{}. Start sign-in from Applications.", labels(required)),
+                "path": path("applications"),
+            })
+        });
         let desktops = data.desktop_targets.len();
         let counts = format!("{registered} registered · {ready} ready applications · {grants} active grants · {works} open Work sessions");
         let mut b = Block::new(
@@ -490,6 +552,48 @@ impl Model {
             }
         }
         self.readiness = Some(readiness)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn overview_member_details_and_attention() {
+    let mut m = Model::member("overview", "alice");
+    let names = HashMap::from([("unrelated".into(), "Other member".into())]);
+    let mut data = portal::Summary::default();
+    m.overview(0, 0, &data, &names, vec![]);
+    let empty = serde_json::to_value(&m).unwrap();
+    assert!(empty.get("attention").is_none());
+    for stat in empty["stats"].as_array().unwrap() {
+        assert_eq!(stat["value"], "0");
+        assert!(stat.get("detail").is_none());
+    }
+    data.grants
+        .push(("secret-id".into(), "private".into(), 0, "claude.ai".into()));
+    data.works.push(portal::Work {
+        id: "private".into(),
+        label: "Report".into(),
+        generation: 1,
+        created: 0,
+        last_used: 0,
+        browsers: vec![],
+    });
+    let required = |name| Block::new(name, vec!["login_required".into()], vec![]);
+    m.overview(3, 1, &data, &names, vec![required("A"), required("B")]);
+    let rich = serde_json::to_value(&m).unwrap();
+    assert_eq!(rich["stats"][1]["detail"], "Claude");
+    assert_eq!(rich["stats"][2]["detail"], "Report");
+    assert_eq!(
+        rich["attention"]["title"],
+        "Sign-in needed for 2 applications"
+    );
+    assert_eq!(
+        rich["attention"]["text"],
+        "A · B. Start sign-in from Applications."
+    );
+    assert_eq!(rich["attention"]["path"], path("applications"));
+    for excluded in ["Other member", "secret-id", "private"] {
+        assert!(!m.encoded().contains(excluded));
     }
 }
 
@@ -588,6 +692,14 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
     let m: Value = serde_json::from_str(encoded).unwrap();
     assert_eq!(m["page"], page);
     assert_eq!(m["version"], 1);
+    if page == "overview" {
+        let stats = &m["stats"];
+        assert_eq!(stats.as_array().unwrap().len(), 3);
+        let [ready, grants, works] = [0, 1, 2].map(|i: usize| stats[i]["value"].as_str().unwrap());
+        assert!(fallback.contains(&format!(
+            "<p>{ready} ready applications · {grants} active grants · {works} open Work sessions</p>"
+        )));
+    }
     if let Some(member) = m["principal"]["displayName"].as_str() {
         assert_eq!(member, who);
         let nav = m["nav"].as_array().unwrap();
