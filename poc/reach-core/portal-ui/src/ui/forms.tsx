@@ -7,13 +7,16 @@ export const Continuations = createContext(new Map<string, string>());
 export function Form({
   form: f,
   variant,
-  inlineConfirmation,
   label,
   note,
+  newTab,
+  onSubmit,
 }: {
   note?: string;
   form: Post;
-  inlineConfirmation?: boolean;
+  /** Open the response (a trusted sign-in viewer) beside this page, not over it. */
+  newTab?: boolean;
+  onSubmit?: () => void;
   variant?: Post["submit"]["variant"];
   label?: string;
 }) {
@@ -21,11 +24,13 @@ export function Form({
   const resume = useContext(Continuations).get(f.action);
   return (
     <form
-      className={inlineConfirmation ? "reach-stack reach-inline-confirm" : "reach-stack"}
+      className="reach-stack"
       aria-label={f.submit.label}
       aria-describedby={note ? noteId : undefined}
       method={f.method}
       action={f.action}
+      target={newTab ? "_blank" : undefined}
+      onSubmit={onSubmit}
     >
       {resume && !f.fields.some((x) => x.name === "resume") && (
         <input type="hidden" name="resume" value={resume} />
@@ -95,10 +100,7 @@ export function Form({
       )}
       <Button
         type="submit"
-        variant={
-          inlineConfirmation ? "secondary" :
-          f.dangerous || f.confirm ? "danger" : (variant ?? f.submit.variant)
-        }
+        variant={f.dangerous || f.confirm ? "danger" : (variant ?? f.submit.variant)}
       >
         {label ?? f.submit.label}
       </Button>

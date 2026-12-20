@@ -136,11 +136,15 @@ pub(super) fn routes() -> Router<Console> {
     Router::new()
         .route(
             "/native-login/member/assets/portal.js",
-            get(|| async { model::asset(true) }),
+            get(|| async { model::asset("portal.js") }),
         )
         .route(
             "/native-login/member/assets/portal.css",
-            get(|| async { model::asset(false) }),
+            get(|| async { model::asset("portal.css") }),
+        )
+        .route(
+            "/native-login/member/assets/reach-favicon.svg",
+            get(|| async { model::asset("reach-favicon.svg") }),
         )
         .route("/reach", get(public))
         .route("/reach/docs", get(documentation))
@@ -896,9 +900,7 @@ fn parse(fields: &HashMap<String, String>) -> ResultOf<(Option<Action>, Scope, &
             Some(Action::End(scope.id.clone(), scope.generation)),
             "sessions",
         ),
-        "login" if confirmed && scope.desktop => {
-            (Some(Action::LoginDesktop(scope.clone())), "target")
-        }
+        "login" if scope.desktop => (Some(Action::LoginDesktop(scope.clone())), "target"),
         "desktop" if confirmed && scope.desktop => {
             (Some(Action::EndDesktop(scope.clone())), "sessions")
         }

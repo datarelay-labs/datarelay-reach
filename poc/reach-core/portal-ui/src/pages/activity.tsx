@@ -119,15 +119,9 @@ function ActivityRow({page, title, block, identity, desktops}: {
   const visible: React.ReactNode[] = [], more: React.ReactNode[] = [];
   for (const form of block.forms ?? []) {
     const op = form.fields.find(field => field.name === "action")?.value;
-    if (page === "target" && form.action === "/native-login/member/portal" &&
-        op === "login" && form.confirm &&
-        form.fields.some(field => field.name === "surface" && field.value === "desktop")) {
-      visible.push(<Form key={form.submit.label} form={form} inlineConfirmation />);
-      continue;
-    }
     const danger = form.confirm || form.dangerous || form.submit.variant === "danger";
     const list = danger || op === "retain" ? more : visible;
-    list.push(<Form key={form.submit.label} form={form} variant={danger ? "danger" : "secondary"} />);
+    list.push(<Form key={form.submit.label} form={form} newTab={op === "login"} variant={danger ? "danger" : "secondary"} />);
   }
   const human = page === "sessions" &&
     (desktops.length > 0 || block.browsers?.some(b => b.control.startsWith("Human")));
@@ -203,6 +197,9 @@ export function Activity({model: m, pending}: {model: ActivityModel; pending: HT
         </div>}
         {m.page === "sessions" && cards.length > 0 && <div className="reach-meta">
           Ending Work closes only its browsers. The application remains registered.
+        </div>}
+        {m.page === "sessions" && <div className="reach-meta">
+          Sessions lists Work that is open now. An application with a saved sign-in but no open browser shows as Signed in under Applications only.
         </div>}
         {m.page === "files" && <div className="reach-meta">
           Coverage and freshness are unverified. Keeping a capture does not prevent expiry or sign-out cleanup.

@@ -1,5 +1,51 @@
+/* A navigation is a new document. Until portal.js mounts, paint the page
+   surface of the theme main.tsx is about to pick, so the light fallback never
+   flashes white in front of a dark portal. The values mirror --dr-surface-page
+   of the dark and light themes. */
+html {
+  background: #1a1a1a;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  html {
+    background: #fcfcfc;
+    color-scheme: light;
+  }
+}
 body {
   margin: 0;
+  background: transparent;
+}
+/* The server-rendered fallback stays out of sight while the island loads. If
+   the script never mounts (no JavaScript, blocked asset), it appears after a
+   short delay in readable colours instead of staying blank. */
+@keyframes reach-fallback-reveal {
+  from {
+    visibility: hidden;
+  }
+  to {
+    visibility: visible;
+  }
+}
+#reach-root > :not(.dr-theme) {
+  animation: reach-fallback-reveal 1ms linear 1.5s both;
+  color: #ececec;
+}
+/* An unusable model leaves the fallback as the page: show it without waiting. */
+#reach-root[data-fallback="shown"] > :not(.dr-theme) {
+  animation: none;
+  visibility: visible;
+}
+#reach-root > :not(.dr-theme) a {
+  color: #8ab4f8;
+}
+@media (prefers-color-scheme: light) {
+  #reach-root > :not(.dr-theme) {
+    color: #182939;
+  }
+  #reach-root > :not(.dr-theme) a {
+    color: #1a5a96;
+  }
 }
 #reach-root {
   overflow-wrap: anywhere;
@@ -149,10 +195,6 @@ body {
   text-decoration: none;
 }
 @media (min-width: 768px) {
-  .reach-inline-confirm {
-    grid-template-columns: minmax(0, auto) auto;
-    align-items: center;
-  }
   .dr-auth-layout {
     grid-template-columns: minmax(0, 520px) minmax(320px, 420px);
     justify-content: center;
@@ -216,6 +258,26 @@ body {
 }
 .reach-list > li {
   padding: var(--dr-space-3);
+}
+/* The whole row selects its item, not just the name: the link covers the row
+   and every other control in the row stays above it. */
+.reach-list > li:has(.reach-label a:not(.dr-button)) {
+  position: relative;
+  cursor: pointer;
+}
+.reach-list .reach-label a:not(.dr-button)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.reach-list > li :is(button, input, select, textarea, summary, form, details, .reach-menu, .dr-button),
+.reach-list > li a:not(.reach-label a) {
+  position: relative;
+  z-index: 1;
+}
+.reach-list > li:has(.reach-label a:focus-visible) {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
 }
 .reach-list .reach-label a:not(.dr-button) {
   display: block;
@@ -366,4 +428,47 @@ body {
 }
 .reach-work-id:hover {
   background: var(--dr-surface-hover);
+}
+
+/* Reach brand. The symbol is Reach's own (assets/brand/reach-symbol.svg), passed
+   through the Foundation's product mark props. The Foundation wordmark stays, so
+   the portal reads "[symbol] DataRelay Reach" on one line with "Member portal"
+   below it; collapsed, the Foundation drops the text and only the symbol is left. */
+.reach-mark {
+  display: block;
+  width: 34px;
+  height: auto;
+}
+.reach-mark[data-size="login"] {
+  width: 56px;
+}
+.dr-shell__brand-copy {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 0.3em;
+}
+.dr-shell__brand-copy .dr-shell__product-name {
+  color: var(--dr-text-primary);
+  font-size: var(--dr-font-size-base);
+  font-weight: var(--dr-font-weight-strong);
+  letter-spacing: -0.02em;
+}
+.dr-shell__brand-copy .dr-shell__product-subtitle {
+  grid-column: 1 / -1;
+}
+.dr-auth-layout__identity {
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: var(--dr-space-2);
+  align-items: baseline;
+}
+.dr-auth-layout__identity > * {
+  grid-column: 1 / -1;
+}
+.dr-auth-layout__identity > .dr-auth-layout__wordmark {
+  grid-column: 1;
+}
+.dr-auth-layout__identity > .dr-auth-layout__product {
+  grid-column: 2;
+  font-size: var(--dr-font-size-2xl);
+  letter-spacing: -0.03em;
 }

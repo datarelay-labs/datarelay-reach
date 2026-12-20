@@ -52,6 +52,28 @@ function application(card: Entry) {
   };
 }
 type App = ReturnType<typeof application>;
+/** Sign-in happens in another tab. When you come back to this one, reload it once so it shows the result. */
+function useRefreshOnReturn(armed: boolean) {
+  useEffect(() => {
+    if (!armed) return;
+    let away = false;
+    const back = () => {
+      if (away && document.visibilityState === "visible") location.reload();
+    };
+    const leave = () => {
+      away = true;
+    };
+    const change = () => (document.visibilityState === "hidden" ? leave() : back());
+    window.addEventListener("blur", leave);
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", change);
+    return () => {
+      window.removeEventListener("blur", leave);
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", change);
+    };
+  }, [armed]);
+}
 function Detail({ app }: { app: App }) {
   const {
     name,
@@ -63,6 +85,8 @@ function Detail({ app }: { app: App }) {
     work,
     login,
   } = app;
+  const [started, setStarted] = useState(false);
+  useRefreshOnReturn(started || state === "login_required");
   const primary = !!state && (needsSignIn(state) || state === "none" || state === "saved");
   const reason = state && authReason(state);
   const sessions = authentication.sessions;
@@ -88,6 +112,7 @@ function Detail({ app }: { app: App }) {
         {origin && <div className="reach-meta">{origin}</div>}
         {registration.account && <div>Requested account {registration.account} (not verified)</div>}
         {login && <Form form={login} variant={primary ? "primary" : "secondary"}
+          newTab onSubmit={() => setStarted(true)}
           label={state === "expired" ? "Sign in again" : primary ? "Start sign-in" : "Redo sign-in"} />}
       </header>
       <section className="reach-stack">

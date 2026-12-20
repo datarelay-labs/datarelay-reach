@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFileSync, readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import Ajv from "../../browser/node_modules/ajv/dist/ajv.js";
 import { chromium } from "../../browser/node_modules/playwright/index.mjs";
 const read = (file) => readFileSync(file, "utf8");
@@ -379,11 +380,7 @@ async function geometry(p) {
       const r = x.getBoundingClientRect();
       if (x.matches('input[name="confirm"]')) {
         const button = x.form.querySelector("button").getBoundingClientRect();
-        const inline = innerWidth >= 768 && x.form.matches(".reach-inline-confirm");
-        const misplaced = inline
-          ? x.parentElement.getBoundingClientRect().right >= button.left ||
-            Math.abs((r.top + r.bottom) - (button.top + button.bottom)) > 2
-          : r.left !== button.left || r.bottom >= button.top;
+        const misplaced = r.left !== button.left || r.bottom >= button.top;
         if (misplaced ||
             r.width < 24 || r.height < 24)
           bad.push(["confirmation", r.left, button.left, r.width, r.height]);
@@ -635,31 +632,16 @@ test("Chromium", async (t) => {
           assert.equal(await p.locator(".reach-steps li").count(),3);
           assert.ok((await p.locator(".reach-width").innerText()).includes("Signing in alone does not hand back control."));
           assert.equal(await p.locator("#pending-logins a").count(), pendingCount);
-          assert.equal(await p.locator(".reach-inline-confirm").count(), name === "target.json" ? 5 : 0);
+          assert.equal(await p.getByRole("button", {name:"Start desktop login", exact:true}).count(), name === "target.json" ? 5 : 0);
         }
         if (name === "target.json") {
-          for (const unit of await p.locator(".reach-inline-confirm").all()) {
-            const start = unit.getByRole("button", {name:"Start desktop login", exact:true});
+          for (const start of await p.getByRole("button", {name:"Start desktop login", exact:true}).all()) {
             assert.ok(await start.isVisible());
             assert.ok(await start.evaluate(el => el.matches(".dr-button--secondary") &&
               !el.closest(".reach-menu") && !el.closest("li").querySelector(".reach-menu")));
-            const confirm = unit.getByRole("checkbox", {name:"Confirm this item only", exact:true});
-            await confirm.focus();
-            await p.keyboard.press("Tab");
-            assert.ok(await start.evaluate(el => el === document.activeElement));
-            const guard = await start.evaluateHandle(el => {
-              const controller = new AbortController();
-              el.form.addEventListener("submit", event => {
-                event.preventDefault();
-                controller.abort();
-              }, {signal:controller.signal});
-              return controller;
-            });
-            await start.click();
-            assert.equal(await guard.evaluate(controller => controller.signal.aborted), false);
-            await guard.evaluate(controller => controller.abort());
-            await guard.dispose();
-            assert.ok(await confirm.evaluate(el => el.validity.valueMissing));
+            // One click starts the login: no per-item checkbox, and it opens in a new tab.
+            assert.equal(await start.evaluate(el => el.form.querySelectorAll("input[type=checkbox]").length), 0);
+            assert.equal(await start.evaluate(el => el.form.checkValidity() && el.form.target), "_blank");
           }
         }
         const headings = await p.locator("h2").allTextContents();
@@ -1001,4 +983,335 @@ test("Chromium", async (t) => {
     assert.ok(await p.locator("#fallback").isVisible());
   }
   assert.deepEqual(errors, []);
+});
+
+test("navigation paints the portal surface before portal.js mounts", async (t) => {
+  // A menu click is a new document: the server-rendered fallback arrives first
+  // and portal.js (deferred) mounts later. That gap must not flash white.
+  const fixture = JSON.parse(read("fixtures/overview.json"));
+  let scriptMode = "slow";
+  const server = createServer((req, res) => {
+    if (req.url === "/assets/portal.css") {
+      res.setHeader("Content-Type", "text/css");
+      return res.end(read("dist/portal.css"));
+    }
+    if (req.url === "/assets/portal.js") {
+      if (scriptMode === "missing") {
+        res.writeHead(404);
+        return res.end();
+      }
+      res.setHeader("Content-Type", "text/javascript");
+      return setTimeout(() => res.end(read("dist/portal.js")), 1000);
+    }
+    if (req.url === "/favicon.ico") {
+      res.writeHead(204);
+      return res.end();
+    }
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end(
+      `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:white;color:#182939;max-width:64rem;margin:auto}</style><link rel="stylesheet" href="/assets/portal.css"><div id="reach-root"><p id="fallback">Fallback <a href="/x">link</a></p></div><script type="application/json" id="reach-model">${JSON.stringify(fixture).replaceAll("<", "\\u003c")}</script><script defer src="/assets/portal.js"></script>`,
+    );
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const browser = await chromium.launch({ chromiumSandbox: true });
+  t.after(() => browser.close());
+  const url = "http://127.0.0.1:" + server.address().port;
+  const paint = (p) =>
+    p.evaluate(() => ({
+      html: getComputedStyle(document.documentElement).backgroundColor,
+      body: getComputedStyle(document.body).backgroundColor,
+      fallback: getComputedStyle(document.getElementById("fallback") ?? document.body).visibility,
+    }));
+  for (const [scheme, surface] of [
+    ["dark", "rgb(26, 26, 26)"],
+    ["light", "rgb(252, 252, 252)"],
+  ]) {
+    await t.test("before mount, " + scheme, async () => {
+      scriptMode = "slow";
+      const p = await browser.newPage({ colorScheme: scheme });
+      // DOMContentLoaded waits for the deferred script; look before it runs.
+      await p.goto(url, { waitUntil: "commit" });
+      await p.locator("#fallback").waitFor({ state: "attached" });
+      const early = await paint(p);
+      assert.equal(early.html, surface);
+      assert.equal(early.body, "rgba(0, 0, 0, 0)");
+      assert.equal(early.fallback, "hidden");
+      await p.locator("[data-dr-theme=" + scheme + "]").first().waitFor({ timeout: 4000 });
+      assert.equal((await paint(p)).html, surface);
+      await p.close();
+    });
+  }
+  await t.test("fallback is shown, readable, when the script never mounts", async () => {
+    scriptMode = "missing";
+    const p = await browser.newPage({ colorScheme: "dark" });
+    await p.goto(url, { waitUntil: "load" });
+    await p.waitForFunction(() => getComputedStyle(document.getElementById("fallback")).visibility === "visible", null, { timeout: 4000 });
+    const colours = await p.evaluate(() => ({
+      text: getComputedStyle(document.getElementById("fallback")).color,
+      link: getComputedStyle(document.querySelector("#fallback a")).color,
+    }));
+    assert.equal(colours.text, "rgb(236, 236, 236)");
+    assert.equal(colours.link, "rgb(138, 180, 248)");
+    await p.close();
+  });
+});
+
+test("whole rows select, sign-in opens a new tab, Sessions explains open Work", async (t) => {
+  const apps = JSON.parse(read("fixtures/applications.json"));
+  const sessions = JSON.parse(read("fixtures/sessions.json"));
+  const policy = json("csp.json").portal;
+  let model = apps;
+  let documents = 0;
+  const server = createServer((req, res) => {
+    if (req.url === "/assets/portal.css" || req.url === "/assets/portal.js") {
+      res.setHeader("Content-Type", req.url.endsWith("css") ? "text/css" : "text/javascript");
+      return res.end(read("dist/" + req.url.split("/").pop()));
+    }
+    if (req.url === "/favicon.ico") {
+      res.writeHead(204);
+      return res.end();
+    }
+    documents += 1;
+    res.setHeader("Content-Security-Policy", policy);
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end(
+      `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/portal.css"><div id="reach-root"></div><script type="application/json" id="reach-model">${JSON.stringify(model).replaceAll("<", "\\u003c")}</script><script defer src="/assets/portal.js"></script>`,
+    );
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const browser = await chromium.launch({ chromiumSandbox: true });
+  t.after(() => browser.close());
+  const base = "http://127.0.0.1:" + server.address().port + "/native-login/member/portal/";
+  const open = async (width = 1280) => {
+    const p = await browser.newPage({ colorScheme: "dark", viewport: { width, height: 900 } });
+    await p.goto(base + "applications");
+    await p.locator(".reach-detail h2").waitFor();
+    return p;
+  };
+  await t.test("clicking anywhere on a row selects that application", async () => {
+    const p = await open();
+    const rows = p.locator(".reach-master .reach-list > li");
+    assert.ok((await rows.count()) >= 3);
+    for (const [index, where] of [[2, "middle"], [0, "right"], [1, "right"]]) {
+      const row = rows.nth(index);
+      const name = (await row.locator(".reach-label a").innerText()).trim();
+      const box = await row.boundingBox();
+      // Not the name text: the empty part of the row, low in the box.
+      await p.mouse.click(box.x + box.width * (where === "right" ? 0.62 : 0.5), box.y + box.height - 6);
+      await p.waitForFunction((n) => document.querySelector(".reach-detail h2")?.textContent === n, name);
+      assert.ok(new URL(p.url()).searchParams.get("app"));
+    }
+    await p.close();
+  });
+  await t.test("sign-in starts in a second tab; other forms stay in place", async () => {
+    const p = await open();
+    const start = p.locator(".reach-detail form[aria-label='Start or redo sign-in']").first();
+    assert.equal(await start.getAttribute("target"), "_blank");
+    const [popup] = await Promise.all([p.context().waitForEvent("page"), start.locator("button").click()]);
+    assert.ok(popup, "sign-in opened a second tab");
+    await popup.close();
+    for (const other of await p.locator("form:not([aria-label='Start or redo sign-in'])").all())
+      assert.equal(await other.getAttribute("target"), null);
+    await p.close();
+  });
+  await t.test("the portal tab reloads once when you come back from sign-in", async () => {
+    const p = await open();
+    const before = documents;
+    await p.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await p.waitForTimeout(600);
+    assert.equal(documents, before, "focus without leaving does not reload");
+    await p.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await Promise.all([p.waitForNavigation({ timeout: 4000 }), p.evaluate(() => window.dispatchEvent(new Event("focus")))]);
+    assert.equal(documents, before + 1);
+    await p.close();
+  });
+  await t.test("Sessions says it lists open Work only", async () => {
+    model = sessions;
+    const p = await browser.newPage({ colorScheme: "dark" });
+    await p.goto(base + "sessions");
+    const note = p.locator("text=Sessions lists Work that is open now");
+    await note.waitFor({ timeout: 4000 });
+    assert.match(await note.innerText(), /saved sign-in/);
+    await p.close();
+    model = apps;
+  });
+});
+
+test("Reach symbol: portfolio geometry, one-line product name, symbol-only collapsed sidebar, readable 16px favicon", async (t) => {
+  // Source files: the symbol keeps the geometry of the Reach card in the DataRelay Labs
+  // portfolio; the favicon is a separate, simplified drawing.
+  const symbol = read("assets/brand/reach-symbol.svg");
+  for (const part of [
+    'stroke-width="2.5"', 'stroke-linecap="round"', 'stroke-linejoin="round"', "#2dd4bf",
+    '<rect x="2" y="3" width="44" height="36" rx="5"/>',
+    "M2 13h44M10 8h2m4 0h2m4 0h2M12 24h14m-14 7h10", "m30 20 10 8-5 1-2 5z",
+  ])
+    assert.ok(symbol.includes(part), part);
+  const favicon = read("assets/brand/reach-favicon.svg");
+  assert.equal(read("dist/reach-favicon.svg"), favicon, "dist carries the repository asset unchanged");
+  assert.equal(
+    json("dist/manifest.json").files["reach-favicon.svg"].sha256,
+    createHash("sha256").update(favicon).digest("hex"),
+  );
+  assert.doesNotMatch(favicon, /<style|<script|<image|<text|M12 24h14|M10 8h2/, "favicon is plain shapes only");
+  assert.match(favicon, /<path d="M15\.5 13v14\.4[^"]*" fill="#2dd4bf"/, "the pointer is a filled shape");
+
+  const policy = json("csp.json").portal;
+  const assets = {
+    "/assets/portal.css": ["text/css", "dist/portal.css"],
+    "/assets/portal.js": ["text/javascript", "dist/portal.js"],
+    "/assets/reach-favicon.svg": ["image/svg+xml", "dist/reach-favicon.svg"],
+  };
+  let model;
+  const server = createServer((req, res) => {
+    if (assets[req.url]) {
+      res.setHeader("Content-Type", assets[req.url][0]);
+      return res.end(read(assets[req.url][1]));
+    }
+    if (req.url === "/favicon.ico") {
+      res.writeHead(204);
+      return res.end();
+    }
+    res.setHeader("Content-Security-Policy", policy);
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end(
+      `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/svg+xml" href="/assets/reach-favicon.svg"><link rel="stylesheet" href="/assets/portal.css"><div id="reach-root"></div><script type="application/json" id="reach-model">${JSON.stringify(model).replaceAll("<", "\\u003c")}</script><script defer src="/assets/portal.js"></script>`,
+    );
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const browser = await chromium.launch({ chromiumSandbox: true });
+  t.after(() => browser.close());
+  const url = "http://127.0.0.1:" + server.address().port + "/native-login/member/portal/overview";
+  const page = async (fixture, scheme, width) => {
+    model = json("fixtures/" + fixture);
+    const p = await browser.newPage({ colorScheme: scheme, viewport: { width, height: 800 } });
+    p.errors = [];
+    p.on("console", (e) => e.type() === "error" && p.errors.push(e.text()));
+    p.on("pageerror", (e) => p.errors.push(e.message));
+    await p.addInitScript(() => {
+      window.violations = [];
+      document.addEventListener("securitypolicyviolation", (e) => window.violations.push(e.violatedDirective));
+    });
+    await p.goto(url);
+    await p.locator("[data-dr-theme=" + scheme + "]").first().waitFor({ timeout: 4000 });
+    return p;
+  };
+  // Box relations of two elements: same line, in order, and the third below them.
+  const layout = (p, first, second, below) =>
+    p.evaluate(([a, b, c]) => {
+      const box = (s) => document.querySelector(s).getBoundingClientRect();
+      const x = box(a), y = box(b), z = box(c);
+      return {
+        sameLine: Math.abs((x.top + x.bottom) / 2 - (y.top + y.bottom) / 2),
+        gap: y.left - x.right,
+        below: z.top - Math.max(x.bottom, y.bottom),
+        fits: Math.max(x.right, y.right, z.right) <= document.documentElement.clientWidth,
+      };
+    }, [first, second, below]);
+  const symbolFacts = (p, selector) =>
+    p.locator(selector).evaluate(async (img) => {
+      await img.decode();
+      const c = document.createElement("canvas");
+      c.width = 96;
+      c.height = 84;
+      const g = c.getContext("2d");
+      g.drawImage(img, 0, 0, 96, 84);
+      const d = g.getImageData(0, 0, 96, 84).data;
+      let top = [0, 0, 0, 0];
+      for (let i = 0; i < d.length; i += 4) if (d[i + 3] > top[3]) top = [d[i], d[i + 1], d[i + 2], d[i + 3]];
+      const r = img.getBoundingClientRect();
+      return { loaded: img.complete && img.naturalWidth === 48, width: r.width, height: r.height, stroke: top.slice(0, 3) };
+    });
+  const strokes = { dark: [45, 212, 191], light: [13, 148, 136] };
+  for (const scheme of ["dark", "light"]) {
+    await t.test("portal sidebar, " + scheme, async () => {
+      const p = await page("overview.json", scheme, 1280);
+      const mark = await symbolFacts(p, ".dr-shell__brand-mark img.reach-mark");
+      assert.ok(mark.loaded);
+      assert.ok(mark.width >= 30 && mark.width <= 38 && mark.height <= 34, JSON.stringify(mark));
+      assert.deepEqual(mark.stroke, strokes[scheme], "teal on the dark portal, darker teal on the light one");
+      assert.equal(await p.locator(".dr-shell__wordmark").textContent(), "DataRelay");
+      assert.equal(await p.locator(".dr-shell__product-name").innerText(), "Reach");
+      assert.equal(await p.locator(".dr-shell__product-subtitle").innerText(), "Member portal");
+      const lines = await layout(p, ".dr-shell__wordmark", ".dr-shell__product-name", ".dr-shell__product-subtitle");
+      assert.ok(lines.sameLine <= 3, "DataRelay and Reach share one line: " + JSON.stringify(lines));
+      assert.ok(lines.gap >= 0 && lines.gap <= 12, JSON.stringify(lines));
+      assert.ok(lines.below >= -1, "Member portal sits below: " + JSON.stringify(lines));
+      const order = await p.evaluate(() => {
+        const m = document.querySelector(".dr-shell__brand-mark img").getBoundingClientRect();
+        const w = document.querySelector(".dr-shell__wordmark").getBoundingClientRect();
+        return w.left - m.right;
+      });
+      assert.ok(order > 0, "the symbol comes first");
+      const copy = await p.locator(".dr-shell__brand-copy").evaluate((n) => [n.scrollWidth, n.clientWidth]);
+      assert.ok(copy[0] <= copy[1], "brand text is not clipped " + copy);
+      // Collapsed: the Foundation keeps only the product mark, which is the Reach symbol.
+      await p.getByRole("button", { name: "Collapse navigation" }).click();
+      await p.locator('[data-sidebar-collapsed="true"]').waitFor();
+      assert.equal(await p.locator(".dr-shell__brand-copy").count(), 0);
+      assert.equal((await p.locator(".dr-shell__brand").innerText()).trim(), "");
+      const small = await symbolFacts(p, ".dr-shell__brand-mark img.reach-mark");
+      assert.ok(small.loaded && small.width <= 38 && small.height <= 34);
+      assert.deepEqual(await p.evaluate(() => window.violations), []);
+      assert.deepEqual(p.errors, []);
+      await p.close();
+    });
+    await t.test("portal sidebar on 360 px, " + scheme, async () => {
+      const p = await page("overview.json", scheme, 360);
+      await p.getByRole("button", { name: "Open navigation" }).click();
+      await p.locator('[data-mobile-open="true"]').waitFor();
+      const mark = await symbolFacts(p, ".dr-shell__brand-mark img.reach-mark");
+      assert.ok(mark.loaded && mark.height > 0);
+      const lines = await layout(p, ".dr-shell__wordmark", ".dr-shell__product-name", ".dr-shell__product-subtitle");
+      assert.ok(lines.sameLine <= 3 && lines.below >= -1 && lines.fits, JSON.stringify(lines));
+      assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= 360), "no sideways scroll");
+      await p.close();
+    });
+    for (const width of [1280, 360]) {
+      await t.test("sign-in page " + width + " px, " + scheme, async () => {
+        const p = await page("login.json", scheme, width);
+        const mark = await symbolFacts(p, ".dr-auth-layout__mark img.reach-mark");
+        assert.ok(mark.loaded && mark.width >= 50 && mark.width <= 60, JSON.stringify(mark));
+        assert.deepEqual(mark.stroke, strokes[scheme]);
+        assert.equal(await p.locator(".dr-auth-layout__wordmark").textContent(), "DataRelay");
+        assert.equal(await p.locator(".dr-auth-layout__product").innerText(), "Reach");
+        const lines = await layout(p, ".dr-auth-layout__wordmark", ".dr-auth-layout__product", ".dr-auth-layout__product-subtitle");
+        assert.ok(lines.sameLine <= 4 && lines.gap >= 0 && lines.below >= -1 && lines.fits, JSON.stringify(lines));
+        assert.equal(await p.locator(".dr-auth-layout__product-subtitle").innerText(), "Member portal");
+        const first = await p.evaluate(() => document.querySelector(".dr-auth-layout__mark").getBoundingClientRect().bottom <= document.querySelector(".dr-auth-layout__wordmark").getBoundingClientRect().top + 1);
+        assert.ok(first, "symbol above the product name");
+        assert.deepEqual(await p.evaluate(() => window.violations), []);
+        assert.deepEqual(p.errors, []);
+        await p.close();
+      });
+    }
+  }
+  await t.test("favicon: linked, same-origin, and the pointer survives at 16 px", async () => {
+    const p = await page("login.json", "dark", 1280);
+    const icon = await p.evaluate(async () => {
+      const link = document.querySelector('link[rel="icon"]');
+      const img = new Image();
+      img.src = link.href;
+      await img.decode();
+      const c = document.createElement("canvas");
+      c.width = c.height = 16;
+      const g = c.getContext("2d");
+      g.drawImage(img, 0, 0, 16, 16);
+      const px = (x, y) => Array.from(g.getImageData(x, y, 1, 1).data);
+      let pointer = 0;
+      for (let y = 7; y < 14; y++) for (let x = 7; x < 13; x++) if (px(x, y)[1] > 150) pointer += 1;
+      return { type: link.type, same: new URL(link.href).origin === location.origin, size: img.naturalWidth, cursor: px(9, 10), inside: px(5, 10), pointer };
+    });
+    assert.equal(icon.type, "image/svg+xml");
+    assert.ok(icon.same);
+    assert.equal(icon.size, 32);
+    assert.ok(icon.cursor[1] > 150 && icon.cursor[0] < 100, "pointer pixel is teal " + icon.cursor);
+    assert.ok(icon.inside[1] < 80, "window interior is dark " + icon.inside);
+    assert.ok(icon.pointer >= 12, "pointer covers a readable patch at 16 px: " + icon.pointer);
+    assert.deepEqual(await p.evaluate(() => window.violations), []);
+    await p.close();
+  });
 });

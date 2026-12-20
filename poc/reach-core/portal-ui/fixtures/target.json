@@ -349,13 +349,8 @@
               ],
               "submit": {
                 "label": "Start desktop login",
-                "variant": "danger"
-              },
-              "confirm": {
-                "name": "confirm",
-                "label": "Confirm this item only"
-              },
-              "dangerous": true
+                "variant": "primary"
+              }
             }
           ],
           "sessions": [
@@ -412,13 +407,8 @@
               ],
               "submit": {
                 "label": "Start desktop login",
-                "variant": "danger"
-              },
-              "confirm": {
-                "name": "confirm",
-                "label": "Confirm this item only"
-              },
-              "dangerous": true
+                "variant": "primary"
+              }
             }
           ],
           "sessions": [
@@ -476,13 +466,8 @@
               ],
               "submit": {
                 "label": "Start desktop login",
-                "variant": "danger"
-              },
-              "confirm": {
-                "name": "confirm",
-                "label": "Confirm this item only"
-              },
-              "dangerous": true
+                "variant": "primary"
+              }
             }
           ],
           "sessions": [
@@ -539,13 +524,8 @@
               ],
               "submit": {
                 "label": "Start desktop login",
-                "variant": "danger"
-              },
-              "confirm": {
-                "name": "confirm",
-                "label": "Confirm this item only"
-              },
-              "dangerous": true
+                "variant": "primary"
+              }
             }
           ],
           "sessions": [
@@ -601,13 +581,8 @@
               ],
               "submit": {
                 "label": "Start desktop login",
-                "variant": "danger"
-              },
-              "confirm": {
-                "name": "confirm",
-                "label": "Confirm this item only"
-              },
-              "dangerous": true
+                "variant": "primary"
+              }
             }
           ],
           "sessions": [

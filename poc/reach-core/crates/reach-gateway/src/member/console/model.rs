@@ -16,19 +16,21 @@ static TARGET: LazyLock<String> =
 static MANIFEST: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../../../portal-ui/dist/manifest.json")).unwrap()
 });
-pub(super) fn asset(js: bool) -> Response {
-    let (name, mime, bytes): (_, _, &'static [u8]) = if js {
-        (
-            "portal.js",
+pub(super) fn asset(name: &'static str) -> Response {
+    let (mime, bytes): (_, &'static [u8]) = match name {
+        "portal.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../../../portal-ui/dist/portal.js"),
-        )
-    } else {
-        (
-            "portal.css",
+        ),
+        "portal.css" => (
             "text/css; charset=utf-8",
             include_bytes!("../../../../../portal-ui/dist/portal.css"),
-        )
+        ),
+        "reach-favicon.svg" => (
+            "image/svg+xml",
+            include_bytes!("../../../../../portal-ui/dist/reach-favicon.svg"),
+        ),
+        _ => unreachable!("unknown portal asset"),
     };
     let mut reply = secured(response(StatusCode::OK, mime, bytes), false);
     reply
@@ -113,7 +115,7 @@ impl Post {
     }
 }
 pub(super) fn confirm(op: &str) -> bool {
-    matches!(op, "revoke" | "delete" | "end" | "desktop" | "login")
+    matches!(op, "revoke" | "delete" | "end" | "desktop")
 }
 #[derive(Serialize)]
 struct DesktopSession {
@@ -515,7 +517,7 @@ impl Model {
         let mut r = html(
             code,
             format!(
-                r#"<link rel="stylesheet" href="{PREFIX}/reach.css"><link rel="stylesheet" href="{PREFIX}/assets/portal.css"><div id="reach-root">{body}</div><script type="application/json" id="reach-model">{}</script><script defer src="{PREFIX}/assets/portal.js"></script>"#,
+                r#"<link rel="icon" type="image/svg+xml" href="{PREFIX}/assets/reach-favicon.svg"><link rel="stylesheet" href="{PREFIX}/reach.css"><link rel="stylesheet" href="{PREFIX}/assets/portal.css"><div id="reach-root">{body}</div><script type="application/json" id="reach-model">{}</script><script defer src="{PREFIX}/assets/portal.js"></script>"#,
                 self.encoded()
             ),
             false,
@@ -827,7 +829,11 @@ fn hostile_display_values_round_trip() {
 pub(super) async fn check_assets(app: &Router) {
     use sha2::{Digest, Sha256};
     use tower::ServiceExt;
-    for (name, mime) in [("portal.js", "text/javascript"), ("portal.css", "text/css")] {
+    for (name, mime) in [
+        ("portal.js", "text/javascript; charset=utf-8"),
+        ("portal.css", "text/css; charset=utf-8"),
+        ("reach-favicon.svg", "image/svg+xml"),
+    ] {
         let r = app
             .clone()
             .oneshot(
@@ -839,10 +845,7 @@ pub(super) async fn check_assets(app: &Router) {
             .await
             .unwrap();
         assert_eq!(r.status(), StatusCode::OK);
-        assert_eq!(
-            r.headers()[header::CONTENT_TYPE],
-            format!("{mime}; charset=utf-8")
-        );
+        assert_eq!(r.headers()[header::CONTENT_TYPE], mime);
         assert_eq!(r.headers()[header::CACHE_CONTROL], "no-cache");
         assert_eq!(r.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         let file = &MANIFEST["files"][name];
@@ -875,6 +878,7 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
     for tag in [
         r#"id="reach-root""#,
         r#"id="reach-model""#,
+        r#"<link rel="icon" type="image/svg+xml" href="/native-login/member/assets/reach-favicon.svg">"#,
         r#"href="/native-login/member/assets/portal.css""#,
         r#"<script defer src="/native-login/member/assets/portal.js"></script>"#,
     ] {

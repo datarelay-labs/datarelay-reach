@@ -19,6 +19,7 @@ import { Applications } from "./pages/applications";
 import { Overview } from "./pages/overview";
 
 import { Activity } from "./pages/activity";
+import { ReachMark } from "./brand";
 
 const descriptions = {
   overview: "What needs you today and how your applications are doing.",
@@ -54,6 +55,7 @@ function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
       <AuthLayout
         productName="Reach"
         productSubtitle="Member portal"
+        brandMark={<ReachMark size="login" />}
         title={m.title}
         subtitle={m.subtitle}
         description="Use your own invitation code. Never enter your DP password here."
@@ -82,6 +84,7 @@ function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
         name: "Reach",
         shortName: "Reach",
         subtitle: "Member portal",
+        mark: <ReachMark />,
         homePath: "/native-login/member/portal/overview",
       }}
       navigation={m.nav}
@@ -114,12 +117,15 @@ function mount() {
     'script#reach-model[type="application/json"]',
   );
   if (!root || !data) return;
+  // When the island will not mount, the server-rendered fallback is the page:
+  // show it at once instead of after the short delay portal.css allows a mount.
+  const keepFallback = () => root.setAttribute("data-fallback", "shown");
   let model: unknown;
   try {
     model = JSON.parse(data.textContent ?? "");
-    if (!valid(model)) return;
+    if (!valid(model)) return keepFallback();
   } catch {
-    return;
+    return keepFallback();
   }
   // Keep opaque continuation values and trusted viewer URLs out of JSON.
   // Move the original region so pending.js retains its live DOM reference.

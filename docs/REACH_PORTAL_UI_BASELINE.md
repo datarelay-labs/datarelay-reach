@@ -6,6 +6,8 @@ Status: O-23 design baseline, 2026-12-18 KST. The nine-screen mock-up is a visua
 
 Use the pinned compatible public `@datarelay-labs/foundation` SDK: ProductShell, brand/tokens/icons, responsive navigation, AuthLayout and supported auth/session components, common controls, and AdministrationHub. The Control visual standard is the reference for shared areas. Do not fork Foundation components, create a second data store, or make the frontend authoritative. Reach Gateway/Core supplies capability declarations, validated Identity/scope, same-account target authorization, OAuth grant management, Work ownership, backend permission checks, audit, and Artifact data. UI states are projections, not privileges.
 
+Reach brand: the Reach symbol (teal browser window with a pointer, from the DataRelay Labs portfolio) and the simplified 16 px favicon are repository SVG assets in `poc/reach-core/portal-ui/assets/brand/`. The portal passes the symbol through the Foundation's product-owned `product.mark` and `AuthLayout.brandMark`; the sidebar reads `[symbol] DataRelay Reach` with `Member portal` below, a collapsed sidebar shows the symbol only, and the sign-in page uses the same symbol and name. No Foundation default, the Labs site logo or another product's mark is changed.
+
 | Screen | User-facing content and actions | Boundary / blocking state |
 | --- | --- | --- |
 | 01 Overview | Ready applications, connected AI clients, active work and actions needing attention; jump to the affected item. | Read-only owner-scoped status. Saved/unverified and expired must not appear Ready. |
