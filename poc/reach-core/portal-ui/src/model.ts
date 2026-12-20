@@ -15,7 +15,16 @@ export type Post = {
   submit: { label: string; variant: "primary" | "secondary" | "danger" };
   dangerous?: boolean;
 };
+export type DesktopSession = {
+  work_label: string;
+  work_id: string;
+  state: string;
+  control: string;
+  login?: "link_pending" | "form_open";
+};
 export type Block = {
+  account?: string;
+  sessions?: DesktopSession[];
   title: string;
   lines: string[];
   auth?: string;

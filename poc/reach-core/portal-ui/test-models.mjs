@@ -19,6 +19,32 @@ for (const name of files) {
         x.name === "site_id" && "site-" + x.value === card.id)), name);
     }
   }
+  if (model.page === "overview") {
+    for (const row of model.readiness) {
+      assert.ok(row.kind && row.links.length === 1, name);
+      assert.equal(row.sessions, undefined);
+      if (row.kind === "Desktop target") {
+        assert.deepEqual(row.lines, []);
+        assert.equal(row.auth, undefined);
+      } else {
+        assert.match(row.auth, /^(ready|saved|human|unavailable|expired|login_required|none)$/);
+        if (row.kind === "DP") assert.ok(row.account);
+      }
+    }
+  }
+  if (["applications","target"].includes(model.page)) {
+    for (const card of model.cards) {
+      for (const block of card.sections) {
+        for (const session of block.sessions ?? []) {
+          assert.ok(!block.lines.join(" ").includes(session.work_id));
+          if (model.page === "target") {
+            for (const form of block.forms ?? [])
+              assert.equal(form.fields.find(f=>f.name === "work").value,session.work_id);
+          }
+        }
+      }
+    }
+  }
   pages.add(model.page);
 }
 assert.equal(pages.size, 10);

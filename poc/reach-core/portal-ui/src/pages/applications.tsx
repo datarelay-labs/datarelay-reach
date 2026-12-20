@@ -1,3 +1,5 @@
+import { DesktopFacts } from "../ui/desktop";
+import { authReason, needsSignIn } from "../ui/status";
 import { useEffect, useState, type MouseEvent } from "react";
 import { Card } from "@datarelay-labs/foundation";
 import type { Block } from "../model";
@@ -41,7 +43,7 @@ function application(card: Entry) {
     kind:
       registration.kind ??
       (desktop ? "Desktop target" : registration.lines[0]?.split(" · ")[0]),
-    state: authentication.auth ?? authentication.lines[0],
+    state: authentication.auth,
     test: op(registration, "test"),
     remove: op(registration, "remove"),
     login: op(authentication, "login"),
@@ -61,6 +63,8 @@ function Detail({ app }: { app: App }) {
     work,
     login,
   } = app;
+  const primary = !!state && (needsSignIn(state) || state === "none" || state === "saved");
+  const sessions = authentication.sessions;
   const rows: [string, string][] = [
     ["Kind", kind],
     ["Alias", name],
@@ -74,11 +78,16 @@ function Detail({ app }: { app: App }) {
           <h2>{name}</h2>
           <StatusPill state={state} />
         </div>
+        {state && <div>{authReason(state)}</div>}
+        {state === "login_required" && authentication.links?.map((link) => (
+          <a key={link.path} href={link.path === "/native-login/member/#pending-logins" ? "#pending-logins" : link.path}>
+            {link.label}
+          </a>
+        ))}
         {origin && <div className="reach-meta">{origin}</div>}
-        {login &&
-          ["none", "login_required", "expired", "saved"].includes(state) && (
-            <Form form={login} label="Start sign-in" variant="primary" />
-          )}
+        {registration.account && <div>Requested account {registration.account} (not identity proof)</div>}
+        {login && <Form form={login} variant={primary ? "primary" : "secondary"}
+          label={state === "expired" ? "Sign in again" : primary ? "Start sign-in" : "Redo sign-in"} />}
       </header>
       <section className="reach-stack">
         <header className="reach-line">
@@ -92,7 +101,7 @@ function Detail({ app }: { app: App }) {
         </header>
         <KeyValueList rows={rows} />
         {registration.lines
-          .slice(registration.engines || app.desktop ? 1 : 0)
+          .slice(registration.account ? 2 : registration.engines || app.desktop ? 1 : 0)
           .map((line) => (
             <div key={line}>{line}</div>
           ))}
@@ -105,27 +114,14 @@ function Detail({ app }: { app: App }) {
             <Form form={app.disconnect} variant="danger" />
           </ActionMenu>}
         </header>
-        <div>
-          {authentication.badge?.label ?? authentication.lines.join(" · ")}
-        </div>
+        {app.desktop && (sessions?.length
+          ? <DesktopFacts sessions={sessions} section="authentication" />
+          : authentication.lines.map(line => <div key={line}>{line}</div>))}
         {!app.desktop && (
           <div className="reach-meta">
             Disconnecting forgets the saved sign-in and keeps the registration.
           </div>
         )}
-        {authentication.links?.map((link) => (
-          <a
-            key={link.path}
-            href={
-              link.path === "/native-login/member/#pending-logins"
-                ? "#pending-logins"
-                : link.path
-            }
-          >
-            {link.label}
-          </a>
-        ))}
-        {login && <Form form={login} variant="secondary" />}
       </section>
       <section className="reach-stack">
         <header className="reach-line">
@@ -134,7 +130,7 @@ function Detail({ app }: { app: App }) {
             <Form form={app.close} variant="danger" />
           </ActionMenu>}
         </header>
-        {work.lines.map((line) => (
+        {sessions?.length ? <DesktopFacts sessions={sessions} section="work" /> : work.lines.map((line) => (
           <div key={line}>{line}</div>
         ))}
       </section>
@@ -181,7 +177,7 @@ export function Applications({
   const active =
     selected ??
     apps.find((app) => app.state === "login_required") ??
-    apps.find((app) => ["none", "expired", "saved"].includes(app.state)) ??
+    apps.find((app) => app.state && ["none", "expired", "saved"].includes(app.state)) ??
     apps[0];
   function navigate(event: MouseEvent<HTMLAnchorElement>) {
     if (

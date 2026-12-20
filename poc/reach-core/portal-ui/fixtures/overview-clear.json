@@ -1,0 +1,207 @@
+{
+  "version": 1,
+  "page": "overview",
+  "title": "Overview",
+  "nav": [
+    {
+      "id": "overview",
+      "label": "Overview",
+      "path": "/native-login/member/portal/overview",
+      "current": true,
+      "group": "WORKSPACE",
+      "icon": "home"
+    },
+    {
+      "id": "applications",
+      "label": "Applications",
+      "path": "/native-login/member/",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "check"
+    },
+    {
+      "id": "clients",
+      "label": "AI clients",
+      "path": "/native-login/member/portal/clients",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "key"
+    },
+    {
+      "id": "sessions",
+      "label": "Sessions",
+      "path": "/native-login/member/portal/sessions",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "activity"
+    },
+    {
+      "id": "files",
+      "label": "Evidence",
+      "path": "/native-login/member/portal/files",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "download"
+    },
+    {
+      "id": "administration",
+      "label": "Administration",
+      "path": "/native-login/member/portal/administration",
+      "current": false,
+      "group": "SYSTEM",
+      "icon": "audit"
+    },
+    {
+      "id": "target",
+      "label": "Target login",
+      "path": "/native-login/member/portal/target",
+      "current": false,
+      "group": "SCREENS",
+      "icon": "info"
+    }
+  ],
+  "principal": {
+    "displayName": "Example member"
+  },
+  "logout": {
+    "method": "post",
+    "action": "/native-login/member/logout",
+    "fields": [],
+    "submit": {
+      "label": "Sign out",
+      "variant": "primary"
+    }
+  },
+  "empty": "No items available.",
+  "cards": [
+    {
+      "title": "Overview",
+      "sections": [
+        {
+          "title": "Your path",
+          "lines": [
+            "Reach sign-in · signed in",
+            "5 registered · 1 ready applications · 1 active grants · 1 open Work sessions"
+          ],
+          "links": [
+            {
+              "label": "Applications",
+              "path": "/native-login/member/"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "readiness": [
+    {
+      "title": "Sales analytics",
+      "kind": "Web application",
+      "lines": [
+        "ready"
+      ],
+      "auth": "ready",
+      "links": [
+        {
+          "label": "Sales analytics",
+          "path": "/native-login/member/?app=site2"
+        }
+      ]
+    },
+    {
+      "title": "Library",
+      "kind": "Web application",
+      "lines": [
+        "none"
+      ],
+      "auth": "none",
+      "links": [
+        {
+          "label": "Library",
+          "path": "/native-login/member/?app=site4"
+        }
+      ]
+    },
+    {
+      "title": "Finance",
+      "kind": "Web application",
+      "lines": [
+        "saved"
+      ],
+      "auth": "saved",
+      "links": [
+        {
+          "label": "Finance",
+          "path": "/native-login/member/?app=site5"
+        }
+      ]
+    },
+    {
+      "title": "Research",
+      "kind": "Web application",
+      "lines": [
+        "human"
+      ],
+      "auth": "human",
+      "links": [
+        {
+          "label": "Research",
+          "path": "/native-login/member/?app=site6"
+        }
+      ]
+    },
+    {
+      "title": "Archive",
+      "kind": "Web application",
+      "lines": [
+        "unavailable"
+      ],
+      "auth": "unavailable",
+      "links": [
+        {
+          "label": "Archive",
+          "path": "/native-login/member/?app=site7"
+        }
+      ]
+    },
+    {
+      "title": "Studio",
+      "kind": "Desktop target",
+      "lines": [],
+      "links": [
+        {
+          "label": "Studio",
+          "path": "/native-login/member/?app=desktop-studio"
+        }
+      ]
+    },
+    {
+      "title": "Office",
+      "kind": "Desktop target",
+      "lines": [],
+      "links": [
+        {
+          "label": "Office",
+          "path": "/native-login/member/?app=desktop-office"
+        }
+      ]
+    }
+  ],
+  "stats": [
+    {
+      "label": "Ready applications",
+      "value": "1",
+      "detail": "Sales analytics"
+    },
+    {
+      "label": "Connected AI clients",
+      "value": "1",
+      "detail": "Claude"
+    },
+    {
+      "label": "Open Work sessions",
+      "value": "1",
+      "detail": "Report"
+    }
+  ]
+}

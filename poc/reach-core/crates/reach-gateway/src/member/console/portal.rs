@@ -672,7 +672,7 @@ fn summary(
                     vec![site.origin.to_string()],
                     vec![Post::site(&id, "login", "Open or reconnect")],
                 );
-                block.auth = Some(state.into());
+                block.auth = Some(super::normalized_auth(Some(state)).into());
                 model.card(None, &site.alias, vec![block]);
                 out.push_str(&format!(r#"<article><h2>{}</h2><p>{} · {}</p><form method="post" action="{PREFIX}/sites"><input type="hidden" name="site_id" value="{id}"><button name="action" value="login">Open or reconnect</button></form></article>"#,escape(&site.alias),escape(&site.origin),escape(state)));
             }
@@ -846,7 +846,7 @@ fn summary(
                 let state = c
                     .workspace
                     .site_status(&a.member, &site.site_id.to_string());
-                readiness.push(Block::readiness(&site, state.unwrap_or("unverified")));
+                readiness.push(Block::readiness(&site, super::normalized_auth(state)));
                 if state == Some("ready") {
                     ready += 1
                 } else {
@@ -858,7 +858,7 @@ fn summary(
                     ))
                 }
             }
-            model.overview(registered, ready, &data, &names, readiness);
+            model.overview(registered, ready, &data, readiness);
             attention.push_str(&session_attention(&names, &data));
             out.push_str(&format!(r#"<h1>Overview</h1><p>{ready} ready applications · {} active grants · {} open Work sessions</p>{}<h2>Needs attention</h2><ul>{attention}</ul>"#,data.grants.len(),data.works.len(),flow(registered,ready,data.desktop_targets.len(),data.grants.len(),data.works.len())));
         }
@@ -1406,7 +1406,7 @@ async fn portal_http_permissions_and_stream_integrity() {
                             work_label: "Report <own>".into(),
                             generation: 7,
                             state: "disconnected".into(),
-                            login: Some("pending"),
+                            login: Some("link_pending"),
                             control: "none".into(),
                         }],
                         grants: ["claude.ai", "chatgpt.com", "chatgpt.com.invalid"]
@@ -1725,6 +1725,10 @@ async fn portal_http_permissions_and_stream_integrity() {
                 "applications" => {
                     assert_eq!(m["cards"][0]["title"], "one");
                     assert_eq!(m["cards"][2]["title"], "IronRDP · Office <own>");
+                    assert_eq!(
+                        m["cards"][2]["sections"][1]["sessions"][0]["login"],
+                        "link_pending"
+                    );
                     for i in 0..3 {
                         assert_eq!(m["cards"][i]["sections"].as_array().unwrap().len(), 3)
                     }
@@ -1733,8 +1737,10 @@ async fn portal_http_permissions_and_stream_integrity() {
                     assert!(
                         raw.contains("2 registered")
                             && raw.contains("3 active grants")
-                            && raw.contains("Human control")
-                            && raw.contains("desktop sign-in pending")
+                            && !raw.contains("Human control")
+                            && !raw.contains("desktop sign-in")
+                            && m["readiness"].as_array().unwrap().len() == 3
+                            && m["readiness"][0]["auth"] == "none"
                     )
                 }
                 "clients" => {
@@ -1775,7 +1781,8 @@ async fn portal_http_permissions_and_stream_integrity() {
                     assert!(raw.contains("Report <own>") && raw.contains("Human control"))
                 }
                 "target" => {
-                    assert!(raw.contains("Office <own>") && raw.contains("Start desktop login"))
+                    assert!(raw.contains("Office <own>") && raw.contains("Start desktop login"));
+                    assert!(raw.contains("link_pending") && raw.contains("No one has control"))
                 }
                 "administration" => {
                     assert_eq!(m["tasks"].as_array().unwrap().len(), 5);

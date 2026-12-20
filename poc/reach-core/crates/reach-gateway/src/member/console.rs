@@ -750,6 +750,32 @@ async fn logout(State(console): State<Console>, headers: HeaderMap) -> Response 
     )
 }
 
+fn normalized_auth(state: Option<&str>) -> &str {
+    match state {
+        Some(
+            value @ ("ready" | "expired" | "login_required" | "unavailable" | "saved" | "human"),
+        ) => value,
+        _ => "none",
+    }
+}
+
+#[test]
+fn normalize_site_status() {
+    for state in [
+        "ready",
+        "expired",
+        "login_required",
+        "unavailable",
+        "saved",
+        "human",
+        "none",
+    ] {
+        assert_eq!(normalized_auth(Some(state)), state);
+    }
+    assert_eq!(normalized_auth(None), "none");
+    assert_eq!(normalized_auth(Some("unknown")), "none");
+}
+
 fn render_sites(
     console: &Console,
     member: &str,
@@ -759,16 +785,11 @@ fn render_sites(
 ) -> String {
     let mut html = "<h2>Registered sites</h2><p>Settings and management. To sign in to a site, open the link your assistant gives you; you do not need this page.</p>".to_owned();
     for site in sites {
-        let auth = console
-            .workspace
-            .site_status(member, &site.site_id.to_string())
-            .filter(|value| {
-                matches!(
-                    *value,
-                    "ready" | "expired" | "login_required" | "unavailable" | "saved" | "human"
-                )
-            })
-            .unwrap_or("none");
+        let auth = normalized_auth(
+            console
+                .workspace
+                .site_status(member, &site.site_id.to_string()),
+        );
         let label = match auth {
             "ready" => "Signed in",
             "saved" => "Saved sign-in · account unverified",
@@ -843,8 +864,7 @@ fn render_sites(
     if let Some(portal) = &console.portal {
         let targets = portal.desktop_targets(member);
         for t in &targets {
-            let (state, work) = portal::work_facts(data, &t.id, true);
-            model.desktop_registration(t, state, work);
+            model.desktop_registration(t, data);
         }
         html.push_str(&portal::desktop_section(&targets, data));
     }

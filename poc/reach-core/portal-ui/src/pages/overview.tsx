@@ -1,3 +1,4 @@
+import { authReason, needsSignIn } from "../ui/status";
 import { Card } from "@datarelay-labs/foundation";
 import type { Model } from "../model";
 import {
@@ -14,27 +15,32 @@ export function Overview({
 }: {
   model: Extract<Model, { page: "overview" }>;
 }) {
-  const apps = m.readiness.filter(
-    (row) =>
-      row.kind !== "Desktop target" &&
-      (row.kind || row.lines[0] === "login_required"),
-  );
-  const needed = apps.find((row) => row.lines[0] === "login_required");
+  const apps = m.readiness.filter((row) => row.kind !== "Desktop target");
+  const needed = apps.flatMap(({ auth, links, title, account }) => {
+    const path = links?.[0]?.path;
+    return path && auth && needsSignIn(auth)
+      ? [{ path, title, account, reason: authReason(auth) }]
+      : [];
+  });
   const desktops = m.readiness.filter(
     (row) => row.kind === "Desktop target",
   ).length;
   return (
     <>
-      {m.attention && (
+      {needed.length > 0 && (
         <Card>
-          <div className="reach-line">
-            <h2>{m.attention.title}</h2>
-            <a
-              className="dr-button dr-button--md dr-button--primary"
-              href={needed?.links?.[0]?.path ?? m.attention.path}
-            >
-              Review sign-in
-            </a>
+          <div className="reach-stack reach-attention">
+            <h2>{m.attention?.title ?? "Sign-in needed"}</h2>
+            {needed.map((row) => (
+              <a key={row.path} href={row.path}
+                className={needed.length === 1 ? "dr-button dr-button--md dr-button--primary" : "dr-button dr-button--md dr-button--secondary"}>
+                <span>
+                  <strong>{row.title}</strong>
+                  {row.account && <> · DP · account {row.account} (requested)</>}
+                  {" · "}{row.reason}
+                </span>
+              </a>
+            ))}
           </div>
         </Card>
       )}
@@ -66,23 +72,12 @@ export function Overview({
           <ItemList>
             {m.readiness.map((row, i) => {
               const link = row.links?.[0];
-              const state = row.auth ?? row.lines[0];
-              const signIn = state === "login_required";
               return (
                 <ListRow
                   key={i}
-                  title={
-                    link && !signIn ? (
-                      <a href={link.path}>{row.title}</a>
-                    ) : (
-                      row.title
-                    )
-                  }
-                  meta={
-                    row.kind ?? (signIn ? undefined : row.lines.join(" · "))
-                  }
-                  status={(row.kind || signIn) && <StatusPill state={state} />}
-                  action={link && signIn && <a className="dr-button dr-button--secondary" href={link.path}>Sign in</a>}
+                  title={link ? <a href={link.path}>{row.title}</a> : row.title}
+                  meta={row.kind}
+                  status={row.auth && <StatusPill state={row.auth} />}
                 />
               );
             })}

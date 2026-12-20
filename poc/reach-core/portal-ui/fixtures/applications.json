@@ -80,8 +80,7 @@
         {
           "title": "Registration",
           "lines": [
-            "DP · Browser enabled · Native API unavailable",
-            "Requested DP account analyst (not identity proof)"
+            "Web application · Browser enabled · Native API unavailable"
           ],
           "forms": [
             {
@@ -153,7 +152,7 @@
               }
             }
           ],
-          "kind": "DP",
+          "kind": "Web application",
           "engines": "Browser enabled · Native API unavailable"
         },
         {
@@ -238,7 +237,8 @@
         {
           "title": "Registration",
           "lines": [
-            "Web application · Browser enabled · Native API unavailable"
+            "DP · Browser enabled · Native API unavailable",
+            "Requested DP account analyst (not identity proof)"
           ],
           "forms": [
             {
@@ -310,8 +310,9 @@
               }
             }
           ],
-          "kind": "Web application",
-          "engines": "Browser enabled · Native API unavailable"
+          "kind": "DP",
+          "engines": "Browser enabled · Native API unavailable",
+          "account": "analyst"
         },
         {
           "title": "Authentication",
@@ -357,6 +358,12 @@
                 "label": "Disconnect and forget saved sign-in",
                 "variant": "primary"
               }
+            }
+          ],
+          "links": [
+            {
+              "label": "Pending trusted logins",
+              "path": "/native-login/member/#pending-logins"
             }
           ]
         },
@@ -547,6 +554,652 @@
       "id": "site-site3"
     },
     {
+      "title": "Library",
+      "sections": [
+        {
+          "title": "Registration",
+          "lines": [
+            "Web application · Browser enabled · Native API unavailable"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site4"
+                },
+                {
+                  "name": "action",
+                  "value": "update"
+                }
+              ],
+              "submit": {
+                "label": "Save changes",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "name": "alias",
+                  "label": "Alias",
+                  "required": false,
+                  "value": "Library"
+                },
+                {
+                  "name": "origin",
+                  "label": "HTTPS origin",
+                  "required": false,
+                  "value": "https://library.example.invalid"
+                }
+              ]
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site4"
+                },
+                {
+                  "name": "action",
+                  "value": "test"
+                }
+              ],
+              "submit": {
+                "label": "Test destination",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site4"
+                },
+                {
+                  "name": "action",
+                  "value": "remove"
+                }
+              ],
+              "submit": {
+                "label": "Delete",
+                "variant": "primary"
+              }
+            }
+          ],
+          "kind": "Web application",
+          "engines": "Browser enabled · Native API unavailable"
+        },
+        {
+          "title": "Authentication",
+          "lines": [],
+          "auth": "none",
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site4"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                }
+              ],
+              "submit": {
+                "label": "Start or redo sign-in",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site4"
+                },
+                {
+                  "name": "action",
+                  "value": "disconnect"
+                }
+              ],
+              "submit": {
+                "label": "Disconnect and forget saved sign-in",
+                "variant": "primary"
+              }
+            }
+          ]
+        },
+        {
+          "title": "Work",
+          "lines": [
+            "No open Work"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site4"
+                },
+                {
+                  "name": "action",
+                  "value": "close"
+                }
+              ],
+              "submit": {
+                "label": "End working session for this app across all Work",
+                "variant": "primary"
+              }
+            }
+          ]
+        }
+      ],
+      "id": "site-site4"
+    },
+    {
+      "title": "Finance",
+      "sections": [
+        {
+          "title": "Registration",
+          "lines": [
+            "Web application · Browser enabled · Native API unavailable"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site5"
+                },
+                {
+                  "name": "action",
+                  "value": "update"
+                }
+              ],
+              "submit": {
+                "label": "Save changes",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "name": "alias",
+                  "label": "Alias",
+                  "required": false,
+                  "value": "Finance"
+                },
+                {
+                  "name": "origin",
+                  "label": "HTTPS origin",
+                  "required": false,
+                  "value": "https://finance.example.invalid"
+                }
+              ]
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site5"
+                },
+                {
+                  "name": "action",
+                  "value": "test"
+                }
+              ],
+              "submit": {
+                "label": "Test destination",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site5"
+                },
+                {
+                  "name": "action",
+                  "value": "remove"
+                }
+              ],
+              "submit": {
+                "label": "Delete",
+                "variant": "primary"
+              }
+            }
+          ],
+          "kind": "Web application",
+          "engines": "Browser enabled · Native API unavailable"
+        },
+        {
+          "title": "Authentication",
+          "lines": [],
+          "auth": "saved",
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site5"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                }
+              ],
+              "submit": {
+                "label": "Start or redo sign-in",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site5"
+                },
+                {
+                  "name": "action",
+                  "value": "disconnect"
+                }
+              ],
+              "submit": {
+                "label": "Disconnect and forget saved sign-in",
+                "variant": "primary"
+              }
+            }
+          ]
+        },
+        {
+          "title": "Work",
+          "lines": [
+            "No open Work"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site5"
+                },
+                {
+                  "name": "action",
+                  "value": "close"
+                }
+              ],
+              "submit": {
+                "label": "End working session for this app across all Work",
+                "variant": "primary"
+              }
+            }
+          ]
+        }
+      ],
+      "id": "site-site5"
+    },
+    {
+      "title": "Research",
+      "sections": [
+        {
+          "title": "Registration",
+          "lines": [
+            "Web application · Browser enabled · Native API unavailable"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site6"
+                },
+                {
+                  "name": "action",
+                  "value": "update"
+                }
+              ],
+              "submit": {
+                "label": "Save changes",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "name": "alias",
+                  "label": "Alias",
+                  "required": false,
+                  "value": "Research"
+                },
+                {
+                  "name": "origin",
+                  "label": "HTTPS origin",
+                  "required": false,
+                  "value": "https://research.example.invalid"
+                }
+              ]
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site6"
+                },
+                {
+                  "name": "action",
+                  "value": "test"
+                }
+              ],
+              "submit": {
+                "label": "Test destination",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site6"
+                },
+                {
+                  "name": "action",
+                  "value": "remove"
+                }
+              ],
+              "submit": {
+                "label": "Delete",
+                "variant": "primary"
+              }
+            }
+          ],
+          "kind": "Web application",
+          "engines": "Browser enabled · Native API unavailable"
+        },
+        {
+          "title": "Authentication",
+          "lines": [],
+          "auth": "human",
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site6"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                }
+              ],
+              "submit": {
+                "label": "Start or redo sign-in",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site6"
+                },
+                {
+                  "name": "action",
+                  "value": "disconnect"
+                }
+              ],
+              "submit": {
+                "label": "Disconnect and forget saved sign-in",
+                "variant": "primary"
+              }
+            }
+          ]
+        },
+        {
+          "title": "Work",
+          "lines": [
+            "No open Work"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site6"
+                },
+                {
+                  "name": "action",
+                  "value": "close"
+                }
+              ],
+              "submit": {
+                "label": "End working session for this app across all Work",
+                "variant": "primary"
+              }
+            }
+          ]
+        }
+      ],
+      "id": "site-site6"
+    },
+    {
+      "title": "Archive",
+      "sections": [
+        {
+          "title": "Registration",
+          "lines": [
+            "Web application · Browser enabled · Native API unavailable"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site7"
+                },
+                {
+                  "name": "action",
+                  "value": "update"
+                }
+              ],
+              "submit": {
+                "label": "Save changes",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "name": "alias",
+                  "label": "Alias",
+                  "required": false,
+                  "value": "Archive"
+                },
+                {
+                  "name": "origin",
+                  "label": "HTTPS origin",
+                  "required": false,
+                  "value": "https://archive.example.invalid"
+                }
+              ]
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site7"
+                },
+                {
+                  "name": "action",
+                  "value": "test"
+                }
+              ],
+              "submit": {
+                "label": "Test destination",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site7"
+                },
+                {
+                  "name": "action",
+                  "value": "remove"
+                }
+              ],
+              "submit": {
+                "label": "Delete",
+                "variant": "primary"
+              }
+            }
+          ],
+          "kind": "Web application",
+          "engines": "Browser enabled · Native API unavailable"
+        },
+        {
+          "title": "Authentication",
+          "lines": [],
+          "auth": "unavailable",
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site7"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                }
+              ],
+              "submit": {
+                "label": "Start or redo sign-in",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site7"
+                },
+                {
+                  "name": "action",
+                  "value": "disconnect"
+                }
+              ],
+              "submit": {
+                "label": "Disconnect and forget saved sign-in",
+                "variant": "primary"
+              }
+            }
+          ]
+        },
+        {
+          "title": "Work",
+          "lines": [
+            "No open Work"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site7"
+                },
+                {
+                  "name": "action",
+                  "value": "close"
+                }
+              ],
+              "submit": {
+                "label": "End working session for this app across all Work",
+                "variant": "primary"
+              }
+            }
+          ]
+        }
+      ],
+      "id": "site-site7"
+    },
+    {
+      "title": "IronRDP · Studio",
+      "sections": [
+        {
+          "title": "Registration",
+          "lines": [
+            "Studio",
+            "Independent of Browser. Sign in from an open Work."
+          ],
+          "kind": "Desktop target"
+        },
+        {
+          "title": "Authentication",
+          "lines": [
+            "Report: Not signed in"
+          ],
+          "sessions": [
+            {
+              "work_id": "abcd1234-1234-4321-9876-123456789abc",
+              "work_label": "Report",
+              "state": "none",
+              "control": "none"
+            }
+          ]
+        },
+        {
+          "title": "Work",
+          "lines": [
+            "Report: No one has control"
+          ]
+        }
+      ],
+      "id": "desktop-studio"
+    },
+    {
       "title": "IronRDP · Office",
       "sections": [
         {
@@ -560,13 +1213,22 @@
         {
           "title": "Authentication",
           "lines": [
-            "No desktop session"
+            "Report: Disconnected · Sign-in link issued, not opened yet"
+          ],
+          "sessions": [
+            {
+              "work_id": "abcd1234-1234-4321-9876-123456789abc",
+              "work_label": "Report",
+              "state": "disconnected",
+              "control": "none",
+              "login": "link_pending"
+            }
           ]
         },
         {
           "title": "Work",
           "lines": [
-            "No open Work"
+            "Report: No one has control"
           ]
         }
       ],

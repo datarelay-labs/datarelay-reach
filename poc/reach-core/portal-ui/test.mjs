@@ -11,6 +11,30 @@ const fixtures = readdirSync("fixtures").map((name) => [
   name,
   json("fixtures/" + name),
 ]);
+const applications = json("fixtures/applications.json");
+const reasons = {
+  login_required: "Waiting for you to sign in", expired: "Saved sign-in expired",
+  none: "Not signed in", saved: "Saved sign-in, account not verified",
+  human: "You hold control in the trusted viewer", unavailable: "Status unavailable right now",
+  ready: "Signed in",
+};
+test("status translations preserve unknown values and separate control from sign-in", async () => {
+  const { transformSync } = await import("esbuild");
+  const { code } = transformSync(read("src/ui/status.ts"), {loader:"ts",format:"esm"});
+  const status = await import("data:text/javascript," + encodeURIComponent(code));
+  for (const [fn, labels] of [
+    [status.authReason,reasons],
+    [status.desktopSignIn,{none:"Not signed in",disconnected:"Disconnected",connecting:"Connecting"}],
+    [status.desktopControl,{none:"No one has control",human:"Human has control",ai:"AI has control"}],
+    [status.desktopLogin,{link_pending:"Sign-in link issued, not opened yet",form_open:"Sign-in page is open"}],
+  ]) {
+    for (const [key,value] of Object.entries(labels)) assert.equal(fn(key),value);
+    for (const unknown of ["future","constructor"]) assert.equal(fn(unknown),unknown);
+  }
+  assert.equal(status.desktopLogin(),undefined);
+  for (const state of [...Object.keys(reasons),"unknown"])
+    assert.equal(status.needsSignIn(state),["expired","login_required"].includes(state));
+});
 const login = json("fixtures/login.json");
 const invalid = [
   { ...login, version: 2 },
@@ -43,9 +67,14 @@ for (const [page,key,change] of [["clients","grant",{client:"x".repeat(2049)}],
   Object.assign(model.cards[0].sections[0][key],change);
   invalid.push(model);
 }
+const session = {work_label:"Report",work_id:"id",state:"none",control:"none"};
+for (const change of [{account:""},{account:"x".repeat(257)},{sessions:[{}]},
+  {sessions:[{...session,extra:true}]},{sessions:[{...session,login:"pending"}]},
+  {sessions:[{...session,work_id:""}]},{sessions:[{...session,control:42}]}])
+  invalid.push({...overview,readiness:[{...overview.readiness[0],...change}]});
 test("schema", () => {
   const validate = new Ajv().compile(json("model.schema.json"));
-  assert.equal(fixtures.length, 30);
+  assert.equal(fixtures.length, 32);
   for (const [name, m] of fixtures)
     assert.ok(validate(m), name + JSON.stringify(validate.errors));
   for (const m of invalid) assert.equal(validate(m), false);
@@ -123,6 +152,31 @@ async function checkForms(p, m, expected = forms(m)) {
     }),
   );
 }
+async function hygiene(p) {
+  assert.doesNotMatch(await p.locator(".reach-width").innerText(),
+    /\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b|\d{4}-\d\d-\d\dT\d\d:\d\d|\bnone\b|state\s*·|No pending login/i);
+}
+async function checkDesktop(root, session, section) {
+  const details = root.locator("details:has(> summary:text-is('Details'))");
+  assert.equal(await details.count(),1);
+  assert.equal(await details.evaluate(d => d.open),false);
+  const values = await details.locator("dd").allTextContents();
+  const expected = [session.work_id];
+  const text = await root.innerText();
+  if (section !== "work") {
+    expected.push(session.state);
+    assert.ok(text.includes(session.work_label + ": " + (session.state === "none" ? "Not signed in" : "Disconnected")));
+    if (session.login) {
+      expected.push(session.login);
+      assert.ok(text.includes("Sign-in link issued, not opened yet"));
+    }
+  }
+  if (section !== "authentication") {
+    expected.push(session.control);
+    assert.ok(text.includes("No one has control"));
+  } else assert.doesNotMatch(text,/control/i);
+  assert.deepEqual(values, expected);
+}
 async function checkApplications(p, m, width) {
   const apps = m.cards.filter(c => c.sections[0]?.title === "Registration");
   const list = p.locator(".reach-master"), detail = p.locator(".reach-detail");
@@ -154,13 +208,21 @@ async function checkApplications(p, m, width) {
     assert.deepEqual(await detail.locator("h3").allTextContents(), app.sections.map(s => s.title));
     assert.equal(await detail.locator("input:visible,textarea:visible,.dr-button--danger:visible").count(), 0);
     const [r,a,w] = app.sections;
+    assert.equal(await p.locator("h1").count(),1);
+    assert.equal(await detail.locator("form:has(input[name=action][value=login])").count(),r.kind === "Desktop target" ? 0 : 1);
     const expected = [...shared];
     if (r.forms) {
       assert.equal(await p.locator("#"+app.id+" [data-auth]").getAttribute("data-auth"), a.auth);
-      const primary = a.auth !== "ready";
+      const primary = ["none","saved","expired","login_required"].includes(a.auth);
       assert.equal(await detail.locator("header .dr-button--primary").count(), Number(primary));
-      if (primary) expected.push(a.forms[0]);
-      expected.push(r.forms[0],r.forms[2],r.forms[1],a.forms[1],a.forms[0],...w.forms);
+      const login = detail.locator('form:has(input[name=action][value=login])');
+      assert.equal(await detail.locator(".reach-panel > header form").count(),1);
+      assert.ok(await login.isVisible());
+      assert.equal(await login.locator("button").innerText(),a.auth === "expired" ? "Sign in again" : primary ? "Start sign-in" : "Redo sign-in");
+      assert.equal(await detail.locator(".reach-panel > header > div:not(.reach-line)").filter({hasText:reasons[a.auth]}).count(),1);
+      if (r.account) assert.ok((await detail.innerText()).includes("Requested account " + r.account + " (not identity proof)"));
+      if (a.links) assert.equal(await detail.locator("header a").getAttribute("href"),"#pending-logins");
+      expected.push(a.forms[0],r.forms[0],r.forms[2],r.forms[1],a.forms[1],...w.forms);
       const summaries = await detail.locator(".reach-menu > summary").all();
       assert.equal(summaries.length, 3);
       for (const summary of summaries) {
@@ -177,6 +239,11 @@ async function checkApplications(p, m, width) {
       }
       assert.equal(await detail.locator(".reach-menu .dr-button--danger").count(), 3);
     }
+    if (a.sessions) {
+      await checkDesktop(detail.locator("section").filter({hasText:"Authentication"}),a.sessions[0],"authentication");
+      await checkDesktop(detail.locator("section").filter({has:p.locator("h3:text-is('Work')")}),a.sessions[0],"work");
+    }
+    await hygiene(p);
     await geometry(p);
     await checkForms(p,m,expected);
     if (width < 768) {
@@ -187,7 +254,7 @@ async function checkApplications(p, m, width) {
   }
   await p.goBack();
   await p.waitForFunction(() => document.querySelector(".reach-detail h2").textContent ===
-    (innerWidth < 768 ? "Office" : document.querySelectorAll(".reach-master li a")[2].textContent));
+    (innerWidth < 768 ? "Office" : [...document.querySelectorAll(".reach-master li a")].at(-2).textContent));
   await p.goForward();
   await p.waitForFunction(() => innerWidth < 768 ? !document.querySelector(".reach-detail").offsetWidth :
     document.querySelector(".reach-detail h2").textContent === "Office");
@@ -334,8 +401,9 @@ test("Chromium", async (t) => {
       return res.end(read("dist/" + req.url.split("/").pop()));
     }
     res.setHeader("Content-Type", "text/html; charset=utf-8");
+    const responseModel = req.url.startsWith("/native-login/member/?app=") ? applications : model;
     res.end(
-      `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/portal.css"><div id="reach-root"><p id="fallback">Fallback</p>${pendingRegion()}</div><script type="application/json" id="reach-model">${JSON.stringify(model).replaceAll("<", "\\u003c")}</script><script type="module" src="/assets/portal.js"></script>`,
+      `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/portal.css"><div id="reach-root"><p id="fallback">Fallback</p>${pendingRegion()}</div><script type="application/json" id="reach-model">${JSON.stringify(responseModel).replaceAll("<", "\\u003c")}</script><script type="module" src="/assets/portal.js"></script>`,
     );
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -400,13 +468,25 @@ test("Chromium", async (t) => {
             }
           }
           const warning = p.locator(".reach-width > .dr-card").filter({ hasText: "Sign-in needed for" });
-          const needed = m.readiness.some(b => b.lines.includes("login_required"));
-          assert.equal(await warning.count(), Number(needed));
-          if (needed) {
+          const needed = m.readiness.filter(b => ["login_required","expired"].includes(b.auth));
+          assert.equal(await warning.count(), Number(needed.length > 0));
+          if (needed.length) {
             assert.ok((await warning.innerText()).includes(m.attention.title));
-            assert.equal(await warning.locator(".dr-button--primary").count(), 1);
+            assert.equal(await warning.locator(".dr-button--primary").count(), Number(needed.length === 1));
+            assert.equal(await warning.locator(".dr-button--secondary").count(), needed.length > 1 ? needed.length : 0);
             assert.ok((await warning.boundingBox()).y < (await cards.first().boundingBox()).y);
-            assert.equal(await warning.locator("a").getAttribute("href"), m.readiness.find(b => b.auth === "login_required").links[0].path);
+            const links = warning.locator("a");
+            assert.equal(await links.count(),needed.length);
+            const box = await links.first().boundingBox();
+            if (width <= 430) assert.ok(box.y >= 0 && box.y + box.height <= p.viewportSize().height);
+            for (const [i,row] of needed.entries()) {
+              const link = links.nth(i);
+              const app = applications.cards.find(c => c.title === row.title);
+              assert.equal(await link.getAttribute("href"),"/native-login/member/?app="+app.id.slice(5));
+              assert.ok((await link.innerText()).includes(row.title));
+              assert.ok((await link.innerText()).includes(reasons[row.auth]));
+              if (row.account) assert.ok((await link.innerText()).includes("DP · account "+row.account+" (requested)"));
+            }
             assert.ok(await p.getByText("Sign-in needed", { exact: true }).isVisible());
           }
         }
@@ -421,40 +501,46 @@ test("Chromium", async (t) => {
           }
         }
         if (m.nav.length) assert.ok((await p.locator(".dr-shell__page-heading p").innerText()).trim());
+        if (["overview","applications","target"].includes(m.page)) await hygiene(p);
         if (m.page === "target" && !m.notice) {
+          assert.equal(await p.locator("#pending-logins").evaluate(el=>el.outerHTML),pendingRegion());
           assert.equal(await p.locator(".reach-steps li").count(),3);
           assert.ok((await p.locator(".reach-width").innerText()).includes("Signing in alone does not hand back control."));
           assert.equal(await p.locator("#pending-logins a").count(), pendingCount);
-          assert.equal(await p.locator(".reach-inline-confirm").count(), name === "target.json" ? 1 : 0);
+          assert.equal(await p.locator(".reach-inline-confirm").count(), name === "target.json" ? 2 : 0);
         }
         if (name === "target.json") {
-          const start = p.getByRole("button", {name:"Start desktop login", exact:true});
-          assert.ok(await start.isVisible());
-          assert.ok(await start.evaluate(el => el.matches(".dr-button--secondary") &&
-            !el.closest(".reach-menu") && !el.closest("li").querySelector(".reach-menu")));
-          const confirm = p.getByRole("checkbox", {name:"Confirm this item only", exact:true});
-          await confirm.focus();
-          await p.keyboard.press("Tab");
-          assert.ok(await start.evaluate(el => el === document.activeElement));
-          const guard = await start.evaluateHandle(el => {
-            const controller = new AbortController();
-            el.form.addEventListener("submit", event => {
-              event.preventDefault();
-              controller.abort();
-            }, {signal:controller.signal});
-            return controller;
-          });
-          await start.click();
-          assert.equal(await guard.evaluate(controller => controller.signal.aborted), false);
-          await guard.evaluate(controller => controller.abort());
-          await guard.dispose();
-          assert.ok(await confirm.evaluate(el => el.validity.valueMissing));
+          for (const unit of await p.locator(".reach-inline-confirm").all()) {
+            const start = unit.getByRole("button", {name:"Start desktop login", exact:true});
+            assert.ok(await start.isVisible());
+            assert.ok(await start.evaluate(el => el.matches(".dr-button--secondary") &&
+              !el.closest(".reach-menu") && !el.closest("li").querySelector(".reach-menu")));
+            const confirm = unit.getByRole("checkbox", {name:"Confirm this item only", exact:true});
+            await confirm.focus();
+            await p.keyboard.press("Tab");
+            assert.ok(await start.evaluate(el => el === document.activeElement));
+            const guard = await start.evaluateHandle(el => {
+              const controller = new AbortController();
+              el.form.addEventListener("submit", event => {
+                event.preventDefault();
+                controller.abort();
+              }, {signal:controller.signal});
+              return controller;
+            });
+            await start.click();
+            assert.equal(await guard.evaluate(controller => controller.signal.aborted), false);
+            await guard.evaluate(controller => controller.abort());
+            await guard.dispose();
+            assert.ok(await confirm.evaluate(el => el.validity.valueMissing));
+          }
         }
         const headings = await p.locator("h2").allTextContents();
         if (m.page === "overview") {
           assert.deepEqual(headings, [...(m.attention ? [m.attention.title] : []), "Application readiness"]);
           const rows = p.locator(".reach-list li");
           assert.equal(await rows.count(), m.readiness.length);
+          assert.equal(await rows.locator(".dr-button").count(),0);
+          for (const row of await rows.all()) assert.doesNotMatch(await row.innerText(),/Report:|No desktop session|has control|link issued|open Work/);
           for (const [i,row] of m.readiness.entries()) {
             const text = await rows.nth(i).textContent();
             assert.ok(text.includes(row.title) && text.includes(row.kind));
@@ -475,6 +561,7 @@ test("Chromium", async (t) => {
             const row = rows.nth(i), b = c.sections[0];
             assert.equal(await row.locator(".reach-label").innerText(),b.evidence?.filename ?? c.title);
             const text = await row.textContent();
+            if (m.page === "target" && b.sessions) await checkDesktop(row,b.sessions[0],"target");
             for (const value of [...b.lines,...Object.values(b.grant ?? {}),...Object.values(b.evidence ?? {})])
               assert.ok(text.includes(value),value);
             if (m.page !== "target") {
@@ -578,6 +665,20 @@ test("Chromium", async (t) => {
         }
         if (m.page === "applications") await checkApplications(p, m, width);
         else await checkForms(p, m);
+        if (m.page === "overview" && m.attention) {
+          for (const row of m.readiness.filter(b => ["expired","login_required"].includes(b.auth))) {
+            await p.locator(".reach-attention a").filter({hasText:row.title}).click();
+            const header = p.locator(".reach-detail header").first();
+            await header.waitFor();
+            assert.equal(await header.locator("h2").innerText(),row.title);
+            assert.ok((await header.innerText()).includes(reasons[row.auth]));
+            await hygiene(p);
+            await geometry(p);
+            assert.deepEqual(await p.evaluate(() => window.violations), []);
+            await p.goto(url);
+            await p.locator(".reach-attention").waitFor();
+          }
+        }
         if (m.address) {
           await p.locator("#copy-mcp").click();
           await p.waitForFunction(

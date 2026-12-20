@@ -323,3 +323,9 @@ body {
 .reach-width .dr-badge--success {
   color: color-mix(in srgb, var(--dr-status-success) 85%, var(--dr-text-primary));
 }
+
+.reach-attention .dr-button {
+  justify-self: start;
+  text-align: start;
+  overflow-wrap: anywhere;
+}

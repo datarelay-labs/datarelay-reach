@@ -81,7 +81,7 @@
           "title": "Your path",
           "lines": [
             "Reach sign-in · signed in",
-            "3 registered · 1 ready applications · 1 active grants · 1 open Work sessions"
+            "7 registered · 1 ready applications · 1 active grants · 1 open Work sessions"
           ],
           "links": [
             {
@@ -96,31 +96,32 @@
   "readiness": [
     {
       "title": "Sales analytics",
-      "kind": "DP",
+      "kind": "Web application",
       "lines": [
         "ready"
       ],
+      "auth": "ready",
       "links": [
         {
           "label": "Sales analytics",
           "path": "/native-login/member/?app=site2"
         }
-      ],
-      "auth": "ready"
+      ]
     },
     {
       "title": "Incident reports",
-      "kind": "Web application",
+      "kind": "DP",
       "lines": [
         "login_required"
       ],
+      "auth": "login_required",
       "links": [
         {
           "label": "Incident reports",
           "path": "/native-login/member/?app=site1"
         }
       ],
-      "auth": "login_required"
+      "account": "analyst"
     },
     {
       "title": "Regional archive AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
@@ -128,24 +129,89 @@
       "lines": [
         "expired"
       ],
+      "auth": "expired",
       "links": [
         {
           "label": "Regional archive AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
           "path": "/native-login/member/?app=site3"
         }
+      ]
+    },
+    {
+      "title": "Library",
+      "kind": "Web application",
+      "lines": [
+        "none"
       ],
-      "auth": "expired"
+      "auth": "none",
+      "links": [
+        {
+          "label": "Library",
+          "path": "/native-login/member/?app=site4"
+        }
+      ]
+    },
+    {
+      "title": "Finance",
+      "kind": "Web application",
+      "lines": [
+        "saved"
+      ],
+      "auth": "saved",
+      "links": [
+        {
+          "label": "Finance",
+          "path": "/native-login/member/?app=site5"
+        }
+      ]
+    },
+    {
+      "title": "Research",
+      "kind": "Web application",
+      "lines": [
+        "human"
+      ],
+      "auth": "human",
+      "links": [
+        {
+          "label": "Research",
+          "path": "/native-login/member/?app=site6"
+        }
+      ]
+    },
+    {
+      "title": "Archive",
+      "kind": "Web application",
+      "lines": [
+        "unavailable"
+      ],
+      "auth": "unavailable",
+      "links": [
+        {
+          "label": "Archive",
+          "path": "/native-login/member/?app=site7"
+        }
+      ]
+    },
+    {
+      "title": "Studio",
+      "kind": "Desktop target",
+      "lines": [],
+      "links": [
+        {
+          "label": "Studio",
+          "path": "/native-login/member/?app=desktop-studio"
+        }
+      ]
     },
     {
       "title": "Office",
       "kind": "Desktop target",
-      "lines": [
-        "No desktop session"
-      ],
+      "lines": [],
       "links": [
         {
           "label": "Office",
-          "path": "/native-login/member/#desktop-office"
+          "path": "/native-login/member/?app=desktop-office"
         }
       ]
     }
@@ -168,8 +234,8 @@
     }
   ],
   "attention": {
-    "title": "Sign-in needed for 1 application",
-    "text": "Incident reports. Start sign-in from Applications.",
+    "title": "Sign-in needed for 2 applications",
+    "text": "Incident reports · Regional archive AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA. Start sign-in from Applications.",
     "path": "/native-login/member/"
   }
 }

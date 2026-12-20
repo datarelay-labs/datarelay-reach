@@ -305,6 +305,54 @@
               ]
             }
           }
+        },
+        "account": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "sessions": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "work_label",
+              "work_id",
+              "state",
+              "control"
+            ],
+            "properties": {
+              "work_label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "work_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "state": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "control": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "login": {
+                "type": "string",
+                "enum": [
+                  "link_pending",
+                  "form_open"
+                ]
+              }
+            }
+          }
         }
       }
     },

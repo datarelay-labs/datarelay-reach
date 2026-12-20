@@ -1,3 +1,4 @@
+import { DesktopFacts } from "../ui/desktop";
 import { useRef, useState } from "react";
 import { Button, Card } from "@datarelay-labs/foundation";
 import type { Block, Model } from "../model";
@@ -123,7 +124,10 @@ function ActivityRow({page, title, block}: {page: ActivityModel["page"]; title: 
   const state = block.evidence?.retention ?? block.auth ??
     (block.grant ? "Active" : block.forms?.some(f => f.fields.some(x => x.name === "action" && x.value === "end")) ? "Open" : undefined);
   return (
-    <ListRow title={name} meta={<Facts block={block} title={title} />}
+    <ListRow title={name} meta={page === "target" && block.sessions ? <>
+      <DesktopFacts sessions={block.sessions} section="target" />
+      {block.lines.slice(1).map(line => <div key={line}>{line}</div>)}
+    </> : <Facts block={block} title={title} />}
       status={<StatusPill state={state} />}
       action={<>{visible}{more.length > 0 && <ActionMenu label={name}>{more}</ActionMenu>}</>}
     />
