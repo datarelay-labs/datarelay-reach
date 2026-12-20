@@ -1,0 +1,36 @@
+body {
+  margin: 0;
+}
+#reach-root {
+  overflow-wrap: anywhere;
+}
+.reach-public {
+  max-width: 64rem;
+  margin: auto;
+  padding: var(--dr-space-4);
+}
+.reach-stack,
+.reach-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dr-space-3);
+  min-width: 0;
+}
+.reach-summary {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+}
+.reach-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--dr-space-3);
+}
+.reach-stack textarea {
+  display: block;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.reach-stack h2,
+.reach-stack h3 {
+  margin: 0;
+}

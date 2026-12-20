@@ -1,0 +1,231 @@
+{
+  "version": 1,
+  "page": "files",
+  "title": "Evidence",
+  "nav": [
+    {
+      "id": "overview",
+      "label": "Overview",
+      "path": "/native-login/member/portal/overview",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "home"
+    },
+    {
+      "id": "applications",
+      "label": "Applications",
+      "path": "/native-login/member/",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "check"
+    },
+    {
+      "id": "clients",
+      "label": "AI clients",
+      "path": "/native-login/member/portal/clients",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "key"
+    },
+    {
+      "id": "sessions",
+      "label": "Sessions",
+      "path": "/native-login/member/portal/sessions",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "activity"
+    },
+    {
+      "id": "files",
+      "label": "Evidence",
+      "path": "/native-login/member/portal/files",
+      "current": true,
+      "group": "WORKSPACE",
+      "icon": "download"
+    },
+    {
+      "id": "administration",
+      "label": "Administration",
+      "path": "/native-login/member/portal/administration",
+      "current": false,
+      "group": "SYSTEM",
+      "icon": "audit"
+    },
+    {
+      "id": "target",
+      "label": "Target login",
+      "path": "/native-login/member/portal/target",
+      "current": false,
+      "group": "SCREENS",
+      "icon": "info"
+    }
+  ],
+  "principal": {
+    "displayName": "Example member"
+  },
+  "logout": {
+    "method": "post",
+    "action": "/native-login/member/logout",
+    "fields": [],
+    "submit": {
+      "label": "Sign out",
+      "variant": "primary"
+    }
+  },
+  "empty": "No items available.",
+  "cards": [
+    {
+      "title": "capture · file-1",
+      "sections": [
+        {
+          "title": "Application Example · Scope w1",
+          "lines": [
+            "Original Work w1 · 512 bytes",
+            "SHA-256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "Expires 2027-01-01"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "file-1"
+                },
+                {
+                  "name": "work",
+                  "value": "w1"
+                },
+                {
+                  "name": "site",
+                  "value": "site1"
+                },
+                {
+                  "name": "generation",
+                  "value": "1"
+                },
+                {
+                  "name": "action",
+                  "value": "acquire"
+                }
+              ],
+              "submit": {
+                "label": "Download",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "file-1"
+                },
+                {
+                  "name": "work",
+                  "value": "w1"
+                },
+                {
+                  "name": "site",
+                  "value": "site1"
+                },
+                {
+                  "name": "generation",
+                  "value": "1"
+                },
+                {
+                  "name": "action",
+                  "value": "retain"
+                }
+              ],
+              "submit": {
+                "label": "Keep as member evidence",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "file-1"
+                },
+                {
+                  "name": "work",
+                  "value": "w1"
+                },
+                {
+                  "name": "site",
+                  "value": "site1"
+                },
+                {
+                  "name": "generation",
+                  "value": "1"
+                },
+                {
+                  "name": "action",
+                  "value": "delete"
+                }
+              ],
+              "submit": {
+                "label": "Delete file",
+                "variant": "danger"
+              },
+              "confirm": {
+                "name": "confirm",
+                "label": "Confirm this item only"
+              },
+              "dangerous": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "capture · file-2",
+      "sections": [
+        {
+          "title": "Scope member",
+          "lines": [
+            "Original Work w1 · Expiring"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "file-2"
+                },
+                {
+                  "name": "work",
+                  "value": "member"
+                },
+                {
+                  "name": "site",
+                  "value": "site1"
+                },
+                {
+                  "name": "generation",
+                  "value": "1"
+                },
+                {
+                  "name": "action",
+                  "value": "acquire"
+                }
+              ],
+              "submit": {
+                "label": "Download",
+                "variant": "primary"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "page": "files",
+  "title": "Evidence",
+  "nav": [
+    {
+      "id": "overview",
+      "label": "Overview",
+      "path": "/native-login/member/portal/overview",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "home"
+    },
+    {
+      "id": "applications",
+      "label": "Applications",
+      "path": "/native-login/member/",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "check"
+    },
+    {
+      "id": "clients",
+      "label": "AI clients",
+      "path": "/native-login/member/portal/clients",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "key"
+    },
+    {
+      "id": "sessions",
+      "label": "Sessions",
+      "path": "/native-login/member/portal/sessions",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "activity"
+    },
+    {
+      "id": "files",
+      "label": "Evidence",
+      "path": "/native-login/member/portal/files",
+      "current": true,
+      "group": "WORKSPACE",
+      "icon": "download"
+    },
+    {
+      "id": "administration",
+      "label": "Administration",
+      "path": "/native-login/member/portal/administration",
+      "current": false,
+      "group": "SYSTEM",
+      "icon": "audit"
+    },
+    {
+      "id": "target",
+      "label": "Target login",
+      "path": "/native-login/member/portal/target",
+      "current": false,
+      "group": "SCREENS",
+      "icon": "info"
+    }
+  ],
+  "principal": {
+    "displayName": "Example member"
+  },
+  "logout": {
+    "method": "post",
+    "action": "/native-login/member/logout",
+    "fields": [],
+    "submit": {
+      "label": "Sign out",
+      "variant": "primary"
+    }
+  },
+  "empty": "No items available.",
+  "cards": []
+}

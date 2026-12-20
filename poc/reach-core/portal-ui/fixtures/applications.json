@@ -1,0 +1,355 @@
+{
+  "version": 1,
+  "page": "applications",
+  "title": "Applications",
+  "nav": [
+    {
+      "id": "overview",
+      "label": "Overview",
+      "path": "/native-login/member/portal/overview",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "home"
+    },
+    {
+      "id": "applications",
+      "label": "Applications",
+      "path": "/native-login/member/",
+      "current": true,
+      "group": "WORKSPACE",
+      "icon": "check"
+    },
+    {
+      "id": "clients",
+      "label": "AI clients",
+      "path": "/native-login/member/portal/clients",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "key"
+    },
+    {
+      "id": "sessions",
+      "label": "Sessions",
+      "path": "/native-login/member/portal/sessions",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "activity"
+    },
+    {
+      "id": "files",
+      "label": "Evidence",
+      "path": "/native-login/member/portal/files",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "download"
+    },
+    {
+      "id": "administration",
+      "label": "Administration",
+      "path": "/native-login/member/portal/administration",
+      "current": false,
+      "group": "SYSTEM",
+      "icon": "audit"
+    },
+    {
+      "id": "target",
+      "label": "Target login",
+      "path": "/native-login/member/portal/target",
+      "current": false,
+      "group": "SCREENS",
+      "icon": "info"
+    }
+  ],
+  "principal": {
+    "displayName": "Example member"
+  },
+  "logout": {
+    "method": "post",
+    "action": "/native-login/member/logout",
+    "fields": [],
+    "submit": {
+      "label": "Sign out",
+      "variant": "primary"
+    }
+  },
+  "empty": "No items available.",
+  "cards": [
+    {
+      "title": "Example",
+      "sections": [
+        {
+          "title": "Registration",
+          "lines": [
+            "Web application · Browser enabled · Native API unavailable"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site1"
+                },
+                {
+                  "name": "action",
+                  "value": "update"
+                }
+              ],
+              "submit": {
+                "label": "Save changes",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "name": "alias",
+                  "label": "Alias",
+                  "required": false,
+                  "value": "Example"
+                },
+                {
+                  "name": "origin",
+                  "label": "HTTPS origin",
+                  "required": false,
+                  "value": "https://example.invalid"
+                }
+              ]
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site1"
+                },
+                {
+                  "name": "action",
+                  "value": "test"
+                }
+              ],
+              "submit": {
+                "label": "Test destination",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site1"
+                },
+                {
+                  "name": "action",
+                  "value": "remove"
+                }
+              ],
+              "submit": {
+                "label": "Delete",
+                "variant": "primary"
+              }
+            }
+          ]
+        },
+        {
+          "title": "Authentication",
+          "lines": [],
+          "auth": "login_required",
+          "badge": {
+            "tone": "warning",
+            "label": "Sign-in required"
+          },
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site1"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                }
+              ],
+              "submit": {
+                "label": "Start or redo sign-in",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site1"
+                },
+                {
+                  "name": "action",
+                  "value": "disconnect"
+                }
+              ],
+              "submit": {
+                "label": "Disconnect and forget saved sign-in",
+                "variant": "primary"
+              }
+            }
+          ]
+        },
+        {
+          "title": "Work",
+          "lines": [
+            "Waiting for the person"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site1"
+                },
+                {
+                  "name": "action",
+                  "value": "close"
+                }
+              ],
+              "submit": {
+                "label": "End working session for this app across all Work",
+                "variant": "primary"
+              }
+            }
+          ]
+        }
+      ],
+      "id": "site-site1"
+    },
+    {
+      "title": "IronRDP · Office",
+      "sections": [
+        {
+          "title": "Registration",
+          "lines": [
+            "Desktop target"
+          ]
+        },
+        {
+          "title": "Authentication",
+          "lines": [
+            "One-use desktop sign-in"
+          ]
+        },
+        {
+          "title": "Work",
+          "lines": [
+            "Disconnected"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Register applications",
+      "sections": [
+        {
+          "title": "New sites",
+          "lines": [],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/batch",
+              "fields": [],
+              "submit": {
+                "label": "Add sites",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "name": "origins",
+                  "label": "HTTPS origins",
+                  "required": false
+                },
+                {
+                  "name": "dp",
+                  "label": "DP address and account pairs",
+                  "required": false
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "DP",
+          "lines": [],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/target",
+              "fields": [],
+              "submit": {
+                "label": "Add DP",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "name": "address",
+                  "label": "DP address",
+                  "required": true
+                },
+                {
+                  "name": "account",
+                  "label": "DP account",
+                  "required": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Web application",
+          "lines": [],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/target",
+              "fields": [],
+              "submit": {
+                "label": "Add web application",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "name": "genericOrigin",
+                  "label": "Web application HTTPS origin",
+                  "required": true
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Pending trusted logins",
+      "sections": [
+        {
+          "title": "Trusted viewer",
+          "lines": [
+            "Expires 2027-01-01"
+          ],
+          "links": [
+            {
+              "path": "/native-login/fixture",
+              "label": "Open trusted login 1"
+            }
+          ]
+        }
+      ],
+      "id": "pending-logins"
+    }
+  ]
+}

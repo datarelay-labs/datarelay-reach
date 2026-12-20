@@ -1,0 +1,142 @@
+{
+  "version": 1,
+  "page": "overview",
+  "title": "Overview",
+  "nav": [
+    {
+      "id": "overview",
+      "label": "Overview",
+      "path": "/native-login/member/portal/overview",
+      "current": true,
+      "group": "WORKSPACE",
+      "icon": "home"
+    },
+    {
+      "id": "applications",
+      "label": "Applications",
+      "path": "/native-login/member/",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "check"
+    },
+    {
+      "id": "clients",
+      "label": "AI clients",
+      "path": "/native-login/member/portal/clients",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "key"
+    },
+    {
+      "id": "sessions",
+      "label": "Sessions",
+      "path": "/native-login/member/portal/sessions",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "activity"
+    },
+    {
+      "id": "files",
+      "label": "Evidence",
+      "path": "/native-login/member/portal/files",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "download"
+    },
+    {
+      "id": "administration",
+      "label": "Administration",
+      "path": "/native-login/member/portal/administration",
+      "current": false,
+      "group": "SYSTEM",
+      "icon": "audit"
+    },
+    {
+      "id": "target",
+      "label": "Target login",
+      "path": "/native-login/member/portal/target",
+      "current": false,
+      "group": "SCREENS",
+      "icon": "info"
+    }
+  ],
+  "principal": {
+    "displayName": "Example member"
+  },
+  "logout": {
+    "method": "post",
+    "action": "/native-login/member/logout",
+    "fields": [],
+    "submit": {
+      "label": "Sign out",
+      "variant": "primary"
+    }
+  },
+  "empty": "No items available.",
+  "cards": [
+    {
+      "title": "Ready applications",
+      "sections": [
+        {
+          "title": "1",
+          "lines": [],
+          "links": [
+            {
+              "label": "View Ready applications",
+              "path": "/native-login/member/"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Connected AI clients",
+      "sections": [
+        {
+          "title": "1",
+          "lines": [],
+          "links": [
+            {
+              "label": "View Connected AI clients",
+              "path": "/native-login/member/portal/clients"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Open Work",
+      "sections": [
+        {
+          "title": "1",
+          "lines": [],
+          "links": [
+            {
+              "label": "View Open Work",
+              "path": "/native-login/member/portal/sessions"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "readiness": [
+    {
+      "title": "Example",
+      "lines": [
+        "Sign-in required"
+      ],
+      "links": [
+        {
+          "label": "Review application",
+          "path": "/native-login/member/#site-site1"
+        }
+      ]
+    }
+  ],
+  "notice": {
+    "tone": "warning",
+    "title": "Attention needed",
+    "text": "Review application sign-in."
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "contract_version": 1,
+  "product": {
+    "id": "reach",
+    "name": "DataRelay",
+    "short_name": "Reach",
+    "version": "1",
+    "home_route": "/native-login/member/portal/overview"
+  },
+  "capabilities": [
+    {
+      "id": "administration",
+      "availability": "read_only"
+    }
+  ],
+  "navigation": [
+    {
+      "id": "overview",
+      "label": "Overview",
+      "path": "/native-login/member/portal/overview"
+    },
+    {
+      "id": "applications",
+      "label": "Applications",
+      "path": "/native-login/member/"
+    },
+    {
+      "id": "clients",
+      "label": "AI clients",
+      "path": "/native-login/member/portal/clients"
+    },
+    {
+      "id": "sessions",
+      "label": "Sessions",
+      "path": "/native-login/member/portal/sessions"
+    },
+    {
+      "id": "files",
+      "label": "Evidence",
+      "path": "/native-login/member/portal/files"
+    },
+    {
+      "id": "administration",
+      "label": "Administration",
+      "path": "/native-login/member/portal/administration"
+    },
+    {
+      "id": "target",
+      "label": "Target login",
+      "path": "/native-login/member/portal/target"
+    }
+  ]
+}

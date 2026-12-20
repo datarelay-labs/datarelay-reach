@@ -1,0 +1,817 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "definitions": {
+    "form": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action",
+        "method",
+        "fields",
+        "submit"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "/native-login/member/logout",
+            "/native-login/member/session",
+            "/native-login/member/sites",
+            "/native-login/member/portal",
+            "/native-login/member/batch",
+            "/native-login/member/target"
+          ]
+        },
+        "method": {
+          "type": "string",
+          "enum": [
+            "post"
+          ]
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "value"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "enum": [
+                  "action",
+                  "work",
+                  "generation",
+                  "site",
+                  "id",
+                  "surface",
+                  "site_id",
+                  "resume"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "label"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "enum": [
+                  "member",
+                  "code",
+                  "origin",
+                  "alias",
+                  "address",
+                  "account",
+                  "genericOrigin",
+                  "origins",
+                  "dp"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              },
+              "required": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "confirm": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "label"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "enum": [
+                "confirm"
+              ]
+            },
+            "label": {
+              "type": "string"
+            }
+          }
+        },
+        "submit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "label",
+            "variant"
+          ],
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "variant": {
+              "type": "string",
+              "enum": [
+                "primary",
+                "secondary",
+                "danger"
+              ]
+            }
+          }
+        },
+        "dangerous": {
+          "type": "boolean"
+        }
+      }
+    },
+    "block": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "lines"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "auth": {
+          "type": "string"
+        },
+        "badge": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "label",
+            "tone"
+          ],
+          "properties": {
+            "label": {
+              "type": "string"
+            },
+            "tone": {
+              "type": "string",
+              "enum": [
+                "info",
+                "warning",
+                "critical",
+                "success"
+              ]
+            }
+          }
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "path"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^/(?!/)[^\\\\\\s]*$"
+              }
+            }
+          }
+        },
+        "forms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/form"
+          }
+        }
+      }
+    },
+    "card": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "sections"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/block"
+          }
+        }
+      }
+    },
+    "task": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "description",
+        "availability",
+        "group"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "availability": {
+          "type": "string",
+          "enum": [
+            "read_only",
+            "unavailable"
+          ]
+        },
+        "group": {
+          "type": "string",
+          "enum": [
+            "Access & Security",
+            "Platform & Network",
+            "Lifecycle & Recovery",
+            "Operations & Audit"
+          ]
+        }
+      }
+    },
+    "notice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tone",
+        "title",
+        "text"
+      ],
+      "properties": {
+        "tone": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warning",
+            "critical",
+            "success"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "nav": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "label",
+          "path",
+          "group"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "pattern": "^/(?!/)[^\\\\\\s]*$"
+          },
+          "group": {
+            "type": "string",
+            "enum": [
+              "WORKSPACE",
+              "SYSTEM",
+              "SCREENS"
+            ]
+          },
+          "icon": {
+            "type": "string",
+            "enum": [
+              "home",
+              "activity",
+              "key",
+              "audit",
+              "download",
+              "info",
+              "check"
+            ]
+          },
+          "current": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "principal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "displayName"
+      ],
+      "properties": {
+        "displayName": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    "cards": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/card"
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "title",
+        "nav",
+        "page",
+        "cards",
+        "empty",
+        "readiness"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/definitions/notice"
+        },
+        "nav": {
+          "$ref": "#/definitions/nav"
+        },
+        "page": {
+          "type": "string",
+          "enum": [
+            "overview"
+          ]
+        },
+        "principal": {
+          "$ref": "#/definitions/principal"
+        },
+        "logout": {
+          "$ref": "#/definitions/form"
+        },
+        "cards": {
+          "$ref": "#/definitions/cards"
+        },
+        "empty": {
+          "type": "string"
+        },
+        "readiness": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/block"
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "title",
+        "nav",
+        "page",
+        "cards",
+        "empty"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/definitions/notice"
+        },
+        "nav": {
+          "$ref": "#/definitions/nav"
+        },
+        "page": {
+          "type": "string",
+          "enum": [
+            "applications"
+          ]
+        },
+        "principal": {
+          "$ref": "#/definitions/principal"
+        },
+        "logout": {
+          "$ref": "#/definitions/form"
+        },
+        "cards": {
+          "$ref": "#/definitions/cards"
+        },
+        "empty": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "title",
+        "nav",
+        "page",
+        "cards",
+        "empty"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/definitions/notice"
+        },
+        "nav": {
+          "$ref": "#/definitions/nav"
+        },
+        "page": {
+          "type": "string",
+          "enum": [
+            "clients"
+          ]
+        },
+        "principal": {
+          "$ref": "#/definitions/principal"
+        },
+        "logout": {
+          "$ref": "#/definitions/form"
+        },
+        "cards": {
+          "$ref": "#/definitions/cards"
+        },
+        "empty": {
+          "type": "string"
+        },
+        "address": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "title",
+        "nav",
+        "page",
+        "cards",
+        "empty"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/definitions/notice"
+        },
+        "nav": {
+          "$ref": "#/definitions/nav"
+        },
+        "page": {
+          "type": "string",
+          "enum": [
+            "sessions"
+          ]
+        },
+        "principal": {
+          "$ref": "#/definitions/principal"
+        },
+        "logout": {
+          "$ref": "#/definitions/form"
+        },
+        "cards": {
+          "$ref": "#/definitions/cards"
+        },
+        "empty": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "title",
+        "nav",
+        "page",
+        "cards",
+        "empty"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/definitions/notice"
+        },
+        "nav": {
+          "$ref": "#/definitions/nav"
+        },
+        "page": {
+          "type": "string",
+          "enum": [
+            "files"
+          ]
+        },
+        "principal": {
+          "$ref": "#/definitions/principal"
+        },
+        "logout": {
+          "$ref": "#/definitions/form"
+        },
+        "cards": {
+          "$ref": "#/definitions/cards"
+        },
+        "empty": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "title",
+        "nav",
+        "page",
+        "tasks"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/definitions/notice"
+        },
+        "nav": {
+          "$ref": "#/definitions/nav"
+        },
+        "page": {
+          "type": "string",
+          "enum": [
+            "administration"
+          ]
+        },
+        "principal": {
+          "$ref": "#/definitions/principal"
+        },
+        "logout": {
+          "$ref": "#/definitions/form"
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/task"
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "title",
+        "nav",
+        "page",
+        "cards",
+        "empty"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/definitions/notice"
+        },
+        "nav": {
+          "$ref": "#/definitions/nav"
+        },
+        "page": {
+          "type": "string",
+          "enum": [
+            "target"
+          ]
+        },
+        "principal": {
+          "$ref": "#/definitions/principal"
+        },
+        "logout": {
+          "$ref": "#/definitions/form"
+        },
+        "cards": {
+          "$ref": "#/definitions/cards"
+        },
+        "empty": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "title",
+        "nav",
+        "page"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/definitions/notice"
+        },
+        "nav": {
+          "$ref": "#/definitions/nav"
+        },
+        "page": {
+          "type": "string",
+          "enum": [
+            "login"
+          ]
+        },
+        "login": {
+          "$ref": "#/definitions/form"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "title",
+        "nav",
+        "page",
+        "html"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/definitions/notice"
+        },
+        "nav": {
+          "$ref": "#/definitions/nav"
+        },
+        "page": {
+          "type": "string",
+          "enum": [
+            "public"
+          ]
+        },
+        "html": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "title",
+        "nav",
+        "page",
+        "html"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/definitions/notice"
+        },
+        "nav": {
+          "$ref": "#/definitions/nav"
+        },
+        "page": {
+          "type": "string",
+          "enum": [
+            "docs"
+          ]
+        },
+        "html": {
+          "type": "string"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "name": "@datarelay-labs/reach-portal-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test.mjs"
+  },
+  "dependencies": {
+    "@datarelay-labs/foundation": "0.1.0-rc.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0"
+  }
+}

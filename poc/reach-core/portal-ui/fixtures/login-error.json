@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "page": "login",
+  "title": "Team sign-in",
+  "nav": [],
+  "notice": {
+    "tone": "critical",
+    "title": "Unavailable",
+    "text": "Sign-in expired."
+  }
+}

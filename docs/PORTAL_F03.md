@@ -2,11 +2,25 @@
 
 F03 extends the existing server-rendered member console. This branch is unqualified. The console remains the sign-in and viewer entry point. No second shell, client authentication authority or browser token store was added.
 
-## Foundation production gate
+## G1 development consumer
 
-**BLOCKED.** Reach at `cf1de599` and coordination Issue #2 did not identify an approved, installable SDK family. The inventory's private `0.1.0-dev` workspace and source commit are insufficient to resolve a distribution or generate a consumer lock. Registry availability is unverified. The owner must identify the approved GitHub Packages artifact, exact family and integrity, public export/type manifest, peer and build requirements, consumer lock or approved resolution procedure, and evidence of Control → Link → Grant acceptance and publication approval. No source checkout or speculative install is part of this change.
+The Owner approved `@datarelay-labs/foundation@0.1.0-rc.3` for development and verification. Earlier distribution findings below describe previous stages. Production adoption, release approval, gateway wiring (G2) and real-user qualification remain open.
 
-Before wiring ProductShell, AuthLayout or AdministrationHub, verify the artifact's root, ui, shell, auth, admin, contracts, tokens, icons and styles.css exports against the published manifest, then build the approved consumer from its frozen lock. Verify the SDK AuthAdapter and AccountsAdapter signatures before mapping. The Rust Portal trait is a Reach interface only. No Foundation conformance, package compatibility or release claim follows from compiling it.
+The island in `poc/reach-core/portal-ui` expects a server-rendered fallback in `#reach-root`, a sibling `script#reach-model[type="application/json"]`, external module `/assets/portal.js` and stylesheet `/assets/portal.css`. G2 must escape every less-than character in serialized JSON as `\u003c`, use the exact header in `csp.json`, and serve the reviewed dist bytes. No inline bootstrap, client API, polling or session store is used. Refresh the page for changes to pending links. Missing, malformed and out-of-version models leave the fallback intact. The viewer remains separate.
+
+### Version 1 adapter
+
+Use `model.schema.json`, `src/model.ts` and the rich, empty and error JSON fixtures for each route. All objects are closed. Send only authorized facts from the current request. Map the navigation paths in `foundation.manifest.json` to WORKSPACE, SYSTEM and SCREENS with one current item. Use root-relative paths for links, including the path and query of already validated same-origin trusted links. Supply principal and logout only on member pages.
+
+- Send title, optional subtitle and notice, then ordered cards with section titles, plain text lines, badges, links and forms. Project the original labels, IDs, control states, coverage caveats, dates, sizes, hashes and generation strings without parsing or deriving privileges in React. Preserve `site-<uuid>`, `pending-logins` and the authentication badge's `auth` code. Overview adds readiness blocks. Clients adds the common MCP address. Administration supplies read_only or unavailable tasks.
+- Forms use method post. Send successful hidden name/value pairs in fields, including the selected action. Supply editable controls in inputs with initial values only for editable registration data. Never prefill an invitation code. A required confirm control sends confirm=yes. The server still enforces scope, generation, origin and confirmation. Keep acquisition as a native attachment POST.
+- Login accepts the invitation form and optional hidden resume. Only public and docs accept html. TrustedHtml requires the existing constant document body including its h1, never composed member data. Keep the runtime schema interpreter aligned with the draft-07 keywords used in v1.
+
+### Reproduction
+
+Only Actions resolves the private registry lock. On the first run review the portal-ui-lock artifact and commit it separately. That run deliberately fails. Subsequent runs use npm ci, doctor, typecheck, build, a dist diff, the existing browser lock and sandboxed Chromium. Review and track dist/portal.js, dist/portal.css and dist/manifest.json together. The gateway consumes these assets without package access. The local build is a development candidate until the locked Actions rebuild matches.
+
+For development on the designated host run `bash scripts/local-deps.sh` in portal-ui. It verifies SHA256SUMS, extracts the approved package family and installs pinned public dependencies separately without a lock or lifecycle scripts. Run `npm run typecheck`, `npm run build` and the host-locked `npm test` with poc/browser dependencies installed. CI never invokes this helper. The CLI doctor checks package versions, available lock entries and the product manifest. Compatibility-lab conformance requires an external request and pinned source evidence for both projects.
 
 ## Server interface
 

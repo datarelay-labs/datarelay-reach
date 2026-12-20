@@ -1,0 +1,282 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { readFileSync, readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import Ajv from "../../browser/node_modules/ajv/dist/ajv.js";
+import { chromium } from "../../browser/node_modules/playwright/index.mjs";
+const read = (file) => readFileSync(file, "utf8");
+const json = (file) => JSON.parse(read(file));
+const fixtures = readdirSync("fixtures").map((name) => [
+  name,
+  json("fixtures/" + name),
+]);
+const login = json("fixtures/login.json");
+const invalid = [
+  { ...login, version: 2 },
+  { ...login, extra: true },
+  structuredClone(login),
+];
+delete invalid[2].login.action;
+test("schema", () => {
+  const validate = new Ajv().compile(json("model.schema.json"));
+  assert.equal(fixtures.length, 30);
+  for (const [name, m] of fixtures)
+    assert.ok(validate(m), name + JSON.stringify(validate.errors));
+  for (const m of invalid) assert.equal(validate(m), false);
+});
+test("deterministic dist", () => {
+  const snapshot = () => readdirSync("dist").map((f) => [f, read("dist/" + f)]);
+  execFileSync(process.execPath, ["build.mjs"]);
+  const first = snapshot();
+  execFileSync(process.execPath, ["build.mjs"]);
+  assert.deepEqual(snapshot(), first);
+});
+test("bundle restrictions", () => {
+  const match = read("dist/portal.js").match(
+    /\beval\s*\(|new\s+Function\b|setAttribute\(\s*["']style["']|\.cssText\s*=|\bfetch\s*\(|XMLHttpRequest|WebSocket/,
+  );
+  assert.equal(match?.[0], undefined);
+});
+function forms(m) {
+  const all = [m.logout, m.login];
+  for (const b of [
+    ...(m.cards ?? []).flatMap((c) => c.sections),
+    ...(m.readiness ?? []),
+  ])
+    all.push(...(b.forms ?? []));
+  return all.filter(Boolean);
+}
+async function checkForms(p, m) {
+  const expected = forms(m);
+  const submitted = await p.evaluate(() => {
+    const results = [];
+    document.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const f = e.target;
+      results.push([
+        f.getAttribute("action"),
+        f.method,
+        f.getAttribute("aria-label"),
+        Array.from(new FormData(f, e.submitter)),
+        Array.from(f.querySelectorAll("input[type=hidden]"), (x) => [
+          x.name,
+          x.value,
+        ]),
+      ]);
+    });
+    for (const f of document.forms) {
+      for (const x of f.querySelectorAll("input:not([type=hidden]),textarea")) {
+        if (x.type === "checkbox") {
+          if (!x.required || f.checkValidity())
+            throw Error("Missing confirmation gate");
+          x.checked = true;
+        } else
+          x.value = x.type === "url" ? "https://example.invalid" : "fixture";
+      }
+      f.requestSubmit(f.querySelector("button"));
+    }
+    return results;
+  });
+  assert.deepEqual(
+    submitted,
+    expected.map((f) => {
+      const hidden = f.fields.map((x) => [x.name, x.value]);
+      return [
+        f.action,
+        f.method,
+        f.submit.label,
+        [
+          ...hidden,
+          ...(f.inputs ?? []).map((x) => [
+            x.name,
+            x.name === "genericOrigin" ? "https://example.invalid" : "fixture",
+          ]),
+          ...(f.confirm ? [[f.confirm.name, "yes"]] : []),
+        ],
+        hidden,
+      ];
+    }),
+  );
+}
+async function geometry(p) {
+  const failures = await p.evaluate(() => {
+    const bad = [];
+    const previous = document.activeElement;
+    if (
+      document.documentElement.scrollWidth !==
+      document.documentElement.clientWidth
+    )
+      bad.push("document overflow");
+    for (const x of document.querySelectorAll("button,a,input,textarea")) {
+      if (!x.getClientRects().length || x.closest("[inert],[aria-hidden=true]"))
+        continue;
+      if (x.matches(".dr-shell__skip-link")) x.focus();
+      const r = x.getBoundingClientRect();
+      if (
+        r.left < -0.5 ||
+        r.right > innerWidth + 0.5 ||
+        !r.width ||
+        !r.height ||
+        x.scrollWidth > x.clientWidth + 1
+      )
+        bad.push([
+          x.outerHTML.slice(0, 96),
+          r.left,
+          r.right,
+          x.clientWidth,
+          x.scrollWidth,
+        ]);
+      for (let a = x.parentElement; a; a = a.parentElement) {
+        const b = a.getBoundingClientRect();
+        if (
+          ["hidden", "clip"].includes(getComputedStyle(a).overflowX) &&
+          (r.left < b.left - 1 || r.right > b.right + 1)
+        )
+          bad.push("clipped " + x.tagName);
+      }
+    }
+    previous.focus();
+    return bad;
+  });
+  assert.deepEqual(failures, []);
+}
+test("Chromium", async (t) => {
+  const policy = json("csp.json").portal;
+  let model;
+  const server = createServer((req, res) => {
+    res.setHeader("Content-Security-Policy", policy);
+    if (req.url === "/favicon.ico") {
+      res.writeHead(204);
+      return res.end();
+    }
+    if (["/assets/portal.css", "/assets/portal.js"].includes(req.url)) {
+      res.setHeader(
+        "Content-Type",
+        req.url.endsWith("css") ? "text/css" : "text/javascript",
+      );
+      return res.end(read("dist/" + req.url.split("/").pop()));
+    }
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.end(
+      `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/portal.css"><div id="reach-root"><p id="fallback">Fallback</p></div><script type="application/json" id="reach-model">${JSON.stringify(model).replaceAll("<", "\\u003c")}</script><script type="module" src="/assets/portal.js"></script>`,
+    );
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const browser = await chromium.launch({ chromiumSandbox: true });
+  t.after(() => browser.close());
+  const p = await browser.newPage({
+    permissions: ["clipboard-read", "clipboard-write"],
+    colorScheme: "dark",
+  });
+  const errors = [];
+  p.setDefaultTimeout(2500);
+  p.on("console", (e) => {
+    if (e.type() === "error") errors.push(e.text());
+  });
+  p.on("pageerror", (e) => errors.push(e.message));
+  await p.addInitScript(() => {
+    window.violations = [];
+    document.addEventListener("securitypolicyviolation", (e) =>
+      window.violations.push(e.violatedDirective),
+    );
+  });
+  const url = "http://127.0.0.1:" + server.address().port;
+  for (const width of [360, 390, 430, 1280]) {
+    await p.setViewportSize({ width, height: 840 });
+    for (const [name, m] of fixtures) {
+      await t.test(name + " " + width, async () => {
+        model = m;
+        await p.goto(url);
+        await p
+          .locator("[data-dr-theme=dark]")
+          .first()
+          .waitFor({ timeout: 2000 });
+        if (m.nav.length && width < 768)
+          await p.waitForSelector("aside[inert],aside[aria-hidden=true]", {
+            state: "attached",
+            timeout: 2000,
+          });
+        assert.equal(await p.locator("#fallback").count(), 0);
+        assert.equal(await p.locator("h1").innerText(), m.title);
+        const headings = await p.locator("h2").allTextContents();
+        if (m.cards)
+          assert.deepEqual(headings, [
+            ...(m.address ? ["Common MCP endpoint"] : []),
+            ...m.cards.map((c) => c.title),
+            ...(m.readiness?.length ? ["Readiness"] : []),
+          ]);
+        if (m.tasks)
+          assert.deepEqual(headings, [...new Set(m.tasks.map((t) => t.group))]);
+        if (m.nav.length)
+          assert.equal(
+            await p.locator("[aria-current=page]").innerText(),
+            m.nav.find((n) => n.current).label,
+          );
+        if (m.notice)
+          assert.ok(
+            (await p.locator("#reach-root").textContent()).includes(
+              m.notice.text,
+            ),
+          );
+        for (const b of m.cards?.flatMap((c) => c.sections) ?? [])
+          assert.ok(
+            (await p.locator("h3").allTextContents()).includes(b.title),
+          );
+        await geometry(p);
+        if (m.nav.length && width < 768) {
+          const toggle = p.getByRole("button", { name: "Open navigation" });
+          await toggle.press("Enter");
+          await p.waitForSelector("[data-mobile-open=true]");
+          await p.evaluate(() =>
+            Promise.all(document.getAnimations().map((a) => a.finished)),
+          );
+          await geometry(p);
+          await p
+            .getByRole("navigation")
+            .getByRole("button")
+            .first()
+            .press("Escape");
+          await p.waitForSelector("[data-mobile-open=false]", {
+            timeout: 2000,
+          });
+        }
+        await checkForms(p, m);
+        if (m.address) {
+          await p.locator("#copy-mcp").click();
+          await p.waitForFunction(
+            () =>
+              document.querySelector("#copy-status").textContent === "Copied",
+            null,
+            { timeout: 2000 },
+          );
+          assert.equal(
+            await p.evaluate(() => navigator.clipboard.readText()),
+            m.address,
+          );
+          await p.evaluate(() =>
+            Object.defineProperty(navigator, "clipboard", { value: undefined }),
+          );
+          await p.locator("#copy-mcp").click();
+          await p.waitForFunction(
+            () =>
+              document.querySelector("#copy-status").textContent ===
+              "Press Ctrl+C",
+          );
+          assert.equal(
+            await p.evaluate(() => getSelection().toString()),
+            m.address,
+          );
+        }
+        assert.deepEqual(await p.evaluate(() => window.violations), []);
+        assert.deepEqual(errors.splice(0), []);
+      });
+    }
+  }
+  for (model of invalid) {
+    await p.goto(url);
+    assert.ok(await p.locator("#fallback").isVisible());
+  }
+  assert.deepEqual(errors, []);
+});

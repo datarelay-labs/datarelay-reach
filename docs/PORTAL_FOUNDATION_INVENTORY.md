@@ -1,6 +1,24 @@
 # O-23 PH1 — Portal integration inventory
 
-Status: source inventory complete for the sampled boundaries; PH1 remains IN PROGRESS (SDK exact package qualification, full adapter and migration acceptance pending). 2026-12-17 KST. Platform source baseline `ba3a8e6d0215ca455dbe773140086a6852484773` (PR #92); Foundation source baseline `e861cf0f03976b580089ee372a1327906ec96cd0`. No source/runtime/auth changes or installation performed.
+Historical PH1 observation: source inventory for the sampled boundaries; PH1 remains IN PROGRESS (SDK exact package qualification, full adapter and migration acceptance pending). 2026-12-17 KST. Platform source baseline `ba3a8e6d0215ca455dbe773140086a6852484773` (PR #92); Foundation source baseline `e861cf0f03976b580089ee372a1327906ec96cd0`. No source/runtime/auth changes or installation performed.
+
+## G1 verified package surface for development
+
+The approved GitHub Packages umbrella is `@datarelay-labs/foundation@0.1.0-rc.3` with React 19.3.1. This supersedes the distribution uncertainty in the historical source survey below for development only. See [the G1 adapter and build procedure](PORTAL_F03.md#g1-development-consumer). ThemeRoot and the umbrella stylesheet provide theme and tokens throughout. Member routes use ProductShell with server navigation and a sign-out form.
+
+| Screen | Foundation use and server projection |
+| --- | --- |
+| 01 Overview | Alert, Card, StatusBadge and EmptyState for counts and readiness |
+| 02 Applications | Card, TextField, Button and StatusBadge for registration, authentication and Work, including independent IronRDP targets |
+| 03 AI clients | Card and Button for address copy, guides and confirmed grant revocation |
+| 04 Sessions | Alert, Card, StatusBadge and Button for Work and desktop control |
+| 05 Evidence | Alert, Card and Button for scoped download, retention and deletion |
+| 06 Administration | AdminTaskCatalog per group with showUnavailable and no onOpen |
+| 07 Login | AuthLayout, TextField, Button and Alert for invitation POST. LoginForm assumes a password |
+| 08 Target login | Card, Button and EmptyState for trusted links and reconnect. No viewer replacement |
+| 09 Product and docs | Card around the existing public constants outside ProductShell |
+
+AdministrationHub, STANDARD_ADMINISTRATION_TASKS and createStandardAdministrationTasks need a newer published RC. The rc.3 catalog accepts group but does not display group headings. The four headings and catalog calls are isolated in src/pages/administration.tsx. English copy differs from the Korean mock. Reauthentication deadlines, approval times, revocation previews and tab hints have no backing projection. There are no MFA, role, member-management, upgrade, backup or restore actions. Native availability follows Core. Fixtures are synthetic and establish no live interoperability.
 
 ## Observed Reach authority and gaps
 
@@ -31,7 +49,7 @@ Use only the public SDK with the existing product template / conformance tooling
 - Sessions/Artifacts: project O-22 owner-scoped state and existing artifact authority; no independent state or cross-member listing. Health/admin diagnostics must not expose credentials or private target data.
 - AdministrationHub: map actual supported capability/actor access to four Foundation groups; unsupported backup, upgrade, MFA, password reset, role or user management controls stay unavailable until implemented.
 
-Next PH1 action: confirm exact Foundation SDK candidate/distribution and public type contracts, complete endpoint/capability inventory and versioned migration/rollback design; run applicable conformance tests only on the exact authorized candidate. Do not start PH2 production code by bypassing this gate. Continue existing O-21/O-22 work independently. No live auth or credential policy change, release or deployment authorized.
+Historical PH1 next action: confirm exact Foundation SDK candidate/distribution and public type contracts, complete endpoint/capability inventory and versioned migration/rollback design; run applicable conformance tests only on the exact authorized candidate. Do not start PH2 production code by bypassing this gate. Continue existing O-21/O-22 work independently. No live auth or credential policy change, release or deployment authorized.
 
 ## Evidence references
 - [Platform source](https://github.com/datarelay-labs/datarelay-reach/tree/ba3a8e6d0215ca455dbe773140086a6852484773/poc/reach-core/crates)
