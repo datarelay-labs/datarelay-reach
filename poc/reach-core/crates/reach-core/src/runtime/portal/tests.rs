@@ -100,7 +100,7 @@ async fn portal_member_boundaries() {
     for a in [&alice, &bob] {
         let grants = p.summary(a).await.unwrap().grants;
         assert_eq!(grants.len(), 2);
-        for (i, (id, _, _)) in grants.iter().enumerate() {
+        for (i, (id, _, _, _)) in grants.iter().enumerate() {
             settings
                 .works
                 .open(&a.member, id, &format!("{}-{i}", a.member))
