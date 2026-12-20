@@ -105,11 +105,17 @@ function Facts({block: b, title}: {block: Block; title: string}) {
   );
 }
 
-function ActivityRow({title, block}: {title: string; block: Block}) {
+function ActivityRow({page, title, block}: {page: ActivityModel["page"]; title: string; block: Block}) {
   const name = block.evidence?.filename ?? title;
   const visible: React.ReactNode[] = [], more: React.ReactNode[] = [];
   for (const form of block.forms ?? []) {
     const op = form.fields.find(field => field.name === "action")?.value;
+    if (page === "target" && form.action === "/native-login/member/portal" &&
+        op === "login" && form.confirm &&
+        form.fields.some(field => field.name === "surface" && field.value === "desktop")) {
+      visible.push(<Form key={form.submit.label} form={form} inlineConfirmation />);
+      continue;
+    }
     const danger = form.confirm || form.dangerous || form.submit.variant === "danger";
     const list = danger || op === "retain" ? more : visible;
     list.push(<Form key={form.submit.label} form={form} variant={danger ? "danger" : "secondary"} />);
@@ -143,7 +149,7 @@ export function Activity({model: m, pending}: {model: ActivityModel; pending: HT
           {cards.length ? (
             <ItemList>
               {cards.flatMap((card,i) => card.sections.map((block,j) =>
-                <ActivityRow key={i+"-"+j} title={card.title} block={block} />
+                <ActivityRow page={m.page} key={i+"-"+j} title={card.title} block={block} />
               ))}
             </ItemList>
           ) : address ? (

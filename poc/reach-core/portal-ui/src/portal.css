@@ -149,6 +149,10 @@ body {
   text-decoration: none;
 }
 @media (min-width: 768px) {
+  .reach-inline-confirm {
+    grid-template-columns: minmax(0, auto) auto;
+    align-items: center;
+  }
   .dr-auth-layout {
     grid-template-columns: minmax(0, 520px) minmax(320px, 420px);
     justify-content: center;

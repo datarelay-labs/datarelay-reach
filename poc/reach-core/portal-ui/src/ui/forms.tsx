@@ -7,16 +7,18 @@ export const Continuations = createContext(new Map<string, string>());
 export function Form({
   form: f,
   variant,
+  inlineConfirmation,
   label,
 }: {
   form: Post;
+  inlineConfirmation?: boolean;
   variant?: Post["submit"]["variant"];
   label?: string;
 }) {
   const resume = useContext(Continuations).get(f.action);
   return (
     <form
-      className="reach-stack"
+      className={inlineConfirmation ? "reach-stack reach-inline-confirm" : "reach-stack"}
       aria-label={f.submit.label}
       method={f.method}
       action={f.action}
@@ -89,6 +91,7 @@ export function Form({
       <Button
         type="submit"
         variant={
+          inlineConfirmation ? "secondary" :
           f.dangerous || f.confirm ? "danger" : (variant ?? f.submit.variant)
         }
       >

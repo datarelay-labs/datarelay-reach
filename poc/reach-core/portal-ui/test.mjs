@@ -208,7 +208,12 @@ async function geometry(p) {
       const r = x.getBoundingClientRect();
       if (x.matches('input[name="confirm"]')) {
         const button = x.form.querySelector("button").getBoundingClientRect();
-        if (r.left !== button.left || r.bottom >= button.top ||
+        const inline = innerWidth >= 768 && x.form.matches(".reach-inline-confirm");
+        const misplaced = inline
+          ? x.parentElement.getBoundingClientRect().right >= button.left ||
+            Math.abs((r.top + r.bottom) - (button.top + button.bottom)) > 2
+          : r.left !== button.left || r.bottom >= button.top;
+        if (misplaced ||
             r.width < 24 || r.height < 24)
           bad.push(["confirmation", r.left, button.left, r.width, r.height]);
       }
@@ -420,6 +425,30 @@ test("Chromium", async (t) => {
           assert.equal(await p.locator(".reach-steps li").count(),3);
           assert.ok((await p.locator(".reach-width").innerText()).includes("Signing in alone does not hand back control."));
           assert.equal(await p.locator("#pending-logins a").count(), pendingCount);
+          assert.equal(await p.locator(".reach-inline-confirm").count(), name === "target.json" ? 1 : 0);
+        }
+        if (name === "target.json") {
+          const start = p.getByRole("button", {name:"Start desktop login", exact:true});
+          assert.ok(await start.isVisible());
+          assert.ok(await start.evaluate(el => el.matches(".dr-button--secondary") &&
+            !el.closest(".reach-menu") && !el.closest("li").querySelector(".reach-menu")));
+          const confirm = p.getByRole("checkbox", {name:"Confirm this item only", exact:true});
+          await confirm.focus();
+          await p.keyboard.press("Tab");
+          assert.ok(await start.evaluate(el => el === document.activeElement));
+          const guard = await start.evaluateHandle(el => {
+            const controller = new AbortController();
+            el.form.addEventListener("submit", event => {
+              event.preventDefault();
+              controller.abort();
+            }, {signal:controller.signal});
+            return controller;
+          });
+          await start.click();
+          assert.equal(await guard.evaluate(controller => controller.signal.aborted), false);
+          await guard.evaluate(controller => controller.abort());
+          await guard.dispose();
+          assert.ok(await confirm.evaluate(el => el.validity.valueMissing));
         }
         const headings = await p.locator("h2").allTextContents();
         if (m.page === "overview") {
@@ -448,6 +477,11 @@ test("Chromium", async (t) => {
             const text = await row.textContent();
             for (const value of [...b.lines,...Object.values(b.grant ?? {}),...Object.values(b.evidence ?? {})])
               assert.ok(text.includes(value),value);
+            if (m.page !== "target") {
+              const confirmed = (b.forms ?? []).filter(f => f.confirm);
+              assert.deepEqual(await row.locator(".reach-menu form:has(input[required][type=checkbox]) .dr-button--danger").allTextContents(),
+                confirmed.map(f => f.submit.label));
+            }
             if (b.evidence) {
               assert.equal(await row.locator("summary code").innerText(), b.evidence.sha.slice(0,12));
               assert.equal(await row.locator("summary code").getAttribute("title"), b.evidence.sha);
