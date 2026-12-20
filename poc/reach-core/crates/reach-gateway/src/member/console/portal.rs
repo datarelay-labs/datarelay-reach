@@ -1,4 +1,4 @@
-//! Reach-owned views in the existing trusted console. Foundation presentation remains gated.
+//! Reach-owned views in the existing trusted console. Foundation mounts over the server fallback.
 use super::*;
 use axum::extract::Path;
 use futures_util::stream;
@@ -118,6 +118,14 @@ pub trait Portal: Send + Sync {
 
 pub(super) fn routes() -> Router<Console> {
     Router::new()
+        .route(
+            "/native-login/member/assets/portal.js",
+            get(|| async { model::asset(true) }),
+        )
+        .route(
+            "/native-login/member/assets/portal.css",
+            get(|| async { model::asset(false) }),
+        )
         .route("/reach", get(public))
         .route("/reach/docs", get(documentation))
         .route("/native-login/member/portal/{page}", get(page))
@@ -173,9 +181,15 @@ const DOCUMENTATION: &str = r#"<main><h1>Reach documentation</h1>
 <p>Browser, IronRDP desktop and Native API availability depends on the deployment. Check Administration to see which are available. Contact your Reach operator for access, license terms and support.</p>
 <a href="/reach">About Reach</a></main>"#;
 
-pub(super) fn styled(c: &Console, code: StatusCode, body: String, poll: bool) -> Response {
+pub(super) fn styled(
+    c: &Console,
+    code: StatusCode,
+    body: String,
+    poll: bool,
+    model: Model,
+) -> Response {
     if c.portal.is_some() {
-        view(code, body, poll)
+        model.render(code, body)
     } else {
         html(code, body, poll)
     }
@@ -196,29 +210,18 @@ fn policy_view(code: StatusCode, body: String, policy: &str) -> Response {
     reply
 }
 async fn public() -> Response {
-    view(StatusCode::OK, PUBLIC.into(), false)
+    Model::public("public", "DataRelay Reach", PUBLIC).render(StatusCode::OK, PUBLIC.into())
 }
 
 async fn documentation() -> Response {
-    view(StatusCode::OK, DOCUMENTATION.into(), false)
+    Model::public("docs", "Reach documentation", DOCUMENTATION)
+        .render(StatusCode::OK, DOCUMENTATION.into())
 }
 
 pub(super) fn links() -> String {
     let mut out = String::from("<nav aria-label=\"Member pages\">");
-    for (path, label) in [
-        ("overview", "Overview"),
-        ("applications", "Applications"),
-        ("clients", "AI clients"),
-        ("sessions", "Sessions"),
-        ("files", "Evidence"),
-        ("administration", "Administration"),
-        ("target", "Target login"),
-    ] {
-        let href = if path == "applications" {
-            format!("{PREFIX}/")
-        } else {
-            format!("{PREFIX}/portal/{path}")
-        };
+    for (path, label, _, _) in model::NAV {
+        let href = model::path(path);
         out.push_str(&format!(r#"<a href="{href}">{label}</a> "#));
     }
     out + "</nav>"
@@ -285,7 +288,7 @@ fn controls_on(
     } else {
         ""
     };
-    let confirm = if matches!(action, "revoke" | "delete" | "end" | "desktop" | "login") {
+    let confirm = if model::confirm(action) {
         r#"<label><input required type="checkbox" name="confirm" value="yes">Confirm this item only</label>"#
     } else {
         ""
@@ -298,7 +301,7 @@ fn controls_on(
     )
 }
 
-fn files(rows: Vec<File>, names: &HashMap<String, String>) -> String {
+fn files(rows: Vec<File>, names: &HashMap<String, String>, model: &mut Model) -> String {
     let mut out=String::from("<h1>Evidence and files</h1><p>Coverage and freshness are unverified. Keeping a capture does not prevent expiry or sign-out cleanup.</p>");
     if rows.is_empty() {
         out.push_str("<p>No available evidence.</p>")
@@ -315,6 +318,22 @@ fn files(rows: Vec<File>, names: &HashMap<String, String>) -> String {
             "Application"
         };
         out.push_str(&format!("<article><h2>{} · {}</h2><p>{} {} · Scope {} · {} · {} bytes</p><p>SHA-256 {} · Expires {}</p>",escape(&file.kind),escape(&s.id),surface,named(names,&s.site),escape(&s.work),origin,file.bytes,escape(&file.sha),escape(&file.expires)));
+        let name = names.get(&s.site).unwrap_or(&s.site);
+        let source = file.origin.as_ref().map_or_else(
+            || "Original Work not recorded".into(),
+            |w| format!("Original Work {w}"),
+        );
+        let mut block = Block::new(
+            surface,
+            vec![
+                format!(
+                    "{name} · Scope {} · {source} · {} bytes",
+                    s.work, file.bytes
+                ),
+                format!("SHA-256 {} · Expires {}", file.sha, file.expires),
+            ],
+            vec![],
+        );
         for (op, label) in [
             ("acquire", "Download"),
             ("retain", "Keep as member evidence"),
@@ -323,6 +342,7 @@ fn files(rows: Vec<File>, names: &HashMap<String, String>) -> String {
             if op == "retain" && (s.work == "member" || file.kind != "capture") {
                 continue;
             }
+            block.forms.push(Post::control(op, label, &s));
             out.push_str(&controls_on(
                 op,
                 label,
@@ -333,6 +353,7 @@ fn files(rows: Vec<File>, names: &HashMap<String, String>) -> String {
                 s.desktop,
             ));
         }
+        model.card(None, format!("{} · {}", file.kind, s.id), vec![block]);
         out.push_str("</article>");
     }
     out
@@ -395,13 +416,20 @@ pub(super) fn flow(
 
 /// Match stable registration IDs. Desktop state also requires the exact open Work generation.
 pub(super) fn work_line(data: Option<&Summary>, site: &str, desktop: bool) -> String {
+    let (state, work) = work_facts(data, site, desktop);
+    let work = format!("<p>{}</p>", escape(&work));
+    if desktop {
+        format!(
+            "<h3>Authentication</h3><p>{}</p><h3>Work</h3>{work}",
+            escape(&state)
+        )
+    } else {
+        work
+    }
+}
+pub(super) fn work_facts(data: Option<&Summary>, site: &str, desktop: bool) -> (String, String) {
     let Some(data) = data else {
-        return if desktop {
-            "<h3>Authentication</h3><p>Unavailable</p><h3>Work</h3><p>Work state unavailable</p>"
-        } else {
-            "<p>Work state unavailable</p>"
-        }
-        .into();
+        return ("Unavailable".into(), "Work state unavailable".into());
     };
     let mut names = Vec::new();
     let mut states = Vec::new();
@@ -416,34 +444,26 @@ pub(super) fn work_line(data: Option<&Summary>, site: &str, desktop: bool) -> St
             };
             states.push(format!(
                 "{} · {} · Control {}",
-                escape(&w.label),
-                escape(&d.state),
-                escape(&d.control)
+                w.label.clone(),
+                d.state,
+                d.control
             ));
         } else if !w.browsers.iter().any(|b| b.site == site) {
             continue;
         }
-        names.push(escape(&w.label));
+        names.push(w.label.clone());
     }
-    let work = work_names(names);
-    if desktop {
-        let state = if states.is_empty() {
-            "No desktop session".into()
-        } else {
-            states.join(", ")
-        };
-        format!("<h3>Authentication</h3><p>{state}</p><h3>Work</h3>{work}")
+    let work = if names.is_empty() {
+        "No open Work".into()
     } else {
-        work
-    }
-}
-
-fn work_names(rows: Vec<String>) -> String {
-    if rows.is_empty() {
-        "<p>No open Work</p>".into()
+        format!("{} open Work · {}", names.len(), names.join(", "))
+    };
+    let state = if states.is_empty() {
+        "No desktop session".into()
     } else {
-        format!("<p>{} open Work · {}</p>", rows.len(), rows.join(", "))
-    }
+        states.join(", ")
+    };
+    (state, work)
 }
 
 pub(super) fn desktop_section(targets: &[DesktopTarget], data: Option<&Summary>) -> String {
@@ -487,28 +507,23 @@ enum Capability {
     ReadOnly(String),
     Unavailable(&'static str),
 }
-impl Capability {
-    fn render(self) -> String {
-        let (state, reason) = match self {
-            Self::ReadOnly(reason) => ("read_only", reason),
-            Self::Unavailable(reason) => ("unavailable", reason.to_owned()),
-        };
-        format!("<p>{state} · {reason}</p>")
-    }
+#[cfg(test)]
+fn administration(member: &str, data: &Summary) -> String {
+    admin_view(member, data, &mut Model::member("administration", member))
 }
-pub(super) fn administration(member: &str, data: &Summary) -> String {
+fn admin_view(member: &str, data: &Summary, model: &mut Model) -> String {
     use Capability::*;
     let groups = [
         (
-            "Access &amp; Security",
+            "Access & Security",
             ReadOnly(format!(
                 "Signed in as {} · {} connected grants",
-                escape(member),
+                member,
                 data.grants.len()
             )),
         ),
         (
-            "Platform &amp; Network",
+            "Platform & Network",
             ReadOnly(format!(
                 "MCP · OAuth · Engines: Browser enabled · {} · {}",
                 if data.desktop_deployed {
@@ -524,11 +539,11 @@ pub(super) fn administration(member: &str, data: &Summary) -> String {
             )),
         ),
         (
-            "Lifecycle &amp; Recovery",
+            "Lifecycle & Recovery",
             Unavailable("Operator-only recovery"),
         ),
         (
-            "Operations &amp; Audit",
+            "Operations & Audit",
             ReadOnly(format!(
                 "{} of {} Work slots in use · {} desktop targets",
                 data.works.len(),
@@ -536,14 +551,31 @@ pub(super) fn administration(member: &str, data: &Summary) -> String {
                 data.desktop_targets.len()
             )),
         ),
+        (
+            "Operations & Audit",
+            Unavailable("Operator audit is process-wide and cannot be scoped to a member"),
+        ),
     ];
     let mut html = String::from("<h1>Administration</h1><p>Read-only member view</p>");
-    for (name, capability) in groups {
-        html.push_str(&format!("<h2>{name}</h2>{}", capability.render()));
+    let mut tasks = vec![];
+    for ((group, capability), label) in groups.into_iter().zip([
+        "Membership",
+        "Engines",
+        "Recovery",
+        "Capacity",
+        "Operator audit",
+    ]) {
+        let (availability, description) = match capability {
+            ReadOnly(v) => ("read_only", v),
+            Unavailable(v) => ("unavailable", v.into()),
+        };
+        if label != "Operator audit" {
+            html.push_str(&format!("<h2>{}</h2>", escape(group)))
+        }
+        html.push_str(&format!("<p>{availability} · {}</p>", escape(&description)));
+        tasks.push(serde_json::json!({"group":group,"label":label,"id":tasks.len().to_string(),"availability":availability,"description":description}));
     }
-    html.push_str(
-        &Unavailable("Operator audit is process-wide and cannot be scoped to a member").render(),
-    );
+    model.tasks = Some(tasks);
     html
 }
 
@@ -583,15 +615,16 @@ async fn page(State(c): State<Console>, Path(page): Path<String>, headers: Heade
     let Some(api) = &c.portal else {
         return failure("DENIED");
     };
+    let mut model = Model::member(&page, &a.member);
     let result = match page.as_str() {
         "files" => api
             .files(&a)
             .await
-            .map(|rows| files(rows, &app_names(&c, &a, api.as_ref()))),
+            .map(|rows| files(rows, &app_names(&c, &a, api.as_ref()), &mut model)),
         "overview" | "clients" | "sessions" | "administration" | "target" => api
             .summary(&a)
             .await
-            .and_then(|data| summary(&c, &a, api.as_ref(), &page, data)),
+            .and_then(|data| summary(&c, &a, api.as_ref(), &page, data, &mut model)),
         _ => Err("INVALID"),
     };
     if a.cancelled.is_cancelled() || c.auth.identify(&headers).as_ref() != Some(&a.member) {
@@ -599,15 +632,7 @@ async fn page(State(c): State<Console>, Path(page): Path<String>, headers: Heade
     }
     match result {
         Ok(content) => set_cookie(
-            policy_view(
-                StatusCode::OK,
-                format!("{}<main>{content}</main>", links()),
-                match page.as_str() {
-                    "target" => POLL_CSP,
-                    "clients" => COPY_CSP,
-                    _ => CSP,
-                },
-            ),
+            model.render(StatusCode::OK, format!("{}<main>{content}</main>", links())),
             cookie,
         ),
         Err(e) => failure(e),
@@ -620,10 +645,13 @@ fn summary(
     api: &dyn Portal,
     page: &str,
     data: Summary,
+    model: &mut Model,
 ) -> ResultOf<String> {
     let mut out = String::new();
     match page {
         "target" => {
+            model.subtitle=Some("Check the target and account in the trusted viewer. Sign in there. When you own input, explicitly return control in the viewer. Signing in alone does not hand back control.".into());
+            model.pending();
             out.push_str("<h1>Target login and control</h1><p>Check the target and account in the trusted viewer. Sign in there. When you own input, explicitly return control in the viewer. Signing in alone does not hand back control.</p>");
             out.push_str(&format!(r#"<div id="pending-logins">{}</div><script defer src="{PREFIX}/pending.js"></script>"#,c.pending_html(&a.member)));
             for site in c.sites.as_ref().ok_or("UNAVAILABLE")?.list(&a.member)? {
@@ -632,9 +660,19 @@ fn summary(
                     .workspace
                     .site_status(&a.member, &id)
                     .unwrap_or("unverified");
+                model.card(
+                    None,
+                    &site.alias,
+                    vec![Block::new(
+                        "Authentication",
+                        vec![format!("{} · {state}", site.origin)],
+                        vec![Post::site(&id, "login", "Open or reconnect")],
+                    )],
+                );
                 out.push_str(&format!(r#"<article><h2>{}</h2><p>{} · {}</p><form method="post" action="{PREFIX}/sites"><input type="hidden" name="site_id" value="{id}"><button name="action" value="login">Open or reconnect</button></form></article>"#,escape(&site.alias),escape(&site.origin),escape(state)));
             }
             for d in data.desktops {
+                model.desktop(&d, true);
                 out.push_str(&format!(
                     "<article><h2>IronRDP · {}</h2><p>Work {} ({}) · {} · Control {} · {}</p>",
                     escape(&d.alias),
@@ -660,6 +698,7 @@ fn summary(
             }
         }
         "clients" => {
+            model.address = Some(format!("{}/mcp", c.auth.config.origin));
             out.push_str(&format!(
                 r#"<h1>AI clients</h1><p>Common MCP endpoint <code id="mcp-address">{}/mcp</code>
 <button type="button" id="copy-mcp" hidden>Copy MCP address</button>
@@ -678,6 +717,35 @@ fn summary(
                     "chatgpt.com" | "chat.openai.com" | "openai.com" => "ChatGPT",
                     _ => "Unrecognized client",
                 };
+                let callback = if host.is_empty() {
+                    "Unavailable"
+                } else {
+                    &host
+                };
+                model.card(
+                    None,
+                    label,
+                    vec![Block::new(
+                        "Grant",
+                        vec![
+                            format!("Registered callback host · {callback}"),
+                            format!("Client {client}"),
+                            format!("Grant {id} · Scope mcp:tools"),
+                            format!("Expires {}", crate::sites::iso_date(expires)),
+                        ],
+                        vec![Post::control(
+                            "revoke",
+                            "Revoke grant",
+                            &Scope {
+                                id: id.clone(),
+                                generation: 0,
+                                work: String::new(),
+                                site: String::new(),
+                                desktop: false,
+                            },
+                        )],
+                    )],
+                );
                 let host = if host.is_empty() {
                     "Unavailable".into()
                 } else {
@@ -702,7 +770,33 @@ fn summary(
             for w in data.works {
                 let elapsed = (c.auth.config.clock)().saturating_sub(w.created) / 60000;
                 out.push_str(&format!("<article><h2>{}</h2><p>{} · Generation {} · Open {elapsed} min · Last used {}</p>",escape(&w.label),escape(&w.id),w.generation,crate::sites::iso_date(w.last_used)));
+                let mut block = Block::new(
+                    "Work",
+                    vec![format!(
+                        "{} · Generation {} · Open {elapsed} min · Last used {}",
+                        w.id,
+                        w.generation,
+                        crate::sites::iso_date(w.last_used)
+                    )],
+                    vec![Post::control(
+                        "end",
+                        "End Work",
+                        &Scope {
+                            id: w.id.clone(),
+                            generation: w.generation,
+                            work: String::new(),
+                            site: String::new(),
+                            desktop: false,
+                        },
+                    )],
+                );
                 for browser in w.browsers {
+                    block.lines.push(format!(
+                        "Browser {} · {} · Native API {}",
+                        names.get(&browser.site).unwrap_or(&browser.site),
+                        browser.control,
+                        browser.native
+                    ));
                     out.push_str(&format!(
                         "<p>Browser {} · {} · Native API {}</p>",
                         named(&names, &browser.site),
@@ -710,10 +804,12 @@ fn summary(
                         escape(browser.native)
                     ))
                 }
+                model.card(None, &w.label, vec![block]);
                 out.push_str(&controls("end", "End Work", &w.id, w.generation, "", ""));
                 out.push_str("</article>");
             }
             for d in data.desktops.iter().filter(|d| d.state != "none") {
+                model.desktop(d, false);
                 out.push_str(&format!(
                     "<article><h2>IronRDP · {}</h2><p>Work {} ({}) · {} · Control {}</p>",
                     escape(&d.alias),
@@ -736,10 +832,11 @@ fn summary(
                 out.push_str("</article>");
             }
         }
-        "administration" => out.push_str(&administration(&a.member, &data)),
+        "administration" => out.push_str(&admin_view(&a.member, &data, model)),
         _ => {
             let sites = c.sites.as_ref().ok_or("UNAVAILABLE")?.list(&a.member)?;
             let mut attention = String::new();
+            let mut readiness = vec![];
             let mut ready = 0;
             let names = app_names(c, a, api);
             let registered = sites.len();
@@ -750,6 +847,13 @@ fn summary(
                 if state == Some("ready") {
                     ready += 1
                 } else {
+                    let mut b = Block::new(
+                        &site.alias,
+                        vec![state.unwrap_or("unverified").into()],
+                        vec![],
+                    );
+                    b.link(&site.alias, format!("{PREFIX}/#site-{}", site.site_id));
+                    readiness.push(b);
                     attention.push_str(&format!(
                         r#"<li><a href="{PREFIX}/#site-{}">{}</a> · {}</li>"#,
                         site.site_id,
@@ -758,6 +862,7 @@ fn summary(
                     ))
                 }
             }
+            model.overview(registered, ready, &data, &names, readiness);
             attention.push_str(&session_attention(&names, &data));
             out.push_str(&format!(r#"<h1>Overview</h1><p>{ready} ready applications · {} active grants · {} open Work sessions</p>{}<h2>Needs attention</h2><ul>{attention}</ul>"#,data.grants.len(),data.works.len(),flow(registered,ready,data.desktop_targets.len(),data.grants.len(),data.works.len())));
         }
@@ -997,7 +1102,7 @@ async fn portal_public_and_private_route_boundary() {
             assert_eq!(reply.headers()[header::CACHE_CONTROL], "no-store");
             assert_eq!(
                 reply.headers()[header::CONTENT_SECURITY_POLICY],
-                format!("{CSP}; style-src 'self'")
+                model::POLICY.as_str()
             );
         }
         let body = to_bytes(reply.into_body(), 16384).await.unwrap();
@@ -1016,7 +1121,7 @@ async fn portal_public_and_private_route_boundary() {
                 "token=",
                 "site_id",
                 "fixture",
-                "<script",
+                "<script>",
             ] {
                 assert!(!body.contains(marker), "{path} contains {marker}");
             }
@@ -1275,11 +1380,38 @@ async fn portal_http_permissions_and_stream_integrity() {
     }
     impl Portal for Fixture {
         fn summary<'a>(&'a self, a: &'a Actor) -> BoxFuture<'a, ResultOf<Summary>> {
+            if a.member == "bob" {
+                return Box::pin(async { Ok(Summary::default()) });
+            }
             assert_eq!(a.member, "alice");
             Box::pin(async move {
                 match self.0 {
                     Some(error) => Err(error),
                     None => Ok(Summary {
+                        works: vec![Work {
+                            id: "work-alice".into(),
+                            label: "Report <own>".into(),
+                            generation: 7,
+                            created: 0,
+                            last_used: 0,
+                            browsers: vec![Browser {
+                                site: "app-alice".into(),
+                                ready: false,
+                                control: "Human control",
+                                native: "off",
+                            }],
+                        }],
+                        desktop_targets: self.desktop_targets(&a.member),
+                        desktops: vec![Desktop {
+                            id: "desk-alice".into(),
+                            alias: "Office <own>".into(),
+                            work: "work-alice".into(),
+                            work_label: "Report <own>".into(),
+                            generation: 7,
+                            state: "disconnected".into(),
+                            login: Some("pending"),
+                            control: "none".into(),
+                        }],
                         grants: ["claude.ai", "chatgpt.com", "chatgpt.com.invalid"]
                             .into_iter()
                             .enumerate()
@@ -1292,8 +1424,39 @@ async fn portal_http_permissions_and_stream_integrity() {
                 }
             })
         }
-        fn files<'a>(&'a self, _: &'a Actor) -> BoxFuture<'a, ResultOf<Vec<File>>> {
-            Box::pin(async { Ok(vec![]) })
+        fn desktop_targets(&self, member: &str) -> Vec<DesktopTarget> {
+            if member == "alice" {
+                vec![DesktopTarget {
+                    id: "desk-alice".into(),
+                    alias: "Office <own>".into(),
+                }]
+            } else {
+                vec![]
+            }
+        }
+        fn files<'a>(&'a self, a: &'a Actor) -> BoxFuture<'a, ResultOf<Vec<File>>> {
+            Box::pin(async move {
+                if a.member == "bob" {
+                    return Ok(vec![]);
+                }
+                Ok(["member", "work-alice"]
+                    .into_iter()
+                    .map(|work| File {
+                        origin: Some("work-alice".into()),
+                        scope: Scope {
+                            work: work.into(),
+                            id: format!("capture-alice-{work}"),
+                            site: "app-alice".into(),
+                            generation: 7,
+                            desktop: false,
+                        },
+                        kind: "capture".into(),
+                        sha: "a".repeat(64),
+                        bytes: 123,
+                        expires: "2027-01-01".into(),
+                    })
+                    .collect())
+            })
         }
         fn act<'a>(&'a self, _: &'a Actor, _: Action) -> BoxFuture<'a, ResultOf<()>> {
             panic!("unexpected act")
@@ -1330,10 +1493,16 @@ async fn portal_http_permissions_and_stream_integrity() {
     let code = "fixture".repeat(8);
     let auth = MemberAuth::new(
         Config::new(origin.into()),
-        &[MemberRecord {
-            id: "alice".into(),
-            code_hash: hash_invitation(&code).unwrap(),
-        }],
+        &[
+            MemberRecord {
+                id: "alice".into(),
+                code_hash: hash_invitation(&code).unwrap(),
+            },
+            MemberRecord {
+                id: "bob".into(),
+                code_hash: hash_invitation(&"another".repeat(8)).unwrap(),
+            },
+        ],
     )
     .unwrap();
     let mut headers = HeaderMap::new();
@@ -1342,6 +1511,10 @@ async fn portal_http_permissions_and_stream_integrity() {
         panic!("fixture sign in")
     };
     let cookie = cookie.to_str().unwrap().split(';').next().unwrap();
+    let SignIn::Accepted(bob) = auth.sign_in(&headers, "bob", &"another".repeat(8)) else {
+        panic!("fixture sign in")
+    };
+    let bob = bob.to_str().unwrap().split(';').next().unwrap();
     use reach_netproxy::{DpPolicy, Observed, PolicyConfig, Prober, Resolver, Unavailable};
     impl Resolver for Fixture {
         fn resolve(&self, _: &str) -> Result<Vec<String>, Unavailable> {
@@ -1405,7 +1578,13 @@ async fn portal_http_permissions_and_stream_integrity() {
         ..Default::default()
     };
     let ids = rows.iter().map(|r| r.site_id).collect::<Vec<_>>();
-    let html = render_sites(&console, "alice", rows, Some(&data));
+    let html = render_sites(
+        &console,
+        "alice",
+        rows,
+        Some(&data),
+        &mut Model::member("applications", "alice"),
+    );
     for (id, account) in ids.iter().zip(["one", "two"]) {
         let row = html
             .split_once(&format!(r#"id="site-{id}""#))
@@ -1485,16 +1664,138 @@ async fn portal_http_permissions_and_stream_integrity() {
         assert_eq!(r.status(), StatusCode::OK);
         let body =
             String::from_utf8(to_bytes(r.into_body(), 65536).await.unwrap().to_vec()).unwrap();
+        let (fallback, encoded) = body.split_once("</div><script type=").unwrap();
+        let (sites, desktops) = fallback
+            .split_once("<h2>Desktop applications (IronRDP)</h2>")
+            .unwrap();
+        assert_eq!(desktops.matches("Work state unavailable").count(), 1);
+        assert_eq!(encoded.matches("Work state unavailable").count(), 3);
         for label in [
             "Registered · Browser enabled",
             "Not signed in",
             "Work state unavailable",
         ] {
-            assert_eq!(body.matches(label).count(), 2);
+            assert_eq!(sites.matches(label).count(), 2);
         }
         assert!(!body.contains("No open Work"));
     }
     let app = console.router();
+    model::check_assets(&app).await;
+    for (who, session) in [("alice", cookie), ("bob", bob)] {
+        for (page, _, _, _) in model::NAV.into_iter().chain([
+            ("public", "", "", ""),
+            ("docs", "", "", ""),
+            ("login", "", "", ""),
+        ]) {
+            let uri = match page {
+                "public" => "/reach".into(),
+                "docs" => "/reach/docs".into(),
+                "login" => format!("{PREFIX}/?resume={}", "x".repeat(43)),
+                _ => model::path(page),
+            };
+            let reply = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(header::COOKIE, if page == "login" { "" } else { session })
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(reply.status(), StatusCode::OK);
+            let m = model::check_page(reply, page, who).await;
+            let raw = m.to_string();
+            assert!(!raw.contains(&"x".repeat(43)));
+            assert!(!raw.contains(session.split_once('=').unwrap().1));
+            if who == "bob" || matches!(page, "public" | "docs" | "login") {
+                for private in [
+                    "alice",
+                    "Office <own>",
+                    "Report <own>",
+                    "grant-0",
+                    "same.example",
+                    &ids[0].to_string(),
+                    &ids[1].to_string(),
+                ] {
+                    assert!(!raw.contains(private), "{page}")
+                }
+                continue;
+            }
+            match page {
+                "applications" => {
+                    assert_eq!(m["cards"][0]["title"], "one");
+                    assert_eq!(m["cards"][2]["title"], "IronRDP · Office <own>");
+                    for i in 0..3 {
+                        assert_eq!(m["cards"][i]["sections"].as_array().unwrap().len(), 3)
+                    }
+                }
+                "overview" => {
+                    assert!(
+                        raw.contains("2 registered")
+                            && raw.contains("3 active grants")
+                            && raw.contains("Human control")
+                            && raw.contains("desktop sign-in pending")
+                    )
+                }
+                "clients" => {
+                    assert_eq!(m["address"], "https://fixture.invalid/mcp");
+                    for (i, label) in ["Claude", "ChatGPT", "Unrecognized client"]
+                        .iter()
+                        .enumerate()
+                    {
+                        assert_eq!(m["cards"][i]["title"], *label);
+                        assert_eq!(
+                            m["cards"][i]["sections"][0]["forms"][0]["confirm"]["name"],
+                            "confirm"
+                        )
+                    }
+                }
+                "files" => {
+                    assert!(raw.contains("2027-01-01"));
+                    for (i, n) in [2, 3].into_iter().enumerate() {
+                        assert_eq!(
+                            m["cards"][i]["sections"][0]["forms"]
+                                .as_array()
+                                .unwrap()
+                                .len(),
+                            n
+                        )
+                    }
+                }
+                "sessions" => {
+                    assert!(raw.contains("Report <own>") && raw.contains("Human control"))
+                }
+                "target" => {
+                    assert!(raw.contains("Office <own>") && raw.contains("Start desktop login"))
+                }
+                "administration" => {
+                    assert_eq!(m["tasks"].as_array().unwrap().len(), 5);
+                    assert_eq!(m["tasks"][2]["availability"], "unavailable");
+                    assert_eq!(m["tasks"][0]["availability"], "read_only")
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+    let denied = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("{PREFIX}/session"))
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from("member=unknown&code=wrong"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let error = model::check_page(denied, "login", "denied").await;
+    assert_eq!(error["notice"]["tone"], "critical");
+    assert!(!error.to_string().contains("wrong"));
     let send = |method: &str, path: &str, origin: &str, cookie: &str, body: String| {
         app.clone().oneshot(
             Request::builder()
@@ -1578,6 +1879,7 @@ async fn portal_http_permissions_and_stream_integrity() {
             let b = to_bytes(r.into_body(), 65536).await.unwrap();
             clean(&b);
             assert!(!String::from_utf8_lossy(&b).contains("alice"));
+            assert!(!String::from_utf8_lossy(&b).contains("reach-model"));
         }
         if !path.is_empty() {
             let r = send("GET", path, origin, cookie, String::new())
@@ -1591,7 +1893,7 @@ async fn portal_http_permissions_and_stream_integrity() {
                 assert!(
                     policy.contains("script-src 'self'")
                         && !policy.contains("unsafe-inline")
-                        && !policy.contains("connect-src")
+                        && policy.contains("connect-src 'none'")
                 );
             }
             let bytes = to_bytes(r.into_body(), 65536).await.unwrap();

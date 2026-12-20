@@ -5,6 +5,7 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
+    "test:models": "node test-models.mjs",
     "test": "node --test test.mjs"
   },
   "dependencies": {

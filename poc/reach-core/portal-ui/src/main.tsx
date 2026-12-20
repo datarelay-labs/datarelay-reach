@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { useRef, useState } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
 import {
   Alert,
   AuthLayout,
@@ -16,7 +16,10 @@ import "./portal.css";
 import { valid, type Model, type Block, type Post } from "./model";
 import { Administration } from "./pages/administration";
 
+const Continuations = createContext(new Map<string, string>());
+
 function Form({ form: f }: { form: Post }) {
+  const resume = useContext(Continuations).get(f.action);
   return (
     <form
       className="reach-stack"
@@ -24,6 +27,9 @@ function Form({ form: f }: { form: Post }) {
       method={f.method}
       action={f.action}
     >
+      {resume && !f.fields.some((x) => x.name === "resume") && (
+        <input type="hidden" name="resume" value={resume} />
+      )}
       {f.fields.map((x) => (
         <input key={x.name} type="hidden" {...x} />
       ))}
@@ -144,7 +150,13 @@ function TrustedHtml({
 }) {
   return <div dangerouslySetInnerHTML={{ __html: model.html }} />;
 }
-function Portal({ m }: { m: Model }) {
+function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
+  useLayoutEffect(() => {
+    const fallback = document.querySelector<HTMLLinkElement>(
+      'link[href="/native-login/member/reach.css"]',
+    );
+    if (fallback) fallback.disabled = true;
+  }, []);
   const notice = m.notice && (
     <Alert tone={m.notice.tone} title={m.notice.title}>
       {m.notice.text}
@@ -163,7 +175,7 @@ function Portal({ m }: { m: Model }) {
         {m.login ? (
           <Form form={m.login} />
         ) : (
-          <EmptyState title="Sign-in unavailable" />
+          <a href="/native-login/member/">Return to sign-in</a>
         )}
       </AuthLayout>
     );
@@ -221,9 +233,12 @@ function Portal({ m }: { m: Model }) {
               }
             >
               {m.cards.map((c, i) => (
-                <article id={c.id} key={i}>
+                <article id={pending && c.id === pending.id ? undefined : c.id} key={i}>
                   <Card>
                     <h2>{c.title}</h2>
+                    {pending && c.id === pending.id && (
+                      <div ref={(node) => { if (node) node.append(pending); }} />
+                    )}
                     {c.sections.map((s, j) => (
                       <Section key={j} data={s} />
                     ))}
@@ -263,13 +278,26 @@ function mount() {
   } catch {
     return;
   }
+  // Keep opaque continuation values and trusted viewer URLs out of JSON.
+  // Move the original region so pending.js retains its live DOM reference.
+  const pending = root.querySelector<HTMLElement>("#pending-logins");
+  const continuations = new Map<string, string>();
+  for (const input of root.querySelectorAll<HTMLInputElement>(
+    'input[name="resume"][type="hidden"]',
+  )) {
+    const action = input.form?.getAttribute("action");
+    if (action === "/native-login/member/session" || action === "/native-login/member/target")
+      continuations.set(action, input.value);
+  }
   createRoot(root).render(
     <ThemeRoot
       theme={
         matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"
       }
     >
-      <Portal m={model} />
+      <Continuations.Provider value={continuations}>
+        <Portal m={model} pending={pending} />
+      </Continuations.Provider>
     </ThemeRoot>,
   );
 }

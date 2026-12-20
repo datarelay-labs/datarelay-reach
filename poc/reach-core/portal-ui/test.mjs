@@ -145,6 +145,23 @@ test("Chromium", async (t) => {
   const policy = json("csp.json").portal;
   let model;
   const server = createServer((req, res) => {
+    if (req.url === "/native-login/member/pending.js") {
+      res.setHeader("Content-Type", "text/javascript");
+      return res.end(read("../crates/reach-gateway/src/member/pending.js"));
+    }
+    if (req.url === "/native-login/member/pending")
+      return res.end("<p>Updated pending link</p>");
+    if (req.url === "/continuation") {
+      const entry = structuredClone(login);
+      entry.login.fields = [];
+      res.setHeader("Content-Type", "text/html");
+      return res.end(`<!doctype html><div id="reach-root"><form action="/native-login/member/session"><input type="hidden" name="resume" value="fixture"></form></div><script type="application/json" id="reach-model">${JSON.stringify(entry)}</script><script defer src="/assets/portal.js"></script>`);
+    }
+    if (req.url === "/native-login/member/portal/target") {
+      res.setHeader("Content-Security-Policy", policy.replace("connect-src 'none'", "connect-src 'self'"));
+      res.setHeader("Content-Type", "text/html");
+      return res.end(`<!doctype html><div id="reach-root"><div id="pending-logins">Original pending link</div><script defer src="/native-login/member/pending.js"></script></div><script type="application/json" id="reach-model">${read("fixtures/target.json")}</script><script defer src="/assets/portal.js"></script>`);
+    }
     res.setHeader("Content-Security-Policy", policy);
     if (req.url === "/favicon.ico") {
       res.writeHead(204);
@@ -274,6 +291,22 @@ test("Chromium", async (t) => {
       });
     }
   }
+  await t.test("Continuation survives mount outside the model", async () => {
+    await p.goto(url + "/continuation");
+    const resume = p.locator("[data-dr-theme] form input[name=resume]");
+    assert.equal(await resume.inputValue(), "fixture");
+    assert.equal(await resume.count(), 1);
+  });
+  await t.test("Target retains its polling region after React mounts", async () => {
+    await p.clock.install();
+    await p.goto(url + "/native-login/member/portal/target");
+    await p.locator("[data-dr-theme] #pending-logins").waitFor();
+    assert.equal(await p.locator("#pending-logins").innerText(), "Original pending link");
+    await p.clock.fastForward(3000);
+    await p.getByText("Updated pending link").waitFor();
+    assert.equal(await p.locator("#pending-logins").count(), 1);
+    assert.deepEqual(await p.evaluate(() => window.violations), []);
+  });
   for (model of invalid) {
     await p.goto(url);
     assert.ok(await p.locator("#fallback").isVisible());

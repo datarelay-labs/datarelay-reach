@@ -4,9 +4,15 @@ F03 extends the existing server-rendered member console. This branch is unqualif
 
 ## G1 development consumer
 
-The Owner approved `@datarelay-labs/foundation@0.1.0-rc.3` for development and verification. Earlier distribution findings below describe previous stages. Production adoption, release approval, gateway wiring (G2) and real-user qualification remain open.
+The Owner approved `@datarelay-labs/foundation@0.1.0-rc.3` for development and verification. Earlier distribution findings below describe previous stages. Production adoption, release approval and real-user qualification remain open.
 
-The island in `poc/reach-core/portal-ui` expects a server-rendered fallback in `#reach-root`, a sibling `script#reach-model[type="application/json"]`, external module `/assets/portal.js` and stylesheet `/assets/portal.css`. G2 must escape every less-than character in serialized JSON as `\u003c`, use the exact header in `csp.json`, and serve the reviewed dist bytes. No inline bootstrap, client API, polling or session store is used. Refresh the page for changes to pending links. Missing, malformed and out-of-version models leave the fallback intact. The viewer remains separate.
+The island in `poc/reach-core/portal-ui` expects a server-rendered fallback in `#reach-root`, a sibling `script#reach-model[type="application/json"]`, deferred script `/native-login/member/assets/portal.js` and stylesheet `/native-login/member/assets/portal.css`. G2 must escape every less-than character in serialized JSON as `\u003c`, use the exact header in `csp.json`, and serve the reviewed dist bytes. The bundle uses no inline bootstrap, client API or session store. Missing, malformed and out-of-version models leave the fallback intact. The viewer remains separate.
+
+### G2 gateway integration
+
+With the portal enabled, the gateway renders the ten v1 pages from the same request-scoped facts as the no-JS HTML. It embeds escaped JSON beside the fallback and serves the bundled files with manifest SHA-256 ETags, nosniff and no-cache. The Foundation mount disables the fallback stylesheet only after a valid render. The existing hidden resume field and pending viewer links stay out of serialized JSON. The client carries the continuation into the corresponding form and moves the original pending region into the mounted page. Applications shows a snapshot. Target keeps pending.js polling and changes only connect-src from 'none' to 'self' in the shared csp.json policy.
+
+Gateway tests cover HTTP boundaries, form projections, escaping and asset integrity. Set REACH_PORTAL_MODEL_DUMP to an empty directory for the gateway test run and reuse it for npm run test:models in portal-ui. The Chromium fixture exercises Target polling after mount. Real service behavior, real login and mobile Safari remain unverified.
 
 ### Version 1 adapter
 

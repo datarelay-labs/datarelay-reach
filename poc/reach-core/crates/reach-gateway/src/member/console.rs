@@ -16,12 +16,13 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+mod model;
+use model::{Block, Model, Post};
 pub mod portal;
 pub const PREFIX: &str = "/native-login/member";
 const PAGE: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title>";
 const CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const POLL_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; script-src 'self'; connect-src 'self'";
-const COPY_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; script-src 'self'";
 const COPY_SCRIPT: &str = include_str!("copy.js");
 const PENDING_SCRIPT: &str = include_str!("pending.js");
 
@@ -542,7 +543,7 @@ async fn home(
         .filter(|v| opaque(v));
     let hidden = resume_field(resume);
     let Some((actor, cookie)) = portal::actor(&console, &headers) else {
-        return portal::styled(&console,StatusCode::OK, format!("<h1>Team sign-in</h1><p>Gateway: <strong>{}</strong></p><form method=\"post\" action=\"{PREFIX}/session\">{hidden}<label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter your DP password on this page.</p>", escape(&console.auth.config.origin)), false);
+        return portal::styled(&console,StatusCode::OK, format!("<h1>Team sign-in</h1><p>Gateway: <strong>{}</strong></p><form method=\"post\" action=\"{PREFIX}/session\">{hidden}<label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter your DP password on this page.</p>", escape(&console.auth.config.origin)), false,Model::login(&console.auth.config.origin));
     };
     let member = actor.member.clone();
     let profile = console.profile(&member);
@@ -552,6 +553,7 @@ async fn home(
             cookie,
         );
     }
+    let mut model = Model::member("applications", &member);
     let manager = match &console.sites {
         Some(sites) => match sites.list(&member) {
             Ok(sites) => {
@@ -559,16 +561,47 @@ async fn home(
                     Some(api) => api.summary(&actor).await.ok(),
                     None => None,
                 };
-                render_sites(&console, &member, sites, data.as_ref())
+                render_sites(&console, &member, sites, data.as_ref(), &mut model)
             }
-            Err(_) => return set_cookie(secured(status(StatusCode::INTERNAL_SERVER_ERROR), false), cookie),
+            Err(_) => {
+                return set_cookie(
+                    secured(status(StatusCode::INTERNAL_SERVER_ERROR), false),
+                    cookie,
+                )
+            }
         },
         None => match profile {
             Some(profile) => match profile.account {
-                Some(account) => format!("<p>Your DP: <strong>{}</strong> as <strong>{}</strong> ({})</p>", escape(&profile.address), escape(&account), if profile.target.source == reach_netproxy::Source::Ca { "certificate verified" } else { "operator-approved key" }),
-                None => format!("<p>Your web application: <strong>{}</strong></p>", escape(&profile.target.origin)),
+                Some(account) => {
+                    let trust = if profile.target.source == reach_netproxy::Source::Ca {
+                        "certificate verified"
+                    } else {
+                        "operator-approved key"
+                    };
+                    model.subtitle = Some(format!(
+                        "Your DP: {} as {account} ({trust})",
+                        profile.address
+                    ));
+                    format!(
+                        "<p>Your DP: <strong>{}</strong> as <strong>{}</strong> ({trust})</p>",
+                        escape(&profile.address),
+                        escape(&account)
+                    )
+                }
+                None => {
+                    model.subtitle =
+                        Some(format!("Your web application: {}", profile.target.origin));
+                    format!(
+                        "<p>Your web application: <strong>{}</strong></p>",
+                        escape(&profile.target.origin)
+                    )
+                }
             },
-            None => "<p>Enter your DP address and your DP account name, or the HTTPS address of a web application.</p>".into(),
+            None => {
+                let help = "Enter your DP address and your DP account name, or the HTTPS address of a web application.";
+                model.subtitle = Some(help.into());
+                format!("<p>{help}</p>")
+            }
         },
     };
     let dp_button = if console.sites.is_some() {
@@ -586,12 +619,25 @@ async fn home(
     } else {
         String::new()
     };
+    model.register(
+        console.sites.is_some(),
+        console.generic,
+        dp_button,
+        generic_button,
+    );
     let links = if console.portal.is_some() {
         portal::links()
     } else {
         String::new()
     };
-    set_cookie(portal::styled(&console,StatusCode::OK, format!("{links}<h1>Signed in as {}</h1>{manager}<form method=\"post\" action=\"{PREFIX}/target\">{hidden}<label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>{dp_button}</button></form>{generic}<h2>Pending trusted logins</h2><div id=\"pending-logins\">{}</div><script defer src=\"{PREFIX}/pending.js\"></script><form method=\"post\" action=\"{PREFIX}/logout\"><button>Sign out</button></form>", escape(&member), console.pending_html(&member)), true), cookie)
+    // The standalone console polls here. Portal polling belongs to Target,
+    // the only model page whose policy allows same-origin connections.
+    let poll_script = if console.portal.is_none() {
+        format!(r#"<script defer src="{PREFIX}/pending.js"></script>"#)
+    } else {
+        String::new()
+    };
+    set_cookie(portal::styled(&console,StatusCode::OK, format!("{links}<h1>Signed in as {}</h1>{manager}<form method=\"post\" action=\"{PREFIX}/target\">{hidden}<label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>{dp_button}</button></form>{generic}<h2>Pending trusted logins</h2><div id=\"pending-logins\">{}</div>{poll_script}<form method=\"post\" action=\"{PREFIX}/logout\"><button>Sign out</button></form>", escape(&member), console.pending_html(&member)), true,model), cookie)
 }
 
 async fn pending(State(console): State<Console>, headers: HeaderMap) -> Response {
@@ -655,6 +701,7 @@ async fn sign_in(State(console): State<Console>, request: Request) -> Response {
                 r#"<h1>Reach sign-in unavailable</h1><p>{message}</p><a href="{PREFIX}/">Return to sign-in</a>"#
             ),
             false,
+            Model::denied(message),
         )
     };
     match console.auth.sign_in(&headers, member, code) {
@@ -708,6 +755,7 @@ fn render_sites(
     member: &str,
     sites: Vec<crate::sites::Site>,
     data: Option<&portal::Summary>,
+    model: &mut Model,
 ) -> String {
     let mut html = "<h2>Registered sites</h2><p>Settings and management. To sign in to a site, open the link your assistant gives you; you do not need this page.</p>".to_owned();
     for site in sites {
@@ -774,7 +822,16 @@ fn render_sites(
         } else {
             ""
         };
-        let work = portal::work_line(data, &id.to_string(), false);
+        let (_, line) = portal::work_facts(data, &id.to_string(), false);
+        model.site(
+            &site,
+            format!("{kind} · {engines}"),
+            auth,
+            label,
+            line.clone(),
+            !pending.is_empty(),
+        );
+        let work = format!("<p>{}</p>", escape(&line));
         html.push_str(&format!(
             "<article>{heading}{form}
 <section><h4>Registration</h4><p>{kind} · {engines}</p>{fields}{save} {remove}</section>
@@ -784,10 +841,12 @@ fn render_sites(
     }
     html.push_str(&format!("<form method=\"post\" action=\"{PREFIX}/batch\"><label>Web application HTTPS origins (one per line) <textarea name=\"origins\"></textarea></label> <label>DP address and account (one pair per line, separated by a space) <textarea name=\"dp\"></textarea></label> <button>Add sites</button></form>"));
     if let Some(portal) = &console.portal {
-        html.push_str(&portal::desktop_section(
-            &portal.desktop_targets(member),
-            data,
-        ));
+        let targets = portal.desktop_targets(member);
+        for t in &targets {
+            let (state, work) = portal::work_facts(data, &t.id, true);
+            model.card(None,format!("IronRDP · {}",t.alias),vec![Block::new("Registration",vec![t.alias.clone(),"Independent of Browser. Sign in to a desktop target from a Work that your AI client opened.".into()],vec![]),Block::new("Authentication",vec![state],vec![]),Block::new("Work",vec![work],vec![])]);
+        }
+        html.push_str(&portal::desktop_section(&targets, data));
     }
     html
 }

@@ -1,0 +1,670 @@
+//! Display-only projections. Never serialize an Actor, registry record or session.
+use super::*;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::sync::LazyLock;
+
+pub(super) static POLICY: LazyLock<String> = LazyLock::new(|| {
+    serde_json::from_str::<Value>(include_str!("../../../../../portal-ui/csp.json")).unwrap()
+        ["portal"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+});
+static TARGET: LazyLock<String> =
+    LazyLock::new(|| POLICY.replace("connect-src 'none'", "connect-src 'self'"));
+static MANIFEST: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../../../portal-ui/dist/manifest.json")).unwrap()
+});
+pub(super) fn asset(js: bool) -> Response {
+    let (name, mime, bytes): (_, _, &'static [u8]) = if js {
+        (
+            "portal.js",
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../../../portal-ui/dist/portal.js"),
+        )
+    } else {
+        (
+            "portal.css",
+            "text/css; charset=utf-8",
+            include_bytes!("../../../../../portal-ui/dist/portal.css"),
+        )
+    };
+    let mut reply = secured(response(StatusCode::OK, mime, bytes), false);
+    reply
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    reply.headers_mut().insert(
+        header::ETAG,
+        HeaderValue::from_str(&MANIFEST["files"][name]["sha256"].to_string()).unwrap(),
+    );
+    reply
+}
+pub(super) const NAV: [(&str, &str, &str, &str); 7] = [
+    ("overview", "Overview", "WORKSPACE", "home"),
+    ("applications", "Applications", "WORKSPACE", "check"),
+    ("clients", "AI clients", "WORKSPACE", "key"),
+    ("sessions", "Sessions", "WORKSPACE", "activity"),
+    ("files", "Evidence", "WORKSPACE", "download"),
+    ("administration", "Administration", "SYSTEM", "audit"),
+    ("target", "Target login", "SCREENS", "info"),
+];
+pub(super) fn path(id: &str) -> String {
+    if id == "applications" {
+        format!("{PREFIX}/")
+    } else {
+        format!("{PREFIX}/portal/{id}")
+    }
+}
+#[derive(Serialize)]
+pub(super) struct Post {
+    method: &'static str,
+    action: String,
+    fields: Vec<Value>,
+    submit: Value,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    inputs: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confirm: Option<Value>,
+}
+impl Post {
+    pub fn new(endpoint: &str, label: &str) -> Self {
+        Self {
+            method: "post",
+            action: format!("{PREFIX}/{endpoint}"),
+            fields: vec![],
+            submit: json!({"label":label,"variant":"primary"}),
+            inputs: vec![],
+            confirm: None,
+        }
+    }
+    fn field(mut self, name: &str, value: &str) -> Self {
+        self.fields.push(json!({ "name":name,"value":value}));
+        self
+    }
+    fn input(mut self, name: &str, label: &str, value: Option<&str>, required: bool) -> Self {
+        let mut x = json!({"name":name,"label":label,"required":required});
+        if let Some(v) = value {
+            x["value"] = json!(v)
+        }
+        self.inputs.push(x);
+        self
+    }
+    pub fn site(id: &str, op: &str, label: &str) -> Self {
+        Self::new("sites", label)
+            .field("site_id", id)
+            .field("action", op)
+    }
+    pub fn control(op: &str, label: &str, s: &portal::Scope) -> Self {
+        let mut p = Self::new("portal", label)
+            .field("id", &s.id)
+            .field("generation", &s.generation.to_string())
+            .field("work", &s.work)
+            .field("site", &s.site)
+            .field("action", op);
+        if s.desktop {
+            p = p.field("surface", "desktop")
+        }
+        if confirm(op) {
+            p.confirm = Some(json!({"name":"confirm","label":"Confirm this item only"}));
+            p.submit["variant"] = json!("danger")
+        }
+        p
+    }
+}
+pub(super) fn confirm(op: &str) -> bool {
+    matches!(op, "revoke" | "delete" | "end" | "desktop" | "login")
+}
+#[derive(Serialize, Default)]
+pub(super) struct Block {
+    pub title: String,
+    pub lines: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub forms: Vec<Post>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    badge: Option<Value>,
+}
+impl Block {
+    pub fn new(title: &str, lines: Vec<String>, forms: Vec<Post>) -> Self {
+        Self {
+            title: title.into(),
+            lines,
+            forms,
+            ..Default::default()
+        }
+    }
+    pub fn link(&mut self, label: &str, path: String) {
+        self.links.push(json!({"label":label,"path":path}))
+    }
+}
+#[derive(Serialize)]
+pub(super) struct Card {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    title: String,
+    sections: Vec<Block>,
+}
+#[derive(Serialize, Default)]
+pub(super) struct Model {
+    version: u8,
+    page: String,
+    title: String,
+    nav: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    principal: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    logout: Option<Post>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    login: Option<Post>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    html: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    empty: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cards: Option<Vec<Card>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<Vec<Block>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<Vec<Value>>,
+}
+impl Model {
+    fn new(page: &str, title: &str) -> Self {
+        Self {
+            version: 1,
+            page: page.into(),
+            title: title.into(),
+            ..Default::default()
+        }
+    }
+    pub fn public(page: &str, title: &str, html: &'static str) -> Self {
+        Self {
+            html: Some(html),
+            ..Self::new(page, title)
+        }
+    }
+    pub fn login(origin: &str) -> Self {
+        Self {
+            subtitle: Some(format!("Gateway: {origin}")),
+            login: Some(
+                Post::new("session", "Sign in")
+                    .input("member", "Member", None, true)
+                    .input("code", "Invitation code", None, true),
+            ),
+            ..Self::new("login", "Team sign-in")
+        }
+    }
+    pub fn denied(message: &str) -> Self {
+        Self {
+            notice: Some(
+                json!({"tone":"critical","title":"Reach sign-in unavailable","text":message}),
+            ),
+            ..Self::new("login", "Reach sign-in unavailable")
+        }
+    }
+    pub fn member(page: &str, member: &str) -> Self {
+        let mut m = Self::new(page, "");
+        for (id, label, group, icon) in NAV {
+            if id == page {
+                m.title = label.into()
+            }
+            m.nav.push(json!({"id":id,"label":label,"group":group,"icon":icon,"path":path(id),"current":id==page}));
+        }
+        m.principal = Some(json!({"displayName":member}));
+        m.logout = Some(Post::new("logout", "Sign out"));
+        if page != "administration" {
+            m.cards = Some(vec![]);
+            m.empty = Some(match page {
+                "files" => "No available evidence.",
+                "clients" => "No active grants.",
+                "sessions" => "No open Work.",
+                _ => "No items available.",
+            });
+        }
+        m
+    }
+    pub fn card(&mut self, id: Option<String>, title: impl Into<String>, sections: Vec<Block>) {
+        self.cards.as_mut().unwrap().push(Card {
+            id,
+            title: title.into(),
+            sections,
+        })
+    }
+    pub fn pending(&mut self) {
+        self.card(
+            Some("pending-logins".into()),
+            "Pending trusted logins",
+            vec![],
+        )
+    }
+    pub fn register(&mut self, batch: bool, generic: bool, dp: &str, web: &str) {
+        let mut sections = vec![];
+        if batch {
+            sections.push(Block::new(
+                "New sites",
+                vec![],
+                vec![Post::new("batch", "Add sites")
+                    .input(
+                        "origins",
+                        "Web application HTTPS origins (one per line)",
+                        None,
+                        false,
+                    )
+                    .input(
+                        "dp",
+                        "DP address and account (one pair per line, separated by a space)",
+                        None,
+                        false,
+                    )],
+            ))
+        }
+        sections.push(Block::new(
+            "DP",
+            vec![],
+            vec![Post::new("target", dp)
+                .input("address", "DP address", None, true)
+                .input("account", "DP account", None, true)],
+        ));
+        if generic {
+            sections.push(Block::new(
+                "Web application",
+                vec![],
+                vec![Post::new("target", web).input(
+                    "genericOrigin",
+                    "Web application HTTPS origin",
+                    None,
+                    true,
+                )],
+            ))
+        }
+        self.card(None, "Register applications", sections);
+        self.pending()
+    }
+    pub fn site(
+        &mut self,
+        site: &crate::sites::Site,
+        engines: String,
+        auth: &str,
+        label: &str,
+        work: String,
+        pending: bool,
+    ) {
+        let id = site.site_id.to_string();
+        let post = |op, label| Post::site(&id, op, label);
+        let mut lines = vec![engines];
+        if let Some(account) = &site.account {
+            lines.push(format!(
+                "Requested DP account {account} (not identity proof)"
+            ))
+        }
+        let registration = Block::new(
+            "Registration",
+            lines,
+            vec![
+                post("update", "Save changes")
+                    .input("alias", "Alias", Some(&site.alias), false)
+                    .input("origin", "HTTPS origin", Some(&site.origin), false),
+                post("test", "Test destination"),
+                post("remove", "Delete"),
+            ],
+        );
+        let mut authentication = Block::new(
+            "Authentication",
+            vec![],
+            vec![
+                post("login", "Start or redo sign-in"),
+                post("disconnect", "Disconnect and forget saved sign-in"),
+            ],
+        );
+        authentication.auth = Some(auth.into());
+        authentication.badge =
+            Some(json!({"label":label,"tone":if auth=="ready"{"success"}else{"warning"}}));
+        if pending {
+            authentication.link(
+                "Pending trusted logins",
+                format!("{PREFIX}/#pending-logins"),
+            )
+        }
+        self.card(
+            Some(format!("site-{id}")),
+            &site.alias,
+            vec![
+                registration,
+                authentication,
+                Block::new(
+                    "Work",
+                    vec![work],
+                    vec![post(
+                        "close",
+                        "End working session for this app across all Work",
+                    )],
+                ),
+            ],
+        )
+    }
+    fn encoded(&self) -> String {
+        serde_json::to_string(self)
+            .unwrap()
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e")
+            .replace('&', "\\u0026")
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029")
+    }
+    pub fn render(self, code: StatusCode, body: String) -> Response {
+        let mut r = html(
+            code,
+            format!(
+                r#"<link rel="stylesheet" href="{PREFIX}/reach.css"><link rel="stylesheet" href="{PREFIX}/assets/portal.css"><div id="reach-root">{body}</div><script type="application/json" id="reach-model">{}</script><script defer src="{PREFIX}/assets/portal.js"></script>"#,
+                self.encoded()
+            ),
+            false,
+        );
+        r.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_str(if self.page == "target" {
+                &TARGET
+            } else {
+                &POLICY
+            })
+            .unwrap(),
+        );
+        r
+    }
+}
+impl Model {
+    pub fn desktop(&mut self, d: &portal::Desktop, target: bool) {
+        let mut line = format!(
+            "Work {} ({}) · {} · Control {}",
+            d.work_label, d.work, d.state, d.control
+        );
+        if target {
+            line.push_str(" · ");
+            line.push_str(d.login.unwrap_or("No pending login"))
+        }
+        let mut b = Block::new("Work", vec![line], vec![]);
+        let scope = portal::Scope {
+            id: d.id.clone(),
+            work: d.work.clone(),
+            generation: d.generation,
+            site: String::new(),
+            desktop: true,
+        };
+        if target && matches!(d.state.as_str(), "none" | "disconnected") {
+            b.lines.push("One-use desktop sign-in for this Work replaces any earlier link for this target in this Work.".into());
+            b.forms
+                .push(Post::control("login", "Start desktop login", &scope))
+        } else if !target && d.state != "disconnected" {
+            b.forms
+                .push(Post::control("desktop", "End desktop", &scope))
+        }
+        self.card(None, format!("IronRDP · {}", d.alias), vec![b]);
+    }
+    pub fn overview(
+        &mut self,
+        registered: usize,
+        ready: usize,
+        data: &portal::Summary,
+        names: &HashMap<String, String>,
+        mut readiness: Vec<Block>,
+    ) {
+        let grants = data.grants.len();
+        let works = data.works.len();
+        let desktops = data.desktop_targets.len();
+        let counts = format!("{registered} registered · {ready} ready applications · {grants} active grants · {works} open Work sessions");
+        let mut b = Block::new(
+            "Your path",
+            vec!["Reach sign-in · signed in".into(), counts],
+            vec![],
+        );
+        b.link(
+            if registered == 0 {
+                "Register an application"
+            } else {
+                "Applications"
+            },
+            path("applications"),
+        );
+        if desktops > 0 {
+            let label = if desktops == 1 {
+                "desktop target"
+            } else {
+                "desktop targets"
+            };
+            b.lines.push(format!("{desktops} {label} (IronRDP)"))
+        }
+        if grants > 0 || registered > 0 {
+            b.link(
+                if grants == 0 {
+                    "Connect an AI client"
+                } else {
+                    "AI clients"
+                },
+                path("clients"),
+            )
+        }
+        if works > 0 {
+            b.link("Sessions", path("sessions"))
+        } else if grants > 0 {
+            b.lines.push(
+                "No open Work. Your AI client starts Work; Reach does not open it for you.".into(),
+            )
+        }
+        b.link("Evidence", path("files"));
+        self.card(None, "Overview", vec![b]);
+        let mut attention = |label: &str, line: String| {
+            let mut b = Block::new(label, vec![line], vec![]);
+            b.link(label, path("target"));
+            readiness.push(b)
+        };
+        for w in &data.works {
+            for browser in w.browsers.iter().filter(|b| b.control.starts_with("Human")) {
+                attention(
+                    &w.label,
+                    format!(
+                        "{} · {}",
+                        names.get(&browser.site).unwrap_or(&browser.site),
+                        browser.control
+                    ),
+                )
+            }
+        }
+        for d in &data.desktops {
+            if let Some(login) = d.login {
+                attention(
+                    &d.work_label,
+                    format!(
+                        "IronRDP {} · desktop sign-in {login}",
+                        names.get(&d.id).unwrap_or(&d.id)
+                    ),
+                )
+            }
+        }
+        self.readiness = Some(readiness)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn hostile_display_values_round_trip() {
+    let alias = format!(
+        "</script><img onerror> & \" ' 한글 \u{2028}\u{2029}{}",
+        "界".repeat(32000)
+    );
+    let mut m = Model::member("applications", &alias);
+    m.card(None, &alias, vec![]);
+    let encoded = m.encoded();
+    assert!(!encoded.contains(['<', '>', '&', '\u{2028}', '\u{2029}']));
+    let parsed: Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(parsed["cards"][0]["title"], alias);
+    assert_eq!(parsed["principal"]["displayName"], alias);
+}
+
+#[cfg(test)]
+pub(super) async fn check_assets(app: &Router) {
+    use sha2::{Digest, Sha256};
+    use tower::ServiceExt;
+    for (name, mime) in [("portal.js", "text/javascript"), ("portal.css", "text/css")] {
+        let r = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("{PREFIX}/assets/{name}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(
+            r.headers()[header::CONTENT_TYPE],
+            format!("{mime}; charset=utf-8")
+        );
+        assert_eq!(r.headers()[header::CACHE_CONTROL], "no-cache");
+        assert_eq!(r.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        let file = &MANIFEST["files"][name];
+        assert_eq!(r.headers()[header::ETAG], file["sha256"].to_string());
+        let bytes = to_bytes(r.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(file["bytes"], bytes.len());
+        assert_eq!(file["sha256"], format!("{:x}", Sha256::digest(&bytes)));
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../portal-ui/dist")
+            .join(name);
+        assert!(std::fs::read(path).unwrap() == bytes.as_ref());
+        let source = std::str::from_utf8(&bytes).unwrap();
+        assert!(!source.contains("eval(") && !source.contains("new Function"));
+    }
+}
+#[cfg(test)]
+pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Value {
+    let policy =
+        serde_json::from_str::<Value>(include_str!("../../../../../portal-ui/csp.json")).unwrap();
+    let mut expected = policy["portal"].as_str().unwrap().to_owned();
+    if page == "target" {
+        expected = expected.replace("connect-src 'none'", "connect-src 'self'")
+    }
+    assert_eq!(
+        response.headers()[header::CONTENT_SECURITY_POLICY],
+        expected
+    );
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let html = std::str::from_utf8(&bytes).unwrap();
+    for tag in [
+        r#"id="reach-root""#,
+        r#"id="reach-model""#,
+        r#"href="/native-login/member/assets/portal.css""#,
+        r#"<script defer src="/native-login/member/assets/portal.js"></script>"#,
+    ] {
+        assert_eq!(html.matches(tag).count(), 1)
+    }
+    assert!(!html.contains("<style") && !html.contains(" style="));
+    for script in html.split("<script").skip(1) {
+        assert!(
+            script.starts_with(" defer src=\"/native-login/member/")
+                || script.starts_with(" type=\"application/json\" id=\"reach-model\">")
+        )
+    }
+    let (fallback, encoded) = html
+        .split_once(r#"<div id="reach-root">"#)
+        .unwrap()
+        .1
+        .split_once(r#"</div><script type="application/json" id="reach-model">"#)
+        .unwrap();
+    assert_eq!(
+        fallback.contains(r#"src="/native-login/member/pending.js""#),
+        page == "target"
+    );
+    let encoded = encoded.split_once("</script>").unwrap().0;
+    assert!(!encoded.contains(['<', '>', '&']));
+    let m: Value = serde_json::from_str(encoded).unwrap();
+    assert_eq!(m["page"], page);
+    assert_eq!(m["version"], 1);
+    if let Some(member) = m["principal"]["displayName"].as_str() {
+        assert_eq!(member, who);
+        let nav = m["nav"].as_array().unwrap();
+        assert_eq!(nav.len(), 7);
+        assert_eq!(nav.iter().filter(|n| n["current"] == true).count(), 1);
+        for n in nav {
+            assert!(fallback.contains(n["path"].as_str().unwrap()))
+        }
+        assert_eq!(m["logout"]["action"], format!("{PREFIX}/logout"));
+    } else {
+        assert!(m["nav"].as_array().unwrap().is_empty())
+    }
+    if let Some(raw) = m["html"].as_str() {
+        assert_eq!(fallback, raw)
+    }
+    fn forms(x: &Value, html: &str) {
+        match x {
+            Value::Object(o) if o.contains_key("method") => {
+                assert_eq!(x["method"], "post");
+                assert!(html.contains(&format!("action=\"{}\"", x["action"].as_str().unwrap())));
+                assert!(html.contains(x["submit"]["label"].as_str().unwrap()));
+                for f in x["fields"].as_array().unwrap() {
+                    assert!(html.contains(&format!(
+                        "name=\"{}\" value=\"{}\"",
+                        f["name"].as_str().unwrap(),
+                        escape(f["value"].as_str().unwrap())
+                    )));
+                }
+                if let Some(inputs) = x["inputs"].as_array() {
+                    for i in inputs {
+                        assert!(html.contains(&format!("name=\"{}\"", i["name"].as_str().unwrap())));
+                        if let Some(value) = i["value"].as_str() {
+                            assert!(html.contains(&format!("value=\"{}\"", escape(value))))
+                        }
+                    }
+                }
+                if x["confirm"].is_object() {
+                    assert!(html.contains(r#"required type="checkbox" name="confirm" value="yes""#))
+                }
+            }
+            Value::Object(o) => {
+                for child in o.values() {
+                    forms(child, html)
+                }
+            }
+            Value::Array(a) => {
+                for child in a {
+                    forms(child, html)
+                }
+            }
+            _ => {}
+        }
+    }
+    // Only Applications has a fallback sign-out form. ProductShell shares that
+    // exact POST across all member routes.
+    if m["principal"].is_object() {
+        assert_eq!(
+            m["logout"],
+            json!({
+                "method":"post", "action":format!("{PREFIX}/logout"), "fields":[],
+                "submit":{"label":"Sign out","variant":"primary"}
+            })
+        );
+        if page == "applications" {
+            forms(&m["logout"], fallback);
+        }
+    }
+    for key in ["login", "cards", "readiness"] {
+        forms(&m[key], fallback);
+    }
+    if let Some(dir) = std::env::var_os("REACH_PORTAL_MODEL_DUMP") {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            std::path::Path::new(&dir).join(format!("{page}-{who}.json")),
+            encoded,
+        )
+        .unwrap();
+    }
+    m
+}
