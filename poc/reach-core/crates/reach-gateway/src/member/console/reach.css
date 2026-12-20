@@ -7,3 +7,4 @@ a{color:#084c83;text-underline-offset:.2em}nav a{padding:.6rem 0}
 button{background:#164c74;color:white;border:0;border-radius:.3rem;cursor:pointer}
 :focus-visible{outline:3px solid #b44900;outline-offset:3px}
 @media(max-width:36rem){form>*,input:not([type=checkbox]),textarea{width:100%}}
+#mcp-address{user-select:all}

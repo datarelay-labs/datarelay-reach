@@ -651,6 +651,8 @@ async fn portal_revokes_only_the_selected_owned_grant() {
     assert!(provider.portal_revoke(&first.id, mine).await.is_ok());
     assert!(provider.portal_revoke(&first.id, mine).await.is_err());
     let left = provider.portal_grants(mine);
+    assert_eq!(left[0].3, "synthetic.invalid");
+    assert_eq!(left[0].1.len(), 12);
     assert!(left.len() == 1 && left[0].0 == second.id && left[0].2 > NOW.load(Ordering::Relaxed));
     assert_eq!(store.load().unwrap().unwrap().grants.len(), 1);
     assert_eq!(

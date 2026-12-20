@@ -12,7 +12,7 @@ pub struct Actor {
 
 #[derive(Default)]
 pub struct Summary {
-    pub grants: Vec<(String, String, u64)>,
+    pub grants: Vec<(String, String, u64, String)>,
     pub works: Vec<Work>,
     pub desktops: Vec<Desktop>,
     /// The member's registered IronRDP targets, whether or not any Work has opened a session on them.
@@ -181,12 +181,14 @@ pub(super) fn styled(c: &Console, code: StatusCode, body: String, poll: bool) ->
     }
 }
 fn view(code: StatusCode, body: String, poll: bool) -> Response {
+    policy_view(code, body, if poll { POLL_CSP } else { CSP })
+}
+fn policy_view(code: StatusCode, body: String, policy: &str) -> Response {
     let mut reply = html(
         code,
         format!(r#"<link rel="stylesheet" href="{PREFIX}/reach.css">{body}"#),
-        poll,
+        false,
     );
-    let policy = if poll { POLL_CSP } else { CSP };
     reply.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_str(&format!("{policy}; style-src 'self'")).unwrap(),
@@ -394,27 +396,49 @@ pub(super) fn flow(
 /// Match stable registration IDs. Desktop state also requires the exact open Work generation.
 pub(super) fn work_line(data: Option<&Summary>, site: &str, desktop: bool) -> String {
     let Some(data) = data else {
-        return "<p>Work state unavailable</p>".into();
+        return if desktop {
+            "<h3>Authentication</h3><p>Unavailable</p><h3>Work</h3><p>Work state unavailable</p>"
+        } else {
+            "<p>Work state unavailable</p>"
+        }
+        .into();
     };
-    let mut rows = Vec::new();
+    let mut names = Vec::new();
+    let mut states = Vec::new();
     for w in &data.works {
         if desktop {
-            if let Some(d) = data
+            let Some(d) = data
                 .desktops
                 .iter()
                 .find(|d| d.id == site && d.work == w.id && d.generation == w.generation)
-            {
-                rows.push(format!(
-                    "{} · {} · Control {}",
-                    escape(&w.label),
-                    escape(&d.state),
-                    escape(&d.control)
-                ));
-            }
-        } else if w.browsers.iter().any(|b| b.site == site) {
-            rows.push(escape(&w.label));
+            else {
+                continue;
+            };
+            states.push(format!(
+                "{} · {} · Control {}",
+                escape(&w.label),
+                escape(&d.state),
+                escape(&d.control)
+            ));
+        } else if !w.browsers.iter().any(|b| b.site == site) {
+            continue;
         }
+        names.push(escape(&w.label));
     }
+    let work = work_names(names);
+    if desktop {
+        let state = if states.is_empty() {
+            "No desktop session".into()
+        } else {
+            states.join(", ")
+        };
+        format!("<h3>Authentication</h3><p>{state}</p><h3>Work</h3>{work}")
+    } else {
+        work
+    }
+}
+
+fn work_names(rows: Vec<String>) -> String {
     if rows.is_empty() {
         "<p>No open Work</p>".into()
     } else {
@@ -429,7 +453,7 @@ pub(super) fn desktop_section(targets: &[DesktopTarget], data: Option<&Summary>)
     let mut out = String::from("<h2>Desktop applications (IronRDP)</h2><p>Independent of Browser. Sign in to a desktop target from a Work that your AI client opened.</p><ul>");
     for target in targets {
         out.push_str(&format!(
-            "<li>{}{}</li>",
+            "<li><h3>Registration</h3><p>{}</p>{}</li>",
             escape(&target.alias),
             work_line(data, &target.id, true)
         ));
@@ -575,10 +599,14 @@ async fn page(State(c): State<Console>, Path(page): Path<String>, headers: Heade
     }
     match result {
         Ok(content) => set_cookie(
-            view(
+            policy_view(
                 StatusCode::OK,
                 format!("{}<main>{content}</main>", links()),
-                page == "target",
+                match page.as_str() {
+                    "target" => POLL_CSP,
+                    "clients" => COPY_CSP,
+                    _ => CSP,
+                },
             ),
             cookie,
         ),
@@ -633,16 +661,30 @@ fn summary(
         }
         "clients" => {
             out.push_str(&format!(
-                "<h1>AI clients</h1><p>Common MCP endpoint <code>{}/mcp</code></p>",
+                r#"<h1>AI clients</h1><p>Common MCP endpoint <code id="mcp-address">{}/mcp</code>
+<button type="button" id="copy-mcp" hidden>Copy MCP address</button>
+<span id="copy-status" role="status"></span></p>
+<script defer src="{PREFIX}/copy.js"></script>
+<p>Client names are self-registered and not verified by Reach. Labels reflect registered callback hosts.</p>"#,
                 escape(&c.auth.config.origin)
             ));
             out.push_str("<p>ChatGPT · Create an MCP app. Claude · Add a custom connector. Use OAuth and approve your own connection.</p><p>Revoking a grant stops only that connection. Your Reach and target sign-ins stay separate.</p>");
             if data.grants.is_empty() {
                 out.push_str("<p>No active grants.</p>")
             }
-            for (id, client, expires) in data.grants {
+            for (id, client, expires, host) in data.grants {
+                let label = match host.as_str() {
+                    "claude.ai" | "claude.com" => "Claude",
+                    "chatgpt.com" | "chat.openai.com" | "openai.com" => "ChatGPT",
+                    _ => "Unrecognized client",
+                };
+                let host = if host.is_empty() {
+                    "Unavailable".into()
+                } else {
+                    escape(&host)
+                };
                 out.push_str(&format!(
-                    "<article><h2>Client {}</h2><p>Grant {} · Scope mcp:tools</p><p>Expires {}</p>",
+                    "<article><h2>{label}</h2><p>Registered callback host · {host}</p><p>Client {}</p><p>Grant {} · Scope mcp:tools</p><p>Expires {}</p>",
                     escape(&client),
                     escape(&id),
                     crate::sites::iso_date(expires)
@@ -1164,6 +1206,22 @@ fn work_waiting_for_the_person_is_listed_with_names_and_only_then() {
     assert!(work_line(Some(&data), "s1", false).contains("1 open Work · Report"));
     assert!(work_line(Some(&data), "s3", false).contains("No open Work"));
     assert!(work_line(Some(&data), "t1", true).contains("Report · none · Control none"));
+    let desktop = desktop_section(
+        &[DesktopTarget {
+            id: "t1".into(),
+            alias: "Lab".into(),
+        }],
+        Some(&data),
+    );
+    let (reg, rest) = desktop.split_once("<h3>Authentication</h3>").unwrap();
+    let (auth, work) = rest.split_once("<h3>Work</h3>").unwrap();
+    assert!(reg.contains("Lab") && !rest.contains("Lab"));
+    assert!(
+        auth.contains("Control none")
+            && !reg.contains("Control none")
+            && !work.contains("Control none")
+    );
+    assert!(work.contains("1 open Work · Report") && !auth.contains("open Work"));
     data.works[0].label = "<unsafe>".into();
     assert!(work_line(Some(&data), "s1", false).contains("&lt;unsafe&gt;"));
     data.desktops[0].generation += 1;
@@ -1221,7 +1279,16 @@ async fn portal_http_permissions_and_stream_integrity() {
             Box::pin(async move {
                 match self.0 {
                     Some(error) => Err(error),
-                    None => Ok(Summary::default()),
+                    None => Ok(Summary {
+                        grants: ["claude.ai", "chatgpt.com", "chatgpt.com.invalid"]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, h)| {
+                                (format!("grant-{i}"), "abcdef123456".into(), 1000, h.into())
+                            })
+                            .collect(),
+                        ..Default::default()
+                    }),
                 }
             })
         }
@@ -1337,7 +1404,67 @@ async fn portal_http_permissions_and_stream_integrity() {
         }],
         ..Default::default()
     };
+    let ids = rows.iter().map(|r| r.site_id).collect::<Vec<_>>();
     let html = render_sites(&console, "alice", rows, Some(&data));
+    for (id, account) in ids.iter().zip(["one", "two"]) {
+        let row = html
+            .split_once(&format!(r#"id="site-{id}""#))
+            .unwrap()
+            .1
+            .split_once("</article>")
+            .unwrap()
+            .0;
+        assert!(row.contains(&format!(r#"<form method="post" action="{PREFIX}/sites"><input type="hidden" name="site_id" value="{id}">"#)));
+        for field in ["alias", "origin"] {
+            assert_eq!(row.matches(&format!(r#"name="{field}""#)).count(), 1);
+        }
+        for action in ["test", "disconnect", "update", "remove", "login", "close"] {
+            assert_eq!(
+                row.matches(&format!(r#"name="action" value="{action}""#))
+                    .count(),
+                1
+            );
+        }
+        assert!(row.contains(r#"<span data-auth="none">Not signed in</span>"#));
+        let (registration, rest) = row.split_once("<h4>Authentication</h4>").unwrap();
+        let (authentication, work) = rest.split_once("<h4>Work</h4>").unwrap();
+        for key in [
+            "<h4>Registration</h4>",
+            "/sites",
+            "site_id",
+            "alias",
+            "origin",
+            "https://same.example",
+            "Native API",
+            "Browser enabled",
+            "update",
+            "remove",
+            &format!("Requested DP account {account} (not identity proof)"),
+        ] {
+            assert!(
+                registration.contains(key) && !authentication.contains(key) && !work.contains(key),
+                "{key}"
+            );
+        }
+        for key in [
+            "data-auth",
+            "Not signed in",
+            "test",
+            "disconnect",
+            r#"name="action" value="login""#,
+            "close",
+        ] {
+            assert!(
+                authentication.contains(key) && !registration.contains(key) && !work.contains(key),
+                "{key}"
+            );
+        }
+        assert!(
+            work.contains("open Work")
+                && !registration.contains("open Work")
+                && !authentication.contains("open Work")
+        );
+    }
     let (first, second) = html.split_once(">two</h3>").unwrap();
     assert!(first.contains("No open Work") && !first.contains("&lt;own&gt;"));
     assert!(second.contains("1 open Work · &lt;own&gt;"));
@@ -1397,6 +1524,35 @@ async fn portal_http_permissions_and_stream_integrity() {
             assert!(!body.contains(secret));
         }
     };
+    let script = console
+        .clone()
+        .router()
+        .oneshot(
+            Request::builder()
+                .uri(format!("{PREFIX}/copy.js"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    secure(&script);
+    assert_eq!(
+        script.headers()[header::CONTENT_TYPE],
+        "text/javascript; charset=utf-8"
+    );
+    let bytes = to_bytes(script.into_body(), 65536).await.unwrap();
+    clean(&bytes);
+    assert_eq!(bytes.as_ref(), COPY_SCRIPT.as_bytes());
+    for key in [
+        "navigator.clipboard.writeText(endpoint.textContent)",
+        "selectAllChildren",
+        "execCommand",
+        "Copied",
+        "Press Ctrl+C to copy the selected address",
+    ] {
+        assert!(COPY_SCRIPT.contains(key));
+    }
+    assert!(!COPY_SCRIPT.contains("fetch("));
     let base = "work=w&generation=1&site=s&id=fixture-token%2Fprivate%2Fstorage&action=";
     for path in [
         "",
@@ -1428,7 +1584,36 @@ async fn portal_http_permissions_and_stream_integrity() {
                 .await
                 .unwrap();
             secure(&r);
-            clean(&to_bytes(r.into_body(), 65536).await.unwrap());
+            if path == "/clients" {
+                let policy = r.headers()[header::CONTENT_SECURITY_POLICY]
+                    .to_str()
+                    .unwrap();
+                assert!(
+                    policy.contains("script-src 'self'")
+                        && !policy.contains("unsafe-inline")
+                        && !policy.contains("connect-src")
+                );
+            }
+            let bytes = to_bytes(r.into_body(), 65536).await.unwrap();
+            clean(&bytes);
+            if path == "/clients" {
+                let body = String::from_utf8_lossy(&bytes);
+                for key in [
+                    r#"<code id="mcp-address">https://fixture.invalid/mcp</code>"#,
+                    r#"<button type="button" id="copy-mcp" hidden>Copy MCP address</button>"#,
+                    r#"role="status""#,
+                    r#"<script defer src="/native-login/member/copy.js"></script>"#,
+                    "<h2>Claude</h2>",
+                    "<h2>ChatGPT</h2>",
+                    "<h2>Unrecognized client</h2>",
+                    "chatgpt.com.invalid",
+                    "Client abcdef123456",
+                    "Grant grant-2",
+                    "Revoke grant",
+                ] {
+                    assert!(body.contains(key), "{key}");
+                }
+            }
         }
     }
     assert_eq!(

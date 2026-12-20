@@ -21,6 +21,8 @@ pub const PREFIX: &str = "/native-login/member";
 const PAGE: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title>";
 const CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const POLL_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; script-src 'self'; connect-src 'self'";
+const COPY_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; script-src 'self'";
+const COPY_SCRIPT: &str = include_str!("copy.js");
 const PENDING_SCRIPT: &str = include_str!("pending.js");
 
 /// Operations supplied by the trusted workspace, keyed by the console identity.
@@ -223,16 +225,11 @@ impl Console {
             .route("/native-login/member/pending", get(pending))
             .route(
                 "/native-login/member/pending.js",
-                get(|| async {
-                    secured(
-                        response(
-                            StatusCode::OK,
-                            "text/javascript; charset=utf-8",
-                            PENDING_SCRIPT,
-                        ),
-                        false,
-                    )
-                }),
+                get(|| async { script(PENDING_SCRIPT) }),
+            )
+            .route(
+                "/native-login/member/copy.js",
+                get(|| async { script(COPY_SCRIPT) }),
             )
             .route("/native-login/member/session", post(sign_in))
             .route("/native-login/member/logout", post(logout))
@@ -398,6 +395,13 @@ fn response(status: StatusCode, content_type: &str, body: impl Into<Body>) -> Re
         .header(header::CONTENT_TYPE, content_type)
         .body(body.into())
         .unwrap()
+}
+
+fn script(source: &'static str) -> Response {
+    secured(
+        response(StatusCode::OK, "text/javascript; charset=utf-8", source),
+        false,
+    )
 }
 
 fn status(code: StatusCode) -> Response {
@@ -738,20 +742,45 @@ fn render_sites(
             .portal
             .as_ref()
             .map_or("unavailable", |p| p.native_state(member, site.site_id));
-        let actions = if console.portal.is_some() {
-            r#"<button name="action" value="test">Test destination</button><button name="action" value="disconnect">Disconnect and forget saved sign-in</button>"#
+        let id = site.site_id;
+        let alias = escape(&site.alias);
+        let origin = escape(&site.origin);
+        let heading = format!(r#"<h3 id="site-{id}">{alias}</h3>"#);
+        let engines = format!("Registered · Browser enabled · Native API {native}");
+        let form = format!(
+            r#"<form method="post" action="{PREFIX}/sites"><input type="hidden" name="site_id" value="{id}">"#
+        );
+        let fields = format!(
+            r#"<label>Alias <input name="alias" maxlength="300" value="{alias}"></label> <label>HTTPS origin <input name="origin" value="{origin}"></label> {account}"#
+        );
+        let status = format!(r#"<span data-auth="{auth}">{label}</span>"#);
+        let save = r#"<button name="action" value="update">Save changes</button>"#;
+        let remove = r#"<button name="action" value="remove">Delete</button>"#;
+        let login = r#"<button name="action" value="login">Start or redo sign-in</button> <button name="action" value="close">End working session for this app across all Work</button>"#;
+        // The standalone console has a byte-for-byte Node contract and no Work authority.
+        if console.portal.is_none() {
+            html.push_str(&format!(
+                "{heading}<p>{engines}</p>{form}{fields}{status} {save} {login} {remove}</form>"
+            ));
+            continue;
+        }
+        let actions = r#"<button name="action" value="test">Test destination</button><button name="action" value="disconnect">Disconnect and forget saved sign-in</button>"#;
+        let kind = match site.kind {
+            crate::sites::Kind::Generic => "Web application",
+            crate::sites::Kind::Dp => "DP",
+        };
+        let pending = if auth == "login_required" && console.login_link(member).is_some() {
+            r##"<a href="#pending-logins">Pending trusted logins</a>"##
         } else {
             ""
         };
+        let work = portal::work_line(data, &id.to_string(), false);
         html.push_str(&format!(
-            r#"<h3 id="site-{}">{}</h3><p>Registered · Browser enabled · Native API {native}</p>"#,
-            site.site_id,
-            escape(&site.alias)
+            "<article>{heading}{form}
+<section><h4>Registration</h4><p>{kind} · {engines}</p>{fields}{save} {remove}</section>
+<section><h4>Authentication</h4>{status} {pending} {actions} {login}</section></form>
+<section><h4>Work</h4>{work}</section></article>"
         ));
-        html.push_str(&format!("<form method=\"post\" action=\"{PREFIX}/sites\"><input type=\"hidden\" name=\"site_id\" value=\"{}\"><label>Alias <input name=\"alias\" maxlength=\"300\" value=\"{}\"></label> <label>HTTPS origin <input name=\"origin\" value=\"{}\"></label> {account}<span data-auth=\"{}\">{label}</span> {actions}<button name=\"action\" value=\"update\">Save changes</button> <button name=\"action\" value=\"login\">Start or redo sign-in</button> <button name=\"action\" value=\"close\">End working session for this app across all Work</button> <button name=\"action\" value=\"remove\">Delete</button></form>", site.site_id, escape(&site.alias), escape(&site.origin), escape(auth)));
-        if console.portal.is_some() {
-            html.push_str(&portal::work_line(data, &site.site_id.to_string(), false));
-        }
     }
     html.push_str(&format!("<form method=\"post\" action=\"{PREFIX}/batch\"><label>Web application HTTPS origins (one per line) <textarea name=\"origins\"></textarea></label> <label>DP address and account (one pair per line, separated by a space) <textarea name=\"dp\"></textarea></label> <button>Add sites</button></form>"));
     if let Some(portal) = &console.portal {

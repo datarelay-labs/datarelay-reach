@@ -333,9 +333,10 @@ impl Enrollment {
         }
     }
 
-    /// Only opaque IDs, a client digest and expiry in milliseconds leave the grant store. The predicate checks the
+    /// Returns opaque grant ID, short client digest, expiry in milliseconds and allowed registered hosts.
+    /// StoredGrant has no approval timestamp or selected redirect. The predicate checks the
     /// member and invitation fingerprint captured before acquiring this lock.
-    pub fn portal_grants(&self, owns: impl Fn(&str) -> bool) -> Vec<(String, String, u64)> {
+    pub fn portal_grants(&self, owns: impl Fn(&str) -> bool) -> Vec<(String, String, u64, String)> {
         let state = self.state.lock().unwrap();
         let now = self.now();
         state
@@ -348,6 +349,13 @@ impl Enrollment {
                         r.id.clone(),
                         digest(&r.client)[..12].to_owned(),
                         r.expires.saturating_mul(1000),
+                        callback_hosts(
+                            &self.config.callbacks,
+                            state
+                                .clients
+                                .get(&r.client)
+                                .map_or(&[], |c| c.metadata.redirect_uris.as_slice()),
+                        ),
                     )
                 })
             })
@@ -1415,4 +1423,31 @@ impl Enrollment {
             true,
         )
     }
+}
+
+fn callback_hosts(policy: &CallbackPolicy, redirects: &[String]) -> String {
+    let mut hosts: Vec<_> = redirects
+        .iter()
+        .filter(|uri| policy.allowed(uri))
+        .filter_map(|uri| Url::parse(uri).ok()?.host_str().map(str::to_owned))
+        .collect();
+    hosts.sort();
+    hosts.dedup();
+    hosts.join(", ")
+}
+
+#[test]
+fn portal_metadata_only_includes_allowed_hosts() {
+    let policy = CallbackPolicy::new(&[]).unwrap();
+    assert_eq!(
+        callback_hosts(
+            &policy,
+            &[
+                "https://claude.ai/api/mcp/auth_callback".into(),
+                "https://chatgpt.com/connector/oauth/private-id".into(),
+                "https://claude.ai.invalid/secret".into(),
+            ]
+        ),
+        "chatgpt.com, claude.ai"
+    );
 }
