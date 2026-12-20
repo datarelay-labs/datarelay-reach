@@ -354,6 +354,90 @@ test("Chromium", async (t) => {
       });
     }
   }
+  for (const colorScheme of ["dark", "light"]) {
+    await p.emulateMedia({ colorScheme });
+    for (const width of [360, 390, 430, 1280]) {
+      await p.setViewportSize({ width, height: 800 });
+      for (const [name, m] of fixtures) {
+        const isPublic = ["public", "docs"].includes(m.page);
+        if (!isPublic && !m.tasks && !["login.json", "overview.json"].includes(name))
+          continue;
+        await t.test(`${name} ${colorScheme} ${width}x800`, async () => {
+          model = m;
+          await p.goto(url);
+          const root = p.locator(`#reach-root > [data-dr-theme="${colorScheme}"]`);
+          await root.waitFor();
+          if (m.nav.length && width < 768)
+            await p.waitForSelector("aside[inert],aside[aria-hidden=true]", {
+              state: "attached",
+            });
+          await geometry(p);
+          if (isPublic) {
+            const result = await root.evaluate((theme) => {
+              function background(y) {
+                for (let el = document.elementFromPoint(10, y); el; el = el.parentElement) {
+                  const color = getComputedStyle(el).backgroundColor;
+                  if (color !== "rgba(0, 0, 0, 0)") return color;
+                }
+                return null;
+              }
+              return {
+                fills: theme.getBoundingClientRect().height >= innerHeight,
+                theme: getComputedStyle(theme).backgroundColor,
+                top: background(5),
+                bottom: background(innerHeight - 5),
+              };
+            });
+            assert.ok(result.fills);
+            assert.ok(result.top);
+            assert.equal(result.top, result.theme);
+            assert.equal(result.bottom, result.theme);
+          }
+          if (m.tasks) {
+            const cards = root.locator(".dr-admin__task-grid .dr-card");
+            assert.equal(await cards.count(), m.tasks.length);
+            const defects = await cards.evaluateAll((nodes) => nodes.flatMap((card) => {
+              const bad = [];
+              for (const el of card.querySelectorAll(".dr-card__body, .dr-card__actions, [class*='__footer'], footer")) {
+                const empty = !el.childElementCount && !el.textContent.trim();
+                if (empty && getComputedStyle(el).display !== "none") bad.push(el.className);
+                if (!empty && !el.getClientRects().length) bad.push("hidden " + el.className);
+              }
+              if (card.querySelector(".dr-card__body:empty")) {
+                const header = card.querySelector(".dr-card__header");
+                const gap = card.getBoundingClientRect().bottom - header.getBoundingClientRect().bottom;
+                if (gap > parseFloat(getComputedStyle(card).borderBottomWidth) + 0.5 ||
+                    getComputedStyle(header).borderBottomWidth !== "0px")
+                  bad.push(card.querySelector(".dr-card__title").textContent);
+              }
+              return bad;
+            }));
+            assert.deepEqual(defects, []);
+          }
+          // Compare layout with Foundation's original theme min-height in the same DOM.
+          const [current, original] = await root.evaluate((theme) => {
+            const rule = [...document.styleSheets[0].cssRules].find(
+              (r) => r.selectorText === "#reach-root > .dr-theme",
+            );
+            const measure = () => [
+              document.documentElement.scrollHeight,
+              ...[...theme.children].map((el) => el.getBoundingClientRect().toJSON()),
+            ];
+            const before = measure();
+            const height = rule.style.minHeight;
+            rule.style.removeProperty("min-height");
+            const after = measure();
+            rule.style.minHeight = height;
+            return [before, after];
+          });
+          assert.deepEqual(current, original);
+          assert.deepEqual(await p.evaluate(() => window.violations), []);
+          assert.deepEqual(errors.splice(0), []);
+        });
+      }
+    }
+  }
+  await p.emulateMedia({ colorScheme: "dark" });
   await t.test("Continuation survives mount outside the model", async () => {
     await p.goto(url + "/continuation");
     const resume = p.locator("[data-dr-theme] form input[name=resume]");

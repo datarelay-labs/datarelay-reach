@@ -4,6 +4,10 @@ body {
 #reach-root {
   overflow-wrap: anywhere;
 }
+#reach-root > .dr-theme {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
 .reach-public {
   max-width: 64rem;
   margin: auto;
@@ -34,6 +38,14 @@ body {
 .reach-stack h3 {
   margin: 0;
 }
+/* Grid stretch would leave a strip below shorter, header-only cards. */
+.dr-admin__task-grid .dr-card:has(> .dr-card__body:empty) {
+  align-self: start;
+}
+.dr-admin__task-grid .dr-card__header:has(+ .dr-card__body:empty) {
+  border-bottom: 0;
+}
+.dr-admin__task-grid .dr-card__actions:empty,
 .dr-admin__task-grid .dr-card__body:empty {
   display: none;
 }
