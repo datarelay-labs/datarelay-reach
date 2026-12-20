@@ -11,7 +11,7 @@ import {createMemberChannel,hashInvitation} from "./member_channel.mjs";
 import {createDpTargetPolicy} from "./dp_target.mjs";
 import {createBrowserWorkspace} from "./browser_workspace.mjs";
 import {createBrowserMcpServer} from "./browser_mcp_server.mjs";
-import {genericLoginHtml,loginHtml} from "./native_login_view.mjs";
+import {genericLoginHtml,loginHtml,loginCss} from "./native_login_view.mjs";
 import {OPEN_FAILURE_CAUSES,openFailureMessage} from "./open_failure.mjs";
 
 const origin="https://service.example";
@@ -572,4 +572,13 @@ test("C30 a saved sign-in whose site did not answer shows the plain sentence and
  unreachable=false;
  const again=await h.get(direct.pathname+direct.search,cookie);
  assert.equal(again.status,303,again.text);
+});
+
+test("both viewers keep the address disclosure outside the origin and wrap narrow bars",()=>{
+ for(const [html,id] of [[loginHtml,"target"],[genericLoginHtml,"tab-origin"]]){
+  assert.match(html,new RegExp(`<span id="${id}" hidden></span>\\s*<button id="address-toggle" type="button" aria-controls="${id}" aria-expanded="false" hidden>Show full address</button>`,"u"));
+ }
+ assert.match(loginCss,/@media \(max-width: 560px\)\s*\{\s*#bar \{ flex-wrap: wrap/u);
+ assert.match(loginCss,/#return \{[^}]*flex: none;[^}]*min-height: 44px/u);
+ assert.match(loginCss,/overflow-wrap: anywhere;\s*display: -webkit-box;[^}]*-webkit-line-clamp: 2/u);
 });

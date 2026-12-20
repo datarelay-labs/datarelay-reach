@@ -11,7 +11,10 @@ export const loginHtml=`<!doctype html>
 <header id="bar">
   <span id="brand"><svg role="img" aria-label="DataRelay Reach logo" viewBox="0 0 24 24" width="22" height="22" focusable="false"><path d="M12 2 4 5.5v6c0 5 3.4 8.6 8 10.5 4.6-1.9 8-5.5 8-10.5v-6z" fill="#1f6feb"/><path d="m8.2 12.4 2.7 2.7 5-5.6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="brand-name">DataRelay Reach</span></span>
   <h1>Stellar Cyber sign-in</h1>
-  <span id="target" hidden></span>
+  <span id="address">
+    <span id="target" hidden></span>
+    <button id="address-toggle" type="button" aria-controls="target" aria-expanded="false" hidden>Show full address</button>
+  </span>
   <span id="state">
     <span id="readiness" role="status">Waiting for Stellar Cyber to confirm sign-in.</span>
     <span id="status" role="status">Connecting to the sign-in viewer\u2026</span>
@@ -43,7 +46,9 @@ export const genericLoginHtml=loginHtml
   .replace("This is the Web application sign-in page.","Check the sign-in tab\u2019s origin before entering credentials.")
   .replace("Waiting for Stellar Cyber to confirm sign-in.","Waiting for the approved page to load.")
   .replace("Stellar Cyber browser","Web application browser")
-  .replace('<span id="target" hidden></span>','<span id="tab-origin" hidden></span><label id="tab-choices" hidden>Sign-in tab <select id="tabs"></select></label>');
+  .replace('id="target"','id="tab-origin"')
+  .replace('aria-controls="target"','aria-controls="tab-origin"')
+  .replace('<span id="state">','<label id="tab-choices" hidden>Sign-in tab <select id="tabs"></select></label><span id="state">');
 
 export const loginCss=`
 :root { color-scheme: light dark; font-family: system-ui,sans-serif; }
@@ -57,7 +62,12 @@ body { margin: 0; display: flex; flex-direction: column; }
 @media (max-width: 760px) { #brand { display: none; } }
 #bar h1 { margin: 0; font-size: .9rem; font-weight: 600; white-space: nowrap; }
 #target, #tab-origin { max-width: 40ch; padding: .1rem .5rem; border: 1px solid #8886; border-radius: 4px; font: .85rem ui-monospace,monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#tab-choices { font-size: .85rem; }
+#address { display: flex; align-items: center; gap: .4rem; min-width: 0; }
+#address:has(> #address-toggle:not([hidden])) { min-width: 9rem; }
+#address:has(> [hidden]:first-child) { display: none; }
+#address-toggle { flex: none; font-size: .8rem; padding: .3rem; }
+#tab-choices, #tabs { min-width: 0; max-width: 100%; font-size: .85rem; }
+#tab-choices { max-width: min(100%, 18rem); overflow-wrap: anywhere; }
 #state { flex: 1; min-width: 0; display: flex; gap: .75rem; font-size: .85rem; }
 #state > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #work { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -78,6 +88,27 @@ body { margin: 0; display: flex; flex-direction: column; }
 #notice { padding: 1rem; }
 button, input { font: inherit; padding: .35rem .65rem; }
 #bar button { white-space: nowrap; }
+#input > * { min-width: 0; max-width: 100%; box-sizing: border-box; }
+#bar:has([aria-expanded="true"]) { flex-wrap: wrap; }
+#address:has([aria-expanded="true"]) { order: 1; flex: 0 0 100%; }
+#address:has([aria-expanded="true"]) > span {
+  display: block; max-width: none; white-space: normal; overflow-wrap: anywhere; flex: 1;
+}
+@media (max-width: 560px) {
+  #bar { flex-wrap: wrap; gap: .4rem; }
+  #address-toggle { max-width: 6rem; }
+  #bar #address-toggle { white-space: normal; }
+  #bar h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #return { flex: none; margin-left: auto; min-height: 44px; }
+  #address { order: 1; flex: 0 0 100%; }
+  #target, #tab-origin {
+    flex: 1; min-width: 0; max-width: none; white-space: normal; overflow-wrap: anywhere;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  }
+  #state { order: 2; flex: 0 0 100%; flex-direction: column; gap: .2rem; }
+  #state > * { white-space: normal; overflow-wrap: anywhere; }
+  #tab-choices { order: 3; max-width: 100%; }
+}
 `;
 
 const loginScriptSource=`
@@ -114,6 +145,27 @@ let needsClick = false;
 let previewing = false, previewSeq = 0;
 const flushLimitMs = 30000;
 let nextFrame, rendering = false;
+const addressToggle = document.getElementById("address-toggle");
+function expandAddress(expanded) {
+  addressToggle.setAttribute("aria-expanded",String(expanded));
+  addressToggle.textContent = expanded ? "Hide full address" : "Show full address";
+}
+function measureAddress() {
+  if (!target || target.hidden || !target.textContent) return;
+  // Measure the collapsed chip without reserving space for its own disclosure.
+  const expanded = addressToggle.getAttribute("aria-expanded") === "true";
+  expandAddress(false);
+  addressToggle.hidden = true;
+  addressToggle.hidden = target.scrollWidth <= target.clientWidth && target.scrollHeight <= target.clientHeight;
+  if (expanded && !addressToggle.hidden) expandAddress(true);
+}
+function showAddress(origin) {
+  target.textContent = target.title = origin;
+  target.hidden = false;
+  measureAddress();
+}
+addressToggle.addEventListener("click",()=>expandAddress(addressToggle.getAttribute("aria-expanded") !== "true"));
+window.addEventListener("resize",measureAddress);
 let viewportTimer, lastViewport = "", viewportBlockedUntil = 0;
 const queue = [];
 const keys = new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete",
@@ -280,11 +332,9 @@ async function connect() {
       }
       if (response.ok && response.body) {
         if (tabs && response.headers.has("x-isoc-viewer-tab")) {
-          tabOrigin.textContent = response.headers.get("x-isoc-viewer-origin") || "No committed origin";
-          tabOrigin.hidden = false;
+          showAddress(response.headers.get("x-isoc-viewer-origin") || "No committed origin");
         } else if (target && response.headers.get("x-isoc-viewer-origin")) {
-          target.textContent = response.headers.get("x-isoc-viewer-origin");
-          target.hidden = false;
+          showAddress(response.headers.get("x-isoc-viewer-origin"));
         }
         receiving();
         if (!geometry && !returning) status.textContent = waitingForImage;
@@ -526,9 +576,10 @@ async function refreshTabs() {
       return choice;
     }));
     tabOptions = options;
+    document.getElementById("tab-choices").hidden = state.tabs.length < 2;
+    measureAddress();
   }
   tabs.value = state.selected ?? "";
-  document.getElementById("tab-choices").hidden = state.tabs.length < 2;
 }
 tabs?.addEventListener("change",async()=>{
   if (stopped || returning || switching) return;

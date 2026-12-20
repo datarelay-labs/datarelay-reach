@@ -8,7 +8,7 @@ import express from "../mcp/node_modules/express/index.js";
 import {createNativeHumanChannel} from "../mcp/native_human_channel.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 
-async function viewerFixture(t,{width,height,siteOrigin="https://docs.example"}){
+async function viewerFixture(t,{width,height,siteOrigin="https://docs.example",isMobile=false,deviceScaleFactor=1,hasTouch=false,generic=false}){
  const {key,cert,pin}=await createRelayCertificate();
  const app=express(),server=https.createServer({key,cert},app);
  const controller=new AbortController();
@@ -29,9 +29,11 @@ async function viewerFixture(t,{width,height,siteOrigin="https://docs.example"})
    produceFrame=()=>onFrame({data:jpeg,viewportWidth:640,viewportHeight:480});
   },stop:async()=>{}},
   mouse:{click:async(x,y)=>{clicks.push([x,y]);},wheel:async()=>{}},keyboard:{press:async()=>{},type:async()=>{}}};
- const lease=channel.attach({page,owner:"owner-a",signal:controller.signal,returnControl:async()=>{handbacks++;return true;},
+ const entries=[{id:"first",page,origin:siteOrigin},{id:"second",page:{},origin:worstOrigin}];
+ const tabs=generic?{list:()=>entries,find:p=>entries.find(e=>e.page===p),get:id=>entries.find(e=>e.id===id),subscribe:()=>()=>{}}:null;
+ const lease=channel.attach({page,generic,tabs,owner:"owner-a",signal:controller.signal,returnControl:async()=>{handbacks++;return true;},
   ...(siteOrigin?{origin:siteOrigin}:{})});
- const context=await browser.newContext({serviceWorkers:"block",viewport:{width,height}});
+ const context=await browser.newContext({serviceWorkers:"block",isMobile,deviceScaleFactor,hasTouch,viewport:{width,height}});
  await context.addCookies([{name:"owner",value:"owner-a",url:origin}]);
  const view=await context.newPage();
  await view.goto(origin+"/native-login/"+lease.id+"/");
@@ -93,4 +95,56 @@ test("the viewer keeps working after the window is resized",{timeout:40000},asyn
  },null,{timeout:5000});
  const screen=await box(view,"#screen");
  assert.ok(screen.height>=500*0.7,"the resized screen still uses most of the height, got "+screen.height);
+});
+
+const shortOrigin="https://docs.example";
+const longOrigin="https://very-long-subdomain-name.regional-department.example-organization.internal.example.com:8443";
+const worstOrigin="https://"+Array(4).fill("a".repeat(62)).join(".");
+for(const width of [320,360,390,430,1280]){
+ for(const [kind,siteOrigin] of Object.entries({short:shortOrigin,long:longOrigin,worst:worstOrigin,...(width===390?{generic:longOrigin}:{})})){
+  test(`viewer at ${width}px with ${kind} origin`,{timeout:40000},async t=>{
+   const mobile=width<=560,generic=kind==="generic";
+   const {view,handbacks}=await viewerFixture(t,{width,height:850,siteOrigin,generic,isMobile:mobile,deviceScaleFactor:mobile?2:1,hasTouch:mobile});
+   if(generic)await view.locator("#tab-choices select").waitFor();
+   const chip=view.locator(generic?"#tab-origin":"#target"),toggle=view.locator("#address-toggle");
+   const fits=async()=>assert.ok(await view.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth));
+   const clipped=()=>chip.evaluate(e=>e.scrollHeight>e.clientHeight||e.scrollWidth>e.clientWidth);
+   await fits();
+   assert.equal(await chip.textContent(),siteOrigin);
+   assert.equal(await chip.getAttribute("title"),siteOrigin);
+   assert.equal(await clipped(),kind!=="short");
+   assert.equal(await toggle.isVisible(),kind!=="short");
+   if(kind==="short")assert.equal(await chip.innerText(),siteOrigin);
+   else {
+    await toggle.click();
+    assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+    assert.equal(await clipped(),false);
+    assert.equal(await chip.textContent(),siteOrigin);
+    await fits();
+    await toggle.click();
+    assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+    assert.equal(await clipped(),true);
+   }
+   await view.locator("#return:enabled").waitFor();
+   const button=await box(view,"#return");
+   assert.ok(button.x>=0&&button.x+button.width<=width&&button.y>=0&&button.y+button.height<=850,JSON.stringify(button));
+   if(mobile)assert.ok(button.height>=44);
+   await Promise.all([view.waitForResponse(r=>r.url().endsWith("/return")),view.mouse.click(button.x+button.width/2,button.y+button.height/2)]);
+   assert.equal(handbacks(),1);
+  });
+ }
+}
+
+test("the disclosure follows actual clipping across the mobile breakpoint",async t=>{
+ const siteOrigin="https://regional-department.example-organization.example";
+ const {view}=await viewerFixture(t,{width:1280,height:850,siteOrigin});
+ const toggle=view.locator("#address-toggle");
+ await toggle.click();
+ await view.setViewportSize({width:390,height:850});
+ await toggle.waitFor({state:"hidden"});
+ assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+ assert.equal(await view.locator("#target").innerText(),siteOrigin);
+ await view.setViewportSize({width:1280,height:850});
+ await toggle.waitFor();
+ assert.equal(await toggle.getAttribute("aria-expanded"),"false");
 });
