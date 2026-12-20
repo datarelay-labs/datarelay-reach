@@ -825,7 +825,7 @@ fn render_sites(
         let (_, line) = portal::work_facts(data, &id.to_string(), false);
         model.site(
             &site,
-            format!("{kind} · {engines}"),
+            engines.clone(),
             auth,
             label,
             line.clone(),
@@ -844,7 +844,7 @@ fn render_sites(
         let targets = portal.desktop_targets(member);
         for t in &targets {
             let (state, work) = portal::work_facts(data, &t.id, true);
-            model.card(None,format!("IronRDP · {}",t.alias),vec![Block::new("Registration",vec![t.alias.clone(),"Independent of Browser. Sign in to a desktop target from a Work that your AI client opened.".into()],vec![]),Block::new("Authentication",vec![state],vec![]),Block::new("Work",vec![work],vec![])]);
+            model.desktop_registration(t, state, work);
         }
         html.push_str(&portal::desktop_section(&targets, data));
     }

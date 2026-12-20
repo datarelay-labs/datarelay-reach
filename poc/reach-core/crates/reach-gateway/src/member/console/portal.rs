@@ -840,16 +840,10 @@ fn summary(
                 let state = c
                     .workspace
                     .site_status(&a.member, &site.site_id.to_string());
+                readiness.push(Block::readiness(&site, state.unwrap_or("unverified")));
                 if state == Some("ready") {
                     ready += 1
                 } else {
-                    let mut b = Block::new(
-                        &site.alias,
-                        vec![state.unwrap_or("unverified").into()],
-                        vec![],
-                    );
-                    b.link(&site.alias, format!("{PREFIX}/#site-{}", site.site_id));
-                    readiness.push(b);
                     attention.push_str(&format!(
                         r#"<li><a href="{PREFIX}/#site-{}">{}</a> · {}</li>"#,
                         site.site_id,

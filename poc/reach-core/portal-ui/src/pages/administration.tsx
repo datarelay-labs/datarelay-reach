@@ -1,22 +1,31 @@
-import type { ComponentProps } from "react";
-import { AdministrationHub, EmptyState } from "@datarelay-labs/foundation";
+import { Grid, PageSection, StatusPill } from "../ui";
+import {
+  ADMINISTRATION_CORE_GROUPS,
+  Card,
+  effectiveAdministrationAvailability,
+  validateAdministrationHub,
+  type AdministrationCoreTask,
+  EmptyState,
+} from "@datarelay-labs/foundation";
 import type { Task } from "../model";
 
-type HubTask = ComponentProps<typeof AdministrationHub>["tasks"][number];
+type HubTask = AdministrationCoreTask;
 type GroupId = HubTask["groupId"];
 
-// The Core owns the four groups and their order; the Hub only presents them. An unknown
-// group is a contract break, so it fails closed instead of being shown under another one.
-const GROUP_IDS: Record<string, GroupId> = {
-  "Access & Security": "access-security",
-  "Platform & Network": "platform-network",
-  "Lifecycle & Recovery": "lifecycle-recovery",
-  "Operations & Audit": "operations-audit",
-};
+// Only the casing of the gateway labels differs from the rc.4 metadata.
+const GROUP_IDS = new Map(
+  ADMINISTRATION_CORE_GROUPS.map((group) => [
+    group.title.toLowerCase(),
+    group.id,
+  ]),
+);
 const ADMINISTRATION_PATH = "/native-login/member/portal/administration";
 
 function slug(label: string): string {
-  return label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
 // A member can only read this view. Read-only stays "view" (no Open or Manage action is
@@ -24,8 +33,9 @@ function slug(label: string): string {
 // unavailable, so nothing unsupported is presented as working.
 export function toHubTasks(tasks: Task[]): HubTask[] {
   return tasks.map((task) => {
-    const groupId = GROUP_IDS[task.group];
-    if (!groupId) throw new Error("unknown administration group: " + task.group);
+    const groupId = GROUP_IDS.get(task.group.toLowerCase());
+    if (!groupId)
+      throw new Error("unknown administration group: " + task.group);
     const id = slug(task.label);
     return {
       id,
@@ -41,12 +51,41 @@ export function toHubTasks(tasks: Task[]): HubTask[] {
 
 export function Administration({ tasks }: { tasks: Task[] }) {
   if (!tasks.length) return <EmptyState title="Administration unavailable" />;
+  const catalog = toHubTasks(tasks);
+  validateAdministrationHub({ productId: "reach", tasks: catalog });
   return (
-    <AdministrationHub
-      productId="reach"
-      tasks={toHubTasks(tasks)}
-      showUnavailable
-      showHeader={false}
-    />
+    <Grid columns={2}>
+      {ADMINISTRATION_CORE_GROUPS.map(({ id, title }) => (
+        <div key={id} data-group-id={id}>
+          <PageSection title={title} description={descriptions[id]}>
+            {catalog
+              .filter((task) => task.groupId === id)
+              .map((task) => (
+                <Card key={task.id}>
+                  <div className="reach-stack">
+                    <div className="reach-line">
+                      <h3>{task.label}</h3>
+                      <StatusPill
+                        label={effectiveAdministrationAvailability(
+                          task,
+                        ).replaceAll("_", " ")}
+                      />
+                    </div>
+                    <div>{task.description}</div>
+                  </div>
+                </Card>
+              ))}
+          </PageSection>
+        </div>
+      ))}
+    </Grid>
   );
 }
+
+const descriptions: Record<GroupId, string> = {
+  "access-security": "Your sign-in and AI connections.",
+  "platform-network": "Engines running on this deployment.",
+  "lifecycle-recovery": "Operators manage backup and recovery.",
+  "operations-audit":
+    "Your Work capacity. Only operators can access audit records.",
+};

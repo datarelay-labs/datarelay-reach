@@ -75,7 +75,165 @@
   "empty": "No items available.",
   "cards": [
     {
-      "title": "Example",
+      "title": "Sales analytics",
+      "sections": [
+        {
+          "title": "Registration",
+          "lines": [
+            "DP · Browser enabled · Native API unavailable",
+            "Requested DP account analyst (not identity proof)"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site2"
+                },
+                {
+                  "name": "action",
+                  "value": "update"
+                }
+              ],
+              "submit": {
+                "label": "Save changes",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "name": "alias",
+                  "label": "Alias",
+                  "required": false,
+                  "value": "Sales analytics"
+                },
+                {
+                  "name": "origin",
+                  "label": "HTTPS origin",
+                  "required": false,
+                  "value": "https://sales.example.invalid"
+                }
+              ]
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site2"
+                },
+                {
+                  "name": "action",
+                  "value": "test"
+                }
+              ],
+              "submit": {
+                "label": "Test destination",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site2"
+                },
+                {
+                  "name": "action",
+                  "value": "remove"
+                }
+              ],
+              "submit": {
+                "label": "Delete",
+                "variant": "primary"
+              }
+            }
+          ],
+          "kind": "DP",
+          "engines": "Browser enabled · Native API unavailable"
+        },
+        {
+          "title": "Authentication",
+          "lines": [],
+          "auth": "ready",
+          "badge": {
+            "label": "Signed in",
+            "tone": "success"
+          },
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site2"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                }
+              ],
+              "submit": {
+                "label": "Start or redo sign-in",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site2"
+                },
+                {
+                  "name": "action",
+                  "value": "disconnect"
+                }
+              ],
+              "submit": {
+                "label": "Disconnect and forget saved sign-in",
+                "variant": "primary"
+              }
+            }
+          ]
+        },
+        {
+          "title": "Work",
+          "lines": [
+            "1 open Work · Report"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site2"
+                },
+                {
+                  "name": "action",
+                  "value": "close"
+                }
+              ],
+              "submit": {
+                "label": "End working session for this app across all Work",
+                "variant": "primary"
+              }
+            }
+          ]
+        }
+      ],
+      "id": "site-site2"
+    },
+    {
+      "title": "Incident reports",
       "sections": [
         {
           "title": "Registration",
@@ -105,13 +263,13 @@
                   "name": "alias",
                   "label": "Alias",
                   "required": false,
-                  "value": "Example"
+                  "value": "Incident reports"
                 },
                 {
                   "name": "origin",
                   "label": "HTTPS origin",
                   "required": false,
-                  "value": "https://example.invalid"
+                  "value": "https://reports.example.invalid"
                 }
               ]
             },
@@ -151,15 +309,17 @@
                 "variant": "primary"
               }
             }
-          ]
+          ],
+          "kind": "Web application",
+          "engines": "Browser enabled · Native API unavailable"
         },
         {
           "title": "Authentication",
           "lines": [],
           "auth": "login_required",
           "badge": {
-            "tone": "warning",
-            "label": "Sign-in required"
+            "label": "Sign-in in progress. Open the trusted login below, or start again.",
+            "tone": "warning"
           },
           "forms": [
             {
@@ -203,7 +363,7 @@
         {
           "title": "Work",
           "lines": [
-            "Waiting for the person"
+            "No open Work"
           ],
           "forms": [
             {
@@ -230,27 +390,187 @@
       "id": "site-site1"
     },
     {
-      "title": "IronRDP · Office",
+      "title": "Regional archive AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "sections": [
         {
           "title": "Registration",
           "lines": [
-            "Desktop target"
-          ]
+            "Web application · Browser enabled · Native API unavailable"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site3"
+                },
+                {
+                  "name": "action",
+                  "value": "update"
+                }
+              ],
+              "submit": {
+                "label": "Save changes",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "name": "alias",
+                  "label": "Alias",
+                  "required": false,
+                  "value": "Regional archive AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                },
+                {
+                  "name": "origin",
+                  "label": "HTTPS origin",
+                  "required": false,
+                  "value": "https://regionalarchive.regionalarchive.regionalarchive.regionalarchive.regionalarchive.regionalarchive.regionalarchive.regionalarchive.regionalarchive.example.invalid"
+                }
+              ]
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site3"
+                },
+                {
+                  "name": "action",
+                  "value": "test"
+                }
+              ],
+              "submit": {
+                "label": "Test destination",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site3"
+                },
+                {
+                  "name": "action",
+                  "value": "remove"
+                }
+              ],
+              "submit": {
+                "label": "Delete",
+                "variant": "primary"
+              }
+            }
+          ],
+          "kind": "Web application",
+          "engines": "Browser enabled · Native API unavailable"
         },
         {
           "title": "Authentication",
-          "lines": [
-            "One-use desktop sign-in"
+          "lines": [],
+          "auth": "expired",
+          "badge": {
+            "label": "Session expired. Use Start or redo sign-in.",
+            "tone": "warning"
+          },
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site3"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                }
+              ],
+              "submit": {
+                "label": "Start or redo sign-in",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site3"
+                },
+                {
+                  "name": "action",
+                  "value": "disconnect"
+                }
+              ],
+              "submit": {
+                "label": "Disconnect and forget saved sign-in",
+                "variant": "primary"
+              }
+            }
           ]
         },
         {
           "title": "Work",
           "lines": [
-            "Disconnected"
+            "No open Work"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/sites",
+              "fields": [
+                {
+                  "name": "site_id",
+                  "value": "site3"
+                },
+                {
+                  "name": "action",
+                  "value": "close"
+                }
+              ],
+              "submit": {
+                "label": "End working session for this app across all Work",
+                "variant": "primary"
+              }
+            }
           ]
         }
-      ]
+      ],
+      "id": "site-site3"
+    },
+    {
+      "title": "IronRDP · Office",
+      "sections": [
+        {
+          "title": "Registration",
+          "lines": [
+            "Office",
+            "Independent of Browser. Sign in from an open Work."
+          ],
+          "kind": "Desktop target"
+        },
+        {
+          "title": "Authentication",
+          "lines": [
+            "No desktop session"
+          ]
+        },
+        {
+          "title": "Work",
+          "lines": [
+            "No open Work"
+          ]
+        }
+      ],
+      "id": "desktop-office"
     },
     {
       "title": "Register applications",

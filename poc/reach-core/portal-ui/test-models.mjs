@@ -10,6 +10,15 @@ const files = readdirSync(dir).filter(name => name.endsWith(".json"));
 for (const name of files) {
   const model = JSON.parse(readFileSync(dir + "/" + name, "utf8"));
   assert.ok(validate(model), name + JSON.stringify(validate.errors));
+  assert.doesNotMatch(JSON.stringify(model), /"(?:cookie|token|access_token|refresh_token|resume)"\s*:/i, name);
+  if (model.page === "applications") {
+    for (const card of model.cards.filter(c => c.id?.startsWith("site-"))) {
+      const [registration, authentication] = card.sections;
+      assert.ok(registration.kind && registration.engines && authentication.auth, name);
+      assert.ok(registration.forms.every(f => f.fields.some(x =>
+        x.name === "site_id" && "site-" + x.value === card.id)), name);
+    }
+  }
   pages.add(model.page);
 }
 assert.equal(pages.size, 10);

@@ -34,6 +34,8 @@ for (const change of [
   { path: "https://example.invalid/" },
 ])
   invalid.push({ ...overview, attention: { ...overview.attention, ...change } });
+for (const change of [{kind:"unknown"}, {engines:""}, {engines:"a".repeat(257)}, {unknown:true}])
+  invalid.push({...overview, readiness:[{...overview.readiness[0], ...change}]});
 test("schema", () => {
   const validate = new Ajv().compile(json("model.schema.json"));
   assert.equal(fixtures.length, 30);
@@ -63,8 +65,7 @@ function forms(m) {
     all.push(...(b.forms ?? []));
   return all.filter(Boolean);
 }
-async function checkForms(p, m) {
-  const expected = forms(m);
+async function checkForms(p, m, expected = forms(m)) {
   const submitted = await p.evaluate(() => {
     const results = [];
     document.addEventListener("submit", (e) => {
@@ -115,6 +116,68 @@ async function checkForms(p, m) {
     }),
   );
 }
+async function checkApplications(p, m, width) {
+  const apps = m.cards.filter(c => c.sections[0]?.title === "Registration");
+  const list = p.locator(".reach-master"), detail = p.locator(".reach-detail");
+  const links = list.locator("li a");
+  assert.equal(await links.count(), apps.length);
+  assert.equal(await list.locator("li form").count(), 0);
+  assert.equal(await list.locator("form:visible").count(), 0);
+  const shared = forms({...m, cards:m.cards.filter(c => !apps.includes(c))});
+  if (!apps.length) {
+    assert.equal(await detail.count(), 0);
+    assert.ok((await list.innerText()).includes(shared.length > 1 ? "No registered applications." : m.empty));
+    return checkForms(p,m,shared);
+  }
+  assert.equal(await detail.isVisible(), width >= 768);
+  if (width >= 768) {
+    assert.equal(await detail.locator("h2").innerText(), apps[1].title);
+    const left = await list.boundingBox(), right = await detail.boundingBox();
+    assert.ok(left.x + left.width <= right.x);
+  }
+  await list.locator("summary").click();
+  await geometry(p);
+  await list.locator("summary").click();
+  for (const [i,app] of apps.entries()) {
+    await links.nth(i).click();
+    const id = app.id.replace(/^site-/, "");
+    assert.equal(new URL(p.url()).searchParams.get("app"), id);
+    assert.equal(await list.isVisible(), width >= 768);
+    assert.equal(await detail.locator("h2").innerText(), app.title.replace(/^IronRDP · /,""));
+    assert.deepEqual(await detail.locator("h3").allTextContents(), app.sections.map(s => s.title));
+    assert.equal(await detail.locator("input:visible,textarea:visible,.dr-button--danger:visible").count(), 0);
+    const [r,a,w] = app.sections;
+    const expected = [...shared];
+    if (r.forms) {
+      assert.equal(await p.locator("#"+app.id+" [data-auth]").getAttribute("data-auth"), a.auth);
+      const primary = a.auth !== "ready";
+      assert.equal(await detail.locator("header .dr-button--primary").count(), Number(primary));
+      if (primary) expected.push(a.forms[0]);
+      expected.push(r.forms[0],r.forms[1],...a.forms,...w.forms,r.forms[2]);
+      for (const summary of await detail.locator("summary").all()) {
+        await summary.focus();
+        await p.keyboard.press("Enter");
+        assert.ok(await summary.evaluate(el => el.parentElement.open));
+        await p.keyboard.press("Tab");
+        assert.ok(await summary.evaluate(el => el.parentElement.contains(document.activeElement)));
+      }
+      assert.equal(await detail.locator(".reach-menu .dr-button--danger:visible").count(), 3);
+    }
+    await geometry(p);
+    await checkForms(p,m,expected);
+    if (width < 768) {
+      await p.locator(".reach-back").click();
+      assert.ok(await list.isVisible());
+      assert.ok(!await detail.isVisible());
+    }
+  }
+  await p.goBack();
+  await p.waitForFunction(() => document.querySelector(".reach-detail h2").textContent ===
+    (innerWidth < 768 ? "Office" : document.querySelectorAll(".reach-master li a")[2].textContent));
+  await p.goForward();
+  await p.waitForFunction(() => innerWidth < 768 ? !document.querySelector(".reach-detail").offsetWidth :
+    document.querySelector(".reach-detail h2").textContent === "Office");
+}
 async function geometry(p) {
   const failures = await p.evaluate(() => {
     const bad = [];
@@ -124,7 +187,7 @@ async function geometry(p) {
       document.documentElement.clientWidth
     )
       bad.push("document overflow");
-    for (const x of document.querySelectorAll("button,a,input,textarea")) {
+    for (const x of document.querySelectorAll("button,a,input,textarea,summary")) {
       if (!x.getClientRects().length || x.closest("[inert],[aria-hidden=true]"))
         continue;
       if (x.matches(".dr-shell__skip-link")) x.focus();
@@ -157,6 +220,12 @@ async function geometry(p) {
         )
           bad.push("clipped " + x.tagName);
       }
+    }
+    for (const el of document.querySelectorAll("h1,h2,h3,.reach-width *,.dr-auth-layout *")) {
+      if (!el.getClientRects().length || el.closest("[inert],[aria-hidden=true]") ||
+          ![...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) continue;
+      if (el.clientWidth && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1))
+        bad.push(["text overflow", el.className, el.clientWidth, el.scrollWidth]);
     }
     previous.focus();
     return bad;
@@ -222,7 +291,7 @@ test("Chromium", async (t) => {
     );
   });
   const url = "http://127.0.0.1:" + server.address().port;
-  for (const width of [360, 390, 430, 1280]) {
+  for (const width of [360, 390, 430, 768, 1024, 1280, 2576]) {
     await p.setViewportSize({ width, height: 840 });
     for (const [name, m] of fixtures) {
       await t.test(name + " " + width, async () => {
@@ -238,19 +307,22 @@ test("Chromium", async (t) => {
             timeout: 2000,
           });
         assert.equal(await p.locator("#fallback").count(), 0);
+        assert.equal(await p.locator("h1").count(), 1);
         assert.equal(await p.locator("h1").innerText(), m.title);
+        const levels = await p.locator("h1:visible,h2:visible,h3:visible").evaluateAll(nodes => nodes.map(n => Number(n.tagName[1])));
+        for (let i=1;i<levels.length;i++) assert.ok(levels[i] <= levels[i-1]+1);
         if (m.nav.length || m.page === "login") {
           const brand = m.page === "login" ? ".dr-auth-layout__product" : ".dr-shell__product-name";
           assert.equal(await p.locator(brand).textContent(), "Reach");
           assert.equal(await p.locator(".dr-auth-layout__product-subtitle, .dr-shell__product-subtitle").textContent(), "Member portal");
         }
         if (m.page === "overview") {
-          const cards = p.locator(".reach-stats .dr-card");
+          const cards = p.locator('[data-columns="3"] .dr-card');
           assert.equal(await cards.count(), m.stats ? 3 : 0);
           if (m.stats) {
             const boxes = await cards.evaluateAll(xs => xs.map(x => x.getBoundingClientRect().toJSON()));
             for (const [i, stat] of m.stats.entries()) {
-              assert.equal(await cards.nth(i).locator(".dr-card__title").innerText(), stat.label);
+              assert.equal(await cards.nth(i).locator(".reach-label").innerText(), stat.label);
               assert.equal(await cards.nth(i).locator("strong").innerText(), stat.value);
               if (stat.detail) assert.ok((await cards.nth(i).innerText()).includes(stat.detail));
               if (i && width < 768) {
@@ -259,17 +331,19 @@ test("Chromium", async (t) => {
               } else if (i) assert.equal(boxes[i].top, boxes[0].top);
             }
           }
-          const warning = p.locator(".dr-alert--warning").filter({ hasText: "Sign-in needed for" });
+          const warning = p.locator(".reach-width > .dr-card").filter({ hasText: "Sign-in needed for" });
           const needed = m.readiness.some(b => b.lines.includes("login_required"));
           assert.equal(await warning.count(), Number(needed));
           if (needed) {
-            assert.ok((await warning.innerText()).includes(m.attention.text));
-            assert.equal(await warning.locator("a").getAttribute("href"), m.attention.path);
-            assert.ok(await p.getByText("Sign-in required", { exact: true }).isVisible());
+            assert.ok((await warning.innerText()).includes(m.attention.title));
+            assert.equal(await warning.locator(".dr-button--primary").count(), 1);
+            assert.ok((await warning.boundingBox()).y < (await cards.first().boundingBox()).y);
+            assert.equal(await warning.locator("a").getAttribute("href"), m.readiness.find(b => b.auth === "login_required").links[0].path);
+            assert.ok(await p.getByText("Sign-in needed", { exact: true }).isVisible());
           }
         }
         if (m.tasks) {
-          const tasks = p.locator(".dr-admin__task-grid .dr-card");
+          const tasks = p.locator("[data-group-id] .dr-card");
           assert.equal(await tasks.count(), m.tasks.length);
           assert.equal(await tasks.locator(".dr-card__body:empty:visible").count(), 0);
           for (const [i, task] of m.tasks.entries()) {
@@ -281,11 +355,20 @@ test("Chromium", async (t) => {
         if (m.page === "target" && m.subtitle)
           assert.ok((await p.locator(".dr-alert--info").allTextContents()).includes(m.subtitle));
         const headings = await p.locator("h2").allTextContents();
-        if (m.cards)
+        if (m.page === "overview") {
+          assert.deepEqual(headings, [...(m.attention ? [m.attention.title] : []), "Application readiness"]);
+          const rows = p.locator(".reach-list li");
+          assert.equal(await rows.count(), m.readiness.length);
+          for (const [i,row] of m.readiness.entries()) {
+            const text = await rows.nth(i).textContent();
+            assert.ok(text.includes(row.title) && text.includes(row.kind));
+            assert.equal(await rows.nth(i).locator("a").getAttribute("href"), row.links[0].path);
+          }
+          if (m.stats && !m.readiness.length) assert.ok(await p.getByText("No registered applications.").isVisible());
+        } else if (m.cards && m.page !== "applications")
           assert.deepEqual(headings, [
             ...(m.address ? ["Common MCP endpoint"] : []),
             ...m.cards.map((c) => c.title),
-            ...(m.readiness?.length ? ["Readiness"] : []),
           ]);
         if (m.tasks && !m.tasks.length) {
           assert.equal(await p.locator("[data-testid=foundation-administration-hub]").count(), 0);
@@ -299,11 +382,22 @@ test("Chromium", async (t) => {
             "Lifecycle & recovery",
             "Operations & audit",
           ]);
-          assert.equal(await p.locator("[data-testid=foundation-administration-hub]").count(), 1);
-          assert.equal(await p.locator(".dr-admin-hub__group").count(), 4);
-          // Members can only read this view: no Open or Manage action may be offered.
-          assert.equal(await p.locator(".dr-admin-hub button").count(), 0);
-          assert.equal(await p.locator(".dr-admin-hub a").count(), 0);
+          const groups = p.locator("[data-group-id]");
+          assert.equal(await groups.count(), 4);
+          assert.equal(await groups.locator("button,a,input,select,textarea,summary,[role=button]").count(), 0);
+          const boxes = await groups.evaluateAll(xs => xs.map(x => x.getBoundingClientRect().toJSON()));
+          if (width >= 1024) {
+            assert.equal(boxes[0].top, boxes[1].top);
+            assert.equal(boxes[2].top, boxes[3].top);
+            assert.ok(boxes[1].left >= boxes[0].right && boxes[2].top >= boxes[0].bottom);
+            assert.equal(boxes[0].left, boxes[2].left);
+            assert.equal(boxes[1].left, boxes[3].left);
+          }
+          if (width <= 767) for (const [i,box] of boxes.entries()) {
+            assert.equal(box.left, boxes[0].left);
+            if (i) assert.ok(box.top >= boxes[i-1].bottom);
+          }
+          assert.doesNotMatch(await p.locator("body").innerText(), /TLS, platform accounts|Display timezone|Retention policy|Configuration history/);
           // Every task stays in the group the Core put it in, with the Core's own text.
           const ids = {
             "Access & Security": "access-security",
@@ -312,7 +406,7 @@ test("Chromium", async (t) => {
             "Operations & Audit": "operations-audit",
           };
           for (const task of m.tasks) {
-            const group = p.locator(`.dr-admin-hub__group[data-group-id="${ids[task.group]}"]`);
+            const group = p.locator(`[data-group-id="${ids[task.group]}"]`);
             const text = await group.locator(".dr-card", { hasText: task.label }).textContent();
             assert.ok(text.includes(task.description));
             assert.ok(text.includes(task.availability.replace("_", " ")));
@@ -329,7 +423,7 @@ test("Chromium", async (t) => {
               m.notice.text,
             ),
           );
-        for (const b of m.cards?.flatMap((c) => c.sections) ?? [])
+        if (!["applications", "overview"].includes(m.page)) for (const b of m.cards?.flatMap((c) => c.sections) ?? [])
           assert.ok(
             (await p.locator("h3").allTextContents()).includes(b.title),
           );
@@ -351,7 +445,8 @@ test("Chromium", async (t) => {
             timeout: 2000,
           });
         }
-        await checkForms(p, m);
+        if (m.page === "applications") await checkApplications(p, m, width);
+        else await checkForms(p, m);
         if (m.address) {
           await p.locator("#copy-mcp").click();
           await p.waitForFunction(
@@ -385,11 +480,11 @@ test("Chromium", async (t) => {
   }
   for (const colorScheme of ["dark", "light"]) {
     await p.emulateMedia({ colorScheme });
-    for (const width of [360, 390, 430, 1280]) {
+    for (const width of [360, 390, 430, 768, 1024, 1280, 2576]) {
       await p.setViewportSize({ width, height: 800 });
       for (const [name, m] of fixtures) {
         const isPublic = ["public", "docs"].includes(m.page);
-        if (!isPublic && !m.tasks && !["login.json", "overview.json"].includes(name))
+        if (!isPublic && !m.tasks && !["login.json", "overview.json", "applications.json"].includes(name))
           continue;
         await t.test(`${name} ${colorScheme} ${width}x800`, async () => {
           model = m;
@@ -423,7 +518,7 @@ test("Chromium", async (t) => {
             assert.equal(result.bottom, result.theme);
           }
           if (m.tasks) {
-            const cards = root.locator(".dr-admin__task-grid .dr-card");
+            const cards = root.locator("[data-group-id] .dr-card");
             assert.equal(await cards.count(), m.tasks.length);
             const defects = await cards.evaluateAll((nodes) => nodes.flatMap((card) => {
               const bad = [];
@@ -467,6 +562,31 @@ test("Chromium", async (t) => {
     }
   }
   await p.emulateMedia({ colorScheme: "dark" });
+  await t.test("Sign-in pair stays centered and detects the original layout", async () => {
+    model = login;
+    await p.goto(url);
+    await p.waitForSelector(".dr-auth-card");
+    for (const width of [1280,1920,2576]) {
+      await p.setViewportSize({width,height:900});
+      const [current, original, restored] = await p.evaluate(() => {
+        const rule = [...document.styleSheets[0].cssRules].flatMap(r => [...(r.cssRules ?? [])])
+          .find(r => r.selectorText === ".dr-auth-layout" && r.style.justifyContent === "center");
+        const measure = () => Math.abs(document.querySelector(".dr-auth-layout__identity").getBoundingClientRect().left -
+          (innerWidth - document.querySelector(".dr-auth-card").getBoundingClientRect().right));
+        const before = measure();
+        const css = rule.style.cssText;
+        let originalGap;
+        try {
+          rule.style.cssText = "";
+          originalGap = measure();
+        } finally { rule.style.cssText = css; }
+        return [before, originalGap, measure()];
+      });
+      assert.ok(current <= 2 && restored <= 2);
+      assert.ok(original > 2, "Old layout must fail centering at " + width);
+      await geometry(p);
+    }
+  });
   await t.test("Continuation survives mount outside the model", async () => {
     await p.goto(url + "/continuation");
     const resume = p.locator("[data-dr-theme] form input[name=resume]");

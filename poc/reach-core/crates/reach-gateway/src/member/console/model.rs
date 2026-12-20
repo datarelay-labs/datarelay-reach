@@ -126,6 +126,10 @@ pub(super) struct Block {
     #[serde(skip_serializing_if = "Option::is_none")]
     auth: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engines: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     badge: Option<Value>,
 }
 impl Block {
@@ -136,6 +140,19 @@ impl Block {
             forms,
             ..Default::default()
         }
+    }
+    fn site_kind(site: &crate::sites::Site) -> &'static str {
+        match site.kind {
+            crate::sites::Kind::Generic => "Web application",
+            crate::sites::Kind::Dp => "DP",
+        }
+    }
+    pub fn readiness(site: &crate::sites::Site, state: &str) -> Self {
+        let mut row = Self::new(&site.alias, vec![state.into()], vec![]);
+        row.kind = Some(Self::site_kind(site));
+        row.auth = Some(state.into());
+        row.link(&site.alias, format!("{PREFIX}/?app={}", site.site_id));
+        row
     }
     pub fn link(&mut self, label: &str, path: String) {
         self.links.push(json!({"label":label,"path":path}))
@@ -335,13 +352,13 @@ impl Model {
     ) {
         let id = site.site_id.to_string();
         let post = |op, label| Post::site(&id, op, label);
-        let mut lines = vec![engines];
+        let mut lines = vec![format!("{} · {engines}", Block::site_kind(site))];
         if let Some(account) = &site.account {
             lines.push(format!(
                 "Requested DP account {account} (not identity proof)"
             ))
         }
-        let registration = Block::new(
+        let mut registration = Block::new(
             "Registration",
             lines,
             vec![
@@ -352,6 +369,8 @@ impl Model {
                 post("remove", "Delete"),
             ],
         );
+        registration.kind = Some(Block::site_kind(site));
+        registration.engines = Some(engines);
         let mut authentication = Block::new(
             "Authentication",
             vec![],
@@ -444,6 +463,28 @@ impl Model {
         }
         self.card(None, format!("IronRDP · {}", d.alias), vec![b]);
     }
+    pub fn desktop_registration(
+        &mut self,
+        target: &portal::DesktopTarget,
+        state: String,
+        work: String,
+    ) {
+        let mut registration = Block::new(
+            "Registration",
+            vec![target.alias.clone(), "Independent of Browser. Sign in to a desktop target from a Work that your AI client opened.".into()],
+            vec![],
+        );
+        registration.kind = Some("Desktop target");
+        self.card(
+            Some(format!("desktop-{}", target.id)),
+            format!("IronRDP · {}", target.alias),
+            vec![
+                registration,
+                Block::new("Authentication", vec![state], vec![]),
+                Block::new("Work", vec![work], vec![]),
+            ],
+        );
+    }
     pub fn overview(
         &mut self,
         registered: usize,
@@ -454,9 +495,14 @@ impl Model {
     ) {
         let grants = data.grants.len();
         let works = data.works.len();
-        // Ready aliases are absent from the overview fallback.
+        let ready_names = labels(
+            readiness
+                .iter()
+                .filter(|b| b.auth.as_deref() == Some("ready"))
+                .map(|b| b.title.as_str()),
+        );
         self.stats = Some([
-            stat("Ready applications", ready, String::new()),
+            stat("Ready applications", ready, ready_names),
             stat(
                 "Connected AI clients",
                 grants,
@@ -523,6 +569,13 @@ impl Model {
         }
         b.link("Evidence", path("files"));
         self.card(None, "Overview", vec![b]);
+        for target in &data.desktop_targets {
+            let (state, _) = portal::work_facts(Some(data), &target.id, true);
+            let mut row = Block::new(&target.alias, vec![state], vec![]);
+            row.kind = Some("Desktop target");
+            row.link(&target.alias, format!("{PREFIX}/#desktop-{}", target.id));
+            readiness.push(row);
+        }
         let mut attention = |label: &str, line: String| {
             let mut b = Block::new(label, vec![line], vec![]);
             b.link(label, path("target"));
@@ -579,8 +632,17 @@ fn overview_member_details_and_attention() {
         browsers: vec![],
     });
     let required = |name| Block::new(name, vec!["login_required".into()], vec![]);
-    m.overview(3, 1, &data, &names, vec![required("A"), required("B")]);
+    let mut ready = Block::new("Analytics", vec!["ready".into()], vec![]);
+    ready.auth = Some("ready".into());
+    m.overview(
+        3,
+        1,
+        &data,
+        &names,
+        vec![ready, required("A"), required("B")],
+    );
     let rich = serde_json::to_value(&m).unwrap();
+    assert_eq!(rich["stats"][0]["detail"], "Analytics");
     assert_eq!(rich["stats"][1]["detail"], "Claude");
     assert_eq!(rich["stats"][2]["detail"], "Report");
     assert_eq!(
@@ -693,6 +755,14 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
     assert_eq!(m["page"], page);
     assert_eq!(m["version"], 1);
     if page == "overview" {
+        let rows = m["readiness"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row["auth"] == "ready")
+                .count()
+                .to_string(),
+            m["stats"][0]["value"]
+        );
         let stats = &m["stats"];
         assert_eq!(stats.as_array().unwrap().len(), 3);
         let [ready, grants, works] = [0, 1, 2].map(|i: usize| stats[i]["value"].as_str().unwrap());

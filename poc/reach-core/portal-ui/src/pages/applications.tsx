@@ -1,0 +1,293 @@
+import { useEffect, useState, type MouseEvent } from "react";
+import { Card } from "@datarelay-labs/foundation";
+import type { Block, Post } from "../model";
+import {
+  ActionMenu,
+  DetailPanel,
+  ItemList,
+  KeyValueList,
+  ListRow,
+  PageSection,
+  StatusPill,
+} from "../ui";
+import { Form, Section } from "../ui/forms";
+
+type Entry = { id?: string; title: string; sections: Block[] };
+function application(card: Entry) {
+  const [registration, authentication, work] = card.sections;
+  const desktop = registration.kind === "Desktop target" || !card.id;
+  const id = card.id ?? "desktop-" + card.title;
+  const key = id.replace(/^site-/, "");
+  const op = (block: Block, action: string) =>
+    block.forms?.find((form) =>
+      form.fields.some(
+        (field) => field.name === "action" && field.value === action,
+      ),
+    );
+  const update = op(registration, "update");
+  const origin = update?.inputs?.find(
+    (input) => input.name === "origin",
+  )?.value;
+  return {
+    id,
+    key,
+    desktop,
+    origin,
+    registration,
+    authentication,
+    work,
+    update,
+    name: desktop ? card.title.replace(/^IronRDP · /, "") : card.title,
+    kind:
+      registration.kind ??
+      (desktop ? "Desktop target" : registration.lines[0]?.split(" · ")[0]),
+    state: authentication.auth ?? authentication.lines[0],
+    test: op(registration, "test"),
+    remove: op(registration, "remove"),
+    login: op(authentication, "login"),
+    disconnect: op(authentication, "disconnect"),
+    close: op(work, "close"),
+  };
+}
+type App = ReturnType<typeof application>;
+function Danger({
+  form,
+  label,
+  action,
+}: {
+  form?: Post;
+  label: string;
+  action?: string;
+}) {
+  return (
+    form && (
+      <ActionMenu label={label}>
+        <Form form={form} variant="danger" label={action} />
+      </ActionMenu>
+    )
+  );
+}
+function Detail({ app }: { app: App }) {
+  const {
+    name,
+    kind,
+    state,
+    origin,
+    registration,
+    authentication,
+    work,
+    login,
+  } = app;
+  const rows: [string, string][] = [
+    ["Kind", kind],
+    ["Alias", name],
+  ];
+  if (origin) rows.push(["Origin", origin]);
+  if (registration.engines) rows.push(["Engines", registration.engines]);
+  return (
+    <DetailPanel>
+      <header className="reach-stack">
+        <div className="reach-line">
+          <h2>{name}</h2>
+          <StatusPill state={state} />
+        </div>
+        {origin && <div className="reach-meta">{origin}</div>}
+        {login &&
+          ["none", "login_required", "expired", "saved"].includes(state) && (
+            <Form form={login} label="Start sign-in" variant="primary" />
+          )}
+      </header>
+      <section className="reach-stack">
+        <h3>Registration</h3>
+        <KeyValueList rows={rows} />
+        {registration.lines
+          .slice(registration.engines || app.desktop ? 1 : 0)
+          .map((line) => (
+            <div key={line}>{line}</div>
+          ))}
+        {app.update && (
+          <details>
+            <summary>Edit registration</summary>
+            <Form form={app.update} variant="secondary" />
+          </details>
+        )}
+        {app.test && <Form form={app.test} variant="secondary" />}
+      </section>
+      <section className="reach-stack">
+        <h3>Authentication</h3>
+        <div>
+          {authentication.badge?.label ?? authentication.lines.join(" · ")}
+        </div>
+        {!app.desktop && (
+          <div className="reach-meta">
+            Disconnecting forgets the saved sign-in and keeps the registration.
+          </div>
+        )}
+        {authentication.links?.map((link) => (
+          <a
+            key={link.path}
+            href={
+              link.path === "/native-login/member/#pending-logins"
+                ? "#pending-logins"
+                : link.path
+            }
+          >
+            {link.label}
+          </a>
+        ))}
+        {login && <Form form={login} variant="secondary" />}
+        <Danger form={app.disconnect} label="Sign-in actions" />
+      </section>
+      <section className="reach-stack">
+        <h3>Work</h3>
+        {work.lines.map((line) => (
+          <div key={line}>{line}</div>
+        ))}
+        <Danger form={app.close} label="Work actions" />
+      </section>
+      <Danger
+        form={app.remove}
+        label="Application actions"
+        action="Delete application"
+      />
+    </DetailPanel>
+  );
+}
+
+function selection() {
+  return (
+    new URLSearchParams(location.search).get("app") ??
+    location.hash.slice(1).replace(/^site-/, "")
+  );
+}
+export function Applications({
+  cards,
+  pending,
+  empty,
+}: {
+  cards: Entry[];
+  pending: HTMLElement | null;
+  empty: string;
+}) {
+  const [key, setKey] = useState(selection);
+  useEffect(() => {
+    const sync = () => setKey(selection());
+    window.addEventListener("popstate", sync);
+    window.addEventListener("hashchange", sync);
+    return () => {
+      window.removeEventListener("popstate", sync);
+      window.removeEventListener("hashchange", sync);
+    };
+  }, []);
+  const apps = cards
+    .filter(
+      (c) =>
+        c.sections[0]?.title === "Registration" &&
+        c.sections[1]?.title === "Authentication" &&
+        c.sections[2]?.title === "Work",
+    )
+    .map(application);
+  const add = cards.find((c) => c.title === "Register applications");
+  const trusted = cards.find((c) => c.id === "pending-logins");
+  const selected = apps.find((app) => app.key === key);
+  const active =
+    selected ??
+    apps.find((app) => app.state === "login_required") ??
+    apps.find((app) => ["none", "expired", "saved"].includes(app.state)) ??
+    apps[0];
+  function navigate(event: MouseEvent<HTMLAnchorElement>) {
+    if (
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.button
+    )
+      return;
+    event.preventDefault();
+    history.pushState(null, "", event.currentTarget.href);
+    setKey(selection());
+    requestAnimationFrame(() => {
+      const target = document.querySelector<HTMLElement>(
+        selection() ? ".reach-detail" : ".reach-master",
+      );
+      target?.focus();
+    });
+  }
+  return (
+    <>
+      <div className="reach-split" data-selected={!!selected}>
+        <div className="reach-master" tabIndex={-1}>
+          <Card>
+            <PageSection title="Registered applications">
+              {add && (
+                <details>
+                  <summary>Add application</summary>
+                  <div className="reach-stack">
+                    {add.sections.map((section) => (
+                      <Section key={section.title} data={section} />
+                    ))}
+                  </div>
+                </details>
+              )}
+              {!apps.length && (
+                <div>{add ? "No registered applications." : empty}</div>
+              )}
+              <ItemList>
+                {apps.map((app) => (
+                  <ListRow
+                    key={app.id}
+                    id={app.id}
+                    meta={app.kind}
+                    title={
+                      <a
+                        href={"?app=" + encodeURIComponent(app.key)}
+                        onClick={navigate}
+                        aria-current={active === app ? "true" : undefined}
+                      >
+                        {app.name}
+                      </a>
+                    }
+                    status={
+                      <span data-auth={app.authentication.auth}>
+                        <StatusPill state={app.state} />
+                      </span>
+                    }
+                  />
+                ))}
+              </ItemList>
+            </PageSection>
+          </Card>
+        </div>
+        {active && (
+          <div className="reach-detail reach-stack" tabIndex={-1}>
+            <a
+              href={location.pathname}
+              onClick={navigate}
+              className="reach-back"
+            >
+              Back to applications
+            </a>
+            <Detail key={active.id} app={active} />
+          </div>
+        )}
+      </div>
+      {trusted && (
+        <div id={pending ? undefined : trusted.id}>
+          <PageSection title={trusted.title}>
+            {pending && (
+              <div
+                ref={(node) => {
+                  if (node) node.append(pending);
+                }}
+              />
+            )}
+            {trusted.sections.map((section) => (
+              <Section key={section.title} data={section} />
+            ))}
+          </PageSection>
+        </div>
+      )}
+    </>
+  );
+}

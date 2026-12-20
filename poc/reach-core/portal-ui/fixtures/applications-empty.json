@@ -73,5 +73,87 @@
     }
   },
   "empty": "No items available.",
-  "cards": []
+  "cards": [
+    {
+      "title": "Register applications",
+      "sections": [
+        {
+          "title": "New sites",
+          "lines": [],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/batch",
+              "fields": [],
+              "submit": {
+                "label": "Add sites",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "name": "origins",
+                  "label": "HTTPS origins",
+                  "required": false
+                },
+                {
+                  "name": "dp",
+                  "label": "DP address and account pairs",
+                  "required": false
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "DP",
+          "lines": [],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/target",
+              "fields": [],
+              "submit": {
+                "label": "Add DP",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "name": "address",
+                  "label": "DP address",
+                  "required": true
+                },
+                {
+                  "name": "account",
+                  "label": "DP account",
+                  "required": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Web application",
+          "lines": [],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/target",
+              "fields": [],
+              "submit": {
+                "label": "Add web application",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "name": "genericOrigin",
+                  "label": "Web application HTTPS origin",
+                  "required": true
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }

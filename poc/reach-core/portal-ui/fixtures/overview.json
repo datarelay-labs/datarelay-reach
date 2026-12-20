@@ -81,7 +81,7 @@
           "title": "Your path",
           "lines": [
             "Reach sign-in · signed in",
-            "2 registered · 1 ready applications · 1 active grants · 1 open Work sessions"
+            "3 registered · 1 ready applications · 1 active grants · 1 open Work sessions"
           ],
           "links": [
             {
@@ -95,27 +95,66 @@
   ],
   "readiness": [
     {
-      "title": "Example",
+      "title": "Sales analytics",
+      "kind": "DP",
+      "lines": [
+        "ready"
+      ],
+      "links": [
+        {
+          "label": "Sales analytics",
+          "path": "/native-login/member/?app=site2"
+        }
+      ],
+      "auth": "ready"
+    },
+    {
+      "title": "Incident reports",
+      "kind": "Web application",
       "lines": [
         "login_required"
       ],
       "links": [
         {
-          "label": "Review application",
-          "path": "/native-login/member/#site-site1"
+          "label": "Incident reports",
+          "path": "/native-login/member/?app=site1"
+        }
+      ],
+      "auth": "login_required"
+    },
+    {
+      "title": "Regional archive AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "kind": "Web application",
+      "lines": [
+        "expired"
+      ],
+      "links": [
+        {
+          "label": "Regional archive AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "path": "/native-login/member/?app=site3"
+        }
+      ],
+      "auth": "expired"
+    },
+    {
+      "title": "Office",
+      "kind": "Desktop target",
+      "lines": [
+        "No desktop session"
+      ],
+      "links": [
+        {
+          "label": "Office",
+          "path": "/native-login/member/#desktop-office"
         }
       ]
     }
   ],
-  "notice": {
-    "tone": "warning",
-    "title": "Attention needed",
-    "text": "Review application sign-in."
-  },
   "stats": [
     {
       "label": "Ready applications",
-      "value": "1"
+      "value": "1",
+      "detail": "Sales analytics"
     },
     {
       "label": "Connected AI clients",
@@ -130,7 +169,7 @@
   ],
   "attention": {
     "title": "Sign-in needed for 1 application",
-    "text": "Example. Start sign-in from Applications.",
+    "text": "Incident reports. Start sign-in from Applications.",
     "path": "/native-login/member/"
   }
 }

@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { createContext, useContext, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   Alert,
   AuthLayout,
@@ -7,100 +7,18 @@ import {
   Card,
   EmptyState,
   ProductShell,
-  StatusBadge,
-  TextField,
   ThemeRoot,
 } from "@datarelay-labs/foundation";
 import "@datarelay-labs/foundation/styles.css";
 import "./portal.css";
-import { valid, type Model, type Block, type Post } from "./model";
+import { valid, type Model } from "./model";
 import { Administration } from "./pages/administration";
 
-const Continuations = createContext(new Map<string, string>());
+import { Continuations, Form, Section } from "./ui/forms";
+import { ContentWidth } from "./ui";
+import { Applications } from "./pages/applications";
+import { Overview } from "./pages/overview";
 
-function Form({ form: f }: { form: Post }) {
-  const resume = useContext(Continuations).get(f.action);
-  return (
-    <form
-      className="reach-stack"
-      aria-label={f.submit.label}
-      method={f.method}
-      action={f.action}
-    >
-      {resume && !f.fields.some((x) => x.name === "resume") && (
-        <input type="hidden" name="resume" value={resume} />
-      )}
-      {f.fields.map((x) => (
-        <input key={x.name} type="hidden" {...x} />
-      ))}
-      {f.inputs?.map(({ label, name, required, value }) =>
-        ["origins", "dp"].includes(name) ? (
-          <label key={name}>
-            {label}
-            <textarea name={name} defaultValue={value} required={required} />
-          </label>
-        ) : (
-          <TextField
-            key={name}
-            name={name}
-            label={label}
-            type={
-              name === "code"
-                ? "password"
-                : name === "genericOrigin"
-                  ? "url"
-                  : "text"
-            }
-            autoComplete={
-              name === "member"
-                ? "username"
-                : name === "code"
-                  ? "off"
-                  : undefined
-            }
-            maxLength={name === "alias" ? 300 : undefined}
-            required={required}
-            defaultValue={value}
-          />
-        ),
-      )}
-      {f.confirm && (
-        <label className="reach-confirm">
-          <input required type="checkbox" name={f.confirm.name} value="yes" />
-          {f.confirm.label}
-        </label>
-      )}
-      <Button type="submit" variant={f.dangerous ? "danger" : f.submit.variant}>
-        {f.submit.label}
-      </Button>
-    </form>
-  );
-}
-function Section({ data: b }: { data: Block }) {
-  return (
-    <section className="reach-stack">
-      <h3>{b.title}</h3>
-      {b.badge && (
-        <span data-auth={b.auth}>
-          <StatusBadge tone={b.badge.tone}>{b.badge.label}</StatusBadge>
-        </span>
-      )}
-      {b.lines.map((line, i) => (
-        <div key={i}>{line}</div>
-      ))}
-      {b.links?.map((link, i) => (
-        <a key={i} href={link.path}>
-          {link.label}
-        </a>
-      ))}
-      <div className="reach-actions">
-        {b.forms?.map((f, i) => (
-          <Form key={i} form={f} />
-        ))}
-      </div>
-    </section>
-  );
-}
 function Address({ address }: { address: string }) {
   const code = useRef<HTMLElement>(null);
   const [feedback, set] = useState("");
@@ -185,7 +103,7 @@ function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
         <Card>
           {!m.html && <h1>{m.title}</h1>}
           {notice}
-          {m.html ? <TrustedHtml model={m} /> : <EmptyState title={m.title} />}
+          <ContentWidth prose>{m.html ? <TrustedHtml model={m} /> : <EmptyState title={m.title} />}</ContentWidth>
         </Card>
       </div>
     );
@@ -204,31 +122,20 @@ function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
       pageTitle={m.title}
       pageSubtitle={m.page === "target" ? undefined : m.subtitle}
       principal={m.principal}
-      userActions={m.logout && <Form form={m.logout} />}
+      userActions={m.logout && <Form form={m.logout} variant="secondary" />}
     >
-      <div className="reach-stack">
+      <ContentWidth>
         {notice}
         {m.page === "administration" ? (
           <Administration tasks={m.tasks} />
+        ) : m.page === "applications" ? (
+          <Applications cards={m.cards} pending={pending} empty={m.empty} />
+        ) : m.page === "overview" ? (
+          <Overview model={m} />
         ) : (
           <>
             {m.page === "target" && m.subtitle && (
               <Alert tone="info">{m.subtitle}</Alert>
-            )}
-            {m.page === "overview" && m.attention && (
-              <Alert tone="warning" title={m.attention.title}>
-                {m.attention.text} <a href={m.attention.path}>Applications</a>
-              </Alert>
-            )}
-            {m.page === "overview" && m.stats && (
-              <div className="reach-summary reach-stats">
-                {m.stats.map(({ label, value, detail }) => (
-                  <Card key={label} title={label}>
-                    <strong>{value}</strong>
-                    {detail && <div>{detail}</div>}
-                  </Card>
-                ))}
-              </div>
             )}
             {m.page === "clients" && m.address && (
               <Address address={m.address} />
@@ -245,11 +152,7 @@ function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
                 registered.
               </Alert>
             )}
-            <div
-              className={
-                m.page === "overview" ? "reach-summary" : "reach-stack"
-              }
-            >
+            <div className="reach-stack">
               {m.cards.map((c, i) => (
                 <article id={pending && c.id === pending.id ? undefined : c.id} key={i}>
                   <Card>
@@ -265,27 +168,9 @@ function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
               ))}
             </div>
             {!m.cards.length && <EmptyState title={m.empty} />}
-            {m.page === "overview" && m.readiness.length > 0 && (
-              <Card>
-                <h2>Readiness</h2>
-                <ul className="reach-stack">
-                  {m.readiness.map((b, i) => (
-                    <li key={i}>
-                      <Section data={{
-                        ...b,
-                        lines: b.lines.map((line) =>
-                          line === "login_required" ? "Sign-in required" :
-                          line === "ready" ? "Ready" : line,
-                        ),
-                      }} />
-                    </li>
-                  ))}
-                </ul>
-              </Card>
-            )}
           </>
         )}
-      </div>
+      </ContentWidth>
     </ProductShell>
   );
 }

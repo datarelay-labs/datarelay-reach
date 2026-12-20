@@ -10,9 +10,15 @@ The island in `poc/reach-core/portal-ui` expects a server-rendered fallback in `
 
 ### G3 presentation
 
-ProductShell and AuthLayout identify Reach as the Member portal. Target guidance moves into the body. AdminTaskCatalog hides only empty card bodies. Existing confirmation fields sit above their buttons.
+ProductShell and AuthLayout identify Reach as the Member portal. The shared frame in `src/ui` centers member content at 72rem with a 44rem prose option. The grid stacks below 768px. AuthLayout centers its identity and form together from 768px. Target guidance stays in the body.
 
-Overview v1 optionally supplies exactly three `stats` entries with `label`, decimal string `value` and optional `detail` (64, 20 and 1024 characters maximum). Ready applications use the fallback count only. Active grants and open Work use the same member’s client and session labels. Lists that exceed the display budget end in an ellipsis. Only `login_required` applications trigger `attention` with `title` (80), `text` (1100) and the fixed Applications `path`. Readiness state labels are presentation only. Older models omit these optional fields.
+Overview presents a single sign-in action when required, three figures and a divided readiness list. The first affected registration supplies the action destination. Human-control and pending desktop entries still lead to Target. Each optional block `kind` is one of `Web application`, `DP` or `Desktop target`. Optional `engines` carries 1–256 characters from the registration projection.
+
+Applications selects an existing member registration using `?app=<site id>` or its original `#site-<uuid>` fragment. Desktop entries use a separate `desktop-` prefix. Selection and history changes use the current response without fetching data. Desktop defaults to a sign-in task or the first entry. Mobile starts on the list and offers a back link in detail. Registration editing, adding applications and destructive actions use native disclosures. The gateway supplies all form fields. Existing confirmed /portal actions retain their required checkboxes. The baseline /sites actions remove, disconnect and close have no confirm field and retain their existing POST contract.
+
+Administration uses the public rc.4 group metadata and access helpers with Reach descriptions and read-only cards. The four sections use two columns from 1024px and one below 768px. No operator controls are exposed.
+
+Overview v1 optionally supplies exactly three `stats` entries with `label`, decimal string `value` and optional `detail` (64, 20 and 1024 characters maximum). Ready names come from the same scoped site list as the count. Active grants and open Work use the same member’s client and session labels. Lists that exceed the display budget end in an ellipsis. Only `login_required` applications trigger `attention` with `title` (80), `text` (1100) and the fixed Applications `path`. Readiness state labels are presentation only. Older models omit these optional fields.
 
 ### G2 gateway integration
 

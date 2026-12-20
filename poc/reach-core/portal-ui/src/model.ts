@@ -19,6 +19,8 @@ export type Block = {
   title: string;
   lines: string[];
   auth?: string;
+  kind?: "Web application" | "DP" | "Desktop target";
+  engines?: string;
   badge?: { label: string; tone: Tone };
   links?: { label: string; path: string }[];
   forms?: Post[];
