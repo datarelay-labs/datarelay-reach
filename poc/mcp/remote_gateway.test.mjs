@@ -46,7 +46,8 @@ test("one private HTTP service exposes OAuth and MCP, and native binding is allo
    assert.equal(created,0);
    assert.ok(diagnostics.some(e=>e.path==="/register"&&e.status===201));
    assert.ok(diagnostics.some(e=>e.status===401&&e.reason==="missing_or_invalid_bearer"));
-   assert.ok(diagnostics.every(e=>Object.keys(e).every(k=>["path","method","status","reason"].includes(k))));
+   assert.ok(diagnostics.every(e=>Object.keys(e).every(k=>["path","method","status","reason","ms"].includes(k))));
+   assert.ok(diagnostics.every(e=>e.ms===undefined||Number.isSafeInteger(e.ms)&&e.ms>=0),"the HTTP exchange time is a bounded integer");
    assert.ok(!JSON.stringify(diagnostics).includes(t.access_token));
    client=new Client({name:"test",version:"1"});
    const transport=new StreamableHTTPClientTransport(new URL(g.url),{requestInit:{headers:{Authorization:"Bearer "+t.access_token}}});

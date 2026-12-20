@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "members": [
+    {
+      "id": "synthetic-member",
+      "codeHash": "3057dc1e52c0caf585a327e06b78ca6bde68dd29ffa6d6be29286af397ccde6a"
+    }
+  ],
+  "dp": {},
+  "captureSurfaces": []
+}

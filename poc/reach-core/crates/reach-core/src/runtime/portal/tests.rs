@@ -1,0 +1,244 @@
+use super::*;
+use reach_gateway::{
+    member::MemberRecord,
+    oauth::{CallbackPolicy, Discovery, EnrollmentConfig, GrantStore, RefreshDigest, StoredClient},
+    sites::{Kind, Site},
+};
+
+fn fixture(root: &std::path::Path) -> MemberPortal {
+    let app = crate::tests::central::portal_fixture(root);
+    let store = GrantStore::new(app.workers.settings.store.clone(), "portal-test".into());
+    store.ensure_key().unwrap();
+    let expires = crate::now() / 1000 + 3600;
+    store
+        .change(|snapshot| {
+            for (i, name) in ["alice", "alice", "bob", "bob"].iter().enumerate() {
+                let client = format!("client-{i}");
+                let id = uuid::Uuid::new_v4().to_string();
+                snapshot.clients.push(StoredClient {
+                    last_used: expires - 3600,
+                    metadata: ClientMetadata {
+                        client_id: client.clone(),
+                        client_id_issued_at: None,
+                        redirect_uris: vec!["https://claude.ai/api/mcp/auth_callback".into()],
+                    },
+                });
+                snapshot.grants.push(StoredGrant {
+                    id: id.clone(),
+                    client: client.clone(),
+                    expires,
+                    hard: expires,
+                    extra: Some(record(name, &app.auth.member_fingerprint(name).unwrap())),
+                });
+                snapshot.refresh.push(RefreshDigest {
+                    digest: format!("{i:064x}"),
+                    owner: id,
+                    client,
+                    expires,
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+    let enrollment = Enrollment::new(
+        EnrollmentConfig::new(
+            Discovery::new("https://reach.example/mcp", false).unwrap(),
+            CallbackPolicy::new(&[]).unwrap(),
+        ),
+        app.runtime.clone(),
+        Some(store),
+    )
+    .unwrap();
+    MemberPortal {
+        runtime: app.runtime,
+        workers: app.workers,
+        enrollment,
+    }
+}
+
+async fn refused(p: &MemberPortal, a: &Actor, s: &Scope, target: &str, reason: &str) {
+    let desktop = Scope {
+        desktop: true,
+        id: target.into(),
+        site: target.into(),
+        ..s.clone()
+    };
+    for op in [
+        Action::End(s.work.clone(), s.generation),
+        Action::EndDesktop(desktop.clone()),
+        Action::Retain(s.clone()),
+        Action::Delete(s.clone()),
+    ] {
+        assert_eq!(p.act(a, op).await, Err(reason));
+    }
+    assert_eq!(p.desktop_login(a, &desktop).await.err(), Some(reason));
+    for file in [
+        s,
+        &Scope {
+            desktop: true,
+            site: target.into(),
+            ..s.clone()
+        },
+    ] {
+        assert_eq!(p.acquire(a, file, 0).await.err(), Some(reason));
+        assert_eq!(p.file(a, file, Operation::List).await.err(), Some(reason));
+    }
+}
+
+#[tokio::test]
+async fn portal_member_boundaries() {
+    let root = tempfile::tempdir().unwrap();
+    let p = fixture(root.path());
+    let settings = &p.workers.settings;
+    let actor = |member: &str| Actor {
+        member: member.into(),
+        fingerprint: p.runtime.auth.member_fingerprint(member).unwrap(),
+        cancelled: CancellationToken::new(),
+    };
+    let alice = actor("alice");
+    let bob = actor("bob");
+    for a in [&alice, &bob] {
+        let grants = p.summary(a).await.unwrap().grants;
+        assert_eq!(grants.len(), 2);
+        for (i, (id, _, _, _)) in grants.iter().enumerate() {
+            settings
+                .works
+                .open(&a.member, id, &format!("{}-{i}", a.member))
+                .unwrap();
+        }
+    }
+    let data = p.summary(&alice).await.unwrap();
+    let other = p.summary(&bob).await.unwrap();
+    assert_eq!(data.works.len(), 2);
+    assert_eq!(data.desktops.len(), 2);
+    assert!(other.desktops.is_empty());
+    assert_eq!(other.works.len(), 2);
+    assert!(other.works.iter().all(|w| w.label.starts_with("bob-")));
+    let grant = data.grants[0].0.clone();
+    assert_eq!(
+        p.act(&bob, Action::Revoke(grant.clone())).await,
+        Err("DENIED")
+    );
+    assert!(p
+        .summary(&alice)
+        .await
+        .unwrap()
+        .grants
+        .iter()
+        .any(|g| g.0 == grant));
+    let site = Site {
+        site_id: uuid::Uuid::new_v4(),
+        alias: "fixture".into(),
+        origin: "https://site.example".into(),
+        kind: Kind::Generic,
+        account: None,
+        created: String::new(),
+        updated: String::new(),
+    };
+    let id = site.site_id.to_string();
+    settings.registry.add("alice", vec![site.clone()]).unwrap();
+    assert!(crate::workers::persist(&settings.store,&settings.state_key,"alice",&site,json!({"state":{"cookies":[{"name":"session","expires":-1}],"origins":[]},"sessionExpiresAt":crate::now()+60000})).unwrap());
+    let check_saved = || {
+        assert_eq!(
+            settings.registry.list("alice").unwrap()[0].site_id,
+            site.site_id
+        );
+        assert_eq!(
+            p.workers.saved_standing("alice", &id),
+            crate::workers::Saved::Usable
+        );
+    };
+    check_saved();
+    let w = &data.works[0];
+    let target = &data.desktops[0].id;
+    let mut live = crate::evidence::tests::session(&Default::default(), "alice");
+    let file = crate::evidence::tests::take(&mut live, 1);
+    let s = Scope {
+        work: w.id.clone(),
+        generation: w.generation,
+        site: id.clone(),
+        id: file.clone(),
+        desktop: false,
+    };
+    assert_eq!(
+        p.workers
+            .evidence()
+            .keep_for(&mut live, "alice", &id, &w.id, &file)
+            .status,
+        "OK"
+    );
+    refused(&p, &bob, &s, target, "DENIED").await;
+    refused(
+        &p,
+        &alice,
+        &Scope {
+            generation: s.generation + 1,
+            ..s.clone()
+        },
+        target,
+        "DENIED",
+    )
+    .await;
+    let files = p.files(&alice).await.unwrap();
+    assert_eq!(files.len(), 1);
+    let kept = &files[0].scope;
+    assert_eq!(files[0].kind, "capture");
+    assert_eq!(kept.site, id);
+    assert_eq!(kept.id, file);
+    assert!(p.files(&bob).await.unwrap().is_empty());
+    for (a, scope) in [
+        (&bob, kept.clone()),
+        (
+            &alice,
+            Scope {
+                site: "other".into(),
+                ..kept.clone()
+            },
+        ),
+    ] {
+        assert_eq!(p.acquire(a, &scope, 0).await.err(), Some("DENIED"));
+        assert_eq!(p.act(a, Action::Delete(scope)).await, Err("DENIED"));
+    }
+    let chunk = p.acquire(&alice, kept, 0).await.unwrap();
+    assert_eq!(chunk.kind, "capture");
+    assert_eq!(chunk.mime, "image/png");
+    assert_eq!(chunk.sha, files[0].sha);
+    assert_eq!(chunk.sha.len(), 64);
+    p.act(&alice, Action::End(w.id.clone(), w.generation))
+        .await
+        .unwrap();
+    refused(&p, &alice, &s, target, "DENIED").await;
+    let left = p.summary(&alice).await.unwrap();
+    assert_eq!(left.works.len(), 1);
+    assert_eq!(left.works[0].id, data.works[1].id);
+    assert_eq!(left.desktops.len(), 1);
+    assert_eq!(left.desktops[0].work, left.works[0].id);
+    check_saved();
+    assert_eq!(p.files(&alice).await.unwrap().len(), 1);
+    p.runtime
+        .auth
+        .reload(&[MemberRecord {
+            id: "alice".into(),
+            code_hash: reach_gateway::member::hash_invitation(
+                "replacement synthetic invitation 123456",
+            )
+            .unwrap(),
+        }])
+        .unwrap();
+    refused(
+        &p,
+        &alice,
+        &Scope {
+            work: left.works[0].id.clone(),
+            generation: left.works[0].generation,
+            ..s
+        },
+        target,
+        "EXPIRED",
+    )
+    .await;
+    assert_eq!(p.summary(&alice).await.err(), Some("EXPIRED"));
+    assert_eq!(p.files(&alice).await.err(), Some("EXPIRED"));
+    assert_eq!(p.acquire(&alice, kept, 0).await.err(), Some("EXPIRED"));
+    assert_eq!(p.act(&alice, Action::Revoke(grant)).await, Err("EXPIRED"));
+}

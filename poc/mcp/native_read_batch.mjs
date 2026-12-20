@@ -1,88 +1,16 @@
-// Private in-process SDK feasibility probe. No listener or session export.
-import {randomUUID} from "node:crypto";
-import {Server} from "@modelcontextprotocol/sdk/server/index.js";
+// Compose the SDK dispatcher with its optional product tools.
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
-import {CallToolRequestSchema,ListToolsRequestSchema} from "@modelcontextprotocol/sdk/types.js";
-import {createReadGateway} from "./read_gateway.mjs";
+import {createBrowserMcpServer} from "./browser_mcp_server.mjs";
 
-import {executableIds as ids,searchSchema} from "./catalog_registry.mjs";
-const empty={type:"object",properties:{},additionalProperties:false};
-const tools=[
- {name:"auth_status",description:"Read native authentication state",inputSchema:empty},
- {name:"search_operations",description:"Search and paginate verified read-only PoC operations",inputSchema:searchSchema},
- {name:"describe_operation",description:"Describe a fixed PoC operation",inputSchema:{type:"object",properties:{operation_id:{type:"string",enum:ids}},required:["operation_id"],additionalProperties:false}},
- {name:"execute_operation",description:"Run a fixed read-only PoC operation",inputSchema:{
-   type:"object",properties:{operation_id:{type:"string",enum:ids},parameters:empty},
-   required:["operation_id","parameters"],additionalProperties:false}}
-];
-export function createReadMcpServer(proof,{name="isoc-native-session-poc",logoutCurrent=null,logoutTimeoutMs=60000,oauthScope=null,onInvalidated=()=>{},readTimeoutMs=30000,onAudit=()=>{},initiallyAuthenticated=false,executionBackend=null}={}){
- if(!Number.isSafeInteger(logoutTimeoutMs)||logoutTimeoutMs<1||logoutTimeoutMs>120000)throw Error("Invalid trusted logout deadline");
- if(executionBackend!==null&&(typeof executionBackend?.invoke!=="function"||typeof executionBackend?.active!=="function"))throw Error("Trusted execution backend required");
- // A transport reconnect must not close the owner-bound Rust runtime.
- // Only the trusted enrollment owner can dispose that runtime.
- let transportClosed=false;
- const gateway=executionBackend?{close:()=>{transportClosed=true;}}:createReadGateway(proof,{onInvalidated,timeoutMs:readTimeoutMs,onAudit,initiallyAuthenticated});
- const server=new Server({name,version:"0.0.1"},{capabilities:{tools:{}}});
- const lifecycle=executionBackend!==null||typeof logoutCurrent==="function";
- let logoutResult;
- const listed=lifecycle?[...tools,
-  {name:"authenticate",description:"Check native sign-in status; authentication uses the trusted web interface, never credentials in tools",inputSchema:empty},
-  {name:"logout",description:"Close this binding and log out only this native session",inputSchema:empty}]:tools;
- const emptyArgs=v=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===0;
- async function lifecycleCall(name,args){
-   if(!emptyArgs(args))return {status:"INVALID_INPUT"};
-   if(name==="authenticate"){
-     if(["CLOSED","EXPIRED"].includes(gateway.state()))return {status:"AUTH_REQUIRED",action:"RECONNECT_VIA_WEB_LOGIN"};
-     const r=await gateway.invoke("auth_status");
-     if(r.status!=="OK")return r;
-     if(gateway.state()==="EXPIRED")return {status:"AUTH_REQUIRED",action:"RECONNECT_VIA_WEB_LOGIN"};
-     return {status:"OK",authenticated:r.authenticated,action:r.authenticated?"NONE":"SIGN_IN_VIA_TRUSTED_WEB"};
-   }
-   if(!logoutResult){
-     gateway.close();
-     try{onInvalidated("LOGOUT");}catch{}
-     logoutResult=(async()=>{
-       let timer;
-       try{
-         const r=await Promise.race([Promise.resolve().then(logoutCurrent),new Promise(resolve=>{
-           timer=setTimeout(()=>resolve(null),logoutTimeoutMs);
-         })]);
-         return r?.native_logout_verified===true&&r?.post_logout_read_denied===true?
-           {status:"OK",native_logout_verified:true,post_logout_read_denied:true}:
-           {status:"OUTCOME_UNKNOWN"};
-       }catch{return {status:"OUTCOME_UNKNOWN"};}
-       finally{clearTimeout(timer);}
-     })();
-   }
-   return logoutResult;
- }
- const schemes=oauthScope===null?null:[{type:"oauth2",scopes:[oauthScope]}];
- server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:schemes?
-   listed.map(t=>({...t,securitySchemes:schemes,_meta:{securitySchemes:schemes}})):listed}));
- server.setRequestHandler(CallToolRequestSchema,async({params})=>{
-   const args=params.arguments??{};
-   const started=Date.now();
-   let body;
-   if(executionBackend){
-     try{body=transportClosed||!executionBackend.active()?{status:"AUTH_REQUIRED"}:await executionBackend.invoke(params.name,args);}
-     catch{body={status:"UPSTREAM_ERROR"};}
-     // Disconnected transport may not deliver a late native result.
-     if(transportClosed)body={status:"AUTH_REQUIRED"};
-     const tool=listed.some(t=>t.name===params.name)?params.name:"unknown";
-     const operation=["describe_operation","execute_operation"].includes(tool)&&ids.includes(args.operation_id)?args.operation_id:null;
-     try{onAudit({request_id:randomUUID(),timestamp:new Date().toISOString(),tool,operation,status:body.status,elapsed_ms:Math.max(0,Date.now()-started)});}catch{}
-   }else{
-     body=lifecycle&&["authenticate","logout"].includes(params.name)?await lifecycleCall(params.name,args):await gateway.invoke(params.name,args);
-     if(lifecycle&&["authenticate","logout"].includes(params.name))gateway.recordLifecycle(params.name,body.status,started);
-   }
-   return {isError:body.status!=="OK",content:[{type:"text",text:JSON.stringify(body)}]};
- });
- server.onclose=()=>gateway.close();
- return {server,gateway};
+export async function createReadMcpServer(proof,options={}){
+ const generic=typeof options.browserControlAvailable==="function";
+ // The Native API carrier is composed whenever a trusted dispatcher is supplied; a Browser binding alone carries no product module.
+ const adapter=!generic||typeof options.executeNativeOperation==="function"?(await import("./dp_mcp_tools.mjs")).dpMcpTools:null;
+ return createBrowserMcpServer(proof,options,adapter);
 }
 export async function withNativeReadClient(proof,run){
- const {server,gateway}=createReadMcpServer(proof);
+ const {server,gateway}=await createReadMcpServer(proof);
  const [ct,st]=InMemoryTransport.createLinkedPair();
  const client=new Client({name:"isoc-native-batch-runner",version:"0.0.1"});
  try{

@@ -1,0 +1,98 @@
+{
+  "limit": 2,
+  "steps": [
+    [
+      "open",
+      "a"
+    ],
+    [
+      "open",
+      "b"
+    ],
+    [
+      "touch",
+      "a"
+    ],
+    [
+      "open",
+      "c"
+    ],
+    [
+      "probe",
+      "b"
+    ],
+    [
+      "begin",
+      "a",
+      "running"
+    ],
+    [
+      "begin",
+      "c",
+      "pending"
+    ],
+    [
+      "open",
+      "d"
+    ],
+    [
+      "finish",
+      "c",
+      "pending"
+    ],
+    [
+      "open",
+      "e"
+    ],
+    [
+      "probe",
+      "c"
+    ],
+    [
+      "finish",
+      "a",
+      "running"
+    ],
+    [
+      "probe",
+      "a"
+    ]
+  ],
+  "outcomes": [
+    {
+      "status": 200
+    },
+    {
+      "status": 200
+    },
+    {
+      "status": 200
+    },
+    {
+      "status": 200,
+      "diagnostic": "evicted"
+    },
+    {
+      "status": 404
+    },
+    null,
+    null,
+    {
+      "status": 429,
+      "reason": "session_capacity",
+      "retry": 5
+    },
+    null,
+    {
+      "status": 200,
+      "diagnostic": "evicted"
+    },
+    {
+      "status": 404
+    },
+    null,
+    {
+      "status": 200
+    }
+  ]
+}

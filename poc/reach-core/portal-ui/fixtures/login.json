@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "page": "login",
+  "title": "Team sign-in",
+  "nav": [],
+  "subtitle": "Gateway: https://example.invalid",
+  "login": {
+    "method": "post",
+    "action": "/native-login/member/session",
+    "fields": [
+      {
+        "name": "resume",
+        "value": "fixture"
+      }
+    ],
+    "submit": {
+      "label": "Sign in",
+      "variant": "primary"
+    },
+    "inputs": [
+      {
+        "name": "member",
+        "label": "Member",
+        "required": true
+      },
+      {
+        "name": "code",
+        "label": "Invitation code",
+        "required": true
+      }
+    ]
+  }
+}

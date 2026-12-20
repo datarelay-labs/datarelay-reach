@@ -243,8 +243,9 @@ impl BoundSession {
     }
     pub async fn invoke(&self, tool: &str, args: &Value) -> Value {
         let audit = self.0.audit.start(tool, args);
-        let result = self.invoke_inner(tool, args).await;
+        let mut result = self.invoke_inner(tool, args).await;
         audit.finish(&result);
+        crate::error_contract::attach(&mut result);
         result
     }
     async fn invoke_inner(&self, tool: &str, args: &Value) -> Value {

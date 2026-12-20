@@ -1,0 +1,14 @@
+{
+  "files": {
+    "portal.js": {
+      "sha256": "c0acee8930a50fa754502780e4bb5fce812459738158ba0476ce0f6ab6b19ec8",
+      "bytes": 272630
+    },
+    "portal.css": {
+      "sha256": "0bf5b9c50cedd3f8be6a8d61998fed1f12f7f981d3e93813e9e536b1aceb60d5",
+      "bytes": 29004
+    }
+  },
+  "foundation": "0.1.0-rc.4",
+  "react": "19.3.1"
+}

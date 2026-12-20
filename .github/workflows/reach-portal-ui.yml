@@ -1,0 +1,64 @@
+name: Reach portal UI
+on:
+  pull_request:
+    paths:
+      - poc/reach-core/portal-ui/**
+      - .github/workflows/reach-portal-ui.yml
+  push:
+    branches: [codex/reach-f0-integration-20261218]
+    paths:
+      - poc/reach-core/portal-ui/**
+      - .github/workflows/reach-portal-ui.yml
+permissions:
+  contents: read
+  packages: read
+jobs:
+  portal:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: poc/reach-core/portal-ui
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+          registry-url: https://npm.pkg.github.com
+          scope: '@datarelay-labs'
+      - id: lock
+        run: |
+          if [[ ! -f package-lock.json ]]; then
+            npm install --package-lock-only --ignore-scripts
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.lock.outputs.generated == 'true'
+        with:
+          name: portal-ui-lock
+          path: poc/reach-core/portal-ui/package-lock.json
+          if-no-files-found: error
+      - if: steps.lock.outputs.generated == 'true'
+        run: |
+          echo "::error::Review and commit package-lock.json from portal-ui-lock before verification."
+          exit 1
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm exec --yes --ignore-scripts --package=@datarelay-labs/foundation-cli@0.1.0-rc.4 -- datarelay-foundation doctor
+      - run: |
+          npm run build
+          git diff --exit-code -- dist
+          test -z "$(git ls-files --others --exclude-standard -- dist)"
+      - working-directory: poc/browser
+        run: |
+          npm ci --ignore-scripts
+          ./node_modules/.bin/playwright install --with-deps chromium
+      - run: npm test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: portal-ui-dist
+          path: poc/reach-core/portal-ui/dist/
+          if-no-files-found: error

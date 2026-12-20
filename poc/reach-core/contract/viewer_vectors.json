@@ -1,0 +1,1826 @@
+[
+  {
+    "method": "GET",
+    "path": "/",
+    "target": "own",
+    "headers": {},
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-b"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/",
+    "target": "unknown",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/view.js",
+    "target": "own",
+    "headers": {},
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/view.js",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-b"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/view.js",
+    "target": "unknown",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/view.css",
+    "target": "own",
+    "headers": {},
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/view.css",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-b"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/view.css",
+    "target": "unknown",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/ready",
+    "target": "own",
+    "headers": {},
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/ready",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-b"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/ready",
+    "target": "unknown",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/tabs",
+    "target": "own",
+    "headers": {},
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/tabs",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-b"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/tabs",
+    "target": "unknown",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/stream",
+    "target": "own",
+    "headers": {},
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/stream",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-b"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/stream",
+    "target": "unknown",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/painted",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/painted",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-b",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/painted",
+    "target": "unknown",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/painted",
+    "target": "own",
+    "headers": {
+      "origin": "https://foreign.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 403,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-PatfYBLj4Um1qTm5zrukoLhNyPU\""
+    },
+    "bodySha256": "78342a0905a72ce44da083dcb5d23b8ea0c16992ba2a82eece97e033d76ba3d3"
+  },
+  {
+    "method": "POST",
+    "path": "/painted",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{\"fixture\":\"synthetic-credential\"",
+    "ready": false,
+    "issue": true,
+    "status": 400,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "11",
+      "etag": "W/\"b-EFiDB1U+dmqzx9Mo2UjcZ1SJPO8\""
+    },
+    "bodySha256": "7c41b898c5da0cfa4aa049b65ef50248bce9a72d24bef4c723786431921b75aa"
+  },
+  {
+    "method": "POST",
+    "path": "/painted",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": {
+      "repeat": 12288
+    },
+    "ready": false,
+    "issue": true,
+    "status": 400,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "11",
+      "etag": "W/\"b-EFiDB1U+dmqzx9Mo2UjcZ1SJPO8\""
+    },
+    "bodySha256": "7c41b898c5da0cfa4aa049b65ef50248bce9a72d24bef4c723786431921b75aa"
+  },
+  {
+    "method": "POST",
+    "path": "/painted",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 422,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "20",
+      "etag": "W/\"14-Buua4h4AYmB7XaCZYxzO2/gkScQ\""
+    },
+    "bodySha256": "9dc5d1e9eed0ca55f8d7a819fd374fa8287fd7081bf5d688e68b81e45bace396"
+  },
+  {
+    "method": "POST",
+    "path": "/switch",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/switch",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-b",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/switch",
+    "target": "unknown",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/switch",
+    "target": "own",
+    "headers": {
+      "origin": "https://foreign.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 403,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-PatfYBLj4Um1qTm5zrukoLhNyPU\""
+    },
+    "bodySha256": "78342a0905a72ce44da083dcb5d23b8ea0c16992ba2a82eece97e033d76ba3d3"
+  },
+  {
+    "method": "POST",
+    "path": "/switch",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{\"fixture\":\"synthetic-credential\"",
+    "ready": false,
+    "issue": true,
+    "status": 400,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "11",
+      "etag": "W/\"b-EFiDB1U+dmqzx9Mo2UjcZ1SJPO8\""
+    },
+    "bodySha256": "7c41b898c5da0cfa4aa049b65ef50248bce9a72d24bef4c723786431921b75aa"
+  },
+  {
+    "method": "POST",
+    "path": "/switch",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": {
+      "repeat": 12288
+    },
+    "ready": false,
+    "issue": true,
+    "status": 400,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "11",
+      "etag": "W/\"b-EFiDB1U+dmqzx9Mo2UjcZ1SJPO8\""
+    },
+    "bodySha256": "7c41b898c5da0cfa4aa049b65ef50248bce9a72d24bef4c723786431921b75aa"
+  },
+  {
+    "method": "POST",
+    "path": "/switch",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/viewport",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/viewport",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-b",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/viewport",
+    "target": "unknown",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/viewport",
+    "target": "own",
+    "headers": {
+      "origin": "https://foreign.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 403,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-PatfYBLj4Um1qTm5zrukoLhNyPU\""
+    },
+    "bodySha256": "78342a0905a72ce44da083dcb5d23b8ea0c16992ba2a82eece97e033d76ba3d3"
+  },
+  {
+    "method": "POST",
+    "path": "/viewport",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{\"fixture\":\"synthetic-credential\"",
+    "ready": false,
+    "issue": true,
+    "status": 400,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "11",
+      "etag": "W/\"b-EFiDB1U+dmqzx9Mo2UjcZ1SJPO8\""
+    },
+    "bodySha256": "7c41b898c5da0cfa4aa049b65ef50248bce9a72d24bef4c723786431921b75aa"
+  },
+  {
+    "method": "POST",
+    "path": "/viewport",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": {
+      "repeat": 12288
+    },
+    "ready": false,
+    "issue": true,
+    "status": 400,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "11",
+      "etag": "W/\"b-EFiDB1U+dmqzx9Mo2UjcZ1SJPO8\""
+    },
+    "bodySha256": "7c41b898c5da0cfa4aa049b65ef50248bce9a72d24bef4c723786431921b75aa"
+  },
+  {
+    "method": "POST",
+    "path": "/viewport",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 422,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "20",
+      "etag": "W/\"14-Buua4h4AYmB7XaCZYxzO2/gkScQ\""
+    },
+    "bodySha256": "9dc5d1e9eed0ca55f8d7a819fd374fa8287fd7081bf5d688e68b81e45bace396"
+  },
+  {
+    "method": "POST",
+    "path": "/input",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/input",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-b",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/input",
+    "target": "unknown",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/input",
+    "target": "own",
+    "headers": {
+      "origin": "https://foreign.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 403,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-PatfYBLj4Um1qTm5zrukoLhNyPU\""
+    },
+    "bodySha256": "78342a0905a72ce44da083dcb5d23b8ea0c16992ba2a82eece97e033d76ba3d3"
+  },
+  {
+    "method": "POST",
+    "path": "/input",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{\"fixture\":\"synthetic-credential\"",
+    "ready": false,
+    "issue": true,
+    "status": 400,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "11",
+      "etag": "W/\"b-EFiDB1U+dmqzx9Mo2UjcZ1SJPO8\""
+    },
+    "bodySha256": "7c41b898c5da0cfa4aa049b65ef50248bce9a72d24bef4c723786431921b75aa"
+  },
+  {
+    "method": "POST",
+    "path": "/input",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": {
+      "repeat": 12288
+    },
+    "ready": false,
+    "issue": true,
+    "status": 400,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "11",
+      "etag": "W/\"b-EFiDB1U+dmqzx9Mo2UjcZ1SJPO8\""
+    },
+    "bodySha256": "7c41b898c5da0cfa4aa049b65ef50248bce9a72d24bef4c723786431921b75aa"
+  },
+  {
+    "method": "POST",
+    "path": "/input",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 422,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "20",
+      "etag": "W/\"14-Buua4h4AYmB7XaCZYxzO2/gkScQ\""
+    },
+    "bodySha256": "9dc5d1e9eed0ca55f8d7a819fd374fa8287fd7081bf5d688e68b81e45bace396"
+  },
+  {
+    "method": "POST",
+    "path": "/return",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/return",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-b",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/return",
+    "target": "unknown",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/return",
+    "target": "own",
+    "headers": {
+      "origin": "https://foreign.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 403,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-PatfYBLj4Um1qTm5zrukoLhNyPU\""
+    },
+    "bodySha256": "78342a0905a72ce44da083dcb5d23b8ea0c16992ba2a82eece97e033d76ba3d3"
+  },
+  {
+    "method": "POST",
+    "path": "/return",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{\"fixture\":\"synthetic-credential\"",
+    "ready": false,
+    "issue": true,
+    "status": 400,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "11",
+      "etag": "W/\"b-EFiDB1U+dmqzx9Mo2UjcZ1SJPO8\""
+    },
+    "bodySha256": "7c41b898c5da0cfa4aa049b65ef50248bce9a72d24bef4c723786431921b75aa"
+  },
+  {
+    "method": "POST",
+    "path": "/return",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": {
+      "repeat": 12288
+    },
+    "ready": false,
+    "issue": true,
+    "status": 400,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "11",
+      "etag": "W/\"b-EFiDB1U+dmqzx9Mo2UjcZ1SJPO8\""
+    },
+    "bodySha256": "7c41b898c5da0cfa4aa049b65ef50248bce9a72d24bef4c723786431921b75aa"
+  },
+  {
+    "method": "POST",
+    "path": "/return",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 425,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-BUe1Mi6k4q71xNDUJIIE3+LK7hw\""
+    },
+    "bodySha256": "4092108a4af86e1a3eb846029450503d707dd786b973ecb99cd67e3514a979f9"
+  },
+  {
+    "method": "POST",
+    "path": "/cancel",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/cancel",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-b",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/cancel",
+    "target": "unknown",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "POST",
+    "path": "/cancel",
+    "target": "own",
+    "headers": {
+      "origin": "https://foreign.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 403,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-PatfYBLj4Um1qTm5zrukoLhNyPU\""
+    },
+    "bodySha256": "78342a0905a72ce44da083dcb5d23b8ea0c16992ba2a82eece97e033d76ba3d3"
+  },
+  {
+    "method": "POST",
+    "path": "/cancel",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{\"fixture\":\"synthetic-credential\"",
+    "ready": false,
+    "issue": true,
+    "status": 400,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "11",
+      "etag": "W/\"b-EFiDB1U+dmqzx9Mo2UjcZ1SJPO8\""
+    },
+    "bodySha256": "7c41b898c5da0cfa4aa049b65ef50248bce9a72d24bef4c723786431921b75aa"
+  },
+  {
+    "method": "POST",
+    "path": "/cancel",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": {
+      "repeat": 12288
+    },
+    "ready": false,
+    "issue": true,
+    "status": 400,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "11",
+      "etag": "W/\"b-EFiDB1U+dmqzx9Mo2UjcZ1SJPO8\""
+    },
+    "bodySha256": "7c41b898c5da0cfa4aa049b65ef50248bce9a72d24bef4c723786431921b75aa"
+  },
+  {
+    "method": "POST",
+    "path": "/cancel",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 308,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "86",
+      "location": "/native-login/{id}/"
+    },
+    "bodySha256": null
+  },
+  {
+    "method": "GET",
+    "path": "/",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 200,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'; img-src blob:; script-src 'self'; style-src 'self'; form-action 'none'",
+      "content-type": "text/html; charset=utf-8",
+      "content-length": "2092",
+      "etag": "W/\"82c-Yj+fHaTGwGZ1sUWkEq+QomDy4v8\""
+    },
+    "bodySha256": "729b98e9f09b8408cbe782890b4c6d57a8558d7aa2acc75c73c8d32180066547"
+  },
+  {
+    "method": "GET",
+    "path": "/view.js",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 200,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/javascript; charset=utf-8",
+      "content-length": "27503",
+      "etag": "W/\"6b6f-ORzLNKYBfymDTZwOqgRsu9uQKnI\""
+    },
+    "bodySha256": "9e0b20631ae6ab6ee5519a6ed640395038753223067e8379b5770eea7d8f0ad5"
+  },
+  {
+    "method": "GET",
+    "path": "/view.css",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 200,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/css; charset=utf-8",
+      "content-length": "4175",
+      "etag": "W/\"104f-vtl9mEPz/yDrwNjYXACBO4hPumo\""
+    },
+    "bodySha256": "be49d01e3f1e7e1b4d5bcda614a7657f57192820ca6f343f1e83ed5ce9aa37bd"
+  },
+  {
+    "method": "GET",
+    "path": "/ready",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 425,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-BUe1Mi6k4q71xNDUJIIE3+LK7hw\"",
+      "x-isoc-login-load": "upstream-error"
+    },
+    "bodySha256": "4092108a4af86e1a3eb846029450503d707dd786b973ecb99cd67e3514a979f9"
+  },
+  {
+    "method": "GET",
+    "path": "/tabs",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/stream",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 502,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "11",
+      "etag": "W/\"b-FEHf78Vtp5PKyYpamsYZRti5SW0\""
+    },
+    "bodySha256": "8bc36331ef8b0fc6c198c090bdd4acc3c01185392d2c4d4cd1963fc8b00bde11"
+  },
+  {
+    "method": "GET",
+    "path": "/ready",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a",
+      "sec-fetch-site": "same-site"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 403,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-PatfYBLj4Um1qTm5zrukoLhNyPU\""
+    },
+    "bodySha256": "78342a0905a72ce44da083dcb5d23b8ea0c16992ba2a82eece97e033d76ba3d3"
+  },
+  {
+    "method": "GET",
+    "path": "/tabs",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a",
+      "sec-fetch-site": "same-site"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 403,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-PatfYBLj4Um1qTm5zrukoLhNyPU\""
+    },
+    "bodySha256": "78342a0905a72ce44da083dcb5d23b8ea0c16992ba2a82eece97e033d76ba3d3"
+  },
+  {
+    "method": "GET",
+    "path": "/stream",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a",
+      "sec-fetch-site": "same-site"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 403,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-PatfYBLj4Um1qTm5zrukoLhNyPU\""
+    },
+    "bodySha256": "78342a0905a72ce44da083dcb5d23b8ea0c16992ba2a82eece97e033d76ba3d3"
+  },
+  {
+    "method": "GET",
+    "path": "/stream",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a",
+      "origin": "https://foreign.invalid"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 403,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-PatfYBLj4Um1qTm5zrukoLhNyPU\""
+    },
+    "bodySha256": "78342a0905a72ce44da083dcb5d23b8ea0c16992ba2a82eece97e033d76ba3d3"
+  },
+  {
+    "method": "GET",
+    "path": "/ready",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": "retry:3",
+    "status": 425,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-BUe1Mi6k4q71xNDUJIIE3+LK7hw\"",
+      "x-isoc-login-load": "upstream-retrying",
+      "x-isoc-login-retry": "3"
+    },
+    "bodySha256": "4092108a4af86e1a3eb846029450503d707dd786b973ecb99cd67e3514a979f9"
+  },
+  {
+    "method": "GET",
+    "path": "/ready",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": "retry:10",
+    "status": 425,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-BUe1Mi6k4q71xNDUJIIE3+LK7hw\""
+    },
+    "bodySha256": "4092108a4af86e1a3eb846029450503d707dd786b973ecb99cd67e3514a979f9"
+  },
+  {
+    "method": "GET",
+    "path": "/ready",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": true,
+    "issue": "retry:10",
+    "status": 204,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "etag": "W/\"a-bAsFyilMr4Ra1hIU5PyoyFRunpI\""
+    },
+    "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "method": "GET",
+    "path": "/stream",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": true,
+    "issue": "retry:10",
+    "firstFrame": true,
+    "status": 200,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "application/octet-stream",
+      "x-accel-buffering": "no",
+      "x-isoc-viewer-stream": "{stream}"
+    },
+    "bodySha256": "dec187c1db457360f4d2ade4de248dbb6d7f9b73a41bbd3d50bcaef8d4fd393b"
+  },
+  {
+    "method": "POST",
+    "path": "/input",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{\"kind\":\"key\",\"key\":\"Enter\"}",
+    "ready": true,
+    "issue": "retry:10",
+    "status": 204,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "etag": "W/\"a-bAsFyilMr4Ra1hIU5PyoyFRunpI\""
+    },
+    "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "method": "POST",
+    "path": "/viewport",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{\"width\":640,\"height\":480}",
+    "ready": true,
+    "issue": "retry:10",
+    "status": 204,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "etag": "W/\"a-bAsFyilMr4Ra1hIU5PyoyFRunpI\""
+    },
+    "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "method": "POST",
+    "path": "/return",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{}",
+    "ready": true,
+    "issue": "retry:10",
+    "status": 204,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "etag": "W/\"a-bAsFyilMr4Ra1hIU5PyoyFRunpI\""
+    },
+    "bodySha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "method": "POST",
+    "path": "/input",
+    "target": "own",
+    "headers": {
+      "origin": "https://fixture.invalid",
+      "x-fixture-owner": "owner-a",
+      "content-type": "application/json"
+    },
+    "body": "{\"kind\":\"key\",\"key\":\"Enter\"}",
+    "ready": true,
+    "issue": "retry:10",
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  }
+]

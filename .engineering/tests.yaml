@@ -1,11 +1,26 @@
 version: 1
 
+# Rev20: registered checks are executable regressions for the current source, not independent product requirements.
+# Ordinary UI fidelity is required; adapter-specific policy tests cover existing optional paths only.
+# Keep actual test commands, paths, IDs and assertions; adjust with corresponding implementation and review.
+
 setup_command: ""
 
 paths:
   "**":
     domains:
       - "core"
+
+  "poc/reach-core/**":
+    domains: [native-integration]
+  "poc/browser/**":
+    domains: [native-integration]
+  "poc/mcp/**":
+    domains: [native-integration]
+  "poc/worker-host/**":
+    domains: [native-integration]
+  ".engineering/tests.yaml":
+    domains: [native-integration]
 
 scenarios:
   - id: ADOPTED-STATIC-001
@@ -71,9 +86,17 @@ scenarios:
     command: "cd poc/browser && npm ci --ignore-scripts --no-audit --no-fund && npm test"
     invariants:
       - "canonical HTTPS origin, verified pin format, read-only request allowlist"
+      - "contention-sensitive upload attachment budget preserves the idle limit and honors batch deadlines"
+      - "opaque file spool validates ordered staging, hashes, quota, range delivery, isolation and stale-owner cleanup"
       - "offline native certificate policy: exact origin, SPKI and restricted exception classes (not live browser verification)"
       - "no credential input or submission in the surface probe"
+      - "UB11 context evidence masks request routes and distinguishes server errors, network failures and download aborts; download MIME uses AI-phase headers"
+      - "UB11 temporary browser download bytes and already-stored artifacts share binding and global quotas"
+      - "UB11 probe classifies observed server errors and summarizes successful pre-login timing without exposing query strings or arbitrary headers"
       - "fixed version-specific read catalog rejects unknown operation/input and wrong origin"
+      - "AI browser effect decisions require reviewed request evidence outside and inside an action lease, including stylesheet, image and deferred request contexts"
+      - "human login admits dynamic resource reads but refuses unreviewed submissions before and after native account proof"
+      - "binding-private pinned read pool: bounded active and waiting requests, cancellation during TLS negotiation, deferred policy recheck, separate fresh effect requests, no replay, expiry and cleanup"
     release_gate: true
 
   - id: POC-BROWSER-FIXTURE-001
@@ -90,16 +113,79 @@ scenarios:
       - nightly
     platforms:
       - "linux"
-    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && npm run test:fixture && npm run test:cli:fixture"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && npm run test:fixture && npm run test:cli:fixture"
     invariants:
+      - "dense_batch.fixture.test.mjs and dense observation fixtures compare batch and serial AX items and protect credential values"
       - "synthetic loopback-only sessions preserve role and tenant restrictions"
       - "admin restore, denial state unchanged, logout, expiry, fresh context unauthenticated"
       - "Playwright Test CLI verifies staged browser UI with synthetic identifier only"
       - "actual Chromium OAuth consent form submits same-origin POST, no cross-origin referrer, token exchange and SDK initialization; reject null/foreign origin"
       - "synthetic read catalog evaluator verifies build/auth/identity and response bounds"
       - "actual SDK in-memory client and synthetic Chromium execute fixed read, one logout and denial"
+      - "pinned Chromium emits changed JPEG frames with viewport metadata and compares one and ten synthetic viewers against PNG polling"
+      - "trusted human viewer streams owner-bound JPEG records, maps CSS coordinates using the source viewport, orders input independently, and closes the stream before hand-back"
+      - "two real Chromium contexts exercise decoded frame swaps, native hover/cursor feedback, selection, typing, paste and verification submission under high DPI, viewer resize and CSS zoom"
+      - "viewer HTTP backpressure bounds the queued response, rejects oversized frames, permits concurrent input, and stops a revoked reconnect"
+      - "ten simultaneous trusted HTTPS viewer streams measure first and changed frames, close at hand-back, and retain D09 admission and cleanup"
+      - "UB10 generic download and upload fidelity, registered popup downloads, explicit file drops, ten isolated bindings and chunked MCP HTTP transfer"
+      - "UB13 generic hand-back verifies the chosen app tab, retires authentication pages, and surviving app tabs preserve liveness"
+      - "UB12/UB13 synthetic independent sign-ins, exact popup tab switching and hand-back, and dynamic IdP and CDN admission, metadata denial and wrong app key rejection"
+      - "UB11 TLS preflight, native protocol and error evidence, and cancellation of oversized or over-quota partial downloads"
+      - "default generic service drains queued viewer input before Return control and requires a labelled confirmation after a refused input"
+      - "default generic service responds with OPERATION_TIMEOUT for a wedged renderer, requires re-authentication, and disposes only that browser"
+      - "chunked original PNG delivery validates exact ranges and hashes, rejects out-of-range offsets, and only reclaims fully delivered captures"
+      - "two adapter-free application revisions render through the trusted viewer and exercise generic native control, original PNGs and session isolation; fixture server counters prove delayed GET, POST and image-triggered effects are denied"
+      - "the DP adapter denies observation and capture of an unknown same-origin SPA route and refuses an unreviewed resource request before it reaches the DP"
+      - "the central service authenticates the member in Chromium before accepting a reviewed browser read contract for that native binding; an unreviewed action remains blocked and a replaced OAuth grant cannot reuse the approval"
+      - "the central dispatcher advertises and executes only promoted native operations, preserves native tenant readback and rejects injected input or unregistered candidates"
+      - "an ordinary Case rename uses a single exact private relay permit, preserves native denial, rejects a stale baseline, and verifies saved Case state without forwarding the marker"
+      - "same-member reauthorization reuses the native browser, cannot reopen retired sign-in links or retrieve prior-grant artifacts and semantic references, and the new grant captures normally"
+      - "real Chromium sign-in viewer waits for the native account proof, allows cancellation without an OAuth grant, and leaves signal-driven browser shutdown to the Gateway"
+      - "cancellation after verified readiness logs out the authorized session through the pinned relay and refuses a replacement identity"
+      - "pinned Chromium projects bounded semantic metadata, shows ordinary control values, omits URLs, and refuses stale, foreign and credential-view references"
+      - "pinned Chromium acts on the exact reviewed element, refuses ambiguous, disabled and stale candidates, and verifies tab selection and field input"
+      - "observed native link references bind the exact reviewed GET destination and reject disabled, mutated, foreign and unexpectedly redirected targets"
+      - "pinned Chromium uses exact visible witnesses, object scope, selected-tab state and loading markers to distinguish browser readiness"
+      - "pinned Chromium semantic deltas reconstruct the bounded view, preserve unchanged references only under the new revision, and refresh after navigation"
+      - "pinned Chromium typed batches validate all inputs before dispatch, retain browser isolation, check current object and identity per step and stop on missing evidence"
+      - "typed browser batches stop before dispatching a step after the shared deadline"
+      - "one and ten simultaneous AI clients compare individual MCP calls with typed batches and verify exact FHD PNG bytes through the original-artifact route"
+      - "pinned Chromium and MCP inspect the exact visible object through native API authorization and return a separate JPEG preview only after hand-back"
+      - "scoped MCP post-install audit checks a designated alert in the requested time window and records notification delivery as untested"
+      - "MCP event search binds tenant in native request and response and returns an exact SER Alert that Chromium can open"
+      - "MCP minute counts use the fixed tenant histogram and distinguish empty windows, native denial and partial shard failure"
+      - "visible Case readback verifies an exact related Alert in the native Case roster and in the current tenant's SER data"
+      - "post-installation IDS audit reads saved Home/External settings and rechecks native sensor assignment without reporting propagation"
+      - "focused Private IP audit verifies the exact saved IPv4 CIDR independently of sensor IDS Home Network"
+      - "focused Custom Geo audit verifies a tenant-owned override by IPv4 or normalized IPv6 and strips unsanctioned native fields"
+      - "post-install notification audit projects native trigger flags without addresses or delivery claims"
+      - "post-install receiver audit preserves native denial and reports saved receiver metadata without claiming telemetry verification"
+      - "MCP dashboard counter readback uses the visible dashboard ID, verifies saved chart attachment and tenant, and matches the fixture's displayed value"
+      - "MCP query preview runs the saved event-type clause and evaluates the native ATH threshold without dispatching playbook actions"
+      - "pinned Chromium renders original device-pixel FHD, QHD and 4K PNGs, clips approved regions and document tiles, matches the native render with no mask or overlay, restores viewport and scroll, and preserves bytes and SHA-256 on scoped readback"
       - "synthetic designated role and privilege matching; admin-referenced tenant metadata read and denial"
       - "synthetic two-context designated chart validate/change/active-reader denial/restore; conflict handling"
+    release_gate: false
+
+  - id: POC-D09-HTTP-IDLE-FIXTURE-001
+    cost: cheap
+    estimated_seconds: 2
+    timeout_seconds: 15
+    agent_default: false
+    scope: integration
+    name: D09 fixture MCP POST socket lifetime
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - pr
+      - nightly
+    platforms:
+      - "linux"
+    command: "node --test poc/browser/service_fixture_http.test.mjs"
+    invariants:
+      - "an idle server close at the reuse boundary can reset a POST before the server sees it"
+      - "the D09 fixture uses fresh downstream sockets for measured MCP POSTs without retrying them"
     release_gate: false
 
   - id: POC-MCP-STDIO-001
@@ -117,9 +203,10 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && npm test && node --test ../cert-verify/native_lifecycle.test.mjs ../cert-verify/role_acceptance.test.mjs ../cert-verify/chart_acceptance.test.mjs ../cert-verify/read_acceptance.test.mjs"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && npm test && node --test ../cert-verify/native_lifecycle.test.mjs ../cert-verify/role_acceptance.test.mjs ../cert-verify/chart_acceptance.test.mjs ../cert-verify/read_acceptance.test.mjs ../cert-verify/graceful_shutdown.test.mjs ../cert-verify/launcher.test.mjs ../cert-verify/service_launcher.test.mjs"
     invariants:
       - "actual SDK process initialization, listTools and callTool"
+      - "scoped artifact_view preserves every byte above the fetch chunk size, artifact_fetch verifies ordered default and client-sized chunks, and invalid offsets return text-only denials"
       - "synthetic-only fixture; unregistered operation and invalid inputs rejected"
       - "fresh child has no prior synthetic identity"
       - "loopback-only Streamable HTTP SDK session binding, denial and termination"
@@ -133,6 +220,10 @@ scenarios:
       - "version-bound discovery metadata cannot be called or promoted into the fixed read catalog"
       - "bounded read deadline closes binding, logout unknown outcome never replayed, sanitized lifecycle audit"
       - "reusable private HTTP boundary: trusted per-request authorization callback, distinct session owners, bounded body and capacity, disposal"
+      - "site_consent.test.mjs and member_channel.test.mjs cover trusted app origin approval, pin and address policy, one-use tickets and member isolation"
+      - "member_pending.test.mjs verifies session-gated, per-member pending login polling keeps Member Console forms intact"
+      - "browser_workspace.test.mjs exercises UB12 site and page routing, pending and cleanup capacity, same-connection reconnect, artifact ownership, replacement-grant adoption races, site-local reauthentication and bounded closed-site status with in-memory MCP transports"
+      - "native_human_channel.test.mjs verifies queued UB13 popup input is refused after close and opener fallback"
       - "restricted SDK OAuth enrollment and synthetic consent fixture, RFC 9207 issuer, PKCE, refresh replay and revocation, native binding per OAuth connection"
       - "browser connection consent, exact server-bound OAuth request, one-time approval, same-origin POST, independent controller and native proof required"
       - "pre-grant native final authentication and identity binding; recheck before token exchange; expired/abandoned and late binding cleanup"
@@ -150,8 +241,8 @@ scenarios:
 
   - id: POC-RUST-PROJECTION-001
     cost: cheap
-    estimated_seconds: 100
-    timeout_seconds: 300
+    estimated_seconds: 240
+    timeout_seconds: 900
     agent_default: true
     scope: unit
     name: Rust candidate bounded response projection
@@ -163,7 +254,7 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/rust-core && cargo test --locked && cargo run --locked --example parity && node parity-browser.mjs && cargo run --locked --example catalog_parity && node catalog-parity.mjs && node tool-contract.mjs && cargo build --locked --bin native_execution --example native_channel_probe && node --test ../cert-verify/proof_commands.test.mjs ../cert-verify/native_execution.test.mjs ../cert-verify/runtime_service.test.mjs ../cert-verify/deployment_config.test.mjs ../cert-verify/deployment_health.test.mjs && cargo build --locked --example oauth_boundary_fixture && node --test oauth-routing.test.mjs"
+    command: "cd poc/rust-core && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo run --locked --example parity && node parity-browser.mjs && cargo run --locked --example catalog_parity && node catalog-parity.mjs && node tool-contract.mjs && cargo build --locked --bin native_execution --example native_channel_probe && node --test ../cert-verify/proof_commands.test.mjs ../cert-verify/native_execution.test.mjs ../cert-verify/runtime_service.test.mjs ../cert-verify/deployment_config.test.mjs ../cert-verify/deployment_health.test.mjs ../cert-verify/launcher.runtime.test.mjs && cargo build --locked --example oauth_boundary_fixture && node --test oauth-routing.test.mjs"
     invariants:
       - "fixed candidate operations, strict byte bound and allowlisted scalar projection"
       - "wrong type, malformed UTF-8/JSON and excessive depth fail without upstream content"
@@ -184,4 +275,701 @@ scenarios:
       - "private service assembly requires ready trusted login controller and executable Rust backend before listening; no synthetic fallback; actual anonymous pregrant and actual SDK synthetic owner lifecycle"
       - "Rust router shutdown closes ledger admission and reports failure while any reservation remains without acknowledged cleanup"
       - "no public listener or actual authenticated DP integration"
+    release_gate: false
+
+  - id: POC-WORKER-PROTOCOL-001
+    cost: cheap
+    estimated_seconds: 60
+    timeout_seconds: 300
+    agent_default: true
+    scope: unit
+    name: Worker protocol v1 Node and Rust conformance
+    level: unit
+    domains:
+      - "core"
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - "linux"
+    command: >-
+      node --test poc/worker-protocol/codec.test.mjs &&
+      cargo fmt --check --manifest-path poc/worker-protocol-rs/Cargo.toml &&
+      cargo clippy --locked --all-targets --manifest-path poc/worker-protocol-rs/Cargo.toml -- -D warnings &&
+      cargo test --locked --manifest-path poc/worker-protocol-rs/Cargo.toml &&
+      node poc/worker-protocol/cross_check.mjs
+    invariants:
+      - "the crate shared by Core and the RDP worker is formatted and clippy-clean with warnings denied"
+      - "both codecs apply shared wire, control payload and request lifecycle vectors"
+      - "oversized lengths are rejected before buffering a payload and valid frames survive split and coalesced input"
+      - "the two no-socket reference encoders produce identical bytes and rejection codes"
+    release_gate: false
+
+  - id: POC-WORKER-BOUNDARY-001
+    cost: cheap
+    estimated_seconds: 1
+    timeout_seconds: 30
+    agent_default: true
+    scope: unit
+    name: Browser Worker boundary inventory
+    level: unit
+    domains:
+      - "core"
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - "linux"
+    command: node --test poc/worker-protocol/boundary_inventory.test.mjs
+    invariants:
+      - "each browser binding input and exposed return member has exactly one inventory row"
+      - "new inputs and direct or conditional returned members fail checking until documented"
+    release_gate: false
+
+  - id: POC-BROWSER-POLICY-PR-001
+    cost: medium
+    estimated_seconds: 100
+    timeout_seconds: 420
+    agent_default: false
+    scope: integration
+    name: Central browser authorization and Native dispatch
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - pr
+    platforms:
+      - "linux"
+    command: >-
+      timeout --kill-after=15s 420s bash -lc '
+      cd poc/browser &&
+      npx --no-install playwright install chromium &&
+      (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) &&
+      bash ../../tools/ci_chromium_sandbox.sh &&
+      npm run test:fixture:policy'
+    invariants:
+      - "trusted member read authorization, exact Native Case write, preserved Native denial and original PNG delivery through the central composition"
+      - "a build-bound ordinary UUID document family renders its reviewed resources and data after native hand-back; unmatched GET, mutation, wrong DP/build and native tenant denial stay enforced"
+      - "one trusted approval enables the listed read contracts for the current member grant; foreign, revoked, unlisted and wrong-build requests stay denied"
+      - "reviewed same-origin iframe loads only as a frame, exposes filtered semantics and supports observed controls under the relay effect gate, and preserves the rendered frame in the original FHD PNG; a credential frame denies observation"
+      - "UB10 generic download and upload fidelity and opaque chunk round trip over the MCP service"
+      - "UB12/UB13 synthetic tab and authentication fixtures exercise bounded dynamic CONNECT admission, denied destinations, and fake IdP redirect and popup flows with an isolated Chromium CA"
+      - "UB14 real Chromium fixture retains cookies across reconnects, isolates native logout and reauthentication, and reclaims one idle browser and tmpfs profile while its peer remains usable"
+      - "UB11 CONNECT authenticates, supports half-close and teardown, preserves leaf-pin, validity and hostname exception semantics, and denies rejected handshakes before a Chromium dial"
+      - "UB11 universal Chromium streams SSE past the old relay deadline, echoes WebSocket, preserves native attachment metadata and bytes, and denies foreign redirects"
+      - "UB11 native login reports masked transport failures and upstream 5xx; attachment size and binding/global quota overflow cancel partial files while ordinary HTTP bodies stream"
+      - "dynamic controls and captures across two adapter-free Chromium layouts leave undeclared server effects untouched"
+      - "initialization recovery: one canonical GET before AI hand-back, visible chart, unchanged login count, zero unreviewed effects; ordinary resource/data reads retain exact body and tenant binding"
+      - "upstream login resource failure is distinguished from native readiness in the owner-only viewer; no automatic retry or premature hand-back"
+      - "tenant configuration verifies saved IDS networks, Private IP and Custom Geo, AD interval and log source parser routing with exact write permits and unauthorized-state checks"
+    release_gate: false
+
+  - id: POC-WORKER-HOST-001
+    cost: cheap
+    estimated_seconds: 5
+    timeout_seconds: 120
+    agent_default: true
+    scope: unit
+    name: Public Browser Worker process and opt-in Chromium fixtures
+    level: unit
+    domains:
+      - core
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - linux
+    command: node --test poc/worker-host/worker_host.test.mjs poc/worker-host/worker_browser.test.mjs
+    invariants:
+      - v1 negotiation, credit, deadlines, cancellation and exactly-once settlement over stdio
+      - Per-member failure isolation, parked decision expiry and process-before-profile reaping
+      - WORKER_REAL_BROWSER=1 exercises Chromium parity, worker loss, cleanup and Core event-loop delay
+    release_gate: false
+
+  - id: POC-WORKER-CAPACITY-001
+    cost: cheap
+    estimated_seconds: 3
+    timeout_seconds: 60
+    agent_default: true
+    scope: unit
+    name: Public Browser Worker capacity allocator, usage snapshot and backend construction
+    level: unit
+    domains:
+      - core
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - linux
+    command: node --test poc/worker-host/capacity.test.mjs poc/worker-host/usage.test.mjs poc/worker-host/worker_admission.test.mjs poc/worker-host/worker_backend.test.mjs
+    invariants:
+      - Worker count, memory, descriptor and tmpfs bounds each refuse with their own reason and retry guidance, and an unreadable snapshot refuses
+      - A worker keeps its allocator place until its binding is confirmed gone (clean disconnect or dispose), released exactly once
+      - Invalid capacity settings fail at backend construction, and the default without worker members builds nothing and ignores them
+    release_gate: false
+
+  - id: POC-REACH-CORE-001
+    cost: medium
+    estimated_seconds: 110
+    timeout_seconds: 480
+    agent_default: true
+    scope: unit
+    name: Rust Reach Core kernel and gateway conformance
+    level: unit
+    domains:
+      - core
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/reach-core && cargo build --locked && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && node --test contract/gen_vectors.test.mjs contract/gen_netproxy_vectors.test.mjs contract/gen_netproxy_proxy_vectors.test.mjs contract/gen_artifact_vectors.test.mjs contract/gen_gateway.test.mjs contract/gen_gateway_browser.test.mjs contract/gen_gateway_composition.test.mjs contract/gen_desktop_viewer.test.mjs crates/reach-core/tests/support/reconcile_work_calls.test.mjs"
+    invariants:
+      - Legacy file bytes and encryption envelopes round trip, and corrupt state fails closed
+      - Concurrent transactions serialize, a killed commit leaves the prior tree, and rollback verifies every backup file
+      - "Existing-only maintenance refuses missing canonical state even after lock wait; authenticated Core backup/restore checks the same locked snapshot, refuses wrong key/invalid native MAC or empty namespace, and preserves exact history during unrelated state repair"
+      - "Explicit initialized Native startup requires existing authenticated history before runtime effects; legacy adoption refuses any Native namespace under publication lock; Core instance lock follows store clones/transactions/Router lifetime and rejects competing restart until retirement"
+      - "OAuth grant lookup uses the same token and expiry checks through a weak authorizer; live/revoked/rotated/restored vectors and restart with retained Router preserve authorization and instance fence"
+      - Single-pass authenticated Native read projection refuses invalid signed JSON, unmatched archive inventory, malformed other state and insecure mode before exposing a snapshot; generic StateStore checks remain intact
+      - Test-only monotonic head witness denies stale or divergent whole-state snapshots, conflicting CAS, missing successor and unavailable witness; six fault cases and four actual client process kills preserve native admission and dispatch boundaries; no production provider claim
+      - "Native v9 retained archive preserves all parent/child IDs and terminal receipts beyond v8 lifetime limits, fails closed on missing/extra/altered buckets, and refuses history rewind or mutation"
+      - "Complete workflow admission reserves both child slots, maximum recovery material and preview/receipt headroom; unrelated admissions cannot consume promised capacity; terminal transitions release active capacity"
+      - "Legacy v8 overcommitted parents remain recoverable and consume existing reservation debt only within committed headroom; current binary authenticates v9 without rewriting"
+      - "Work-owned Native Ledger uses exact lease/session/member and a same-transaction generation guard; legacy dispatch cannot consume scoped permits; owner isolation preserves global target exclusion and pending no-replay"
+      - "Actual shared WorkRegistry scope fences stale generation, forged member, foreign principal/lease, and dispatch after work close; global target exclusion and private ledger recovery remain distinct"
+      - "Existing verified SER receipt projection distinguishes simple logical locator and documentation-only bounded correlation candidates; rejects mixed, foreign, malformed and duplicate correlation entries, does not expose embedded payload or claim original-event coverage"
+      - Session eviction is idle-only and least recently used, and all busy sessions cause session_capacity with retry guidance
+      - Site ownership survives restart, release is idempotent, revoke clears the member, and expiry preserves busy sessions
+      - Scheduler refuses in Node order with all-or-nothing usage and holds grants until cleanup is confirmed
+      - CPU accounting is opt-in and checked against the service cgroup counter
+      - Viewer status, security headers, assets, frame framing and owner isolation follow the Node channel fixtures
+      - MCP admission preserves pending work and acknowledged cancellation, and tool schemas match frozen hashes
+      - OAuth callback, PKCE, rotation, replay, revoke, expiry and migrated grant files follow the Node fixtures
+      - Member Console, registered sites, trusted consent, operation confirmation and CIMD replay Node browser vectors
+    release_gate: false
+
+  - id: POC-STATE-RETAINED-BOUNDARY-001
+    cost: medium
+    estimated_seconds: 180
+    timeout_seconds: 600
+    agent_default: false
+    scope: unit
+    name: Exact retained Native Ledger byte and workflow boundaries
+    level: unit
+    domains:
+      - core
+    triggers:
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/reach-core && cargo test --locked --release -p reach-state --lib exact_capacity_and_continuity -- --ignored --test-threads=1 --nocapture"
+    invariants:
+      - Exact 64 MiB serialized cap reads, plus one byte denies, conservative reserved budget prevents new admission without altering retained history
+      - Exactly 32768 terminal workflow parents recover, next new admission returns StorageFull and signed over-cap history fails closed
+      - Independent raw row and namespace file hashes match across reopen and denied admissions; no claim of external anti-rollback authority
+    release_gate: false
+
+  - id: POC-STATE-SQLITE-001
+    cost: medium
+    estimated_seconds: 60
+    timeout_seconds: 300
+    agent_default: false
+    scope: unit
+    name: Isolated SQLite StateStore candidate conformance
+    level: unit
+    domains:
+      - core
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/reach-core && cargo test --locked -p reach-state --features sqlite-candidate --lib sqlite_candidate"
+    invariants:
+      - Candidate is test-only and default StateStore refuses the database format
+      - Native Workflow and authenticated archive contracts run against the unchanged StateStore transaction interface
+      - Changed-key publication preserves unchanged bytes and modes, verified backup, cross-namespace atomicity and pre/post-commit process-death recovery
+      - Unknown schema, corrupt logical tree and history rewind fail closed; no live migration or production selection
+      - Offline format conversion and latest-state rollback preserve authenticated dispatch history through process death in both directions
+      - "Candidate conversion and reverse share the existing Core instance admission; six cutover kills deny competing instance before death; runtime transaction child death releases lock, latest history survives reverse, no retired payload fallback"
+      - SQLite page-quota FULL fails atomically, checkpoint recycles and clears WAL before format exchange; actual power loss and filesystem ENOSPC remain separate qualification
+    release_gate: false
+
+  - id: POC-NATIVE-PROCESS-001
+    cost: medium
+    estimated_seconds: 120
+    timeout_seconds: 300
+    agent_default: false
+    scope: integration
+    name: Private Native API Core to Chromium durable execution
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_schedule_runs_through_real_worker_and_durable_ledger -- --ignored --test-threads=1"
+    invariants:
+      - "Loopback-only synthetic DP and isolated fixture catalog; production build and TLS verification unchanged"
+      - "Real Rust Core, state transaction, lease, Node Worker IPC and Chromium restored HttpOnly session execute one exact ATH schedule change"
+      - "Private typed ATH inventory (query/watcher list/detail and manual/scheduled run witness) on the same registered session emits zero PUT requests before schedule execution"
+      - "Private saved condition-tree and exact actionless ATH definition readback preserves all supported fixture predicates, refuses unsupported expressions/actions, verifies stable and changed revisions, and never promotes compound execution"
+      - "Private ATH and saved-query preflight verifies exact bodies and scope, rejects duplicate names, and emits zero creation POSTs. Happy-path creation uses the same durable executor, independently counts exactly two valid POSTs, verifies assigned IDs and refuses request-ID replay; no public write promotion"
+      - "Both creation kinds: post-commit POST 503 without assigned ID stays PENDING even after trusted retirement and Core restart; 503 on exact-ID GET after successful POST retains encrypted ID and permits read-only settlement after restart; independently count exactly one POST per case"
+      - "Exact readback settles the authenticated ledger; repeated request sends no second PUT and the Worker is closed"
+      - "Private inactive ATH definition edit binds the observed whole-object revision and original name/threshold, keeps the query and inactive actionless scope, refuses stale revisions and duplicate requests, and verifies exactly one PUT plus the new name and threshold"
+      - "Post-commit 503 and failed readback stay pending; after Core reassembly and a replacement Worker lease, owner discovery and exact read-only reconciliation settle with one total PUT"
+      - "After post-commit 503 and restart, eight observed nonmatching action, assignment, scope and definition readbacks remain PENDING with no terminal receipt; only restored exact witness settles, one total PUT"
+      - "Forced loss of the original Worker after upstream commit and before its reply remains pending until actual child/profile reap and closed drained proxy are confirmed; a new Worker reconciles without a second PUT"
+      - "Actual caller cancellation after upstream commit leaves the dispatched row pending without quiescence until confirmed allocation retirement; replacement readback settles with one total PUT"
+      - "Explicit named Work close after committed PUT returns work_session_ended; another same-member fixed-account Work remains readable, cannot recover foreign intent, and cannot dispatch the still-reserved target; one total PUT"
+      - "A pre-handoff pinned Native execution stays invalid after the Core control transition; fresh execution can read; real Native Preview runtime refuses omitted Work, foreign Work and foreign page before one exact authorized upstream read"
+      - "Fixed-account preview refuses a foreign saved-query before POST, refuses a foreign result without returning data, and refuses same-account tenant identity drift before POST; no additional mutation; Core independently validates the public result shape and request identity"
+      - "Hard Core subprocess loss after committed PUT but before closure evidence keeps original intent PENDING and new same-target change TARGET_BUSY even after a replacement Worker opens; one total PUT; isolated fixture cleanup is not a recovery receipt"
+      - "Actual Core/Worker deadline expires with held post-commit response without caller cancellation; no local completion is inferred; confirmed retirement and readback settle with one total PUT"
+    release_gate: false
+
+  - id: POC-NATIVE-CREATION-INTERRUPT-001
+    cost: medium
+    estimated_seconds: 220
+    timeout_seconds: 300
+    agent_default: false
+    scope: integration
+    name: Private Native creation interruption recovery and concurrent admission
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_creation_ -- --ignored --test-threads=1"
+    invariants:
+      - "Both private creation kinds use an isolated HTTPS loopback fixture and independently witness exactly one valid POST before interrupting the effect"
+      - "Actual Worker loss, caller cancellation and deadline before assigned-ID receipt stay PENDING, even after trusted retirement and Core reassembly; no successful settlement or replay"
+      - "Hard Core subprocess loss keeps original creation PENDING without quiescence or assigned ID; isolated fixture cleanup never proves application recovery"
+      - "Replacement session retains authenticated original intent, rejects repeated creation and does not emit a second POST; no public write promotion"
+      - "Separate Reach members and distinct authenticated DP accounts in the same tenant receive the same preflight snapshot before concurrent creation; one durable admission, one POST, competing TARGET_BUSY, and foreign recovery denied for both creation kinds"
+      - "Fixture-only build-pinned compound query compiles nested AND/OR into exact native POST; independent Core checks original typed parameters, profile revision and body; semantic readback permits only Boolean ordering changes; no duplicate POST or production capability promotion"
+      - "Revision-pinned inactive actionless ATH clone rejects stale source or divergent threshold, independently reads new ID and unchanged source, records one POST and zero PUTs, and refuses replay or duplicate destination name"
+      - "Inactive ATH query replacement validates old query reference and whole-object revision, pins destination query revision, reads exact new reference without changing other fields, and refuses wrong baseline and replay with exactly one PUT"
+      - "Private manual ATH run inspection pins original definition and query revisions, builds exact candidate body, rejects stale revision, and emits zero POST/PUT requests; no effect grant or causal history settlement"
+      - "Private durable manual run uses exact one-shot POST; normal acknowledgement persists unverified, lost response with advanced history remains pending, no replay or competing watcher effect; mixed creation/manual ledger records remain recoverable"
+      - "Native history rollback boundary: pre-ack backup refused after v7 acknowledgement; identical-history restore allowed; exact binary authenticates without provisioning; mocked deployment refuses incompatible downgrade or Node fallback without discarding ledger"
+      - "Private revision-pinned historical test/ATH preview verifies exact original query and watcher revisions, rejects stale inputs before querying and drift during testing, and independently counts read-only test requests separately from all mutations"
+      - "Compound historical query and ATH preview reuse build-bound profile decoder, reject missing/wrong profile and nonmatching samples, and count only exact read-only query bodies before any creation effect"
+      - "Saved-query name-only durable PUT binds original and desired complete definition revisions; exact one effect; normal settlement, response-loss recovery, extra predicate drift remains pending, and linked watcher unchanged"
+      - "Private query dependency analysis classifies known references, other observed references and unresolved definitions; original query and watcher revisions rechecked; no completeness assertion or effect"
+    release_gate: false
+
+  - id: POC-NATIVE-WORK-TENANT-001
+    cost: medium
+    estimated_seconds: 60
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Native Work Session explicit tenant verification and browser replacement
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_work_tenant_binding -- --ignored --test-threads=1"
+    invariants:
+      - "Two restored browsers visibly inherit tenant-a UI storage, neither may execute a selected request until its own exact roster proof"
+      - "Independent concurrent A/B native reads, no implicit-account fallback inside bound allocation, wrong tenant and rebind refused, no upstream effect"
+      - "Closing and reopening the browser requires fresh proof, closed work refuses, the other work remains independently usable"
+    release_gate: false
+
+  - id: POC-NATIVE-SELECTED-QUERY-001
+    cost: medium
+    estimated_seconds: 40
+    timeout_seconds: 180
+    agent_default: false
+    scope: integration
+    name: Private root selected ATH and SOC evidence workflow
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_selected_query_inventory -- --ignored --test-threads=1 && cargo test --locked -p reach-core --lib private_native_ath_observation_baseline -- --ignored --test-threads=1 && cargo test --locked -p reach-core --lib private_native_historical_preview_batch -- --ignored --test-threads=1"
+    invariants:
+      - "Root same-login registered Core/Worker with distinct Work allocations and prior explicit roster proof; two tenants, no global tenant switch"
+      - "Selected and same-organization shared definitions classified separately; foreign rows, absent/sentinel selection refused; exact request sequence and zero native effects"
+      - "Independent Core validates returned selection and unique row identities, completeness and execution_authority remain unverified; no new public operation"
+      - "Exact selected query detail requires a witnessed matching scoped inventory row; case list projects selected cust_id from the root-wide first page without global total, case detail refuses other tenant; absent org_id explicitly marked not_returned, mismatching org_id refused"
+      - "Independent Core validates selected case summary row scope and refuses inferred organization evidence; no association inferred from summary alone or shared effect authority"
+      - "Selected watcher list projects only exact owner/simple assignment, reports missing organization evidence; storage handle resolves through fresh list to encoded logical ID, exact readback or drift refusal; group/foreign handles excluded and zero effects"
+      - "Private selected event/alert candidate uses exact existing fixed SER read POST, selected tenant predicate and row tenantid match, exact alert reference, two tenant requests independently validated, foreign responses refused and read POSTs counted separately from effects; no real DP qualification claim"
+      - "Selected collector deduplicates exact SER references across pages, preserves tenantid, derives minute counts only from retained rows; selected multi-window report independently validates every row and statistic, stores validated JSON via existing artifact engine and rejects a late foreign page without an artifact"
+      - "Selected lifecycle preflight binds desired active flag and optional expected revision, exact recognized actionless or unrecognized definition, declared selected/shared query revisions or not_observed references; stale definition, foreign handle and query drift refused; no wire contract or execution grant"
+      - "Selected history GET uses exact roster selection, explicit shared/selected outer owner and organization, exact logical watcher and bounded unique run/config token digests; foreign history refused, missing row explicit, no causal attribution or tenant-specific execution inferred"
+    release_gate: false
+
+  - id: POC-NATIVE-SELECTED-QUERY-REVIEW-001
+    cost: medium
+    estimated_seconds: 80
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Private selected Saved Query definition and ATH dependency review
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_selected_query_review -- --ignored --test-threads=1"
+    invariants:
+      - "Two explicitly selected tenants use compound native conditions and bounded declared watcher impact; shared definitions preserve observed optional caseSensitive and are never promoted to execution"
+      - "Repeated exact definition, inventory and watcher checks deny drift and foreign scope; unresolved declarations remain explicit; Rust independently validates profile, reference partitions and Preview reasons"
+      - "Eight fault and extended-definition cases count zero upstream POST or effect; even a matching fixture profile cannot qualify selected historical wire; production profile registry remains empty"
+    release_gate: false
+
+  - id: POC-NATIVE-SELECTED-INVESTIGATION-001
+    cost: medium
+    estimated_seconds: 55
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Private selected Root case-alert investigation and evidence artifact
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_selected_investigation_artifact -- --ignored --test-threads=1"
+    invariants:
+      - "Two selected tenants retain exact case and SER relation plus scoped collector evidence; no cross-tenant or root-wide inference, no effect"
+      - "Bound identity, common Native read registry and independent Rust verifier check each nested scope and association; re-read case and alert, no atomic or causal assertion"
+      - "Immutable private Alert comment-plan receipt and exact selected SER readback distinguish omitted, unmatched, exact once, duplicate and malformed comments; bad receipt, wrong tenant and absent object denied; no unrelated comment text, native effect or public promotion"
+      - "Bounded ordered two-index Alert comment observation under one immutable manifest; exact-once aggregate and per-item result, duplicate/unplanned refs refused before reads, late foreign response refuses package; no write"
+      - "Mixed observation: missing/malformed/oversized second source preserves first exact observation and reports one local error; terminal HTTP 401 refuses entire package and invalidates authentication; no new Alert effect"
+      - "Seven missing/duplicate/foreign/drift fault cases deny the artifact; original generated JSON and SHA-256 range readback preserved; no real DP qualification claim"
+      - "Same member, same site, two work sessions use different Chromium pages and explicit tenant reads; foreign page and temporary Artifact refused; closing one preserves the other; source envelope carries work generation and exact request hash"
+      - "Receipt-driven Case source pagination derives revision/offset from exact original and prior bundle; exact retained search rows drive multi-index source batch, reject invalid hash/tenant/unobserved refs and changed rows, reuse analysis/one-shot comment pipeline"
+      - "V3 analysis retains individual original JSON digests; exact cited supporting and associated source-only drift rejects preparation and Case dispatch without artifact/effect; restored source permits existing verified one-shot comment; no upstream atomicity claim"
+      - "Exact two-index SER source batch retains one SHA-bound artifact and per-document provenance; rejects duplicate references and late foreign second source without publishing a partial artifact; admitted search precedes contextual source receipts and separate target-source coverage is preserved"
+      - "Standalone Alert and Case assessment receipts produce per-alert read-only manifests with exact digest, source fidelity, classification and tenant; invalid hash, foreign tenant and changed association produce no artifact or effect"
+      - "Isolated loopback Case without org_id, with exact tenant-detail org ownership: admitted analysis, read-only Worker plan, exactly one Artifact-bound Root comment POST, assigned-ID durable receipt and positive readback; duplicate request and same artifact replay denied; original analyst note unchanged"
+    release_gate: false
+
+  - id: POC-NATIVE-INGESTION-CONFIG-REVIEW-001
+    cost: medium
+    estimated_seconds: 70
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Private bounded ingestion configuration readback
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_ingestion_configuration_review -- --ignored --test-threads=1"
+    invariants:
+      - "Fixed-account Sensor Profile, Connector and Log Source review and separate explicit selected-tenant Receiver review reuse one pinned allocation and existing verified inspectors; exact match, drift and absent object distinguished"
+      - "Foreign organization/tenant, duplicate/mixed scope and changed expected build denied; no partial data on denial, all-missing cannot claim observed scope; no upstream mutation, propagation or ingestion claim"
+      - "Fixed-account installation review: existing stored configuration revision before/after, exact sensor assignment before/after, two bounded Syslog queries (normalization and error field), no query after initial config mismatch; distinguish empty sample, parser error and stable assignment mismatch; discard drift/foreign/terminal-auth failures; no causality or propagation claim"
+    release_gate: false
+
+  - id: POC-NATIVE-CASE-EVIDENCE-001
+    cost: medium
+    estimated_seconds: 90
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Private single-call Case evidence collection
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_case_evidence_workflow -- --ignored --test-threads=1"
+    invariants:
+      - "One pinned allocation, exact Case association receipt and existing bounded raw SER source bundle; five documents across two pages and two indexes, Work-qualified compatible receipts, no arbitrary cursor"
+      - "Ten observed associations across three source pages; SER record family distinct from unverified originating-event coverage in V4 collection, analysis and writeback; historical V2/V3 projection retained"
+      - "Force existing 4MiB limit with 36 x 120000-byte raw source payloads; automatically collect 32+4 into two SHA-verified files with no duplicate reference or effect; no quota increase"
+      - "Derive original-event locator state from the exact verified SER receipt; missing references remain explicit, wrong SHA and foreign Work rejected; original coverage and wire remain unverified"
+      - "Reported/observed/source counts stay separate; partial and empty/missing relations remain explicit; late foreign source and changed relation refuse the package without effect"
+      - "Read-only collection feeds existing analysis and Case comment pipeline in selected investigation fixture; no unsupported endpoint or public capability promotion"
+    release_gate: false
+
+  - id: POC-NATIVE-SELECTED-ATH-LEAVES-001
+    cost: medium
+    estimated_seconds: 60
+    timeout_seconds: 180
+    agent_default: false
+    scope: integration
+    name: Private Selected ATH definition and reference evidence
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_selected_ath_leaves -- --ignored --test-threads=1"
+    invariants:
+      - "Private typed Selected query-definition and ATH-reference leaves use the original Work/tenant/page and independent Core projection validator, with shared definition distinguished from owned definition"
+      - "Actual Chromium Worker reads synthetic selected Custom Alert structural evidence, discards script content, refuses changed revision and foreign Work/tenant/definition; zero upstream POST or effect; no executable or public capability promotion"
+    release_gate: false
+
+  - id: POC-NATIVE-RECEIPT-EPOCH-001
+    cost: medium
+    estimated_seconds: 60
+    timeout_seconds: 180
+    agent_default: false
+    scope: integration
+    name: Receipt-derived Native source continuation across control epochs
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_receipt_epoch_continuity -- --ignored --test-threads=1"
+    invariants:
+      - "The source receipt and derived read plan use a single pinned allocation and control epoch; same-tenant reproof does not revive the old continuation"
+      - "A fresh receipt-derived two-index read succeeds; foreign Work receipt is unavailable; no stale artifact or upstream effect"
+      - "Generated Native artifact replies reuse the platform work-qualified URI and return the original Work identifier"
+    release_gate: false
+
+  - id: POC-NATIVE-ATH-LIFECYCLE-001
+    cost: medium
+    estimated_seconds: 75
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Private ATH lifecycle evidence
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_ath_lifecycle -- --ignored --test-threads=1"
+    invariants:
+      - "Actionless ATH active state and exact definition plus saved query revisions verified before and after separate observed history reads"
+      - "Manual and scheduled history distinct; missing is not_observed, forbidden or changed scope/revision refuses evidence; no causal attribution or atomic snapshot claim"
+      - "Synthetic upstream inactive to active transition with old revision refusal; no Native mutation or run request"
+      - "Seven legacy fixed-account ATH leaf projections independently checked in Rust Core and exercised through the actual Chromium Worker; foreign query/watcher tenant and organization and foreign run history refused without data; original lifecycle remains read-only"
+    release_gate: false
+
+  - id: POC-NATIVE-SOC-001
+    cost: medium
+    estimated_seconds: 150
+    timeout_seconds: 240
+    agent_default: false
+    scope: integration
+    name: Private Native SOC case alert investigation
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_soc_investigation -- --ignored --test-threads=1"
+    invariants:
+      - "Private typed case list/detail, exact SER alert reference, bounded event search and per-minute counts share the same registered member/site/page/lease and native login"
+      - "Case list rows require tenant/organization scope, aggregate total not projected; exact case-alert membership and alert read verified, both re-read after event collection"
+      - "No inferred relationship or complete/atomic snapshot claim; invalid/foreign reference denied; fixture independently checks tenant filter, time/score, limits and zero mutation effects"
+      - "Existing Collector composes up to 10 native 50-row pages with exact SER deduplication, retains unkeyed rows, independently validates coverage counters and collects separate minute counts; contradictory/moving pages or denied/failed leaves return no accumulated evidence"
+      - "Private report partitions minute-aligned half-open ranges into up to four disjoint inclusive native windows; up to 2000 retained rows and 40 pages, reject cross-window SER reuse and later denial, recompute observed type ranking and exact independent histogram sum from underlying evidence"
+      - "Explicit private SOC report artifact request pins the original native allocation, revalidates scope and caller deadline before file commit; generated JSON uses existing file Spool, SHA-256, range reads, quota and session cleanup; no artifact on denial or deadline, cross-member read refused"
+    release_gate: false
+
+  - id: POC-NATIVE-CONDITION-WORKFLOW-001
+    cost: medium
+    estimated_seconds: 300
+    timeout_seconds: 480
+    agent_default: false
+    scope: integration
+    name: Private Native condition workflow resume
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_condition_workflow_resume -- --ignored --test-threads=1"
+    invariants:
+      - "Single and reviewed compound query workflows retain immutable owner-bound parent and child IDs after an interrupted preview and a replacement browser allocation"
+      - "Reordered Boolean branches and predicates are semantically equivalent; operand order, multiplicity, unknown fields and exact preview revision remain fenced"
+      - "Exactly one create POST and one replacement PUT, no manual-run POST, unchanged original shared query, changed-input refusal and terminal replay without extra effects"
+      - "Isolated Core subprocess loss at a committed create POST, in-flight read-only preview and committed replacement PUT: unknown effects stay pending without replay, a verified creation followed by interrupted preview resumes across a fresh Core, original child IDs preserved"
+      - "Parent checkpoint, child receipts and v8 history survive reopening; older backups cannot erase or rewind them, admission limit preserves original checkpoints"
+    release_gate: false
+
+  - id: POC-WORKER-BENCH-001
+    cost: cheap
+    estimated_seconds: 3
+    timeout_seconds: 30
+    agent_default: true
+    scope: unit
+    name: Public Browser Worker benchmark and comparison
+    level: unit
+    domains:
+      - core
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - linux
+    command: node --test poc/worker-host/bench/worker_bench.test.mjs
+    invariants:
+      - Workload options, latency and status summaries, and comparison gates have deterministic coverage
+      - Comparisons require matching source, runtime, host and workload
+      - Two members complete the benchmark workload through the C52 fake worker without Chromium or loopback
+    release_gate: false
+
+  - id: POC-RDP-V1-001
+    cost: medium
+    estimated_seconds: 120
+    timeout_seconds: 600
+    agent_default: true
+    scope: unit
+    name: IronRDP worker v1 input, resolution, capture and lifecycle
+    level: unit
+    domains:
+      - "core"
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - "linux"
+    command: >-
+      npm --prefix poc/rdp run test:memory &&
+      node --test poc/mcp/desktop.test.mjs &&
+      cd poc/rdp/worker &&
+      cargo build --locked &&
+      cargo test --locked -- --skip connect::tests::a_closed_port_is_a_connect_failure
+      --skip connect::tests::a_server_that_is_not_rdp_is_rejected_without_tls
+      --skip connect::tests::silent_server_times_out_during_negotiation
+      --skip connect::tests::standard_rdp_confirm_is_rejected_before_tls
+      --skip connect::tests::tls_leaf_matching_the_pin_is_accepted
+      --skip connect::tests::tls_leaf_mismatching_the_pin_is_rejected &&
+      cargo fmt --check &&
+      cargo clippy --locked -- -D warnings
+    invariants:
+      - "v1 capture responses expose generation-owned PNG handles and metadata with zero raw pixel bytes"
+      - "Rust captures preserve framebuffer revision, damage and original PNG bytes with bounded atomic publication"
+      - "bad handles and corrupt or partial files cannot register artifacts"
+      - "credential bounds, one-use delivery, fixed outcomes and wiping remain covered"
+      - "Both sides enforce actor and epoch; release clears held input and pending outcomes"
+      - "A resize dispatch during a capture preserves the old snapshot; the next capture has the new dimensions and revision"
+      - "Unchanged capture has no spool; a damage crop retains true desktop and PNG dimensions"
+      - "Normal exit, crash, SIGKILL and startup recovery reclaim abandoned spools; ten reservations remain isolated"
+    release_gate: false
+  # Q2 only. No automatic execution or F0 acceptance evidence.
+  - id: ARCH-10-MIXED
+    cost: expensive
+    estimated_seconds: 86400
+    timeout_seconds: 90000
+    agent_default: false
+    scope: integration
+    name: "ARCH-10 mixed Web and IronRDP matrix (planned, not run)"
+    level: integration
+    domains: ["core"]
+    triggers: ["manual"]
+    platforms: ["linux"]
+    command: 'node poc/reach-core/crates/reach-core/tests/support/arch10.mjs "${REACH_ARCH10_FIXTURE:?private Q2 fixture required}"'
+    invariants:
+      - "1, 5 and 10 distinct members operate both engines concurrently with no foreign Work or artifact exposure"
+      - "Saturated admission rejects and confirmed cleanup releases a reusable slot"
+      - "No acceptance without complete duration, resource trends and abnormal-end evidence"
+    release_gate: false
+
+  - id: POC-NATIVE-INTEGRATED-AFFECTED-001
+    cost: medium
+    estimated_seconds: 900
+    timeout_seconds: 1200
+    agent_default: false
+    scope: integration
+    name: Native API integrated synthetic DP qualification on the existing CI runner
+    level: integration
+    domains: [native-integration]
+    triggers: [affected]
+    platforms: [linux]
+    command: |
+      set -euo pipefail
+      cd poc/mcp
+      npm ci --ignore-scripts --no-audit --no-fund
+      cd ../browser
+      npm ci --ignore-scripts --no-audit --no-fund
+      npx --no-install playwright install chromium
+      command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools
+      cd ../reach-core
+      tests=$(cargo test --locked -p reach-core --lib -- --ignored --list)
+      groups=(
+        private_native_schedule_runs_through_real_worker_and_durable_ledger:10
+        private_native_creation_:7
+        private_native_manual_:2
+        private_native_query_:2
+        private_native_work_tenant_binding:1
+        private_native_selected_query_:2
+        private_native_selected_ath_leaves:1
+        private_native_ath_lifecycle:1
+        private_native_ath_observation_baseline:1
+        private_native_historical_preview_batch:1
+        private_native_condition_workflow_resume:3
+        private_native_selected_investigation_artifact:1
+        private_native_case_evidence_workflow:1
+        private_native_soc_investigation:1
+        private_native_receipt_epoch_continuity:1
+        private_native_ingestion_configuration_review:2
+      )
+      total=0
+      for entry in "${groups[@]}"
+      do
+        filter=${entry%:*}
+        expected=${entry##*:}
+        count=$(grep -c "::$filter.*: test$" <<< "$tests" || true)
+        printf '%s: listed=%s expected=%s\n' "$filter" "$count" "$expected"
+        test "$count" -eq "$expected"
+        total=$((total+count))
+      done
+      listed=$(grep -c "::private_native_.*: test$" <<< "$tests" || true)
+      test "$total" -ge 35
+      test "$total" -eq "$listed"
+      for entry in "${groups[@]}"
+      do
+        filter=${entry%:*}
+        cargo test --locked -p reach-core --lib "$filter" -- --ignored --test-threads=1
+      done
+    invariants:
+      - "Reuse existing loopback-only DP fixtures and the native GitHub-hosted runner; no live credentials, shared development host, container, deployment or new permission"
+      - "Work/tenant isolation, ATH creation/clone/edit/manual execution and condition-workflow recovery, exact one-shot effect and independent readback, selected query inventory/review, scoped SOC evidence and Artifact provenance, control epoch and ingestion review"
+      - "All 16 disjoint filters must match their registered counts and cover all 37 existing private Native fixture tests; no zero-test success or silent omission; stop on first failed group"
+      - "Affected integration evidence only; does not replace real DP, full user E2E, operational soak or exact-candidate acceptance"
     release_gate: false

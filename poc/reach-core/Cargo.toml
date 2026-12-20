@@ -1,0 +1,32 @@
+[workspace]
+members = ["crates/reach-state", "crates/reach-lease", "crates/reach-scheduler", "crates/reach-supervisor", "crates/reach-netproxy", "crates/reach-gateway", "crates/reach-artifact", "crates/reach-seal", "crates/reach-compose", "crates/reach-core"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[workspace.dependencies]
+reach-state = { path = "crates/reach-state" }
+reach-scheduler = { path = "crates/reach-scheduler" }
+worker-protocol = { path = "../worker-protocol-rs" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+libc = "=0.2.191"
+uuid = { version = "=1.29.3", features = ["v4"] }
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc"] }
+
+# The artifact replay hashes tens of MiB; keep the digest and encoder fast in debug builds.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.base64]
+opt-level = 3
+
+# Kept evidence is sealed and opened in chunks of tens of MiB. The cipher's generic code is compiled where it is used, so
+# it is used only here, and here it is always optimized.
+[profile.dev.package.reach-seal]
+opt-level = 3

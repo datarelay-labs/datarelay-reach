@@ -1,0 +1,67 @@
+body {
+  margin: 0;
+}
+#reach-root {
+  overflow-wrap: anywhere;
+}
+#reach-root > .dr-theme {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+.reach-public {
+  max-width: 64rem;
+  margin: auto;
+  padding: var(--dr-space-4);
+}
+.reach-stack,
+.reach-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dr-space-3);
+  min-width: 0;
+}
+.reach-summary {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+}
+.reach-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--dr-space-3);
+}
+.reach-stack textarea {
+  display: block;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.reach-stack h2,
+.reach-stack h3 {
+  margin: 0;
+}
+/* Grid stretch would leave a strip below shorter, header-only cards. */
+.dr-admin__task-grid .dr-card:has(> .dr-card__body:empty) {
+  align-self: start;
+}
+.dr-admin__task-grid .dr-card__header:has(+ .dr-card__body:empty) {
+  border-bottom: 0;
+}
+.dr-admin__task-grid .dr-card__actions:empty,
+.dr-admin__task-grid .dr-card__body:empty {
+  display: none;
+}
+.reach-confirm {
+  display: flex;
+  align-items: center;
+  gap: var(--dr-space-2);
+  justify-self: start;
+}
+.reach-confirm input {
+  margin: 0;
+  min-width: 24px;
+  min-height: 24px;
+}
+@media (max-width: 767px) {
+  .reach-stats {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

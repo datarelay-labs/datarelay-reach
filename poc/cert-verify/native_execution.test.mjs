@@ -57,7 +57,7 @@ test("actual SDK OAuth gateway uses one Rust process per native connection acros
   const connect=async token=>{const c=new Client({name:"rust-execution-fixture",version:"1"});clients.push(c);const t=new StreamableHTTPClientTransport(new URL(g.url),{requestInit:{headers:{Authorization:"Bearer "+token.access_token}}});await c.connect(t);return {c,t};};
   const call=async(c,name,args={})=>JSON.parse((await c.callTool({name,arguments:args})).content[0].text);
   const a=await grant(),b=await grant();assert.equal(created,2);assert.equal(g.stats().runtimeStarts,0);
-  let aa=await connect(a),bb=await connect(b);assert.equal(g.stats().runtimeStarts,2);assert.equal((await aa.c.listTools()).tools.length,6);
+  let aa=await connect(a),bb=await connect(b);assert.equal(g.stats().runtimeStarts,2);assert.equal((await aa.c.listTools()).tools.length,9);
   assert.equal((await call(aa.c,"execute_operation",{operation_id:"user.current",parameters:{}})).current_user_read,true);
   await aa.t.terminateSession();await aa.c.close();aa=await connect(a);assert.equal(g.stats().runtimeStarts,2);assert.equal(disposed,0);assert.equal((await call(aa.c,"auth_status")).authenticated,true);
   const foreign=await fetch(g.url,{method:"POST",headers:{Authorization:"Bearer "+a.access_token,"Mcp-Session-Id":bb.t.sessionId,"Content-Type":"application/json",Accept:"application/json, text/event-stream"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/list"})});assert.equal(foreign.status,404);await foreign.body.cancel();

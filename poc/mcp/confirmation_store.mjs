@@ -31,7 +31,7 @@ function binding(v){
  if(!exact(v,["connection_id","account_id","dp_id","operation_id","build_sha256","parameters","impact"])||
    ![v.connection_id,v.account_id,v.dp_id,v.operation_id].every(id)||
    typeof v.build_sha256!=="string"||!/^[a-f0-9]{64}$/.test(v.build_sha256)||
-   !["RESET","BULK_DELETE","UPGRADE","RESTORE","AUTH_CHANGE","BROAD_DETECTION_CHANGE","COLLECTION_STOP","EXTERNAL_RESPONSE"].includes(v.impact))
+   !["RESET","BULK_DELETE","UPGRADE","RESTORE","AUTH_CHANGE","BROAD_DETECTION_CHANGE","COLLECTION_STOP","EXTERNAL_RESPONSE","FILE_IMPORT"].includes(v.impact))
    throw Error("Invalid trusted operation binding");
  const json=JSON.stringify(canonical(v.parameters));
  if(Buffer.byteLength(json)>32768)throw Error("Input too large");

@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "page": "administration",
+  "title": "Administration",
+  "nav": [
+    {
+      "id": "overview",
+      "label": "Overview",
+      "path": "/native-login/member/portal/overview",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "home"
+    },
+    {
+      "id": "applications",
+      "label": "Applications",
+      "path": "/native-login/member/",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "check"
+    },
+    {
+      "id": "clients",
+      "label": "AI clients",
+      "path": "/native-login/member/portal/clients",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "key"
+    },
+    {
+      "id": "sessions",
+      "label": "Sessions",
+      "path": "/native-login/member/portal/sessions",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "activity"
+    },
+    {
+      "id": "files",
+      "label": "Evidence",
+      "path": "/native-login/member/portal/files",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "download"
+    },
+    {
+      "id": "administration",
+      "label": "Administration",
+      "path": "/native-login/member/portal/administration",
+      "current": true,
+      "group": "SYSTEM",
+      "icon": "audit"
+    },
+    {
+      "id": "target",
+      "label": "Target login",
+      "path": "/native-login/member/portal/target",
+      "current": false,
+      "group": "SCREENS",
+      "icon": "info"
+    }
+  ],
+  "principal": {
+    "displayName": "Example member"
+  },
+  "logout": {
+    "method": "post",
+    "action": "/native-login/member/logout",
+    "fields": [],
+    "submit": {
+      "label": "Sign out",
+      "variant": "primary"
+    }
+  },
+  "tasks": [
+    {
+      "group": "Access & Security",
+      "id": "0",
+      "label": "Membership",
+      "availability": "read_only",
+      "description": "Example member · 1 connected grant"
+    },
+    {
+      "group": "Platform & Network",
+      "id": "1",
+      "label": "Engines",
+      "availability": "read_only",
+      "description": "Browser enabled · Native API off"
+    },
+    {
+      "group": "Lifecycle & Recovery",
+      "id": "2",
+      "label": "Recovery",
+      "availability": "unavailable",
+      "description": "Unavailable"
+    },
+    {
+      "group": "Operations & Audit",
+      "id": "3",
+      "label": "Capacity",
+      "availability": "read_only",
+      "description": "1 of 4 Work slots in use"
+    },
+    {
+      "id": "audit",
+      "group": "Operations & Audit",
+      "label": "Operator audit",
+      "availability": "unavailable",
+      "description": "Process-wide audit cannot be scoped to a member."
+    }
+  ]
+}

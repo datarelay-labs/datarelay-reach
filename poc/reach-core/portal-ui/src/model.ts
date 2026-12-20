@@ -1,0 +1,115 @@
+import schema from "../model.schema.json";
+import type { ProductNavigationItem } from "@datarelay-labs/foundation";
+type Tone = "info" | "success" | "warning" | "critical";
+export type Post = {
+  action: string;
+  method: "post";
+  fields: { name: string; value: string }[];
+  inputs?: {
+    name: string;
+    label: string;
+    value?: string;
+    required?: boolean;
+  }[];
+  confirm?: { name: "confirm"; label: string };
+  submit: { label: string; variant: "primary" | "secondary" | "danger" };
+  dangerous?: boolean;
+};
+export type Block = {
+  title: string;
+  lines: string[];
+  auth?: string;
+  badge?: { label: string; tone: Tone };
+  links?: { label: string; path: string }[];
+  forms?: Post[];
+};
+export type Task = {
+  id: string;
+  label: string;
+  description: string;
+  group: string;
+  availability: "read_only" | "unavailable";
+};
+export type Model = {
+  version: 1;
+  title: string;
+  subtitle?: string;
+  principal?: { displayName: string; detail?: string };
+  nav: (ProductNavigationItem & { current?: boolean })[];
+  notice?: { tone: Tone; title: string; text: string };
+  logout?: Post;
+} & (
+  | { page: "login"; login?: Post }
+  | { page: "public"; html: string }
+  | { page: "docs"; html: string }
+  | { page: "administration"; tasks: Task[] }
+  | ({
+      cards: { id?: string; title: string; sections: Block[] }[];
+      empty: string;
+    } & (
+      | {
+          page: "overview";
+          readiness: Block[];
+          stats?: { label: string; value: string; detail?: string }[];
+          attention?: { title: string; text: string; path: string };
+        }
+      | { page: "clients"; address?: string }
+      | { page: "applications" | "target" | "sessions" | "files" }
+    ))
+);
+
+// Interpret only the keywords used by v1. No runtime code generation under CSP.
+type Rule = {
+  type?: string;
+  $ref?: string;
+  oneOf?: Rule[];
+  const?: number;
+  enum?: string[];
+  pattern?: string;
+  minItems?: number;
+  maxItems?: number;
+  minLength?: number;
+  maxLength?: number;
+  items?: Rule;
+  required?: string[];
+  properties?: Record<string, Rule | undefined>;
+};
+function matches(r: Rule, v: unknown): boolean {
+  if (r.$ref)
+    return matches(
+      schema.definitions[r.$ref.slice("#/definitions/".length) as keyof typeof schema.definitions],
+      v,
+    );
+  if (r.oneOf) return r.oneOf.filter((x) => matches(x, v)).length === 1;
+  if (r.const !== undefined) return v === r.const;
+  if (r.type === "array")
+    return (
+      Array.isArray(v) &&
+      (r.minItems === undefined || v.length >= r.minItems) &&
+      (r.maxItems === undefined || v.length <= r.maxItems) &&
+      v.every((x) => matches(r.items!, x))
+    );
+  if (r.type === "object")
+    return (
+      !!v &&
+      typeof v === "object" &&
+      !Array.isArray(v) &&
+      r.required!.every((k) => Object.hasOwn(v, k)) &&
+      Object.entries(v).every(
+        ([k, x]) =>
+          Object.hasOwn(r.properties!, k) && matches(r.properties![k]!, x),
+      )
+    );
+  if (r.type === "boolean") return typeof v === "boolean";
+  return (
+    r.type === "string" &&
+    typeof v === "string" &&
+    (r.minLength === undefined || Array.from(v).length >= r.minLength) &&
+    (r.maxLength === undefined || Array.from(v).length <= r.maxLength) &&
+    (!r.enum || r.enum.includes(v)) &&
+    (!r.pattern || new RegExp(r.pattern).test(v))
+  );
+}
+export function valid(v: unknown): v is Model {
+  return matches(schema, v);
+}

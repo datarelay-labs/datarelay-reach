@@ -1,3 +1,4 @@
+import {errorContract} from "./error_contract.mjs";
 // P10: actual SDK Streamable HTTP, isolated synthetic loopback fixture.
 // No DP access, OAuth implementation, live credentials or exported listener.
 import {test} from "node:test";
@@ -30,7 +31,7 @@ test("Streamable HTTP SDK handshake and per-request connection binding", {timeou
          onsessioninitialized:id=>entries.set(id,{owner,transport,server})});
        // Same read Gateway and MCP handlers as the native browser proof;
        // this transport test binds synthetic adapters only.
-       const {server,gateway}=createReadMcpServer({
+       const {server,gateway}=await createReadMcpServer({
          status:async()=>({authenticated:owner.dpActive}),
          compareVisibleIdentifier:async()=>({authenticated:owner.dpActive,current_user_read:owner.dpActive})
        },{name:"isoc-http-synthetic-poc"});
@@ -65,7 +66,7 @@ test("Streamable HTTP SDK handshake and per-request connection binding", {timeou
    assert.deepEqual(await state(b),{status:"OK",authenticated:false});
    async function read(x){const r=await x.client.callTool({name:"execute_operation",arguments:{operation_id:"user.current",parameters:{}}});return JSON.parse(r.content[0].text);}
    assert.deepEqual(await read(a),{status:"OK",current_user_read:true});
-   assert.deepEqual(await read(b),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await read(b),{status:"AUTH_REQUIRED",error:errorContract("AUTH_REQUIRED")});
    const before=accepted;
    const headers={"Content-Type":"application/json",Accept:"application/json, text/event-stream","MCP-Protocol-Version":"2025-06-18","Mcp-Session-Id":a.transport.sessionId};
    const body=JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/list"});
@@ -85,9 +86,9 @@ test("Streamable HTTP SDK handshake and per-request connection binding", {timeou
    assert.equal(hostStatus,403);
    assert.equal(accepted,before);
    profiles[0].dpActive=false;
-   assert.deepEqual(await read(a),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await read(a),{status:"AUTH_REQUIRED",error:errorContract("AUTH_REQUIRED")});
    profiles[0].dpActive=true;
-   assert.deepEqual(await read(a),{status:"AUTH_REQUIRED"});
+   assert.deepEqual(await read(a),{status:"AUTH_REQUIRED",error:errorContract("AUTH_REQUIRED")});
    const ended=a.transport.sessionId;
    await a.transport.terminateSession();
    assert.equal(entries.has(ended),false);

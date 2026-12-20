@@ -1,0 +1,585 @@
+//! Takes over the Node gateway's state (`MS-6E`): OAuth grants, registered sites and saved sign-ins.
+
+use crate::config::{
+    invalid, lock_state, private_dir, require_private_dir, secret_bytes, Config, StateStartup,
+};
+use reach_state::{native_intent::NativeIntentKey, AdoptReport, StateStore};
+use std::{fs, io, path::Path};
+use zeroize::Zeroizing;
+
+/// Called with the Core instance lock held after the registry validated the original book.
+pub(crate) fn upgrade_works(store: &StateStore) -> io::Result<()> {
+    if store.upgrade_work_document()?.is_some() {
+        crate::observe::event("work_migrated", &[("format", &"2")]);
+    }
+    Ok(())
+}
+
+/// Copies the legacy state under `legacy` into the Core's state store, leaving the legacy files untouched.
+///
+/// The Node gateway and the Core must both be stopped: the Core's own instance lock is taken here, and the Node
+/// writers cannot be detected. Nothing is written when the configured `state_key_file` is not the key the saved
+/// sign-ins were sealed with (they would become unreadable), when a Core file differs from its legacy copy, or when
+/// any legacy file fails validation. The store is backed up to `backup` before it changes.
+pub fn migrate_state(config: &Config, legacy: &Path, backup: &Path) -> io::Result<AdoptReport> {
+    if config.state_startup == StateStartup::ExistingNative {
+        return Err(invalid(
+            "initialized Native state cannot adopt legacy state",
+        ));
+    }
+    let configured = secret_bytes(&config.state_key_file, 32)?;
+    check_session_key(&legacy.join("session-state"), &configured)?;
+    private_dir(&config.state_dir)?;
+    let instance = lock_state(&config.state_dir)?;
+    let metadata = config.state_dir.join("metadata");
+    private_dir(&metadata)?;
+    instance.open_metadata(true)?.adopt_legacy(legacy, backup)
+}
+
+/// Puts the Core's state back to a backup made by `migrate_state` (or `StateStore::snapshot_backup`). The Core must be
+/// stopped: its instance lock is taken here, so a running Core makes this fail instead of changing the files under it.
+/// The state as it was is not kept, so take a backup first when it matters.
+pub fn restore_state(config: &Config, backup: &Path) -> io::Result<()> {
+    require_private_dir(&config.state_dir)?;
+    let instance = lock_state(&config.state_dir)?;
+    let metadata = config.state_dir.join("metadata");
+    require_private_dir(&metadata)?;
+    let key = maintenance_key(config)?;
+    instance
+        .open_metadata(false)?
+        .restore_backup_checked(backup, |txn| {
+            verify_startup_history(&config.state_startup, &key, txn)
+        })
+}
+
+/// Takes a verified backup of the Core's state into `backup` (a directory that does not exist yet, outside the state
+/// root), in the form `restore_state` reads. The Core must be stopped: its instance lock is taken here, so a running
+/// Core makes this fail instead of copying a state that is changing. This is what a deploy takes before an upgrade.
+pub fn backup_state(config: &Config, backup: &Path) -> io::Result<()> {
+    require_private_dir(&config.state_dir)?;
+    let instance = lock_state(&config.state_dir)?;
+    let metadata = config.state_dir.join("metadata");
+    require_private_dir(&metadata)?;
+    let key = maintenance_key(config)?;
+    instance
+        .open_metadata(false)?
+        .snapshot_backup_checked(backup, |txn| {
+            verify_startup_history(&config.state_startup, &key, txn)
+        })
+}
+
+pub(crate) fn verify_startup_history(
+    mode: &StateStartup,
+    key: &NativeIntentKey,
+    txn: &reach_state::Txn,
+) -> io::Result<()> {
+    if *mode == StateStartup::ExistingNative {
+        key.verify(txn)
+    } else {
+        key.verify_if_present(txn)
+    }
+}
+
+pub(crate) fn maintenance_key(config: &Config) -> io::Result<NativeIntentKey> {
+    let bytes = secret_bytes(&config.state_key_file, 32)?;
+    let mut key = Zeroizing::new([0u8; 32]);
+    if bytes.len() != key.len() {
+        return Err(invalid("invalid state key length"));
+    }
+    key.copy_from_slice(&bytes);
+    Ok(NativeIntentKey::from_state_key(&key))
+}
+
+fn check_session_key(sessions: &Path, configured: &[u8]) -> io::Result<()> {
+    match fs::read(sessions.join("state.key")) {
+        Ok(key) => {
+            let key = Zeroizing::new(key);
+            if key.as_slice() != configured {
+                return Err(invalid(
+                    "state_key_file is not the key the saved sign-ins were sealed with",
+                ));
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if has_saved_sign_ins(sessions)? {
+                return Err(invalid("saved sign-ins have no session key"));
+            }
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+fn has_saved_sign_ins(directory: &Path) -> io::Result<bool> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        let kind = fs::symlink_metadata(&path)?.file_type();
+        if kind.is_dir() && has_saved_sign_ins(&path)? {
+            return Ok(true);
+        }
+        if kind.is_file() && path.extension().is_some_and(|extension| extension == "enc") {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reach_state::StateStore;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    const MEMBER: &str = "49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264";
+    const GRANTS: &[u8] = include_bytes!("../../../contract/state/oauth/oauth-grants.enc");
+    const SITES: &[u8] = include_bytes!(
+        "../../../contract/state/registered-sites/49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264.json"
+    );
+    const SAVED: &[u8] = include_bytes!(
+        "../../../contract/state/session-state/49268fb2628ef218a24534c9ce02cf9c893e0a01cfccf997190205c370e8a264/synthetic-site.enc"
+    );
+
+    struct Fixture {
+        root: tempfile::TempDir,
+        config: Config,
+        path: std::path::PathBuf,
+        legacy: std::path::PathBuf,
+    }
+
+    fn fixture(core_key: [u8; 32], legacy_key: Option<[u8; 32]>) -> Fixture {
+        let root = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = root.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            path
+        };
+        let secret = file("secret", b"fixture-owner-secret-1234567890123456");
+        let pin = file(
+            "pin",
+            b"sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+        let key = file("key", &core_key);
+        let members = file(
+            "members",
+            json!([{
+                "id":"alice",
+                "code_hash":reach_gateway::member::hash_invitation("fixture-invitation-1234567890123456").unwrap()
+            }])
+            .to_string()
+            .as_bytes(),
+        );
+        let state = root.path().join("state");
+        let path = root.path().join("core.json");
+        fs::write(&path, json!({
+            "listen":"127.0.0.1:0","origin":"https://reach.example","state_dir":state,
+            "state_key_file":key,"members_file":members,"node":"/bin/sh","openssl":"/bin/sh",
+            "worker_script":"/bin/sh",
+            "owner":{"secret_file":secret,"target_origin":"https://site.example","target_pin_file":pin,"account":"owner"}
+        }).to_string()).unwrap();
+        let legacy = root.path().join("legacy");
+        let mut files: Vec<(String, Vec<u8>)> = vec![
+            ("oauth/oauth-grants.enc".into(), GRANTS.to_vec()),
+            ("oauth/oauth-grants.key".into(), vec![42; 32]),
+            (format!("registered-sites/{MEMBER}.json"), SITES.to_vec()),
+            (
+                format!("session-state/{MEMBER}/synthetic-site.enc"),
+                SAVED.to_vec(),
+            ),
+        ];
+        if let Some(key) = legacy_key {
+            files.push(("session-state/state.key".into(), key.to_vec()));
+        }
+        for (name, bytes) in files {
+            let target = legacy.join(name);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(target, bytes).unwrap();
+        }
+        Fixture {
+            config: Config::load(&path).unwrap(),
+            path,
+            root,
+            legacy,
+        }
+    }
+
+    fn adopted(fixture: &Fixture) -> bool {
+        fixture.root.path().join("state/metadata/oauth").exists()
+    }
+
+    #[test]
+    fn legacy_state_is_adopted_when_the_configured_key_is_the_session_key() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        let backup = fixture.root.path().join("backup");
+        let report = migrate_state(&fixture.config, &fixture.legacy, &backup).unwrap();
+        assert_eq!((report.copied, report.identical), (5, 0));
+        let metadata = fixture.root.path().join("state/metadata");
+        assert_eq!(
+            fs::read(metadata.join("oauth/oauth-grants.enc")).unwrap(),
+            GRANTS
+        );
+        assert_eq!(
+            fs::read(metadata.join(format!("session-state/{MEMBER}/synthetic-site.enc"))).unwrap(),
+            SAVED
+        );
+        assert_eq!(
+            fs::read(metadata.join("session-state/state.key")).unwrap(),
+            vec![7; 32]
+        );
+        // The same command again changes nothing, and does not need a new backup.
+        let again = migrate_state(&fixture.config, &fixture.legacy, &backup).unwrap();
+        assert_eq!((again.copied, again.identical, again.backup), (0, 5, None));
+        // The Core assembles on the adopted state and restores the OAuth grants from it. Its start sweeps saved
+        // sign-ins nobody can use any more: this one belongs to a member who is not on the roster.
+        if let Err(error) = crate::assemble(
+            Config::load(&fixture.path).unwrap(),
+            "127.0.0.1:4000".parse().unwrap(),
+        ) {
+            panic!("assemble refused the adopted state: {error}");
+        }
+        assert!(!metadata
+            .join(format!("session-state/{MEMBER}/synthetic-site.enc"))
+            .exists());
+        assert_eq!(
+            fs::read(metadata.join("session-state/state.key")).unwrap(),
+            vec![7; 32]
+        );
+        assert_eq!(
+            fs::read(metadata.join("oauth/oauth-grants.enc")).unwrap(),
+            GRANTS
+        );
+    }
+
+    #[test]
+    fn nothing_is_written_when_saved_sign_ins_would_become_unreadable() {
+        let backup = |fixture: &Fixture| fixture.root.path().join("backup");
+        // The Core's key is not the one the sign-ins were sealed with.
+        let other = fixture([8; 32], Some([7; 32]));
+        assert!(migrate_state(&other.config, &other.legacy, &backup(&other)).is_err());
+        assert!(!adopted(&other) && !backup(&other).exists());
+        // Sealed sign-ins whose key is gone.
+        let keyless = fixture([7; 32], None);
+        assert!(migrate_state(&keyless.config, &keyless.legacy, &backup(&keyless)).is_err());
+        assert!(!adopted(&keyless) && !backup(&keyless).exists());
+    }
+
+    #[test]
+    fn a_running_core_blocks_the_migration() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        private_dir(&fixture.config.state_dir).unwrap();
+        let running = lock_state(&fixture.config.state_dir).unwrap();
+        let backup = fixture.root.path().join("backup");
+        assert!(migrate_state(&fixture.config, &fixture.legacy, &backup).is_err());
+        assert!(!adopted(&fixture) && !backup.exists());
+        drop(running);
+        assert!(migrate_state(&fixture.config, &fixture.legacy, &backup).is_ok());
+    }
+
+    #[test]
+    fn a_backup_puts_the_previous_state_back_and_a_running_core_blocks_it() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        let backup = fixture.root.path().join("backup");
+        migrate_state(&fixture.config, &fixture.legacy, &backup).unwrap();
+        let metadata = fixture.root.path().join("state/metadata");
+        let grants = metadata.join("oauth/oauth-grants.enc");
+        // A second backup of the adopted state, then the live state drifts away from it.
+        let adopted = fixture.root.path().join("adopted");
+        StateStore::open(&metadata)
+            .unwrap()
+            .snapshot_backup(&adopted)
+            .unwrap();
+        fs::write(&grants, b"changed after the switch").unwrap();
+        // A running Core is not changed under its feet.
+        private_dir(&fixture.config.state_dir).unwrap();
+        let running = lock_state(&fixture.config.state_dir).unwrap();
+        assert!(restore_state(&fixture.config, &adopted).is_err());
+        assert_eq!(fs::read(&grants).unwrap(), b"changed after the switch");
+        drop(running);
+        restore_state(&fixture.config, &adopted).unwrap();
+        assert_eq!(fs::read(&grants).unwrap(), GRANTS);
+        // A backup that does not exist is refused and changes nothing.
+        let missing = fixture.root.path().join("missing");
+        assert!(restore_state(&fixture.config, &missing).is_err());
+        assert_eq!(fs::read(&grants).unwrap(), GRANTS);
+    }
+
+    #[test]
+    fn initialized_native_startup_and_maintenance_require_existing_authenticated_history() {
+        let mut fixture = fixture([7; 32], Some([7; 32]));
+        let mut configured: serde_json::Value =
+            serde_json::from_slice(&fs::read(&fixture.path).unwrap()).unwrap();
+        configured["state_startup"] = json!("existing_native");
+        fs::write(&fixture.path, serde_json::to_vec(&configured).unwrap()).unwrap();
+        fixture.config = Config::load(&fixture.path).unwrap();
+        assert!(fixture.config.state_startup == StateStartup::ExistingNative);
+        let state = &fixture.config.state_dir;
+        let metadata = state.join("metadata");
+        let backup = fixture.root.path().join("backup");
+        let start = || {
+            let config = Config::load(&fixture.path).unwrap();
+            crate::assemble(config, "127.0.0.1:4000".parse().unwrap())
+        };
+        assert!(start().is_err());
+        assert!(!state.exists());
+        assert!(migrate_state(&fixture.config, &fixture.legacy, &backup).is_err());
+        assert!(!state.exists());
+        assert!(crate::check_config(&fixture.config).is_err());
+        private_dir(state).unwrap();
+        assert!(start().is_err());
+        assert!(!metadata.exists());
+        assert!(!state.join("artifacts").exists());
+        private_dir(&metadata).unwrap();
+        let store = StateStore::open_existing(&metadata).unwrap();
+        assert!(start().is_err());
+        assert!(!state.join("artifacts").exists());
+        assert!(backup_state(&fixture.config, &backup).is_err());
+        assert!(!backup.exists());
+        let key = NativeIntentKey::from_state_key(&[7; 32]);
+        key.provision_new(&store).unwrap();
+        let request = uuid::Uuid::new_v4();
+        let owner = ("fixture-member", "fixture-site");
+        let input = json!({"name":"restart fixture"});
+        let expected = key
+            .bind_workflow(&store, request, owner, &input, |_| Ok(()))
+            .unwrap();
+        let ledger = metadata.join("native-intents/ledger.json");
+        let before = fs::read(&ledger).unwrap();
+        let app = start().unwrap();
+        assert!(lock_state(state).is_err());
+        assert!(backup_state(&fixture.config, &backup).is_err());
+        assert!(start().is_err());
+        drop(app);
+        backup_state(&fixture.config, &backup).unwrap();
+        let app = start().unwrap();
+        drop(app);
+        assert_eq!(
+            key.bind_workflow(&store, request, owner, &input, |_| Ok(()))
+                .unwrap(),
+            expected
+        );
+        assert_eq!(fs::read(&ledger).unwrap(), before);
+        let hidden = state.join("hidden-native");
+        fs::rename(metadata.join("native-intents"), &hidden).unwrap();
+        assert!(start().is_err());
+        let empty = fixture.root.path().join("empty");
+        store.snapshot_backup(&empty).unwrap();
+        assert!(backup_state(&fixture.config, &fixture.root.path().join("denied")).is_err());
+        assert!(restore_state(&fixture.config, &empty).is_err());
+        assert!(!metadata.join("native-intents").exists());
+        fs::rename(&hidden, metadata.join("native-intents")).unwrap();
+        fs::write(&fixture.config.state_key_file, [8; 32]).unwrap();
+        assert!(start().is_err());
+        assert_eq!(fs::read(&ledger).unwrap(), before);
+        fs::write(&fixture.config.state_key_file, [7; 32]).unwrap();
+        assert!(start().is_ok());
+        // Legacy config remains compatible, but direct migration is denied
+        // even if the source's bytes would be identical.
+        let mut legacy_config = Config::load(&fixture.path).unwrap();
+        legacy_config.state_startup = StateStartup::Legacy;
+        assert!(migrate_state(
+            &legacy_config,
+            &fixture.legacy,
+            &fixture.root.path().join("legacy-denied")
+        )
+        .is_err());
+        assert!(!fixture.root.path().join("legacy-denied").exists());
+    }
+
+    #[test]
+    fn unsupported_continuity_format_fences_both_core_startup_modes_before_artifact_creation() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        let state = &fixture.config.state_dir;
+        let metadata = state.join("metadata");
+        let initial = fixture.root.path().join("initial");
+        migrate_state(&fixture.config, &fixture.legacy, &initial).unwrap();
+        let store = StateStore::open_existing(&metadata).unwrap();
+        let key = NativeIntentKey::from_state_key(&[7; 32]);
+        key.provision_new(&store).unwrap();
+        let ledger = metadata.join("native-intents/ledger.json");
+        let before = fs::read(&ledger).unwrap();
+        let backup = fixture.root.path().join("valid");
+        backup_state(&fixture.config, &backup).unwrap();
+        private_dir(&metadata.join("continuity-candidate")).unwrap();
+        assert!(!state.join("artifacts").exists());
+        assert!(!state.join("evidence").exists());
+        for mode in [StateStartup::Legacy, StateStartup::ExistingNative] {
+            let mut config = Config::load(&fixture.path).unwrap();
+            config.state_startup = mode;
+            assert!(crate::check_native_history(&config).is_err());
+            assert!(backup_state(&config, &fixture.root.path().join("denied")).is_err());
+            assert!(restore_state(&config, &backup).is_err());
+            assert!(crate::assemble(config, "127.0.0.1:4000".parse().unwrap()).is_err());
+            assert!(!state.join("artifacts").exists());
+            assert!(!state.join("evidence").exists());
+            assert!(!fixture.root.path().join("denied").exists());
+            assert_eq!(fs::read(&ledger).unwrap(), before);
+        }
+        assert!(metadata.join("continuity-candidate").is_dir());
+        assert!(lock_state(state).is_ok());
+    }
+
+    #[test]
+    fn maintenance_never_provisions_missing_state() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        let state = &fixture.config.state_dir;
+        let absent_backup = fixture.root.path().join("absent-backup");
+        assert!(backup_state(&fixture.config, &absent_backup).is_err());
+        assert!(!state.exists());
+        assert!(!absent_backup.exists());
+        // First-use adoption remains explicit; ordinary maintenance is not
+        // an implicit substitute for provisioning or lost-state recovery.
+        migrate_state(
+            &fixture.config,
+            &fixture.legacy,
+            &fixture.root.path().join("initial"),
+        )
+        .unwrap();
+        let metadata = state.join("metadata");
+        let backup = fixture.root.path().join("valid");
+        backup_state(&fixture.config, &backup).unwrap();
+        let displaced = state.join("displaced");
+        fs::rename(&metadata, &displaced).unwrap();
+        assert!(backup_state(&fixture.config, &absent_backup).is_err());
+        assert!(restore_state(&fixture.config, &backup).is_err());
+        assert!(!metadata.exists());
+        assert!(!absent_backup.exists());
+        assert!(displaced.join("oauth/oauth-grants.enc").exists());
+        fs::rename(&displaced, &metadata).unwrap();
+        backup_state(&fixture.config, &absent_backup).unwrap();
+    }
+
+    #[test]
+    fn maintenance_authenticates_native_history_before_backup_or_restore() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        migrate_state(
+            &fixture.config,
+            &fixture.legacy,
+            &fixture.root.path().join("initial"),
+        )
+        .unwrap();
+        let metadata = fixture.config.state_dir.join("metadata");
+        let store = StateStore::open(&metadata).unwrap();
+        let key = reach_state::native_intent::NativeIntentKey::from_state_key(&[7; 32]);
+        key.provision_new(&store).unwrap();
+        let request = uuid::Uuid::new_v4();
+        let owner = ("fixture-member", "fixture-site");
+        let input = json!({"name":"maintenance fixture"});
+        let record = key
+            .bind_workflow(&store, request, owner, &input, |_| Ok(()))
+            .unwrap();
+        let backup = fixture.root.path().join("valid");
+        backup_state(&fixture.config, &backup).unwrap();
+        let before = fs::read(metadata.join("native-intents/ledger.json")).unwrap();
+        let grants = metadata.join("oauth/oauth-grants.enc");
+        // A wrong key must not certify a backup or publish even an otherwise
+        // byte-identical native namespace during restore.
+        fs::write(&fixture.config.state_key_file, [8; 32]).unwrap();
+        let rejected = fixture.root.path().join("rejected");
+        assert!(backup_state(&fixture.config, &rejected).is_err());
+        assert!(!rejected.exists());
+        fs::write(&grants, b"damaged").unwrap();
+        assert!(restore_state(&fixture.config, &backup).is_err());
+        assert_eq!(fs::read(&grants).unwrap(), b"damaged");
+        assert_eq!(
+            fs::read(metadata.join("native-intents/ledger.json")).unwrap(),
+            before
+        );
+        fs::write(&fixture.config.state_key_file, [7; 32]).unwrap();
+        restore_state(&fixture.config, &backup).unwrap();
+        assert_eq!(fs::read(&grants).unwrap(), GRANTS);
+        assert_eq!(
+            key.bind_workflow(&store, request, owner, &input, |_| Ok(()))
+                .unwrap(),
+            record
+        );
+        assert_eq!(
+            fs::read(metadata.join("native-intents/ledger.json")).unwrap(),
+            before
+        );
+        // A manifest-valid backup of byte-identical but unauthenticated
+        // history is not recovery material. Raw lower-level fixture backup
+        // is intentional here: production maintenance must reject it.
+        let mac = metadata.join("native-intents/history-v1");
+        let original_mac = fs::read(&mac).unwrap();
+        let mut wrong_mac = original_mac.clone();
+        wrong_mac[0] ^= 1;
+        fs::write(&mac, &wrong_mac).unwrap();
+        let invalid_backup = fixture.root.path().join("manifest-valid-invalid-history");
+        store.snapshot_backup(&invalid_backup).unwrap();
+        assert!(backup_state(&fixture.config, &rejected).is_err());
+        assert!(!rejected.exists());
+        fs::write(&grants, b"must remain unchanged").unwrap();
+        assert!(restore_state(&fixture.config, &invalid_backup).is_err());
+        assert_eq!(fs::read(&grants).unwrap(), b"must remain unchanged");
+        assert_eq!(fs::read(&mac).unwrap(), wrong_mac);
+        fs::write(&mac, &original_mac).unwrap();
+        restore_state(&fixture.config, &backup).unwrap();
+        // Corrupt but syntactically valid native bytes may not be certified.
+        let mut tampered: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        tampered["unexpected"] = json!(true);
+        fs::write(
+            metadata.join("native-intents/ledger.json"),
+            serde_json::to_vec(&tampered).unwrap(),
+        )
+        .unwrap();
+        assert!(backup_state(&fixture.config, &rejected).is_err());
+        assert!(!rejected.exists());
+        assert!(restore_state(&fixture.config, &backup).is_err());
+    }
+
+    #[test]
+    fn maintenance_rejects_an_empty_native_namespace() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        migrate_state(
+            &fixture.config,
+            &fixture.legacy,
+            &fixture.root.path().join("initial"),
+        )
+        .unwrap();
+        let metadata = fixture.config.state_dir.join("metadata");
+        let ns = metadata.join("native-intents");
+        private_dir(&ns).unwrap();
+        let rejected = fixture.root.path().join("rejected");
+        assert!(backup_state(&fixture.config, &rejected).is_err());
+        assert!(!rejected.exists());
+        assert!(ns.is_dir());
+        assert!(fs::read_dir(ns).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_state_backup_taken_by_the_core_restores_what_a_failed_upgrade_damaged() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        migrate_state(
+            &fixture.config,
+            &fixture.legacy,
+            &fixture.root.path().join("first"),
+        )
+        .unwrap();
+        let grants = fixture
+            .root
+            .path()
+            .join("state/metadata/oauth/oauth-grants.enc");
+        let taken = fixture.root.path().join("before-upgrade");
+        // A running Core is not copied while it changes, and nothing is left behind by the refusal.
+        let running = lock_state(&fixture.config.state_dir).unwrap();
+        assert!(backup_state(&fixture.config, &taken).is_err());
+        assert!(!taken.exists());
+        drop(running);
+        backup_state(&fixture.config, &taken).unwrap();
+        // The backup is never written over, and never lands inside the state it protects.
+        assert!(backup_state(&fixture.config, &taken).is_err());
+        let inside = fixture.config.state_dir.join("metadata/inside");
+        assert!(backup_state(&fixture.config, &inside).is_err());
+        assert!(!inside.exists());
+        // The upgrade damages a sealed file; the backup puts it back byte for byte.
+        fs::write(&grants, b"damaged by the upgrade").unwrap();
+        restore_state(&fixture.config, &taken).unwrap();
+        assert_eq!(fs::read(&grants).unwrap(), GRANTS);
+    }
+}

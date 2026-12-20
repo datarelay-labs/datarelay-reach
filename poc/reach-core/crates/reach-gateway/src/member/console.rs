@@ -1,0 +1,1175 @@
+//! Trusted Member Console routes. Mount the router at the gateway root.
+use super::{digest, MemberAuth, MemberRecord, MemberReload, SignIn};
+use axum::{
+    body::{to_bytes, Body},
+    extract::{OriginalUri, Request, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::Response,
+    routing::{get, post},
+    Router,
+};
+use futures_util::future::BoxFuture;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+mod model;
+use model::{Block, Model, Post};
+pub mod portal;
+pub const PREFIX: &str = "/native-login/member";
+const PAGE: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title>";
+const CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+const POLL_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; script-src 'self'; connect-src 'self'";
+const COPY_SCRIPT: &str = include_str!("copy.js");
+const PENDING_SCRIPT: &str = include_str!("pending.js");
+
+/// Operations supplied by the trusted workspace, keyed by the console identity.
+pub trait Workspace: Send + Sync {
+    fn revoke<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool>;
+    fn site_status(&self, _member: &str, _site_id: &str) -> Option<&'static str> {
+        None
+    }
+    fn disconnect<'a>(&'a self, _member: &'a str, _site: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+    fn close_site<'a>(&'a self, _member: &'a str, _site_id: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+    fn activate<'a>(
+        &'a self,
+        _member: &'a str,
+        _site_id: &'a str,
+    ) -> BoxFuture<'a, SiteActivation> {
+        Box::pin(async { SiteActivation::ConnectViaAssistant })
+    }
+}
+
+/// Fixed workspace outcomes that can appear in the Member Console.
+pub enum SiteActivation {
+    Ready,
+    Login(String),
+    AuthRequired,
+    ConnectViaAssistant,
+    InvalidInput,
+    LimitExceeded,
+    OutcomeUnknown,
+    ReauthUnavailable,
+    SiteBusy,
+    SiteUnavailable,
+    ViewerUnavailable,
+}
+
+impl SiteActivation {
+    fn status(&self) -> crate::sites::Status {
+        match self {
+            Self::Ready => "OK",
+            Self::Login(_) | Self::ViewerUnavailable => "VIEWER_UNAVAILABLE",
+            Self::AuthRequired => "AUTH_REQUIRED",
+            Self::ConnectViaAssistant => "CONNECT_VIA_ASSISTANT",
+            Self::InvalidInput => "INVALID_INPUT",
+            Self::LimitExceeded => "LIMIT_EXCEEDED",
+            Self::OutcomeUnknown => "OUTCOME_UNKNOWN",
+            Self::ReauthUnavailable => "REAUTH_UNAVAILABLE",
+            Self::SiteBusy => "SITE_BUSY",
+            Self::SiteUnavailable => "SITE_UNAVAILABLE",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Console {
+    auth: MemberAuth,
+    workspace: Arc<dyn Workspace>,
+    portal: Option<Arc<dyn portal::Portal>>,
+    pending: Arc<Mutex<Vec<Pending>>>,
+    login_ttl_ms: u64,
+    max_pending: usize,
+    max_sessions: usize,
+    desktop: bool,
+    desktop_login: Option<crate::desktop_login::DesktopLogin>,
+    sites: Option<crate::sites::Registry>,
+    destination: Option<crate::sites::Destination>,
+    generic: bool,
+    profiles: Arc<Mutex<HashMap<String, Profile>>>,
+    validating: Arc<Mutex<std::collections::HashSet<String>>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Profile {
+    pub address: String,
+    pub account: Option<String>,
+    pub target: reach_netproxy::Target,
+}
+
+struct Pending {
+    member: String,
+    invitation: String,
+    url: String,
+    expires: u64,
+    cancelled: CancellationToken,
+}
+
+impl Console {
+    pub fn new(
+        auth: MemberAuth,
+        workspace: Arc<dyn Workspace>,
+        login_ttl_ms: u64,
+        max_pending: usize,
+        max_sessions: usize,
+    ) -> Result<Self, &'static str> {
+        if !(1..=2_147_483_647).contains(&login_ttl_ms)
+            || !(1..=64).contains(&max_pending)
+            || !(1..=64).contains(&max_sessions)
+        {
+            return Err("Trusted member channel configuration required");
+        }
+        Ok(Self {
+            auth,
+            workspace,
+            portal: None,
+            pending: Default::default(),
+            login_ttl_ms,
+            max_pending,
+            max_sessions,
+            desktop: false,
+            desktop_login: None,
+            sites: None,
+            destination: None,
+            generic: false,
+            profiles: Default::default(),
+            validating: Default::default(),
+        })
+    }
+
+    pub fn with_portal(mut self, portal: Arc<dyn portal::Portal>) -> Self {
+        self.portal = Some(portal);
+        self
+    }
+
+    pub fn with_sites(mut self, sites: crate::sites::Registry) -> Self {
+        self.sites = Some(sites);
+        self.generic = true;
+        self
+    }
+
+    pub fn with_target(mut self, destination: crate::sites::Destination, generic: bool) -> Self {
+        self.destination = Some(destination);
+        self.generic = generic;
+        self
+    }
+
+    fn profile(&self, member: &str) -> Option<Profile> {
+        self.profiles.lock().unwrap().get(member).cloned()
+    }
+
+    /// Revalidate a configured legacy target for the trusted member's next binding.
+    pub async fn prepare_profile(&self, member: &str) -> Option<Profile> {
+        let fingerprint = self.auth.member_fingerprint(member)?;
+        let profile = self.profile(member)?;
+        let kind = if profile.account.is_some() {
+            crate::sites::Kind::Dp
+        } else {
+            crate::sites::Kind::Generic
+        };
+        let fresh = self
+            .destination
+            .as_ref()?
+            .prepare(kind, profile.address.clone())
+            .await
+            .ok()?;
+        if self.auth.is_closed()
+            || self.auth.member_fingerprint(member).as_deref() != Some(&fingerprint)
+            || self.profile(member).as_ref() != Some(&profile)
+            || fresh.origin != profile.target.origin
+            || fresh.pin != profile.target.pin
+        {
+            return None;
+        }
+        Some(Profile {
+            target: fresh,
+            ..profile
+        })
+    }
+
+    /// The deployment also mounts its trusted desktop route when enabling this return path.
+    pub fn with_desktop_return(mut self) -> Self {
+        self.desktop = true;
+        self
+    }
+
+    pub fn with_desktop_login(mut self, login: crate::desktop_login::DesktopLogin) -> Self {
+        self.desktop = true;
+        self.desktop_login = Some(login);
+        self
+    }
+
+    async fn revoke_member(&self, member: &str) -> bool {
+        if let Some(desktop) = &self.desktop_login {
+            let (workspace, desktop) =
+                tokio::join!(self.workspace.revoke(member), desktop.revoke_member(member));
+            return workspace && desktop;
+        }
+        self.workspace.revoke(member).await
+    }
+
+    pub fn auth(&self) -> &MemberAuth {
+        &self.auth
+    }
+
+    pub fn router(&self) -> Router {
+        let mut router = Router::new()
+            .route(PREFIX, get(home))
+            .route("/native-login/member/", get(home))
+            .route("/native-login/member/pending", get(pending))
+            .route(
+                "/native-login/member/pending.js",
+                get(|| async { script(PENDING_SCRIPT) }),
+            )
+            .route(
+                "/native-login/member/copy.js",
+                get(|| async { script(COPY_SCRIPT) }),
+            )
+            .route("/native-login/member/session", post(sign_in))
+            .route("/native-login/member/logout", post(logout))
+            .route("/native-login/member/target", post(target));
+        if self.sites.is_some() {
+            router = router
+                .route("/native-login/member/sites", post(site_action))
+                .route("/native-login/member/batch", post(batch));
+        }
+        if self.portal.is_some() {
+            router = router.merge(portal::routes());
+        }
+        router.with_state(self.clone())
+    }
+
+    pub fn publish_login(&self, member: &str, url: &str, cancelled: CancellationToken) -> bool {
+        let Some(url) = self.login_url(url) else {
+            return false;
+        };
+        let now = (self.auth.config.clock)();
+        let mut pending = self.pending.lock().unwrap();
+        self.sweep(&mut pending, now);
+        let state = self.auth.state.lock().unwrap();
+        if state.closed
+            || cancelled.is_cancelled()
+            || !state
+                .consoles
+                .values()
+                .any(|session| session.member == member && session.expires > now)
+            || pending.len() >= self.max_sessions * self.max_pending
+            || pending
+                .iter()
+                .filter(|entry| entry.member == member)
+                .count()
+                >= self.max_pending
+        {
+            return false;
+        }
+        let Some(record) = state.roster.get(member) else {
+            return false;
+        };
+        let invitation = super::fingerprint(&record.invitation);
+        pending.push(Pending {
+            member: member.into(),
+            invitation,
+            url,
+            expires: now.saturating_add(self.login_ttl_ms),
+            cancelled,
+        });
+        true
+    }
+
+    pub fn login_link(&self, member: &str) -> Option<String> {
+        let mut pending = self.pending.lock().unwrap();
+        self.sweep(&mut pending, (self.auth.config.clock)());
+        pending
+            .iter()
+            .rev()
+            .find(|entry| entry.member == member)
+            .map(|entry| entry.url.clone())
+    }
+
+    pub async fn reload(&self, members: &[MemberRecord]) -> Result<MemberReload, &'static str> {
+        let changed = self.auth.reload(members)?;
+        // A rotation preserves the configured target as in the reference channel.
+        self.profiles
+            .lock()
+            .unwrap()
+            .retain(|member, _| members.iter().any(|record| record.id == *member));
+        self.pending
+            .lock()
+            .unwrap()
+            .retain(|entry| !changed.ended.contains(&entry.member));
+        let outcomes = futures_util::future::join_all(
+            changed
+                .ended
+                .iter()
+                .map(|member| self.revoke_member(member)),
+        )
+        .await;
+        if outcomes.contains(&false) {
+            return Err("Member workspace revocation incomplete");
+        }
+        Ok(changed)
+    }
+
+    pub fn close(&self) {
+        self.auth.close();
+        self.pending.lock().unwrap().clear();
+        self.profiles.lock().unwrap().clear();
+    }
+
+    fn sweep(&self, pending: &mut Vec<Pending>, now: u64) {
+        pending.retain(|entry| {
+            entry.expires > now
+                && !entry.cancelled.is_cancelled()
+                && self.auth.member_fingerprint(&entry.member).as_deref() == Some(&entry.invitation)
+        });
+    }
+
+    fn login_url(&self, raw: &str) -> Option<String> {
+        self.trusted_login_url(raw, false)
+    }
+
+    fn trusted_login_url(&self, raw: &str, site_ticket: bool) -> Option<String> {
+        let url = Url::parse(raw).ok()?;
+        (url.origin().ascii_serialization() == self.auth.config.origin
+            && url.path().starts_with("/native-login/")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && (url.query().is_none()
+                || site_ticket
+                    && url
+                        .query()
+                        .is_some_and(|query| site_next(&format!("{}?{query}", url.path()))))
+            && url.fragment().is_none())
+        .then(|| url.into())
+    }
+
+    fn pending_html(&self, member: &str) -> String {
+        let mut pending = self.pending.lock().unwrap();
+        self.sweep(&mut pending, (self.auth.config.clock)());
+        let links = pending
+            .iter()
+            .filter(|entry| entry.member == member)
+            .enumerate()
+            .map(|(index, entry)| {
+                format!(
+                    "<li><a href=\"{}\">Open trusted login {}</a> (expires {})</li>",
+                    escape(&entry.url),
+                    index + 1,
+                    crate::sites::iso_date(entry.expires)
+                )
+            })
+            .collect::<String>();
+        if links.is_empty() {
+            "<p>None. Approve a connection in your assistant, then this page lists the link.</p>"
+                .into()
+        } else {
+            format!("<ul>{links}</ul><p>If the sign-in page stays blank or shows a server error, it reloads itself up to three times. If it still does not appear, close it and use Start or redo sign-in for a new link.</p>")
+        }
+    }
+}
+
+pub(crate) fn escape(value: &str) -> String {
+    let mut escaped = String::new();
+    for c in value.chars() {
+        match c {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            c => escaped.push(c),
+        }
+    }
+    escaped
+}
+
+fn response(status: StatusCode, content_type: &str, body: impl Into<Body>) -> Response {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .body(body.into())
+        .unwrap()
+}
+
+fn script(source: &'static str) -> Response {
+    secured(
+        response(StatusCode::OK, "text/javascript; charset=utf-8", source),
+        false,
+    )
+}
+
+fn status(code: StatusCode) -> Response {
+    response(
+        code,
+        "text/plain; charset=utf-8",
+        code.canonical_reason().unwrap_or(""),
+    )
+}
+
+fn secured(mut reply: Response, poll: bool) -> Response {
+    for (name, value) in [
+        ("cache-control", "no-store"),
+        ("referrer-policy", "same-origin"),
+        ("x-content-type-options", "nosniff"),
+        ("content-security-policy", if poll { POLL_CSP } else { CSP }),
+    ] {
+        reply
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    reply
+}
+
+pub(crate) fn html(code: StatusCode, body: String, poll: bool) -> Response {
+    secured(
+        response(code, "text/html; charset=utf-8", format!("{PAGE}{body}")),
+        poll,
+    )
+}
+
+fn redirect(location: &str, secure: bool) -> Response {
+    let mut reply = response(
+        StatusCode::SEE_OTHER,
+        "text/plain; charset=utf-8",
+        format!("See Other. Redirecting to {location}"),
+    );
+    let Ok(mut value) = HeaderValue::from_str(location) else {
+        return status(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    value.set_sensitive(true);
+    reply.headers_mut().insert(header::LOCATION, value);
+    if secure {
+        secured(reply, false)
+    } else {
+        reply
+    }
+}
+
+pub(crate) fn set_cookie(mut reply: Response, cookie: HeaderValue) -> Response {
+    reply.headers_mut().append(header::SET_COOKIE, cookie);
+    reply
+}
+
+fn opaque(value: &str) -> bool {
+    value.len() == 43
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn site_next(value: &str) -> bool {
+    let id = |value: &str| {
+        value.len() == 36
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-')
+    };
+    let Some(query) = value.strip_prefix("/native-login/site-add?") else {
+        return false;
+    };
+    if let Some(value) = query.strip_prefix("request=") {
+        return id(value);
+    }
+    query.strip_prefix("site_id=").is_some_and(|value| {
+        value
+            .split_once("&workspace=")
+            .map_or_else(|| id(value), |(site, workspace)| id(site) && id(workspace))
+    })
+}
+
+fn fields(input: &[u8], limit: usize) -> Option<HashMap<String, String>> {
+    let mut fields = HashMap::new();
+    for (key, value) in url::form_urlencoded::parse(input) {
+        if fields.len() == limit
+            || fields
+                .insert(key.into_owned(), value.into_owned())
+                .is_some()
+        {
+            return None;
+        }
+    }
+    Some(fields)
+}
+
+async fn form(
+    request: Request,
+    limit: usize,
+    parameters: usize,
+) -> Option<HashMap<String, String>> {
+    if !request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        })
+    {
+        return Some(HashMap::new());
+    }
+    let bytes = to_bytes(request.into_body(), limit).await.ok()?;
+    fields(&bytes, parameters)
+}
+
+fn resume_field(resume: Option<&str>) -> String {
+    resume.map_or_else(String::new, |resume| {
+        format!("<input type=\"hidden\" name=\"resume\" value=\"{resume}\">")
+    })
+}
+
+async fn home(
+    State(console): State<Console>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Response {
+    if console.auth.state.lock().unwrap().closed {
+        return status(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let query = fields(uri.query().unwrap_or_default().as_bytes(), 64).unwrap_or_default();
+    let resume = query
+        .get("resume")
+        .map(String::as_str)
+        .filter(|v| opaque(v));
+    let hidden = resume_field(resume);
+    let Some((actor, cookie)) = portal::actor(&console, &headers) else {
+        return portal::styled(&console,StatusCode::OK, format!("<h1>Team sign-in</h1><p>Gateway: <strong>{}</strong></p><form method=\"post\" action=\"{PREFIX}/session\">{hidden}<label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter your DP password on this page.</p>", escape(&console.auth.config.origin)), false,Model::login(&console.auth.config.origin));
+    };
+    let member = actor.member.clone();
+    let profile = console.profile(&member);
+    if let Some(resume) = resume.filter(|_| console.sites.is_some() || profile.is_some()) {
+        return set_cookie(
+            redirect(&format!("/authorize?resume={resume}"), true),
+            cookie,
+        );
+    }
+    let mut model = Model::member("applications", &member);
+    let manager = match &console.sites {
+        Some(sites) => match sites.list(&member) {
+            Ok(sites) => {
+                let data = match &console.portal {
+                    Some(api) => api.summary(&actor).await.ok(),
+                    None => None,
+                };
+                render_sites(&console, &member, sites, data.as_ref(), &mut model)
+            }
+            Err(_) => {
+                return set_cookie(
+                    secured(status(StatusCode::INTERNAL_SERVER_ERROR), false),
+                    cookie,
+                )
+            }
+        },
+        None => match profile {
+            Some(profile) => match profile.account {
+                Some(account) => {
+                    let trust = if profile.target.source == reach_netproxy::Source::Ca {
+                        "certificate verified"
+                    } else {
+                        "operator-approved key"
+                    };
+                    model.subtitle = Some(format!(
+                        "Your DP: {} as {account} ({trust})",
+                        profile.address
+                    ));
+                    format!(
+                        "<p>Your DP: <strong>{}</strong> as <strong>{}</strong> ({trust})</p>",
+                        escape(&profile.address),
+                        escape(&account)
+                    )
+                }
+                None => {
+                    model.subtitle =
+                        Some(format!("Your web application: {}", profile.target.origin));
+                    format!(
+                        "<p>Your web application: <strong>{}</strong></p>",
+                        escape(&profile.target.origin)
+                    )
+                }
+            },
+            None => {
+                let help = "Enter your DP address and your DP account name, or the HTTPS address of a web application.";
+                model.subtitle = Some(help.into());
+                format!("<p>{help}</p>")
+            }
+        },
+    };
+    let dp_button = if console.sites.is_some() {
+        "Add DP"
+    } else {
+        "Save"
+    };
+    let generic_button = if console.sites.is_some() {
+        "Add web application"
+    } else {
+        "Save web application"
+    };
+    let generic = if console.generic {
+        format!("<form method=\"post\" action=\"{PREFIX}/target\">{hidden}<label>Web application HTTPS origin <input name=\"genericOrigin\" type=\"url\" required></label> <button>{generic_button}</button></form>")
+    } else {
+        String::new()
+    };
+    model.register(
+        console.sites.is_some(),
+        console.generic,
+        dp_button,
+        generic_button,
+    );
+    let links = if console.portal.is_some() {
+        portal::links()
+    } else {
+        String::new()
+    };
+    // The standalone console polls here. Portal polling belongs to Target,
+    // the only model page whose policy allows same-origin connections.
+    let poll_script = if console.portal.is_none() {
+        format!(r#"<script defer src="{PREFIX}/pending.js"></script>"#)
+    } else {
+        String::new()
+    };
+    set_cookie(portal::styled(&console,StatusCode::OK, format!("{links}<h1>Signed in as {}</h1>{manager}<form method=\"post\" action=\"{PREFIX}/target\">{hidden}<label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>{dp_button}</button></form>{generic}<h2>Pending trusted logins</h2><div id=\"pending-logins\">{}</div>{poll_script}<form method=\"post\" action=\"{PREFIX}/logout\"><button>Sign out</button></form>", escape(&member), console.pending_html(&member)), true,model), cookie)
+}
+
+async fn pending(State(console): State<Console>, headers: HeaderMap) -> Response {
+    let reply = match console.auth.renew(&headers) {
+        Some((member, cookie)) => set_cookie(
+            response(
+                StatusCode::OK,
+                "text/html; charset=utf-8",
+                console.pending_html(&member),
+            ),
+            cookie,
+        ),
+        None => status(StatusCode::UNAUTHORIZED),
+    };
+    secured(reply, false)
+}
+
+fn check_post(console: &Console, headers: &HeaderMap) -> Option<Response> {
+    if console.auth.state.lock().unwrap().closed {
+        Some(status(StatusCode::SERVICE_UNAVAILABLE))
+    } else if !console.auth.same_origin(headers) {
+        Some(status(StatusCode::FORBIDDEN))
+    } else {
+        None
+    }
+}
+
+/// A page of the desktops' own that signing in may lead on to: the Native Login form and the person's view.
+fn desktop_next(value: &str) -> bool {
+    ["/native-login/desktop/", "/native-login/desktop-view/"]
+        .iter()
+        .any(|prefix| value.strip_prefix(prefix).is_some_and(opaque))
+}
+
+async fn sign_in(State(console): State<Console>, request: Request) -> Response {
+    if let Some(reply) = check_post(&console, request.headers()) {
+        return reply;
+    }
+    let headers = request.headers().clone();
+    let Some(form) = form(request, 2048, 4).await else {
+        return status(StatusCode::BAD_REQUEST);
+    };
+    let resume = form.get("resume").filter(|v| opaque(v));
+    let next = form
+        .get("next")
+        .filter(|v| site_next(v) || (console.desktop && desktop_next(v)));
+    let (Some(member), Some(code)) = (form.get("member"), form.get("code")) else {
+        return status(StatusCode::FORBIDDEN);
+    };
+    if form.len() != 2 + usize::from(resume.is_some()) + usize::from(next.is_some()) {
+        return status(StatusCode::FORBIDDEN);
+    }
+    let denied = |code: StatusCode, message: &str| {
+        if console.portal.is_none() {
+            return status(code);
+        }
+        portal::styled(
+            &console,
+            code,
+            format!(
+                r#"<h1>Reach sign-in unavailable</h1><p>{message}</p><a href="{PREFIX}/">Return to sign-in</a>"#
+            ),
+            false,
+            Model::denied(message),
+        )
+    };
+    match console.auth.sign_in(&headers, member, code) {
+        SignIn::Accepted(cookie) => {
+            let location = next.cloned().unwrap_or_else(|| {
+                resume.map_or_else(|| format!("{PREFIX}/"), |v| format!("{PREFIX}/?resume={v}"))
+            });
+            set_cookie(redirect(&location, true), cookie)
+        }
+        SignIn::Denied => denied(
+            StatusCode::FORBIDDEN,
+            "Check your member name and invitation code.",
+        ),
+        SignIn::RateLimited => denied(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many attempts. Wait before trying again.",
+        ),
+        SignIn::Unavailable => denied(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The member service is unavailable.",
+        ),
+    }
+}
+
+async fn logout(State(console): State<Console>, headers: HeaderMap) -> Response {
+    if let Some(reply) = check_post(&console, &headers) {
+        return reply;
+    }
+    match console.auth.logout(&headers) {
+        Ok(Some(member)) => {
+            console
+                .pending
+                .lock()
+                .unwrap()
+                .retain(|entry| entry.member != member);
+            if !console.revoke_member(&member).await {
+                return status(StatusCode::INTERNAL_SERVER_ERROR);
+            }
+        }
+        Err(_) => return status(StatusCode::SERVICE_UNAVAILABLE),
+        Ok(None) => {}
+    }
+    set_cookie(
+        redirect(&format!("{PREFIX}/"), true),
+        MemberAuth::clear_cookie(),
+    )
+}
+
+fn render_sites(
+    console: &Console,
+    member: &str,
+    sites: Vec<crate::sites::Site>,
+    data: Option<&portal::Summary>,
+    model: &mut Model,
+) -> String {
+    let mut html = "<h2>Registered sites</h2><p>Settings and management. To sign in to a site, open the link your assistant gives you; you do not need this page.</p>".to_owned();
+    for site in sites {
+        let auth = console
+            .workspace
+            .site_status(member, &site.site_id.to_string())
+            .filter(|value| {
+                matches!(
+                    *value,
+                    "ready" | "expired" | "login_required" | "unavailable" | "saved" | "human"
+                )
+            })
+            .unwrap_or("none");
+        let label = match auth {
+            "ready" => "Signed in",
+            "saved" => "Saved sign-in · account unverified",
+            "human" => "Human control · return control in the trusted viewer",
+            "unavailable" => "Unavailable · reconnect",
+            "expired" => "Session expired. Use Start or redo sign-in.",
+            "login_required" => {
+                "Sign-in in progress. Open the trusted login below, or start again."
+            }
+            _ => "Not signed in",
+        };
+        let account = site.account.as_deref().map_or_else(String::new, |account| {
+            format!(
+                "Requested DP account {} (not identity proof) ",
+                escape(account)
+            )
+        });
+        let native = console
+            .portal
+            .as_ref()
+            .map_or("unavailable", |p| p.native_state(member, site.site_id));
+        let id = site.site_id;
+        let alias = escape(&site.alias);
+        let origin = escape(&site.origin);
+        let heading = format!(r#"<h3 id="site-{id}">{alias}</h3>"#);
+        let engines = format!("Registered · Browser enabled · Native API {native}");
+        let form = format!(
+            r#"<form method="post" action="{PREFIX}/sites"><input type="hidden" name="site_id" value="{id}">"#
+        );
+        let fields = format!(
+            r#"<label>Alias <input name="alias" maxlength="300" value="{alias}"></label> <label>HTTPS origin <input name="origin" value="{origin}"></label> {account}"#
+        );
+        let status = format!(r#"<span data-auth="{auth}">{label}</span>"#);
+        let save = r#"<button name="action" value="update">Save changes</button>"#;
+        let remove = r#"<button name="action" value="remove">Delete</button>"#;
+        let login = r#"<button name="action" value="login">Start or redo sign-in</button> <button name="action" value="close">End working session for this app across all Work</button>"#;
+        // The standalone console has a byte-for-byte Node contract and no Work authority.
+        if console.portal.is_none() {
+            html.push_str(&format!(
+                "{heading}<p>{engines}</p>{form}{fields}{status} {save} {login} {remove}</form>"
+            ));
+            continue;
+        }
+        let actions = r#"<button name="action" value="test">Test destination</button><button name="action" value="disconnect">Disconnect and forget saved sign-in</button>"#;
+        let kind = match site.kind {
+            crate::sites::Kind::Generic => "Web application",
+            crate::sites::Kind::Dp => "DP",
+        };
+        let pending = if auth == "login_required" && console.login_link(member).is_some() {
+            r##"<a href="#pending-logins">Pending trusted logins</a>"##
+        } else {
+            ""
+        };
+        let (_, line) = portal::work_facts(data, &id.to_string(), false);
+        model.site(
+            &site,
+            format!("{kind} · {engines}"),
+            auth,
+            label,
+            line.clone(),
+            !pending.is_empty(),
+        );
+        let work = format!("<p>{}</p>", escape(&line));
+        html.push_str(&format!(
+            "<article>{heading}{form}
+<section><h4>Registration</h4><p>{kind} · {engines}</p>{fields}{save} {remove}</section>
+<section><h4>Authentication</h4>{status} {pending} {actions} {login}</section></form>
+<section><h4>Work</h4>{work}</section></article>"
+        ));
+    }
+    html.push_str(&format!("<form method=\"post\" action=\"{PREFIX}/batch\"><label>Web application HTTPS origins (one per line) <textarea name=\"origins\"></textarea></label> <label>DP address and account (one pair per line, separated by a space) <textarea name=\"dp\"></textarea></label> <button>Add sites</button></form>"));
+    if let Some(portal) = &console.portal {
+        let targets = portal.desktop_targets(member);
+        for t in &targets {
+            let (state, work) = portal::work_facts(data, &t.id, true);
+            model.card(None,format!("IronRDP · {}",t.alias),vec![Block::new("Registration",vec![t.alias.clone(),"Independent of Browser. Sign in to a desktop target from a Work that your AI client opened.".into()],vec![]),Block::new("Authentication",vec![state],vec![]),Block::new("Work",vec![work],vec![])]);
+        }
+        html.push_str(&portal::desktop_section(&targets, data));
+    }
+    html
+}
+
+impl Console {
+    fn commit_for<T>(
+        &self,
+        headers: &HeaderMap,
+        member: &str,
+        denied: crate::sites::Status,
+        action: impl FnOnce() -> Result<T, crate::sites::Status>,
+    ) -> Result<T, crate::sites::Status> {
+        let token = super::console_token(headers).ok_or(denied)?;
+        let state = self.auth.state.lock().unwrap();
+        let live = !state.closed
+            && state
+                .consoles
+                .get(&digest(token.as_bytes()))
+                .is_some_and(|session| {
+                    session.member == member && session.expires > (self.auth.config.clock)()
+                });
+        if !live {
+            return Err(denied);
+        }
+        action()
+    }
+
+    async fn add(
+        &self,
+        headers: &HeaderMap,
+        member: &str,
+        entries: Vec<crate::sites::Entry>,
+    ) -> Result<(), crate::sites::Status> {
+        let sites = self.sites.as_ref().ok_or("INVALID_INPUT")?;
+        let _reservation = sites.reserve(member, None)?;
+        let added = sites
+            .prepare_entries(member, entries, self.auth.config.clock)
+            .await?;
+        self.commit_for(headers, member, "AUTH_REQUIRED", || {
+            sites.add(member, added)
+        })
+    }
+}
+
+struct Validation<'a> {
+    console: &'a Console,
+    member: &'a str,
+}
+
+impl Drop for Validation<'_> {
+    fn drop(&mut self) {
+        self.console.validating.lock().unwrap().remove(self.member);
+    }
+}
+
+impl Console {
+    async fn save_profile(
+        &self,
+        headers: &HeaderMap,
+        member: &str,
+        entry: crate::sites::Entry,
+    ) -> Result<(), crate::sites::Status> {
+        let destination = self.destination.as_ref().ok_or("INVALID_INPUT")?;
+        if !self.validating.lock().unwrap().insert(member.to_owned()) {
+            return Err("SITE_BUSY");
+        }
+        let _validation = Validation {
+            console: self,
+            member,
+        };
+        let kind = if entry.account.is_some() {
+            crate::sites::Kind::Dp
+        } else {
+            crate::sites::Kind::Generic
+        };
+        let target = destination.prepare(kind, entry.origin.clone()).await?;
+        self.commit_for(headers, member, "AUTH_REQUIRED", || {
+            self.profiles.lock().unwrap().insert(
+                member.to_owned(),
+                Profile {
+                    address: entry.origin.trim().into(),
+                    account: entry.account,
+                    target,
+                },
+            );
+            Ok(())
+        })
+    }
+}
+
+async fn target(State(console): State<Console>, request: Request) -> Response {
+    if let Some(reply) = check_post(&console, request.headers()) {
+        return reply;
+    }
+    let headers = request.headers().clone();
+    let Some(form) = form(request, 2048, 4).await else {
+        return status(StatusCode::BAD_REQUEST);
+    };
+    let Some((member, cookie)) = console.auth.renew(&headers) else {
+        return status(StatusCode::UNAUTHORIZED);
+    };
+    let resume = form.get("resume").filter(|value| opaque(value));
+    let generic = console.generic
+        && form.contains_key("genericOrigin")
+        && form.len() == 1 + usize::from(resume.is_some());
+    let entry = if generic {
+        crate::sites::Entry {
+            origin: form["genericOrigin"].trim().into(),
+            account: None,
+            alias: None,
+        }
+    } else {
+        let valid = form.len() == 2 + usize::from(resume.is_some())
+            && form
+                .get("address")
+                .is_some_and(|v| v.encode_utf16().count() <= 300)
+            && form
+                .get("account")
+                .is_some_and(|v| crate::sites::valid_account(v));
+        if !valid {
+            return set_cookie(
+                html(
+                    StatusCode::BAD_REQUEST,
+                    "<h1>DP target not accepted</h1><p>Check the address and account name.</p>"
+                        .into(),
+                    false,
+                ),
+                cookie,
+            );
+        }
+        crate::sites::Entry {
+            origin: form["address"].clone(),
+            account: Some(form["account"].clone()),
+            alias: None,
+        }
+    };
+    let result = if console.sites.is_some() {
+        console.add(&headers, &member, vec![entry]).await
+    } else {
+        console.save_profile(&headers, &member, entry).await
+    };
+    let reply = match result {
+        Ok(()) => {
+            let location = resume.map_or_else(|| format!("{PREFIX}/"), |resume| format!("/authorize?resume={resume}"));
+            redirect(&location, true)
+        }
+        Err("SITE_BUSY") => status(StatusCode::TOO_MANY_REQUESTS),
+        Err(_) if generic => html(StatusCode::BAD_REQUEST, "<h1>Web application not accepted</h1><p>Check the HTTPS origin and its certificate.</p>".into(), false),
+        Err(_) => html(StatusCode::BAD_REQUEST, "<h1>DP target not accepted</h1><p>This DP address cannot be used. Check the address, its HTTPS certificate and your operator's policy.</p>".into(), false),
+    };
+    set_cookie(reply, cookie)
+}
+
+async fn batch(State(console): State<Console>, request: Request) -> Response {
+    if let Some(reply) = check_post(&console, request.headers()) {
+        return reply;
+    }
+    let headers = request.headers().clone();
+    let Some(form) = form(request, 32 * 1024, 2).await else {
+        return status(StatusCode::BAD_REQUEST);
+    };
+    let Some((member, cookie)) = console.auth.renew(&headers) else {
+        return status(StatusCode::UNAUTHORIZED);
+    };
+    let lines = |field| {
+        form.get(field)
+            .into_iter()
+            .flat_map(|value| value.lines().map(str::trim).filter(|line| !line.is_empty()))
+    };
+    let mut entries = lines("origins")
+        .map(|origin| crate::sites::Entry {
+            origin: origin.into(),
+            account: None,
+            alias: None,
+        })
+        .collect::<Vec<_>>();
+    for line in lines("dp") {
+        let mut parts = line.split_whitespace();
+        let (Some(origin), Some(account), None) = (parts.next(), parts.next(), parts.next()) else {
+            return set_cookie(status(StatusCode::BAD_REQUEST), cookie);
+        };
+        entries.push(crate::sites::Entry {
+            origin: origin.into(),
+            account: Some(account.into()),
+            alias: None,
+        });
+    }
+    let reply = match console.add(&headers, &member, entries).await {
+        Ok(()) => redirect(&format!("{PREFIX}/"), false),
+        Err(error) => html(
+            StatusCode::BAD_REQUEST,
+            format!("<h1>Sites could not be added</h1><p>{error}</p>"),
+            false,
+        ),
+    };
+    set_cookie(reply, cookie)
+}
+
+async fn site_action(State(console): State<Console>, request: Request) -> Response {
+    if let Some(reply) = check_post(&console, request.headers()) {
+        return reply;
+    }
+    let headers = request.headers().clone();
+    let Some(form) = form(request, 2048, 4).await else {
+        return status(StatusCode::BAD_REQUEST);
+    };
+    let Some((member, cookie)) = console.auth.renew(&headers) else {
+        return status(StatusCode::UNAUTHORIZED);
+    };
+    let Some(sites) = &console.sites else {
+        return status(StatusCode::NOT_FOUND);
+    };
+    let Ok(records) = sites.list(&member) else {
+        return set_cookie(
+            secured(status(StatusCode::INTERNAL_SERVER_ERROR), false),
+            cookie,
+        );
+    };
+    let Some(site) = records.into_iter().find(|site| {
+        form.get("site_id")
+            .is_some_and(|id| *id == site.site_id.to_string())
+    }) else {
+        return set_cookie(status(StatusCode::NOT_FOUND), cookie);
+    };
+    let id = site.site_id.to_string();
+    let action = form.get("action").map(String::as_str);
+    let result = async {
+        let _reservation = sites.reserve(&member, Some(site.site_id))?;
+        console.commit_for(&headers, &member, "SITE_UNAVAILABLE", || Ok(()))?;
+        match action {
+            Some("update" | "remove") => {
+                let next = if action == Some("update") {
+                    Some(
+                        sites
+                            .prepare_change(
+                                &site,
+                                crate::sites::Change {
+                                    alias: form.get("alias").cloned(),
+                                    origin: form.get("origin").cloned(),
+                                },
+                                (console.auth.config.clock)(),
+                            )
+                            .await?,
+                    )
+                } else {
+                    None
+                };
+                console.commit_for(&headers, &member, "SITE_UNAVAILABLE", || Ok(()))?;
+                if next.as_ref().is_none_or(|next| next.origin != site.origin)
+                    && !console.workspace.close_site(&member, &id).await
+                {
+                    return Err("OUTCOME_UNKNOWN");
+                }
+                console.commit_for(&headers, &member, "SITE_UNAVAILABLE", || {
+                    sites.change(&member, &site, next)
+                })?;
+            }
+            Some("test") if console.portal.is_some() => {
+                if sites.prepare(site.kind, site.origin.clone()).await?.origin != site.origin {
+                    return Err("SITE_UNAVAILABLE");
+                }
+                console.commit_for(&headers, &member, "SITE_UNAVAILABLE", || Ok(()))?;
+            }
+            Some("disconnect") if console.portal.is_some() => {
+                if !console.workspace.disconnect(&member, &id).await {
+                    return Err("OUTCOME_UNKNOWN");
+                }
+            }
+            Some("close") if console.workspace.close_site(&member, &id).await => {}
+            Some("close") => return Err("OUTCOME_UNKNOWN"),
+            Some("login") => {
+                let result = console.workspace.activate(&member, &id).await;
+                match result {
+                    SiteActivation::Ready => {
+                        console.commit_for(&headers, &member, "SITE_UNAVAILABLE", || Ok(()))?;
+                    }
+                    SiteActivation::Login(url) => {
+                        let url = console
+                            .trusted_login_url(&url, true)
+                            .ok_or("VIEWER_UNAVAILABLE")?;
+                        return console
+                            .commit_for(&headers, &member, "SITE_UNAVAILABLE", || Ok(Some(url)));
+                    }
+                    status => return Err(status.status()),
+                }
+            }
+            _ => return Err("CONNECT_VIA_ASSISTANT"),
+        }
+        Ok(None)
+    }
+    .await;
+    let reply = match result {
+        Ok(Some(url)) => redirect(&url, true),
+        Ok(None) if action==Some("test")=>html(StatusCode::OK,format!(r#"<h1>Destination verified</h1><p>The destination passed network checks. Account identity remains separate.</p><a href="{PREFIX}/">Applications</a>"#),false),
+        Ok(None) => redirect(&format!("{PREFIX}/"), false),
+        Err(error) => html(StatusCode::CONFLICT, format!("<h1>Site action unavailable</h1><p>{error}</p><a href=\"{PREFIX}/\">Return to sites</a>"), false),
+    };
+    set_cookie(reply, cookie)
+}
+
+#[cfg(test)]
+mod desktop_next_tests {
+    use super::desktop_next;
+
+    #[test]
+    fn signing_in_leads_on_only_to_a_desktop_page_with_an_opaque_token() {
+        let token = "A".repeat(43);
+        for prefix in ["/native-login/desktop/", "/native-login/desktop-view/"] {
+            assert!(desktop_next(&format!("{prefix}{token}")), "{prefix}");
+            assert!(
+                !desktop_next(&format!("{prefix}{}", "A".repeat(42))),
+                "{prefix}"
+            );
+            assert!(!desktop_next(&format!("{prefix}{token}/frame")), "{prefix}");
+            assert!(!desktop_next(&format!("{prefix}{token}?b=1")), "{prefix}");
+        }
+        for other in [
+            "/native-login/desktop-viewer/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "https://evil.example/native-login/desktop-view/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "//evil.example",
+            "",
+        ] {
+            assert!(!desktop_next(other), "{other}");
+        }
+    }
+}
