@@ -124,13 +124,17 @@ pub(super) struct Block {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    auth: Option<String>,
+    pub auth: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     engines: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     badge: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Value>,
 }
 impl Block {
     pub fn new(title: &str, lines: Vec<String>, forms: Vec<Post>) -> Self {
@@ -446,6 +450,7 @@ impl Model {
             line.push_str(d.login.unwrap_or("No pending login"))
         }
         let mut b = Block::new("Work", vec![line], vec![]);
+        b.auth = Some(d.state.clone());
         let scope = portal::Scope {
             id: d.id.clone(),
             work: d.work.clone(),

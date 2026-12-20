@@ -22,4 +22,20 @@ for (const name of files) {
   pages.add(model.page);
 }
 assert.equal(pages.size, 10);
+for (const page of ["clients","files"]) {
+  const rows = files.map(name => JSON.parse(readFileSync(dir+"/"+name,"utf8")))
+    .filter(m => m.page === page).flatMap(m => m.cards.flatMap(c => c.sections));
+  assert.ok(rows.length);
+  for (const row of rows) {
+    const fields = Object.fromEntries(row.forms[0].fields.map(f=>[f.name,f.value]));
+    if (page === "clients") {
+      assert.equal(row.grant.id,fields.id);
+      assert.equal(row.grant.scope,"mcp:tools");
+      assert.ok(row.lines.includes("Client "+row.grant.client));
+    } else {
+      assert.equal(row.evidence.filename,"reach-capture-"+row.evidence.sha.slice(0,12)+".png");
+      assert.equal(row.evidence.retention,fields.work === "member" ? "Kept" : "Temporary");
+    }
+  }
+}
 console.log(files.length + " models validated across " + pages.size + " pages");

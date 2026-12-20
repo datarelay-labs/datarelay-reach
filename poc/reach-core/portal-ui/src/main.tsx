@@ -1,9 +1,8 @@
 import { createRoot } from "react-dom/client";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect } from "react";
 import {
   Alert,
   AuthLayout,
-  Button,
   Card,
   EmptyState,
   ProductShell,
@@ -14,53 +13,23 @@ import "./portal.css";
 import { valid, type Model } from "./model";
 import { Administration } from "./pages/administration";
 
-import { Continuations, Form, Section } from "./ui/forms";
+import { Continuations, Form } from "./ui/forms";
 import { ContentWidth } from "./ui";
 import { Applications } from "./pages/applications";
 import { Overview } from "./pages/overview";
 
-function Address({ address }: { address: string }) {
-  const code = useRef<HTMLElement>(null);
-  const [feedback, set] = useState("");
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(address);
-      set("Copied");
-    } catch {
-      const range = document.createRange();
-      range.selectNodeContents(code.current!);
-      const s = getSelection();
-      s?.removeAllRanges();
-      s?.addRange(range);
-      set("Press Ctrl+C");
-    }
-  }
-  return (
-    <Card>
-      <h2>Common MCP endpoint</h2>
-      <div className="reach-stack">
-        <code ref={code} id="mcp-address">
-          {address}
-        </code>
-        <Button id="copy-mcp" onClick={copy}>
-          Copy MCP address
-        </Button>
-        <span id="copy-status" role="status">
-          {feedback}
-        </span>
-        <div>
-          ChatGPT · Create an MCP app. Claude · Add a custom connector. Use
-          OAuth and approve your own connection.
-        </div>
-        <div>
-          Client names are self-registered and unverified. Labels reflect
-          registered callback hosts. Revoking a grant stops only that
-          connection. Reach and target sign-ins stay separate.
-        </div>
-      </div>
-    </Card>
-  );
-}
+import { Activity } from "./pages/activity";
+
+const descriptions = {
+  overview: "What needs you today and how your applications are doing.",
+  applications: "Register applications, sign in, and see their Work.",
+  clients: "Connect ChatGPT or Claude to your Reach address.",
+  sessions: "Work your AI clients have open.",
+  files: "Files captured during your Work.",
+  administration: "What this Reach deployment provides to you.",
+  target: "Sign in to a target and return control in the trusted viewer.",
+};
+
 function TrustedHtml({
   model,
 }: {
@@ -120,7 +89,7 @@ function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
       currentPath={m.nav.find((n) => n.current)?.path ?? location.pathname}
       onNavigate={(path) => location.assign(path)}
       pageTitle={m.title}
-      pageSubtitle={m.page === "target" ? undefined : m.subtitle}
+      pageSubtitle={descriptions[m.page]}
       principal={m.principal}
       userActions={m.logout && <Form form={m.logout} variant="secondary" />}
     >
@@ -133,42 +102,7 @@ function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
         ) : m.page === "overview" ? (
           <Overview model={m} />
         ) : (
-          <>
-            {m.page === "target" && m.subtitle && (
-              <Alert tone="info">{m.subtitle}</Alert>
-            )}
-            {m.page === "clients" && m.address && (
-              <Address address={m.address} />
-            )}
-            {m.page === "files" && (
-              <Alert tone="info">
-                Coverage and freshness are unverified. Keeping a capture does
-                not prevent expiry or sign-out cleanup.
-              </Alert>
-            )}
-            {m.page === "sessions" && (
-              <Alert tone="info">
-                Ending Work closes only its browsers. The application remains
-                registered.
-              </Alert>
-            )}
-            <div className="reach-stack">
-              {m.cards.map((c, i) => (
-                <article id={pending && c.id === pending.id ? undefined : c.id} key={i}>
-                  <Card>
-                    <h2>{c.title}</h2>
-                    {pending && c.id === pending.id && (
-                      <div ref={(node) => { if (node) node.append(pending); }} />
-                    )}
-                    {c.sections.map((s, j) => (
-                      <Section key={j} data={s} />
-                    ))}
-                  </Card>
-                </article>
-              ))}
-            </div>
-            {!m.cards.length && <EmptyState title={m.empty} />}
-          </>
+          <Activity model={m} pending={pending} />
         )}
       </ContentWidth>
     </ProductShell>

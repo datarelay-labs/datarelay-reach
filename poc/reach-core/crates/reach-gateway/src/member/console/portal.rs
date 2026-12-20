@@ -72,6 +72,7 @@ pub struct File {
     pub kind: String,
     pub sha: String,
     pub bytes: u64,
+    pub mime: String,
     pub expires: String,
 }
 pub struct Chunk {
@@ -334,6 +335,12 @@ fn files(rows: Vec<File>, names: &HashMap<String, String>, model: &mut Model) ->
             ],
             vec![],
         );
+        block.evidence = Some(serde_json::json!({
+            "filename": filename(&file.kind, &file.sha, &file.mime),
+            "kind": file.kind, "sha": file.sha, "bytes": file.bytes.to_string(),
+            "source": format!("{surface} {name}"), "work": source, "expires": file.expires,
+            "retention": if s.work == "member" { "Kept" } else { "Temporary" }
+        }));
         for (op, label) in [
             ("acquire", "Download"),
             ("retain", "Keep as member evidence"),
@@ -660,15 +667,13 @@ fn summary(
                     .workspace
                     .site_status(&a.member, &id)
                     .unwrap_or("unverified");
-                model.card(
-                    None,
-                    &site.alias,
-                    vec![Block::new(
-                        "Authentication",
-                        vec![format!("{} · {state}", site.origin)],
-                        vec![Post::site(&id, "login", "Open or reconnect")],
-                    )],
+                let mut block = Block::new(
+                    "Authentication",
+                    vec![site.origin.to_string()],
+                    vec![Post::site(&id, "login", "Open or reconnect")],
                 );
+                block.auth = Some(state.into());
+                model.card(None, &site.alias, vec![block]);
                 out.push_str(&format!(r#"<article><h2>{}</h2><p>{} · {}</p><form method="post" action="{PREFIX}/sites"><input type="hidden" name="site_id" value="{id}"><button name="action" value="login">Open or reconnect</button></form></article>"#,escape(&site.alias),escape(&site.origin),escape(state)));
             }
             for d in data.desktops {
@@ -718,30 +723,31 @@ fn summary(
                 } else {
                     &host
                 };
-                model.card(
-                    None,
-                    label,
-                    vec![Block::new(
-                        "Grant",
-                        vec![
-                            format!("Registered callback host · {callback}"),
-                            format!("Client {client}"),
-                            format!("Grant {id} · Scope mcp:tools"),
-                            format!("Expires {}", crate::sites::iso_date(expires)),
-                        ],
-                        vec![Post::control(
-                            "revoke",
-                            "Revoke grant",
-                            &Scope {
-                                id: id.clone(),
-                                generation: 0,
-                                work: String::new(),
-                                site: String::new(),
-                                desktop: false,
-                            },
-                        )],
+                let mut block = Block::new(
+                    "Grant",
+                    vec![
+                        format!("Registered callback host · {callback}"),
+                        format!("Client {client}"),
+                        format!("Grant {id} · Scope mcp:tools"),
+                        format!("Expires {}", crate::sites::iso_date(expires)),
+                    ],
+                    vec![Post::control(
+                        "revoke",
+                        "Revoke grant",
+                        &Scope {
+                            id: id.clone(),
+                            generation: 0,
+                            work: String::new(),
+                            site: String::new(),
+                            desktop: false,
+                        },
                     )],
                 );
+                block.grant = Some(serde_json::json!({
+                    "client": client, "id": id, "callback": callback,
+                    "scope": "mcp:tools", "expires": crate::sites::iso_date(expires)
+                }));
+                model.card(None, label, vec![block]);
                 let host = if host.is_empty() {
                     "Unavailable".into()
                 } else {
@@ -899,25 +905,26 @@ fn parse(fields: &HashMap<String, String>) -> ResultOf<(Option<Action>, Scope, &
 }
 
 fn disposition(chunk: &Chunk) -> HeaderValue {
-    let kind = match chunk.kind.as_str() {
+    let name = filename(&chunk.kind, &chunk.sha, &chunk.mime);
+    HeaderValue::from_str(&format!("attachment; filename={name}")).expect("fixed ASCII and hex")
+}
+
+fn filename(kind: &str, sha: &str, mime: &str) -> String {
+    let kind = match kind {
         "capture" => "capture",
         "download" => "download",
         "upload" => "upload",
         _ => "artifact",
     };
-    let ext = if kind == "capture" && chunk.mime == "image/png" {
+    let ext = if kind == "capture" && mime == "image/png" {
         "png"
     } else {
         "bin"
     };
-    if chunk.sha.len() != 64 || !chunk.sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return HeaderValue::from_static("attachment; filename=reach-artifact.bin");
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return "reach-artifact.bin".into();
     }
-    HeaderValue::from_str(&format!(
-        "attachment; filename=reach-{kind}-{}.{ext}",
-        &chunk.sha[..12]
-    ))
-    .expect("fixed ASCII and hex")
+    format!("reach-{kind}-{}.{ext}", &sha[..12])
 }
 
 async fn action(State(c): State<Console>, request: Request) -> Response {
@@ -1443,6 +1450,7 @@ async fn portal_http_permissions_and_stream_integrity() {
                         kind: "capture".into(),
                         sha: "a".repeat(64),
                         bytes: 123,
+                        mime: "image/png".into(),
                         expires: "2027-01-01".into(),
                     })
                     .collect())
@@ -1736,6 +1744,10 @@ async fn portal_http_permissions_and_stream_integrity() {
                         .enumerate()
                     {
                         assert_eq!(m["cards"][i]["title"], *label);
+                        let grant = &m["cards"][i]["sections"][0]["grant"];
+                        assert_eq!(grant["id"], format!("grant-{i}"));
+                        assert_eq!(grant["client"], "abcdef123456");
+                        assert_eq!(grant["scope"], "mcp:tools");
                         assert_eq!(
                             m["cards"][i]["sections"][0]["forms"][0]["confirm"]["name"],
                             "confirm"
@@ -1745,6 +1757,11 @@ async fn portal_http_permissions_and_stream_integrity() {
                 "files" => {
                     assert!(raw.contains("2027-01-01"));
                     for (i, n) in [2, 3].into_iter().enumerate() {
+                        let evidence = &m["cards"][i]["sections"][0]["evidence"];
+                        assert_eq!(evidence["filename"], "reach-capture-aaaaaaaaaaaa.png");
+                        assert_eq!(evidence["sha"], "a".repeat(64));
+                        assert_eq!(evidence["retention"], ["Kept", "Temporary"][i]);
+                        assert_eq!(evidence["work"], "Original Work work-alice");
                         assert_eq!(
                             m["cards"][i]["sections"][0]["forms"]
                                 .as_array()

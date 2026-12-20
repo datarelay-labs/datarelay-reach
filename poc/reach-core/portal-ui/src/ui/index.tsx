@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import type { ReactNode } from "react";
 import { Card, StatusBadge } from "@datarelay-labs/foundation";
 
@@ -6,6 +7,15 @@ export function ContentWidth({
   children,
   prose,
 }: Content & { prose?: boolean }) {
+  useEffect(() => {
+    function outside(event: MouseEvent) {
+      for (const menu of document.querySelectorAll<HTMLDetailsElement>(".reach-menu[open]")) {
+        if (!menu.contains(event.target as Node)) menu.open = false;
+      }
+    }
+    document.addEventListener("click", outside);
+    return () => document.removeEventListener("click", outside);
+  }, []);
   return (
     <div
       className={
@@ -58,7 +68,7 @@ export function StatTile({
   return (
     <Card>
       <div className="reach-stack">
-        <span className="reach-label">{label}</span>
+        <span className="reach-label reach-meta">{label}</span>
         <strong className="reach-number">{value}</strong>
         {detail && <span className="reach-meta">{detail}</span>}
       </div>
@@ -140,9 +150,14 @@ export function StatusPill({
 }
 export function ActionMenu({ children, label }: Content & { label: string }) {
   return (
-    <details className="reach-menu">
-      <summary>{label}</summary>
-      {children}
+    <details className="reach-menu" onKeyDown={event => {
+      if (event.key === "Escape" && event.currentTarget.open) {
+        event.currentTarget.open = false;
+        event.currentTarget.querySelector("summary")?.focus();
+      }
+    }}>
+      <summary title="More" aria-label={`More actions for ${label}`}>•••</summary>
+      <div className="reach-stack">{children}</div>
     </details>
   );
 }

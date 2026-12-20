@@ -78,10 +78,10 @@
       "title": "Research",
       "sections": [
         {
-          "title": "w1 · Generation 1",
+          "title": "Work",
           "lines": [
-            "Open 4 min · Last used 2026-12-18",
-            "Browser Example · Native API off"
+            "w1 · Generation 1 · Open 4 min · Last used 2026-12-18",
+            "Browser Example · AI · signed in · Native API off"
           ],
           "badge": {
             "label": "Waiting for the person",
@@ -95,6 +95,59 @@
                 {
                   "name": "id",
                   "value": "w1"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "generation",
+                  "value": "1"
+                },
+                {
+                  "name": "action",
+                  "value": "end"
+                }
+              ],
+              "submit": {
+                "label": "End Work",
+                "variant": "danger"
+              },
+              "confirm": {
+                "name": "confirm",
+                "label": "Confirm this item only"
+              },
+              "dangerous": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Quarterly review",
+      "sections": [
+        {
+          "title": "Work",
+          "lines": [
+            "w2 · Generation 1 · Open 4 min · Last used 2026-12-18",
+            "Browser Example · Human · awaiting return · Native API off"
+          ],
+          "badge": {
+            "label": "Waiting for the person",
+            "tone": "warning"
+          },
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "w2"
                 },
                 {
                   "name": "work",

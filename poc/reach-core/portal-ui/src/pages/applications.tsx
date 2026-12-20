@@ -1,6 +1,6 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { Card } from "@datarelay-labs/foundation";
-import type { Block, Post } from "../model";
+import type { Block } from "../model";
 import {
   ActionMenu,
   DetailPanel,
@@ -50,23 +50,6 @@ function application(card: Entry) {
   };
 }
 type App = ReturnType<typeof application>;
-function Danger({
-  form,
-  label,
-  action,
-}: {
-  form?: Post;
-  label: string;
-  action?: string;
-}) {
-  return (
-    form && (
-      <ActionMenu label={label}>
-        <Form form={form} variant="danger" label={action} />
-      </ActionMenu>
-    )
-  );
-}
 function Detail({ app }: { app: App }) {
   const {
     name,
@@ -98,23 +81,30 @@ function Detail({ app }: { app: App }) {
           )}
       </header>
       <section className="reach-stack">
-        <h3>Registration</h3>
+        <header className="reach-line">
+          <h3>Registration</h3>
+          {(app.update || app.remove) && (
+            <ActionMenu label="Registration">
+              {app.update && <Form form={app.update} variant="secondary" />}
+              {app.remove && <Form form={app.remove} variant="danger" label="Delete application" />}
+            </ActionMenu>
+          )}
+        </header>
         <KeyValueList rows={rows} />
         {registration.lines
           .slice(registration.engines || app.desktop ? 1 : 0)
           .map((line) => (
             <div key={line}>{line}</div>
           ))}
-        {app.update && (
-          <details>
-            <summary>Edit registration</summary>
-            <Form form={app.update} variant="secondary" />
-          </details>
-        )}
         {app.test && <Form form={app.test} variant="secondary" />}
       </section>
       <section className="reach-stack">
-        <h3>Authentication</h3>
+        <header className="reach-line">
+          <h3>Authentication</h3>
+          {app.disconnect && <ActionMenu label="Authentication">
+            <Form form={app.disconnect} variant="danger" />
+          </ActionMenu>}
+        </header>
         <div>
           {authentication.badge?.label ?? authentication.lines.join(" · ")}
         </div>
@@ -136,20 +126,18 @@ function Detail({ app }: { app: App }) {
           </a>
         ))}
         {login && <Form form={login} variant="secondary" />}
-        <Danger form={app.disconnect} label="Sign-in actions" />
       </section>
       <section className="reach-stack">
-        <h3>Work</h3>
+        <header className="reach-line">
+          <h3>Work</h3>
+          {app.close && <ActionMenu label="Work">
+            <Form form={app.close} variant="danger" />
+          </ActionMenu>}
+        </header>
         {work.lines.map((line) => (
           <div key={line}>{line}</div>
         ))}
-        <Danger form={app.close} label="Work actions" />
       </section>
-      <Danger
-        form={app.remove}
-        label="Application actions"
-        action="Delete application"
-      />
     </DetailPanel>
   );
 }
@@ -219,7 +207,7 @@ export function Applications({
       <div className="reach-split" data-selected={!!selected}>
         <div className="reach-master" tabIndex={-1}>
           <Card>
-            <PageSection title="Registered applications">
+            <div className="reach-stack">
               {add && (
                 <details>
                   <summary>Add application</summary>
@@ -256,7 +244,7 @@ export function Applications({
                   />
                 ))}
               </ItemList>
-            </PageSection>
+            </div>
           </Card>
         </div>
         {active && (
@@ -274,7 +262,7 @@ export function Applications({
       </div>
       {trusted && (
         <div id={pending ? undefined : trusted.id}>
-          <PageSection title={trusted.title}>
+          <PageSection title={trusted.title}><Card>
             {pending && (
               <div
                 ref={(node) => {
@@ -285,7 +273,7 @@ export function Applications({
             {trusted.sections.map((section) => (
               <Section key={section.title} data={section} />
             ))}
-          </PageSection>
+          </Card></PageSection>
         </div>
       )}
     </>

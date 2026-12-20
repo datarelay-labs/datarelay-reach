@@ -21,6 +21,23 @@ export type Block = {
   auth?: string;
   kind?: "Web application" | "DP" | "Desktop target";
   engines?: string;
+  grant?: {
+    client: string;
+    id: string;
+    callback: string;
+    scope: string;
+    expires: string;
+  };
+  evidence?: {
+    filename: string;
+    kind: string;
+    sha: string;
+    bytes: string;
+    source: string;
+    work: string;
+    expires: string;
+    retention: "Kept" | "Temporary";
+  };
   badge?: { label: string; tone: Tone };
   links?: { label: string; path: string }[];
   forms?: Post[];
@@ -56,7 +73,8 @@ export type Model = {
           attention?: { title: string; text: string; path: string };
         }
       | { page: "clients"; address?: string }
-      | { page: "applications" | "target" | "sessions" | "files" }
+      | { page: "applications" }
+      | { page: "target" | "sessions" | "files" }
     ))
 );
 

@@ -78,9 +78,9 @@
       "title": "Example",
       "sections": [
         {
-          "title": "https://example.invalid",
+          "title": "Authentication",
           "lines": [
-            "Expired sign-in"
+            "https://example.invalid"
           ],
           "forms": [
             {
@@ -101,7 +101,8 @@
                 "variant": "primary"
               }
             }
-          ]
+          ],
+          "auth": "expired"
         }
       ]
     },
@@ -153,18 +154,14 @@
               },
               "dangerous": true
             }
-          ]
+          ],
+          "auth": "disconnected"
         }
       ]
     },
     {
       "title": "Pending trusted logins",
-      "sections": [
-        {
-          "title": "No pending login",
-          "lines": []
-        }
-      ],
+      "sections": [],
       "id": "pending-logins"
     }
   ],

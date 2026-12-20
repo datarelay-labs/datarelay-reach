@@ -45,8 +45,7 @@ export function Overview({
           ))}
         </Grid>
       )}
-      <Card>
-        <PageSection
+      <PageSection
           title="Application readiness"
           description={
             m.stats &&
@@ -59,6 +58,8 @@ export function Overview({
             ].join(" · ")
           }
         >
+          <Card>
+          <div className="reach-stack">
           {!m.readiness.length && (
             <div>{m.stats ? "No registered applications." : m.empty}</div>
           )}
@@ -81,7 +82,7 @@ export function Overview({
                     row.kind ?? (signIn ? undefined : row.lines.join(" · "))
                   }
                   status={(row.kind || signIn) && <StatusPill state={state} />}
-                  action={link && signIn && <a href={link.path}>Sign in</a>}
+                  action={link && signIn && <a className="dr-button dr-button--secondary" href={link.path}>Sign in</a>}
                 />
               );
             })}
@@ -89,8 +90,9 @@ export function Overview({
           <div className="reach-meta">
             Your AI client starts Work. Reach does not open Work for you.
           </div>
-        </PageSection>
-      </Card>
+          </div>
+          </Card>
+      </PageSection>
     </>
   );
 }

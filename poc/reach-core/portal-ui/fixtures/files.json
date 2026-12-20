@@ -78,12 +78,8 @@
       "title": "capture · file-1",
       "sections": [
         {
-          "title": "Application Example · Scope w1",
-          "lines": [
-            "Original Work w1 · 512 bytes",
-            "SHA-256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "Expires 2027-01-01"
-          ],
+          "title": "Application",
+          "lines": [],
           "forms": [
             {
               "method": "post",
@@ -180,7 +176,17 @@
               },
               "dangerous": true
             }
-          ]
+          ],
+          "evidence": {
+            "filename": "reach-capture-aaaaaaaaaaaa.png",
+            "kind": "capture",
+            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bytes": "45236",
+            "source": "Application AnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalytics",
+            "work": "Original Work w1",
+            "expires": "2027-01-01",
+            "retention": "Temporary"
+          }
         }
       ]
     },
@@ -188,10 +194,8 @@
       "title": "capture · file-2",
       "sections": [
         {
-          "title": "Scope member",
-          "lines": [
-            "Original Work w1 · Expiring"
-          ],
+          "title": "Application",
+          "lines": [],
           "forms": [
             {
               "method": "post",
@@ -223,7 +227,184 @@
                 "variant": "primary"
               }
             }
-          ]
+          ],
+          "evidence": {
+            "filename": "reach-capture-bbbbbbbbbbbb.png",
+            "kind": "capture",
+            "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "bytes": "45236",
+            "source": "Application AnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalytics",
+            "work": "Original Work w1",
+            "expires": "2027-01-01",
+            "retention": "Kept"
+          }
+        }
+      ]
+    },
+    {
+      "title": "capture · file-3",
+      "sections": [
+        {
+          "title": "Application",
+          "lines": [],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "file-3"
+                },
+                {
+                  "name": "work",
+                  "value": "w1"
+                },
+                {
+                  "name": "site",
+                  "value": "site1"
+                },
+                {
+                  "name": "generation",
+                  "value": "1"
+                },
+                {
+                  "name": "action",
+                  "value": "acquire"
+                }
+              ],
+              "submit": {
+                "label": "Download",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "file-3"
+                },
+                {
+                  "name": "work",
+                  "value": "w1"
+                },
+                {
+                  "name": "site",
+                  "value": "site1"
+                },
+                {
+                  "name": "generation",
+                  "value": "1"
+                },
+                {
+                  "name": "action",
+                  "value": "retain"
+                }
+              ],
+              "submit": {
+                "label": "Keep as member evidence",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "file-3"
+                },
+                {
+                  "name": "work",
+                  "value": "w1"
+                },
+                {
+                  "name": "site",
+                  "value": "site1"
+                },
+                {
+                  "name": "generation",
+                  "value": "1"
+                },
+                {
+                  "name": "action",
+                  "value": "delete"
+                }
+              ],
+              "submit": {
+                "label": "Delete file",
+                "variant": "danger"
+              },
+              "confirm": {
+                "name": "confirm",
+                "label": "Confirm this item only"
+              },
+              "dangerous": true
+            }
+          ],
+          "evidence": {
+            "filename": "reach-capture-cccccccccccc.png",
+            "kind": "capture",
+            "sha": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "bytes": "45236",
+            "source": "Application AnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalytics",
+            "work": "Original Work w1",
+            "expires": "2027-01-01",
+            "retention": "Temporary"
+          }
+        }
+      ]
+    },
+    {
+      "title": "capture · file-4",
+      "sections": [
+        {
+          "title": "Application",
+          "lines": [],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "file-4"
+                },
+                {
+                  "name": "work",
+                  "value": "member"
+                },
+                {
+                  "name": "site",
+                  "value": "site1"
+                },
+                {
+                  "name": "generation",
+                  "value": "1"
+                },
+                {
+                  "name": "action",
+                  "value": "acquire"
+                }
+              ],
+              "submit": {
+                "label": "Download",
+                "variant": "primary"
+              }
+            }
+          ],
+          "evidence": {
+            "filename": "reach-capture-dddddddddddd.png",
+            "kind": "capture",
+            "sha": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "bytes": "45236",
+            "source": "Application AnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalytics",
+            "work": "Original Work w1",
+            "expires": "2027-01-01",
+            "retention": "Kept"
+          }
         }
       ]
     }

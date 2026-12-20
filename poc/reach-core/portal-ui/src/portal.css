@@ -71,7 +71,9 @@ body {
   font-size: max(13px, var(--dr-font-size-sm));
 }
 .reach-number {
-  font-size: var(--dr-font-size-2xl);
+  font-size: max(28px, var(--dr-font-size-2xl));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   line-height: 1.1;
 }
 .reach-grid,
@@ -95,7 +97,7 @@ body {
   justify-content: space-between;
 }
 .reach-grow {
-  flex: 1 1 10rem;
+  flex: 1 1 5rem;
 }
 .reach-list,
 .reach-values,
@@ -103,24 +105,20 @@ body {
   margin: 0;
   padding: 0;
 }
-.reach-list > li,
+.reach-list > li + li,
 .reach-panel > section,
 .reach-panel > details {
   padding-block: var(--dr-space-4);
   border-top: 1px solid var(--dr-border-divider);
 }
-.reach-list a[aria-current="true"] {
-  color: var(--dr-text-primary);
-  text-decoration-thickness: 2px;
-}
 .reach-values > div {
   display: grid;
-  grid-template-columns: minmax(4rem, 25%) 1fr;
+  grid-template-columns: minmax(5rem, 25%) minmax(0, 1fr);
   gap: var(--dr-space-3);
   padding-block: var(--dr-space-1);
 }
 .reach-pill {
-  border-radius: 2rem;
+  border-radius: var(--dr-radius-pill);
   background: var(--dr-surface-section);
   padding: var(--dr-space-1) var(--dr-space-3);
 }
@@ -191,6 +189,7 @@ body {
 .reach-width a:not(.dr-button) {
   color: var(--dr-status-info);
   text-underline-offset: 0.2em;
+  text-decoration: underline;
 }
 .reach-list > li:has([aria-current="true"]) {
   border-inline-start: 3px solid var(--dr-action-primary);
@@ -207,4 +206,116 @@ body {
   resize: vertical;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+.reach-list {
+  list-style: none;
+}
+.reach-list > li {
+  padding: var(--dr-space-3);
+}
+.reach-list .reach-label a:not(.dr-button) {
+  display: block;
+  color: var(--dr-text-primary);
+  text-decoration: none;
+  font-weight: 600;
+}
+.reach-list li:has(.reach-label a):is(:hover,:focus-within),
+.reach-menu summary:hover {
+  background: var(--dr-surface-hover);
+}
+.reach-width :is(summary,a):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.reach-menu {
+  margin-inline-start: auto;
+}
+.reach-menu summary {
+  list-style: none;
+  margin-inline-start: auto;
+  width: 2.5rem;
+  text-align: center;
+  border-radius: var(--dr-radius-control);
+}
+.reach-menu[open] {
+  flex-basis: 100%;
+}
+.reach-menu > div {
+  padding: var(--dr-space-3);
+  border: 1px solid var(--dr-border-divider);
+  border-radius: var(--dr-radius-card);
+}
+.reach-menu form:has(.dr-button--danger) {
+  border-top: 1px solid var(--dr-border-divider);
+  padding-top: var(--dr-space-3);
+}
+.reach-prose :is(p,li) {
+  line-height: 1.7;
+}
+.reach-prose :is(h2,h3) {
+  margin-block-start: var(--dr-space-5);
+}
+.dr-shell__page-heading p {
+  color: var(--dr-text-secondary);
+}
+.reach-field {
+  background: var(--dr-surface-section);
+  border-radius: var(--dr-radius-control);
+  padding: var(--dr-space-3);
+}
+.reach-steps {
+  padding: 0;
+  margin: 0;
+  list-style-position: inside;
+}
+.reach-steps li::marker {
+  color: var(--dr-text-secondary);
+  font-weight: 600;
+}
+.reach-width #pending-logins ul {
+  padding: 0;
+  list-style: none;
+}
+.reach-width #pending-logins li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dr-space-3);
+  padding-block: var(--dr-space-2);
+}
+.reach-width #pending-logins li a {
+  background: var(--dr-action-primary);
+  color: var(--dr-text-inverse);
+  padding: var(--dr-space-2) var(--dr-space-4);
+  border-radius: var(--dr-radius-control);
+  text-decoration: none;
+}
+.reach-digest { user-select: all; }
+
+/* Keep facts readable when row controls take up most of the line. */
+.reach-list {
+  container-type: inline-size;
+}
+@container (max-width: 36rem) {
+  .reach-list > li > .reach-grow {
+    display: contents;
+  }
+  .reach-list > li > .reach-grow > .reach-label {
+    flex: 1 1 4rem;
+  }
+  .reach-list > li > .reach-grow > .reach-meta {
+    order: 1;
+    flex-basis: 100%;
+  }
+  .reach-list > li > form,
+  .reach-list > li > .reach-menu[open] {
+    order: 2;
+  }
+}
+/* Prevent the browser from sizing collapsed form fields against the icon. */
+.reach-menu:not([open])::details-content {
+  display: none;
+}
+.reach-width .dr-badge--success {
+  color: color-mix(in srgb, var(--dr-status-success) 85%, var(--dr-text-primary));
 }

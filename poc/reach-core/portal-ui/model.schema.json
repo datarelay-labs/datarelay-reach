@@ -218,6 +218,93 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256
+        },
+        "grant": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "client",
+            "id",
+            "callback",
+            "scope",
+            "expires"
+          ],
+          "properties": {
+            "client": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "id": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "callback": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "scope": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "expires": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          }
+        },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "filename",
+            "kind",
+            "sha",
+            "bytes",
+            "source",
+            "work",
+            "expires",
+            "retention"
+          ],
+          "properties": {
+            "filename": {
+              "type": "string",
+              "maxLength": 2048,
+              "pattern": "^reach-(artifact\\.bin|(capture|download|upload|artifact)-[a-fA-F0-9]{12}\\.(bin|png))$"
+            },
+            "kind": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "sha": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "bytes": {
+              "type": "string",
+              "maxLength": 2048,
+              "pattern": "^[0-9]{1,20}$"
+            },
+            "source": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "work": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "expires": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "retention": {
+              "type": "string",
+              "maxLength": 2048,
+              "enum": [
+                "Kept",
+                "Temporary"
+              ]
+            }
+          }
         }
       }
     },

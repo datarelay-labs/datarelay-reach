@@ -36,6 +36,13 @@ for (const change of [
   invalid.push({ ...overview, attention: { ...overview.attention, ...change } });
 for (const change of [{kind:"unknown"}, {engines:""}, {engines:"a".repeat(257)}, {unknown:true}])
   invalid.push({...overview, readiness:[{...overview.readiness[0], ...change}]});
+for (const [page,key,change] of [["clients","grant",{client:"x".repeat(2049)}],
+  ["clients","grant",{unknown:true}], ["files","evidence",{retention:"Permanent"}],
+  ["files","evidence",{filename:"../unsafe"}], ["files","evidence",{sha:"x".repeat(257)}]]) {
+  const model=json("fixtures/"+page+".json");
+  Object.assign(model.cards[0].sections[0][key],change);
+  invalid.push(model);
+}
 test("schema", () => {
   const validate = new Ajv().compile(json("model.schema.json"));
   assert.equal(fixtures.length, 30);
@@ -153,15 +160,22 @@ async function checkApplications(p, m, width) {
       const primary = a.auth !== "ready";
       assert.equal(await detail.locator("header .dr-button--primary").count(), Number(primary));
       if (primary) expected.push(a.forms[0]);
-      expected.push(r.forms[0],r.forms[1],...a.forms,...w.forms,r.forms[2]);
-      for (const summary of await detail.locator("summary").all()) {
+      expected.push(r.forms[0],r.forms[2],r.forms[1],a.forms[1],a.forms[0],...w.forms);
+      const summaries = await detail.locator(".reach-menu > summary").all();
+      assert.equal(summaries.length, 3);
+      for (const summary of summaries) {
         await summary.focus();
         await p.keyboard.press("Enter");
         assert.ok(await summary.evaluate(el => el.parentElement.open));
         await p.keyboard.press("Tab");
         assert.ok(await summary.evaluate(el => el.parentElement.contains(document.activeElement)));
+        assert.equal(await summary.locator("..").locator(".dr-button--danger:visible").count(), 1);
+        assert.equal(await detail.locator(".reach-menu .dr-button--danger:visible").count(), 1);
+        await geometry(p);
+        await p.keyboard.press("Escape");
+        assert.ok(await summary.evaluate(el => !el.parentElement.open && el === document.activeElement));
       }
-      assert.equal(await detail.locator(".reach-menu .dr-button--danger:visible").count(), 3);
+      assert.equal(await detail.locator(".reach-menu .dr-button--danger").count(), 3);
     }
     await geometry(p);
     await checkForms(p,m,expected);
@@ -227,14 +241,63 @@ async function geometry(p) {
       if (el.clientWidth && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1))
         bad.push(["text overflow", el.className, el.clientWidth, el.scrollWidth]);
     }
+    for (const el of document.querySelectorAll(".reach-label a"))
+      if (getComputedStyle(el).textDecorationLine !== "none") bad.push("underlined name");
+    for (const el of document.querySelectorAll(".reach-number"))
+      if (parseFloat(getComputedStyle(el).fontSize) < 28) bad.push("small number");
+    for (const el of document.querySelectorAll(".reach-width,.dr-shell__page-heading"))
+      if (el.clientWidth > (el.matches(".reach-prose") ? 44 : 72)*16) bad.push("width");
+    for (const el of document.querySelectorAll(".dr-card,.reach-detail,li"))
+      if (el.querySelectorAll(".dr-button--primary").length > 1) bad.push("primary");
+    for (const el of document.querySelectorAll(".dr-button--danger"))
+      if (!el.closest(".reach-menu")) bad.push("danger outside menu");
     previous.focus();
     return bad;
   });
+  if (failures.length) console.error("Geometry", failures);
   assert.deepEqual(failures, []);
+}
+async function contrast(p) {
+  const failures = await p.evaluate(() => {
+    const rgb = color => {
+      const channels = color.match(/[\d.]+/g).map(Number);
+      return color.startsWith("color(srgb") ?
+        channels.map((n,i) => i < 3 ? n*255 : n) : channels;
+    };
+    const lum = color => color.slice(0,3).reduce((sum,n,i) => {
+      const c = n/255;
+      return sum + [0.2126,0.7152,0.0722][i]*(c <= 0.04045 ? c/12.92 : ((c+0.055)/1.055)**2.4);
+    },0);
+    const failures = new Set();
+    for (const el of document.querySelectorAll(".reach-width *, .dr-shell__page-heading *, .dr-auth-layout *")) {
+      if (!el.getClientRects().length || ![...el.childNodes].some(n=>n.nodeType===3 && n.textContent.trim())) continue;
+      const bg = [0,0,0];
+      let alpha = 1;
+      for (let a=el; a && alpha; a=a.parentElement) {
+        const color = rgb(getComputedStyle(a).backgroundColor);
+        const opacity = color[3] ?? 1;
+        for (let i=0;i<3;i++) bg[i]+=color[i]*opacity*alpha;
+        alpha*=1-opacity;
+      }
+      const fg=rgb(getComputedStyle(el).color);
+      const [a,b]=[lum(fg),lum(bg)].sort((x,y)=>x-y);
+      if ((b+.05)/(a+.05)<4.5) failures.add([el.className || el.tagName,fg,bg].join("/"));
+    }
+    return [...failures];
+  });
+  if (failures.length) console.error("Contrast", failures);
+  assert.deepEqual(failures,[]);
 }
 test("Chromium", async (t) => {
   const policy = json("csp.json").portal;
   let model;
+  let pendingCount = 2;
+  function pendingRegion() {
+    if (model?.page !== "target" || model.notice) return "";
+    const links = Array.from({length: pendingCount}, (_,i) =>
+      `<li><a href="/native-login/fixture-${i}">Open trusted login ${i+1}</a> (expires 2027-01-01)</li>`).join("");
+    return `<div id="pending-logins">${links ? "<ul>"+links+"</ul>" : "<p>None.</p>"}</div>`;
+  }
   const server = createServer((req, res) => {
     if (req.url === "/native-login/member/pending.js") {
       res.setHeader("Content-Type", "text/javascript");
@@ -246,12 +309,12 @@ test("Chromium", async (t) => {
       const entry = structuredClone(login);
       entry.login.fields = [];
       res.setHeader("Content-Type", "text/html");
-      return res.end(`<!doctype html><div id="reach-root"><form action="/native-login/member/session"><input type="hidden" name="resume" value="fixture"></form></div><script type="application/json" id="reach-model">${JSON.stringify(entry)}</script><script defer src="/assets/portal.js"></script>`);
+      return res.end(`<!doctype html><meta charset="utf-8"><div id="reach-root"><form action="/native-login/member/session"><input type="hidden" name="resume" value="fixture"></form></div><script type="application/json" id="reach-model">${JSON.stringify(entry)}</script><script defer src="/assets/portal.js"></script>`);
     }
     if (req.url === "/native-login/member/portal/target") {
       res.setHeader("Content-Security-Policy", policy.replace("connect-src 'none'", "connect-src 'self'"));
       res.setHeader("Content-Type", "text/html");
-      return res.end(`<!doctype html><div id="reach-root"><div id="pending-logins">Original pending link</div><script defer src="/native-login/member/pending.js"></script></div><script type="application/json" id="reach-model">${read("fixtures/target.json")}</script><script defer src="/assets/portal.js"></script>`);
+      return res.end(`<!doctype html><meta charset="utf-8"><div id="reach-root"><div id="pending-logins">Original pending link</div><script defer src="/native-login/member/pending.js"></script></div><script type="application/json" id="reach-model">${read("fixtures/target.json")}</script><script defer src="/assets/portal.js"></script>`);
     }
     res.setHeader("Content-Security-Policy", policy);
     if (req.url === "/favicon.ico") {
@@ -267,7 +330,7 @@ test("Chromium", async (t) => {
     }
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.end(
-      `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/portal.css"><div id="reach-root"><p id="fallback">Fallback</p></div><script type="application/json" id="reach-model">${JSON.stringify(model).replaceAll("<", "\\u003c")}</script><script type="module" src="/assets/portal.js"></script>`,
+      `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/portal.css"><div id="reach-root"><p id="fallback">Fallback</p>${pendingRegion()}</div><script type="application/json" id="reach-model">${JSON.stringify(model).replaceAll("<", "\\u003c")}</script><script type="module" src="/assets/portal.js"></script>`,
     );
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -343,17 +406,21 @@ test("Chromium", async (t) => {
           }
         }
         if (m.tasks) {
-          const tasks = p.locator("[data-group-id] .dr-card");
+          const tasks = p.locator("[data-group-id] .reach-list > li");
           assert.equal(await tasks.count(), m.tasks.length);
-          assert.equal(await tasks.locator(".dr-card__body:empty:visible").count(), 0);
+          assert.equal(await p.locator("[data-group-id] .dr-card__body:empty:visible").count(), 0);
           for (const [i, task] of m.tasks.entries()) {
             const text = await tasks.nth(i).textContent();
             assert.ok(text.includes(task.description));
             assert.ok(text.includes(task.availability.replace("_", " ")));
           }
         }
-        if (m.page === "target" && m.subtitle)
-          assert.ok((await p.locator(".dr-alert--info").allTextContents()).includes(m.subtitle));
+        if (m.nav.length) assert.ok((await p.locator(".dr-shell__page-heading p").innerText()).trim());
+        if (m.page === "target" && !m.notice) {
+          assert.equal(await p.locator(".reach-steps li").count(),3);
+          assert.ok((await p.locator(".reach-width").innerText()).includes("Signing in alone does not hand back control."));
+          assert.equal(await p.locator("#pending-logins a").count(), pendingCount);
+        }
         const headings = await p.locator("h2").allTextContents();
         if (m.page === "overview") {
           assert.deepEqual(headings, [...(m.attention ? [m.attention.title] : []), "Application readiness"]);
@@ -365,11 +432,33 @@ test("Chromium", async (t) => {
             assert.equal(await rows.nth(i).locator("a").getAttribute("href"), row.links[0].path);
           }
           if (m.stats && !m.readiness.length) assert.ok(await p.getByText("No registered applications.").isVisible());
-        } else if (m.cards && m.page !== "applications")
-          assert.deepEqual(headings, [
-            ...(m.address ? ["Common MCP endpoint"] : []),
-            ...m.cards.map((c) => c.title),
-          ]);
+        } else if (m.cards && m.page !== "applications" && !m.notice) {
+          const titles = {
+            clients: ["Your Reach address","Connect a client","Your connections"],
+            sessions: ["Active Work"], files: ["Available files"],
+            target: ["Pending trusted logins","Registered applications"],
+          };
+          assert.deepEqual(headings, titles[m.page]);
+          const items = m.cards.filter(c=>c.id !== "pending-logins");
+          const rows = p.locator(".reach-list > li");
+          assert.equal(await rows.count(),items.length);
+          for (const [i,c] of items.entries()) {
+            const row = rows.nth(i), b = c.sections[0];
+            assert.equal(await row.locator(".reach-label").innerText(),b.evidence?.filename ?? c.title);
+            const text = await row.textContent();
+            for (const value of [...b.lines,...Object.values(b.grant ?? {}),...Object.values(b.evidence ?? {})])
+              assert.ok(text.includes(value),value);
+            if (b.evidence) {
+              assert.equal(await row.locator("summary code").innerText(), b.evidence.sha.slice(0,12));
+              assert.equal(await row.locator("summary code").getAttribute("title"), b.evidence.sha);
+              assert.deepEqual(await row.locator("button:visible").allTextContents(),["Download"]);
+            }
+          }
+          if (!items.length && m.page !== "target") {
+            const empty = {clients:"No connected clients yet",sessions:"No open Work",files:"No available evidence"};
+            assert.ok(await p.getByText(empty[m.page],{exact:true}).isVisible());
+          }
+        }
         if (m.tasks && !m.tasks.length) {
           assert.equal(await p.locator("[data-testid=foundation-administration-hub]").count(), 0);
           assert.deepEqual(headings, []);
@@ -407,7 +496,7 @@ test("Chromium", async (t) => {
           };
           for (const task of m.tasks) {
             const group = p.locator(`[data-group-id="${ids[task.group]}"]`);
-            const text = await group.locator(".dr-card", { hasText: task.label }).textContent();
+            const text = await group.locator("li", { hasText: task.label }).textContent();
             assert.ok(text.includes(task.description));
             assert.ok(text.includes(task.availability.replace("_", " ")));
           }
@@ -423,10 +512,18 @@ test("Chromium", async (t) => {
               m.notice.text,
             ),
           );
-        if (!["applications", "overview"].includes(m.page)) for (const b of m.cards?.flatMap((c) => c.sections) ?? [])
-          assert.ok(
-            (await p.locator("h3").allTextContents()).includes(b.title),
-          );
+        for (const summary of await p.locator(".reach-menu > summary:visible").all()) {
+          assert.match(await summary.getAttribute("aria-label"),/^More actions for .+/);
+          await summary.press("Enter");
+          assert.ok(await summary.evaluate(el => el.parentElement.open));
+          await geometry(p);
+          await p.keyboard.press("Tab");
+          await p.keyboard.press("Escape");
+          assert.ok(await summary.evaluate(el => !el.parentElement.open && el === document.activeElement));
+          await summary.press("Enter");
+          await p.locator("h1").click();
+          assert.ok(await summary.evaluate(el => !el.parentElement.open));
+        }
         await geometry(p);
         if (m.nav.length && width < 768) {
           const toggle = p.getByRole("button", { name: "Open navigation" });
@@ -484,8 +581,7 @@ test("Chromium", async (t) => {
       await p.setViewportSize({ width, height: 800 });
       for (const [name, m] of fixtures) {
         const isPublic = ["public", "docs"].includes(m.page);
-        if (!isPublic && !m.tasks && !["login.json", "overview.json", "applications.json"].includes(name))
-          continue;
+
         await t.test(`${name} ${colorScheme} ${width}x800`, async () => {
           model = m;
           await p.goto(url);
@@ -496,6 +592,12 @@ test("Chromium", async (t) => {
               state: "attached",
             });
           await geometry(p);
+          await contrast(p);
+          for (const summary of await p.locator(".reach-menu > summary:visible").all()) {
+            await summary.press("Enter");
+            await contrast(p);
+            await summary.press("Escape");
+          }
           if (isPublic) {
             const result = await root.evaluate((theme) => {
               function background(y) {
@@ -519,7 +621,8 @@ test("Chromium", async (t) => {
           }
           if (m.tasks) {
             const cards = root.locator("[data-group-id] .dr-card");
-            assert.equal(await cards.count(), m.tasks.length);
+            assert.equal(await cards.count(), m.tasks.length ? 4 : 0);
+            assert.equal(await cards.locator("li").count(), m.tasks.length);
             const defects = await cards.evaluateAll((nodes) => nodes.flatMap((card) => {
               const bad = [];
               for (const el of card.querySelectorAll(".dr-card__body, .dr-card__actions, [class*='__footer'], footer")) {
@@ -593,6 +696,13 @@ test("Chromium", async (t) => {
     assert.equal(await resume.inputValue(), "fixture");
     assert.equal(await resume.count(), 1);
   });
+  for (pendingCount of [0,1,2]) {
+    model = json("fixtures/target.json");
+    await p.goto(url);
+    await p.locator("[data-dr-theme] #pending-logins").waitFor();
+    assert.equal(await p.locator("#pending-logins li a").count(),pendingCount);
+    assert.doesNotMatch(JSON.stringify(model),/native-login\/fixture/);
+  }
   await t.test("Target retains its polling region after React mounts", async () => {
     await p.clock.install();
     await p.goto(url + "/native-login/member/portal/target");

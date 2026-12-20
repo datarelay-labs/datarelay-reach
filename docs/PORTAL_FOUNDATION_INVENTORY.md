@@ -10,15 +10,15 @@ The approved GitHub Packages umbrella is `@datarelay-labs/foundation@0.1.0-rc.4`
 | --- | --- |
 | 01 Overview | Shared StatTile and ItemList with Card and StatusBadge for counts and readiness |
 | 02 Applications | Card, TextField, Button and StatusBadge for registration, authentication and Work, including independent IronRDP targets |
-| 03 AI clients | Card and Button for address copy, guides and confirmed grant revocation |
-| 04 Sessions | Alert, Card, StatusBadge and Button for Work and desktop control |
-| 05 Evidence | Alert, Card and Button for scoped download, retention and deletion |
+| 03 AI clients | Inline address and Copy, two-column guide, grant key/value rows and confirmed revocation in More |
+| 04 Sessions | Divided Work and desktop rows with control facts, quiet help, confirmed end actions and an AI clients empty-state link |
+| 05 Evidence | Filename, source, retention pill, selectable SHA detail, secondary Download and scoped Keep/Delete forms in More |
 | 06 Administration | ADMINISTRATION_CORE_GROUPS, validateAdministrationHub, effectiveAdministrationAvailability, Card and neutral status pills. View access only. Unsupported tasks remain unavailable |
 | 07 Login | AuthLayout, TextField, Button and Alert for invitation POST. LoginForm assumes a password |
-| 08 Target login | Card, Button and EmptyState for trusted links and reconnect. No viewer replacement |
-| 09 Product and docs | Card around the existing public constants outside ProductShell |
+| 08 Target login | Three-step guide, original polling region and secondary reconnect forms. Trusted viewer remains separate |
+| 09 Product and docs | Card and 44rem ContentWidth around unchanged public HTML outside ProductShell |
 
-The shared Reach frame supplies centered widths, responsive grids, list rows, key/value details and native disclosure menus. The rc.4 AdministrationHub fixes the group descriptions. AdminTaskCatalog has no task body slot for the Reach description and status layout. Reach composes public Card bodies in `src/pages/administration.tsx` and takes group ids, headings and order from ADMINISTRATION_CORE_GROUPS. validateAdministrationHub checks the catalog before rendering. effectiveAdministrationAvailability combines capability and access. Reach describes member sign-in, connections, engines, operator recovery, capacity and audit boundaries. No Foundation output is hidden and no callback offers an operator action. English copy differs from the Korean mock. Reauthentication deadlines, approval times, revocation previews and tab hints have no backing projection. There are no MFA, role, member-management, upgrade, backup or restore actions. Native availability follows Core. Fixtures are synthetic and establish no live interoperability.
+The shared Reach frame supplies 72rem centered member content, shell subtitles, tabular metrics, responsive grids, divided rows, key/value details and keyboard-accessible More disclosures. Reach uses Foundation theme tokens for spacing, typography, borders and focus surfaces. The rc.4 AdministrationHub fixes the group descriptions. AdminTaskCatalog has no task body slot for the Reach description and status layout. Reach composes public Card bodies in `src/pages/administration.tsx` and takes group ids, headings and order from ADMINISTRATION_CORE_GROUPS. validateAdministrationHub checks the catalog before rendering. effectiveAdministrationAvailability combines capability and access. Reach describes member sign-in, connections, engines, operator recovery, capacity and audit boundaries. No Foundation output is hidden and no callback offers an operator action. English copy differs from the Korean mock. Reauthentication deadlines, approval times, revocation previews and tab hints have no backing projection. There are no MFA, role, member-management, upgrade, backup or restore actions. Native availability follows Core. Fixtures are synthetic and establish no live interoperability.
 
 ## Observed Reach authority and gaps
 

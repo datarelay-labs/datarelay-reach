@@ -80,6 +80,7 @@ pub(crate) fn access<E: Env>(
                 scope,
                 kind: artifact_kind(item),
                 sha: text("sha256"),
+                mime: text("mime_type"),
                 bytes: item["bytes"].as_u64().ok_or("UNAVAILABLE")?,
                 expires: text("expires_at"),
             });

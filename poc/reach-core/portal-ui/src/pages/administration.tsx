@@ -1,4 +1,4 @@
-import { Grid, PageSection, StatusPill } from "../ui";
+import { Grid, ItemList, ListRow, PageSection, StatusPill } from "../ui";
 import {
   ADMINISTRATION_CORE_GROUPS,
   Card,
@@ -58,23 +58,18 @@ export function Administration({ tasks }: { tasks: Task[] }) {
       {ADMINISTRATION_CORE_GROUPS.map(({ id, title }) => (
         <div key={id} data-group-id={id}>
           <PageSection title={title} description={descriptions[id]}>
-            {catalog
-              .filter((task) => task.groupId === id)
-              .map((task) => (
-                <Card key={task.id}>
-                  <div className="reach-stack">
-                    <div className="reach-line">
-                      <h3>{task.label}</h3>
-                      <StatusPill
-                        label={effectiveAdministrationAvailability(
-                          task,
-                        ).replaceAll("_", " ")}
-                      />
-                    </div>
-                    <div>{task.description}</div>
-                  </div>
-                </Card>
-              ))}
+            <Card>
+              <ItemList>
+                {catalog.filter(task => task.groupId === id).map(task => (
+                  <ListRow
+                    key={task.id}
+                    title={<h3>{task.label}</h3>}
+                    meta={task.description}
+                    status={<StatusPill label={effectiveAdministrationAvailability(task).replaceAll("_", " ")} />}
+                  />
+                ))}
+              </ItemList>
+            </Card>
           </PageSection>
         </div>
       ))}

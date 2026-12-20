@@ -78,11 +78,8 @@
       "title": "ChatGPT",
       "sections": [
         {
-          "title": "Callback host · example.invalid",
-          "lines": [
-            "Client client1 · Grant g1 · Scope mcp:tools",
-            "Expires 2027-01-01"
-          ],
+          "title": "Grant",
+          "lines": [],
           "forms": [
             {
               "method": "post",
@@ -90,7 +87,7 @@
               "fields": [
                 {
                   "name": "id",
-                  "value": "g1"
+                  "value": "grant-111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
                 },
                 {
                   "name": "work",
@@ -119,7 +116,120 @@
               },
               "dangerous": true
             }
-          ]
+          ],
+          "grant": {
+            "client": "abcde1234560",
+            "id": "grant-111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+            "scope": "mcp:tools",
+            "callback": "example.invalid",
+            "expires": "2027-01-01"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Claude",
+      "sections": [
+        {
+          "title": "Grant",
+          "lines": [],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "grant-222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "action",
+                  "value": "revoke"
+                }
+              ],
+              "submit": {
+                "label": "Revoke grant",
+                "variant": "danger"
+              },
+              "confirm": {
+                "name": "confirm",
+                "label": "Confirm this item only"
+              },
+              "dangerous": true
+            }
+          ],
+          "grant": {
+            "client": "abcde1234561",
+            "id": "grant-222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222",
+            "scope": "mcp:tools",
+            "callback": "example.invalid",
+            "expires": "2027-01-01"
+          }
+        }
+      ]
+    },
+    {
+      "title": "Other client",
+      "sections": [
+        {
+          "title": "Grant",
+          "lines": [],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "grant-333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "action",
+                  "value": "revoke"
+                }
+              ],
+              "submit": {
+                "label": "Revoke grant",
+                "variant": "danger"
+              },
+              "confirm": {
+                "name": "confirm",
+                "label": "Confirm this item only"
+              },
+              "dangerous": true
+            }
+          ],
+          "grant": {
+            "client": "abcde1234562",
+            "id": "grant-333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333",
+            "scope": "mcp:tools",
+            "callback": "example.invalid",
+            "expires": "2027-01-01"
+          }
         }
       ]
     }
