@@ -135,6 +135,7 @@ export const STATUS_CONTRACTS = Object.freeze({
   TARGET_UNCONFIRMED: notObserved,
   TENANT_UNCONFIRMED: denied,
   TRANSPORT_CLOSING: unavailable,
+  UNSUPPORTED_BUILD: contract("unsupported_build", "never", "This build is not supported by the Native API."),
   UNVERIFIED_OPERATION: unverified,
   UPLOAD_FAILED: unverified,
   UPLOAD_MULTIPLE_UNSUPPORTED: invalid,

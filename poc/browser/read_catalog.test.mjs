@@ -7647,3 +7647,16 @@ test("selected alert source reads exact tenant document and preserves nested nat
   mode="owner-drift";owners=0;assert.equal((await run(false)).status,"FORBIDDEN");assert.equal(requests,6);
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
+
+test("catalog rejects a mismatched build before any identity request",async t=>{
+ const origin="https://fixture.invalid",previous=globalThis.location,paths=[];
+ globalThis.location={origin};
+ t.after(()=>{globalThis.location=previous;});
+ t.mock.method(globalThis,"fetch",async path=>{
+  paths.push(path);
+  return Response.json({data:"synthetic-unsupported"});
+ });
+ await assert.rejects(browserRead({origin,op:operation("user.current"),field:"trusted_binding",expected:"fixture",
+  denial:false,buildDigest}),{message:"Unsupported product build"});
+ assert.deepEqual(paths,["/auth/build_hash"]);
+});

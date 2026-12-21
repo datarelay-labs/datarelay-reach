@@ -531,14 +531,20 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    !parserPort(v.port)||!Number.isSafeInteger(v.vxlan1_id)||v.vxlan1_id<1||v.vxlan1_id>16777215)||
    new Set(approvedPacketReceivers.map(v=>v.id)).size!==approvedPacketReceivers.length)throw Error("Invalid approved packet receivers");
  const packetReceivers=Object.freeze(approvedPacketReceivers.map(v=>Object.freeze({...v})));
- let current=null,busy=false,serial=0;
- function clear(){serial++;current=null;}
+ let current=null,busy=false,serial=0,diagnostic=null;
+ function clear(){serial++;current=null;diagnostic=null;}
+ // Only describe an already denied request on this exact hand-back.
+ function bindingFailure(page){
+  return fail(diagnostic?.reason==="unsupported_build"&&diagnostic.page===page&&
+   diagnostic.live()&&phase()==="AI"?"UNSUPPORTED_BUILD":"AUTH_REQUIRED");
+ }
  function exactPage(page){
   try{return isPage(page)&&!page.isClosed?.()&&new URL(page.url()).origin===origin;}catch{return false;}
  }
  async function attach(page){
   clear();
   const ticket=serial,generation=epoch();
+  let reason="native_unavailable";
   const live=()=>serial===ticket&&epoch()===generation&&exactPage(page);
   if(phase()!=="VERIFYING"||!live())return false;
   const fixedPage={
@@ -555,7 +561,15 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(["ath.definition.create","query.saved.create"].includes(args?.op?.id)&&
        (args.nativeCreationInspection!==true||args.nativePlan!==true||args.nativeEffect||phase()!=="AI"))
      throw Error("Native creation unavailable");
-    const result=await page.evaluate(fn,args);
+    let result;
+    try{result=await page.evaluate(fn,args);}
+    catch(error){
+     // Playwright prefixes evaluator errors with the API name and Error type.
+     if(phase()==="VERIFYING"&&args.op.id==="user.current"&&typeof error?.message==="string"&&
+        /^(?:page\.evaluate: )?(?:Error: )?Unsupported product build(?:\n|$)/.test(error.message))
+      reason="unsupported_build";
+     throw error;
+    }
     if(!live()||!["VERIFYING","AI"].includes(phase()))throw Error("Native page unavailable");
     return result;
    }
@@ -564,7 +578,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    // Read-only inspection does not enable a native write method.
    const raw=makeProof(fixedPage,origin,{allowAthInspection:true,allowCreationInspection:true,strictAthInventory:true,strictSocInventory:true});
    const pin=fingerprint(await raw.identityBinding(account,null));
-   if(!pin||!live()||phase()!=="VERIFYING")return false;
+   if(!live()||phase()!=="VERIFYING")return false;
+   if(!pin){diagnostic={page,live,reason:"native_unavailable"};return false;}
    const bound=bindIdentity({...raw,identityBinding:async(expected,prior)=>{
     if(expected!==account||(prior!==null&&prior!==pin)||!live()||phase()!=="AI")
      return {authenticated:false};
@@ -844,7 +859,10 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    });
    current={page,live,dispatch:makeDispatcher(bound,{createQueryReadEngine}),athReads,socReads,raw,bound,pin,plan:null};
    return true;
-  }catch{return false;}
+  }catch{
+   if(live()&&phase()==="VERIFYING")diagnostic={page,live,reason};
+   return false;
+  }
  }
  async function execute(page,input){
   if(!input||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).length!==2||
@@ -1002,7 +1020,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
-  if(!active||active.page!==page||!active.live()||phase()!=="AI")return fail("AUTH_REQUIRED");
+  if(!active||active.page!==page||!active.live()||phase()!=="AI")return bindingFailure(page);
   if(busy)return fail("BROWSER_BUSY");
   busy=true;
   if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan||input.operation===logSourcePlan||input.operation===profilePlan||input.operation===connectorPlan||input.operation===receiverPlan||input.operation===detectionPlan||input.operation===enrichmentPlan||input.operation===trafficPlan)active.plan=null;
@@ -1447,7 +1465,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   if(!parametersInput||!plain(input.plan))return fail("INVALID_INPUT");
   const active=current;
   const live=()=>current===active&&active?.page===page&&active.live()&&phase()==="AI";
-  if(!live()||signal?.aborted)return fail("AUTH_REQUIRED");
+  if(signal?.aborted)return fail("AUTH_REQUIRED");
+  if(!live())return bindingFailure(page);
   if(busy)return fail("BROWSER_BUSY");
   const planned=active.plan;
   if(!planned||planned.operation!==input.operation||!isDeepStrictEqual(planned.parameters,parametersInput)||

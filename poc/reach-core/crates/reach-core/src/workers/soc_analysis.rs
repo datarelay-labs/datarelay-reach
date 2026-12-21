@@ -94,6 +94,7 @@ impl Workers {
                 {
                     return Err(match body["status"].as_str() {
                         Some("AUTH_REQUIRED") => "AUTH_REQUIRED",
+                        Some("UNSUPPORTED_BUILD") => "UNSUPPORTED_BUILD",
                         Some("FORBIDDEN") => "FORBIDDEN",
                         Some("NOT_OBSERVED") => "REVISION_CHANGED",
                         Some("LIMIT_EXCEEDED") => "LIMIT_EXCEEDED",
@@ -1156,6 +1157,7 @@ impl Workers {
                         Some("LIMIT_EXCEEDED") => "LIMIT_EXCEEDED",
                         Some("FORBIDDEN") => "FORBIDDEN",
                         Some("AUTH_REQUIRED") => "AUTH_REQUIRED",
+                        Some("UNSUPPORTED_BUILD") => "UNSUPPORTED_BUILD",
                         Some("DEADLINE_REACHED") => "DEADLINE_REACHED",
                         Some("BROWSER_BUSY") => "BROWSER_BUSY",
                         Some("ROUTE_UNAVAILABLE") => "ROUTE_UNAVAILABLE",

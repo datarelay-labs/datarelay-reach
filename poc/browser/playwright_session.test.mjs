@@ -830,3 +830,37 @@ test("native hand-back settles and retries only a navigation-disrupted identity 
   }finally{await binding.dispose();}
  }
 });
+
+test("registered hand-back scopes the build diagnostic to one Work and clears it on close and restore",async t=>{
+ const {createRegisteredNativeReads}=await import("./registered_native_reads.mjs");
+ function session(mismatch){
+  const {context,open}=tabFixture(),page=open(origin),tabs=createNativePageRegistry(context,origin);
+  page.evaluate=async fn=>{
+   if(fn!==browserRead)return true;
+   if(mismatch)throw Error("page.evaluate: Error: Unsupported product build\n    at browserRead (fixture)");
+   return {authenticated:true,current_user_read:true,identity_match:false};
+  };
+  page.locator=()=>({count:async()=>0,evaluateAll:async()=>0});
+  page.waitForLoadState=async()=>{};
+  const binding=bindPlaywrightSession({page,origin,context,tabs,generic:true,registeredSite:true,workerOwned:true,
+   registeredNativeAccount:"fixture",createRegisteredReads:createRegisteredNativeReads,effectGate:createEffectGate(),
+   revokeHuman:async()=>true,closeBrowser:async()=>{},loginTtlMs:30000,sessionTtlMs:30000});
+  t.after(()=>binding.dispose());
+  const id=tabs.find(page).id;
+  return {binding,read:()=>binding.executeRegisteredNativeRead(id,{operation:"ath.query.preview",parameters:{id:"w",start:1,end:2}})};
+ }
+ const a=session(true);
+ assert.deepEqual(await a.read(),{status:"AUTH_REQUIRED"});
+ assert.equal(await a.binding.returnControl(),true);
+ assert.deepEqual(await a.read(),{status:"UNSUPPORTED_BUILD"});
+ assert.equal(a.binding.clearClientState(),true);
+ assert.deepEqual(await a.read(),{status:"AUTH_REQUIRED"});
+ assert.equal(a.binding.beginReauthentication(),true);
+ assert.equal(await a.binding.returnControl(),true);
+ assert.deepEqual(await a.read(),{status:"UNSUPPORTED_BUILD"});
+ await a.binding.dispose();
+ assert.deepEqual(await a.read(),{status:"AUTH_REQUIRED"});
+ const b=session(false);
+ assert.equal(await b.binding.restoreSession(),true);
+ assert.deepEqual(await b.read(),{status:"AUTH_REQUIRED"});
+});

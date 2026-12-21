@@ -2,6 +2,7 @@ import {aioRoster} from "./tenant_roster.fixture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
+import {errorContract} from "../mcp/error_contract.mjs";
 import {createRegisteredNativeReads} from "./registered_native_reads.mjs";
 const origin="https://fixture.invalid",pin="a".repeat(64);
 function fixture(){
@@ -659,4 +660,50 @@ test("AIO work.tenant.verify reads the bound native roster",async()=>{
   assert.deepEqual(await run(selected_tenant_id),{status:"OK",data:{selected_tenant_id,role:"root",source:"native_roster",authorization:"unverified"}});
   assert.equal((await run("missing")).status,"NOT_OBSERVED");
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
+
+test("unsupported build stays local to a live hand-back and never discloses proof data",async t=>{
+ const build="synthetic-unsupported",digest=createHash("sha256").update(build).digest("hex");
+ const previous=globalThis.location;
+ globalThis.location={origin};
+ t.after(()=>{globalThis.location=previous;});
+ t.mock.method(globalThis,"fetch",async path=>Response.json({
+  "/auth/build_hash":{data:build,private:"upstream-marker"},
+  "/auth/is_authenticated":{isAuthenticated:true},
+  "/auth/getcurrentuser":{data:{name:"fixture",user_id:"fixture-id",user_role:"root"}}
+ }[path]));
+ let phase="VERIFYING",epoch=1,supported=false;
+ const page={url:()=>origin,evaluate:(fn,args)=>fn(supported?{...args,buildDigest:digest}:args)};
+ const site=()=>createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>epoch,
+  isPage:p=>p===page,makeDispatcher:()=>async()=>({status:"OK"})});
+ const first=site(),second=site(),run=()=>first.execute(page,input);
+ async function reject(){
+  phase="VERIFYING";supported=false;
+  assert.equal(await first.attach(page),false);phase="AI";
+  const result=await run();
+  assert.deepEqual(result,{status:"UNSUPPORTED_BUILD"});
+  const response={...result,error:errorContract(result.status)};
+  assert.deepEqual(response.error,{class:"unsupported_build",retry:"never",next:"This build is not supported by the Native API."});
+  for(const value of [build,digest,"upstream-marker","site_login","AUTH_REQUIRED","sign-in"])assert.ok(!JSON.stringify(response).includes(value));
+ }
+ await reject();
+ assert.deepEqual(await second.execute(page,input),{status:"AUTH_REQUIRED"});
+ phase="HUMAN";assert.deepEqual(await run(),{status:"AUTH_REQUIRED"});
+ phase="VERIFYING";supported=true;
+ assert.equal(await first.attach(page),true);phase="AI";
+ assert.deepEqual(await run(),{status:"OK"});
+ await reject();first.clear();assert.deepEqual(await run(),{status:"AUTH_REQUIRED"});
+ await reject();epoch++;assert.deepEqual(await run(),{status:"AUTH_REQUIRED"});
+});
+
+test("other evaluator failures cannot impersonate the build rejection or retain it",async()=>{
+ let phase="VERIFYING",message="Unsupported product build";
+ const page={url:()=>origin,evaluate:async()=>{throw Error(message);}};
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page});
+ for(const [text,status] of [["Unsupported product build","UNSUPPORTED_BUILD"],["Build unavailable","AUTH_REQUIRED"],
+  ["upstream: Unsupported product build","AUTH_REQUIRED"],["Unsupported product build (other)","AUTH_REQUIRED"]]){
+  phase="VERIFYING";message=text;
+  assert.equal(await carrier.attach(page),false);phase="AI";
+  assert.deepEqual(await carrier.execute(page,input),{status});
+ }
 });
