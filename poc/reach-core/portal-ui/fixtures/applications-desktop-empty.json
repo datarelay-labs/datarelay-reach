@@ -90,7 +90,29 @@
           "lines": [
             "No desktop session"
           ],
-          "sessions": []
+          "sessions": [],
+          "connection": {
+            "kind": "rdp",
+            "registration": {
+              "id": "office",
+              "alias": "Office",
+              "reference": "office"
+            },
+            "ai_access": "0 active grants across your account",
+            "status": "action_required",
+            "reason": "No open Work",
+            "next_action": "Ask your AI client to open Work",
+            "target_auth": {
+              "evidence": "No open Work",
+              "control_owner": "No one",
+              "save_phase": "Not applicable",
+              "scope": "Registration"
+            },
+            "works": [],
+            "impacts": {
+              "login": "Sign in replaces any earlier link for this target in this Work."
+            }
+          }
         },
         {
           "title": "Work",

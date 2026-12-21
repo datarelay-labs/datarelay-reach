@@ -17,9 +17,9 @@ const reasons = {
   login_required: "Waiting for you to sign in", expired: "Saved sign-in expired",
   none: "No saved sign-in", saved: "Saved sign-in, account not verified",
   human: "You hold control in the trusted viewer", unavailable: "Status unavailable right now",
-  ready: "Signed in",
+  ready: "Browser control returned",
 };
-const pills = {ready:"Signed in", login_required:"Waiting for sign-in", expired:"Sign-in expired",
+const pills = {ready:"Connected", login_required:"Waiting for sign-in", expired:"Sign-in expired",
   none:"Not signed in", saved:"Saved sign-in", human:"Human control", unavailable:"Unavailable"};
 test("Work identity uses local calendar days and distinct Work IDs", async () => {
   const {transformSync} = await import("esbuild");
@@ -285,6 +285,16 @@ async function checkAuthentication(detail) {
 async function checkDesktopDetail(detail, app) {
   const {sessions, forms = []} = app.sections[1];
   const panel = detail.locator(".reach-panel");
+  if (app.sections[1].connection) {
+    assert.equal(sessions.length,0);
+    assert.equal(await panel.locator("form").count(),0);
+    assert.equal(await panel.locator("header .reach-pill").count(),1);
+    assert.deepEqual(await panel.locator("h3").allTextContents(),["Registration","Target sign-in","AI client access","Work"]);
+    assert.equal(await panel.locator("[aria-current=step]").count(),1);
+    assert.match(await panel.innerText(),/Ask your AI client to open Work/);
+    assert.doesNotMatch(await panel.innerText(),/Disconnected/);
+    return [];
+  }
   assert.equal(await panel.locator(":scope > *").count(), 2);
   assert.equal(await panel.locator("header .reach-pill").count(), 1);
   assert.equal(await panel.locator("details,h3").count(), 0);
@@ -372,7 +382,7 @@ async function checkApplications(p, m, width) {
       const login = detail.locator('form:has(input[name=action][value=login])');
       assert.equal(await detail.locator(".reach-panel > header form").count(),1);
       assert.ok(await login.isVisible());
-      assert.equal(await login.locator("button").innerText(),a.auth === "expired" ? "Sign in again" : primary ? "Start sign-in" : "Redo sign-in");
+      assert.equal(await login.locator("button").innerText(),a.auth === "expired" ? "Sign in again" : primary ? "Start sign-in" : "Open trusted viewer");
       assert.equal(await detail.locator(".reach-panel > header > div:not(.reach-line)").filter({hasText:reasons[a.auth]}).count(),1);
       assert.ok(await detail.locator(".reach-panel > header .reach-line").getByText(pills[a.auth],{exact:true}).isVisible());
       if (r.account) for (const label of ["Requested account ", "Requested DP account "])
@@ -580,6 +590,34 @@ test("Chromium", async (t) => {
   const url = "http://127.0.0.1:" + server.address().port;
   for (const width of [360, 390, 430, 768, 1024, 1280, 2576]) {
     await p.setViewportSize({ width, height: 840 });
+    if ([360,1280].includes(width)) await t.test("Scoped Browser and Native connections " + width, async () => {
+      model = structuredClone(applications);
+      const app = model.cards.find(c => c.id === "site-site1");
+      const [,auth,work] = app.sections;
+      const registration = {id:"site1", alias:app.title, reference:"https://example.invalid"};
+      const target_auth = {evidence:"You returned control; Reach has not verified the account on the site", control_owner:"AI", save_phase:"Saved", scope:"Report · 111111"};
+      const state = {status:"connected", reason:"Browser control returned", next_action:"Check status", target_auth};
+      const row = {id:"work-111111", generation:"7", label:target_auth.scope, ...state};
+      auth.connection = {kind:"browser", registration, ai_access:"1 active grant across your account",
+        ...state, reason:"Browser control returned · 1 Work(s) waiting for sign-in", impacts:{},
+        works:[row, {...row, id:"work-222222", label:"Report · 222222", status:"action_required",
+          reason:"Finish signing in", next_action:"Start sign-in",
+          target_auth:{...target_auth, scope:"Report · 222222", control_owner:"Human", evidence:"Finish signing in", save_phase:"Unknown"}}]};
+      auth.auth = "ready";
+      const candidate = {status:"action_required", reason:"Candidate. Reach does not yet report why",
+        next_action:"Ask your AI client to verify the tenant",
+        target_auth:{...target_auth, evidence:"Candidate", control_owner:"None", save_phase:"Not applicable"}};
+      work.connection = {...auth.connection, kind:"native_api", ...candidate, works:[{...row,...candidate}]};
+      await p.goto(url + "/?app=site1");
+      const panel = p.locator(".reach-detail .reach-panel");
+      await panel.waitFor();
+      assert.deepEqual(await panel.locator("h3").allTextContents(),["Registration","Target sign-in","AI client access","Work"]);
+      assert.equal(await panel.locator("[aria-current=step]").count(),2);
+      const text = await panel.innerText();
+      for (const value of [state.target_auth.evidence,"Report · 111111","Report · 222222","1 Work(s) waiting for sign-in",candidate.next_action]) assert.ok(text.includes(value));
+      assert.doesNotMatch(text,/login complete|Redo sign-in/i);
+      await geometry(p);
+    });
     if ([360,1280].includes(width)) await t.test("Desktop login joins by Work and generation " + width, async () => {
       model = json("fixtures/applications-desktop-waiting.json");
       const block = model.cards[0].sections[1];

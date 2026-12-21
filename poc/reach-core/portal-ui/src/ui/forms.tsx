@@ -8,7 +8,7 @@ export function Form({
   form: f,
   variant,
   label,
-  note,
+  note = f.note,
   newTab,
   onSubmit,
 }: {

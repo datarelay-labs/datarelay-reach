@@ -12,6 +12,7 @@ pub struct Actor {
 
 #[derive(Default)]
 pub struct Summary {
+    pub console_browsers: Vec<Browser>,
     pub grants: Vec<(String, String, u64, String)>,
     pub works: Vec<Work>,
     pub desktops: Vec<Desktop>,
@@ -52,6 +53,9 @@ pub struct Work {
     pub browsers: Vec<Browser>,
 }
 pub struct Browser {
+    pub phase: &'static str,
+    // Only for a same-origin fallback anchor. Never serialize this capability.
+    pub viewer: String,
     pub site: String,
     pub ready: bool,
     pub control: &'static str,
@@ -61,6 +65,7 @@ pub struct Browser {
 }
 /// One desktop target as seen from one Work: the session, its sign-in and its control belong to that Work only.
 pub struct Desktop {
+    pub result: Option<&'static str>,
     pub id: String,
     pub alias: String,
     pub work: String,
@@ -108,6 +113,8 @@ pub enum Action {
 
 pub type ResultOf<T> = Result<T, &'static str>;
 pub trait Portal: Send + Sync {
+    /// Return only the current actor's grants, Work generations, console browsers and scoped desktop observations.
+    /// Browser viewer capabilities are HTML-only and must never enter the serialized model.
     fn summary<'a>(&'a self, actor: &'a Actor) -> BoxFuture<'a, ResultOf<Summary>>;
     fn files<'a>(&'a self, actor: &'a Actor) -> BoxFuture<'a, ResultOf<Vec<File>>>;
     fn act<'a>(&'a self, actor: &'a Actor, action: Action) -> BoxFuture<'a, ResultOf<()>>;
@@ -294,7 +301,7 @@ fn controls(
     controls_on(action, label, id, generation, work, site, false)
 }
 
-fn controls_on(
+pub(super) fn controls_on(
     action: &str,
     label: &str,
     id: &str,
@@ -308,13 +315,18 @@ fn controls_on(
     } else {
         ""
     };
+    let note = match action {
+        "desktop" => connection::DESKTOP,
+        "revoke" => connection::REVOKE,
+        _ => "",
+    };
     let confirm = if model::confirm(action) {
         r#"<label><input required type="checkbox" name="confirm" value="yes">Confirm this item only</label>"#
     } else {
         ""
     };
     format!(
-        r#"<form method="post" action="{PREFIX}/portal"><input type="hidden" name="id" value="{}"><input type="hidden" name="generation" value="{generation}"><input type="hidden" name="work" value="{}"><input type="hidden" name="site" value="{}">{surface}{confirm}<button name="action" value="{action}">{label}</button></form>"#,
+        r#"<form method="post" action="{PREFIX}/portal"><input type="hidden" name="id" value="{}"><input type="hidden" name="generation" value="{generation}"><input type="hidden" name="work" value="{}"><input type="hidden" name="site" value="{}">{surface}{note}{confirm}<button name="action" value="{action}">{label}</button></form>"#,
         escape(id),
         escape(work),
         escape(site)
@@ -441,6 +453,7 @@ pub(super) fn flow(
 }
 
 /// Match stable registration IDs. Desktop state also requires the exact open Work generation.
+#[cfg(test)]
 pub(super) fn work_line(data: Option<&Summary>, site: &str, desktop: bool) -> String {
     let (state, work) = work_facts(data, site, desktop);
     let work = format!("<p>{}</p>", escape(&work));
@@ -499,9 +512,10 @@ pub(super) fn desktop_section(targets: &[DesktopTarget], data: Option<&Summary>)
     let mut out = String::from("<h2>Desktop applications (IronRDP)</h2><p>Independent of Browser. Sign in to a desktop target from a Work that your AI client opened.</p><ul>");
     for target in targets {
         out.push_str(&format!(
-            "<li><h3>Registration</h3><p>{}</p>{}</li>",
+            "<li><h3>Registration</h3><p>{}</p><h3>Authentication</h3>{}<h3>Work</h3><p>{}</p></li>",
             escape(&target.alias),
-            work_line(data, &target.id, true)
+            connection::Connection::rdp(target, data).html(),
+            escape(&work_facts(data,&target.id,true).1)
         ));
     }
     out.push_str("</ul>");
@@ -733,7 +747,7 @@ fn summary(
             ));
             out.push_str("<p>ChatGPT · Create an MCP app. Claude · Add a custom connector. Use OAuth and approve your own connection.</p><p>Revoking a grant stops only that connection. Your Reach and target sign-ins stay separate.</p>");
             if data.grants.is_empty() {
-                out.push_str("<p>No active grants.</p>")
+                out.push_str("<p>No active grants. Authorize again from your AI client.</p>")
             }
             for (id, client, expires, host) in data.grants {
                 let label = model::client_label(&host);
@@ -762,6 +776,13 @@ fn summary(
                         },
                     )],
                 );
+                let standing = format!(
+                    "Connected · grant active until {}. {}",
+                    crate::sites::iso_date(expires),
+                    connection::GRANT
+                );
+                block.lines.push(standing.clone());
+                out.push_str(&format!("<p>{standing}</p>"));
                 block.grant = Some(serde_json::json!({
                     "client": client, "id": id, "callback": callback,
                     "scope": "mcp:tools", "expires": crate::sites::iso_date(expires)
@@ -784,7 +805,7 @@ fn summary(
         }
         "sessions" => {
             let names = app_names(c, a, api);
-            out.push_str("<h1>Sessions</h1><p>Ending Work closes only its browsers. The application remains registered.</p>");
+            out.push_str("<h1>Sessions</h1><p>Ending Work closes its browsers and ends its desktop sessions later.</p>");
             if data.works.is_empty() {
                 out.push_str("<p>No open Work.</p>")
             }
@@ -806,6 +827,9 @@ fn summary(
                         },
                     )],
                 );
+                let impact = connection::end(&data, w);
+                out.push_str(&format!("<p>{impact}</p>"));
+                block.forms[0].note = Some(impact);
                 block.set_work(w);
                 for browser in &w.browsers {
                     block.add_browser(names.get(&browser.site).unwrap_or(&browser.site), browser);
@@ -1217,6 +1241,7 @@ fn administration_counts_targets_not_work_rows_and_names_the_deployed_engines() 
         // Two Work sessions each see all three targets: six rows, still three targets.
         desktops: (0..6)
             .map(|i| Desktop {
+                result: None,
                 id: format!("t{i}"),
                 alias: "x".into(),
                 work: "w".into(),
@@ -1275,6 +1300,8 @@ fn work_waiting_for_the_person_is_listed_with_names_and_only_then() {
         ("t1".to_owned(), "Lab <PC>".to_owned()),
     ]);
     let browser = |site: &str, control: &'static str| Browser {
+        phase: "login_required",
+        viewer: String::new(),
         site: site.into(),
         ready: control.starts_with("AI"),
         control,
@@ -1294,6 +1321,7 @@ fn work_waiting_for_the_person_is_listed_with_names_and_only_then() {
         ],
     });
     data.desktops.push(Desktop {
+        result: None,
         id: "t1".into(),
         alias: "Lab <PC>".into(),
         work: "w1".into(),
@@ -1304,6 +1332,7 @@ fn work_waiting_for_the_person_is_listed_with_names_and_only_then() {
         control: "none".into(),
     });
     data.desktops.push(Desktop {
+        result: None,
         id: "t2".into(),
         alias: "Idle".into(),
         work: "w1".into(),
@@ -1402,6 +1431,8 @@ async fn portal_http_permissions_and_stream_integrity() {
                             created: 0,
                             last_used: 0,
                             browsers: vec![Browser {
+                                phase: "login_required",
+                                viewer: String::new(),
                                 site: "app-alice".into(),
                                 ready: false,
                                 control: "Human control",
@@ -1410,6 +1441,7 @@ async fn portal_http_permissions_and_stream_integrity() {
                         }],
                         desktop_targets: self.desktop_targets(&a.member),
                         desktops: vec![Desktop {
+                            result: None,
                             id: "desk-alice".into(),
                             alias: "Office <own>".into(),
                             work: "work-alice".into(),
@@ -1569,7 +1601,7 @@ async fn portal_http_permissions_and_stream_integrity() {
         .unwrap()
         .add("alice", rows.clone())
         .unwrap();
-    let data = Summary {
+    let mut data = Summary {
         works: vec![Work {
             id: "w".into(),
             label: "<own>".into(),
@@ -1578,6 +1610,8 @@ async fn portal_http_permissions_and_stream_integrity() {
             created: 0,
             last_used: 0,
             browsers: vec![Browser {
+                phase: "saved",
+                viewer: String::new(),
                 site: rows[1].site_id.to_string(),
                 ready: true,
                 control: "AI",
@@ -1586,6 +1620,58 @@ async fn portal_http_permissions_and_stream_integrity() {
         }],
         ..Default::default()
     };
+    // Same display names cannot join unrelated registrations or Work generations.
+    let mut aliases = rows.clone();
+    aliases[0].alias = aliases[1].alias.clone();
+    data.works.push(Work {
+        id: "waiting-work".into(),
+        label: "<own>".into(),
+        generation: 2,
+        client: None,
+        created: 0,
+        last_used: 0,
+        browsers: vec![Browser {
+            phase: "login_required",
+            viewer: "https://fixture.invalid/native-login/private-view/".into(),
+            site: aliases[1].site_id.to_string(),
+            ready: false,
+            control: "Human",
+            native: "candidate",
+        }],
+    });
+    let (ready, native) = console.connections(&aliases[1], "ready", Some(&data));
+    let (other, _) = console.connections(&aliases[0], "none", Some(&data));
+    assert_eq!(ready.state.status, "connected");
+    assert!(ready.state.reason.contains("1 Work(s) waiting for sign-in"));
+    assert_eq!(ready.works.len(), 2);
+    assert_ne!(ready.works[0].label, ready.works[1].label);
+    assert!(ready.html().contains("private-view"));
+    assert!(!other.html().contains("private-view"));
+    assert!(other.works.is_empty());
+    let mut projected = Model::member("applications", "alice");
+    let fallback = ready.html();
+    for op in ["disconnect", "remove", "close"] {
+        assert!(ready.impacts[op].contains("2 open Work"));
+        assert!(fallback.contains(&ready.impacts[op]));
+    }
+    projected.site(
+        &aliases[1],
+        "Browser".into(),
+        "ready",
+        String::new(),
+        ready,
+        native,
+    );
+    let encoded = serde_json::to_string(&projected).unwrap();
+    for text in [encoded.as_str(), fallback.as_str()] {
+        assert!(
+            text.contains("You returned control; Reach has not verified the account on the site")
+        );
+        assert!(!text.to_lowercase().contains("login complete"));
+        assert!(!text.replace("has not verified", "").contains("verified"));
+    }
+    assert!(!encoded.contains("private-view"));
+    data.works.pop();
     let ids = rows.iter().map(|r| r.site_id).collect::<Vec<_>>();
     let html = render_sites(
         &console,
@@ -1613,7 +1699,9 @@ async fn portal_http_permissions_and_stream_integrity() {
                 1
             );
         }
-        assert!(row.contains(r#"<span data-auth="none">Not signed in</span>"#));
+        assert!(row.contains(r#"<span data-auth="none">Action required</span>"#));
+        let (projection, row) = row.split_once("<form").unwrap();
+        assert!(projection.contains("No saved sign-in"));
         let (registration, rest) = row.split_once("<h4>Authentication</h4>").unwrap();
         let (authentication, work) = rest.split_once("<h4>Work</h4>").unwrap();
         for key in [
@@ -1636,7 +1724,7 @@ async fn portal_http_permissions_and_stream_integrity() {
         }
         for key in [
             "data-auth",
-            "Not signed in",
+            "Action required",
             "test",
             "disconnect",
             r#"name="action" value="login""#,
@@ -1677,11 +1765,11 @@ async fn portal_http_permissions_and_stream_integrity() {
         let (sites, desktops) = fallback
             .split_once("<h2>Desktop applications (IronRDP)</h2>")
             .unwrap();
-        assert_eq!(desktops.matches("Work state unavailable").count(), 1);
-        assert_eq!(encoded.matches("Work state unavailable").count(), 3);
+        assert_eq!(desktops.matches("Work state unavailable").count(), 3);
+        assert_eq!(encoded.matches("Work state unavailable").count(), 5);
         for label in [
             "Registered · Browser enabled",
-            "Not signed in",
+            r#"data-auth="none">Action required"#,
             "Work state unavailable",
         ] {
             assert_eq!(sites.matches(label).count(), 2);
@@ -1765,6 +1853,15 @@ async fn portal_http_permissions_and_stream_integrity() {
                         assert_eq!(grant["id"], format!("grant-{i}"));
                         assert_eq!(grant["client"], "abcdef123456");
                         assert_eq!(grant["scope"], "mcp:tools");
+                        assert!(raw.contains(connection::GRANT));
+                        assert!(raw.contains(&format!(
+                            "grant active until {}",
+                            grant["expires"].as_str().unwrap()
+                        )));
+                        assert_eq!(
+                            m["cards"][i]["sections"][0]["forms"][0]["note"],
+                            connection::REVOKE
+                        );
                         assert_eq!(
                             m["cards"][i]["sections"][0]["forms"][0]["confirm"]["name"],
                             "confirm"

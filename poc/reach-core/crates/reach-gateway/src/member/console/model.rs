@@ -60,6 +60,8 @@ pub(super) fn path(id: &str) -> String {
 }
 #[derive(Serialize)]
 pub(super) struct Post {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     method: &'static str,
     action: String,
     fields: Vec<Value>,
@@ -72,6 +74,7 @@ pub(super) struct Post {
 impl Post {
     pub fn new(endpoint: &str, label: &str) -> Self {
         Self {
+            note: None,
             method: "post",
             action: format!("{PREFIX}/{endpoint}"),
             fields: vec![],
@@ -107,6 +110,11 @@ impl Post {
         if s.desktop {
             p = p.field("surface", "desktop")
         }
+        p.note = match op {
+            "desktop" => Some(connection::DESKTOP.into()),
+            "revoke" => Some(connection::REVOKE.into()),
+            _ => None,
+        };
         if confirm(op) {
             p.confirm = Some(json!({"name":"confirm","label":"Confirm this item only"}));
             p.submit["variant"] = json!("danger")
@@ -218,6 +226,8 @@ impl Block {
 }
 #[derive(Serialize, Default)]
 pub(super) struct Block {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    connection: Option<connection::Connection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     work: Option<WorkFacts>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -386,12 +396,14 @@ impl Model {
             m.nav.push(json!({"id":id,"label":label,"group":group,"icon":icon,"path":path(id),"current":id==page}));
         }
         m.principal = Some(json!({"displayName":member}));
-        m.logout = Some(Post::new("logout", "Sign out"));
+        let mut logout = Post::new("logout", "Sign out");
+        logout.note = Some(connection::LOGOUT.into());
+        m.logout = Some(logout);
         if page != "administration" {
             m.cards = Some(vec![]);
             m.empty = Some(match page {
                 "files" => "No available evidence.",
-                "clients" => "No active grants.",
+                "clients" => "No active grants. Authorize again from your AI client.",
                 "sessions" => "No open Work.",
                 _ => "No items available.",
             });
@@ -460,15 +472,21 @@ impl Model {
         site: &crate::sites::Site,
         engines: String,
         auth: &str,
-        label: &str,
         work: String,
-        pending: bool,
+        connection: connection::Connection,
+        native: Option<connection::Connection>,
     ) {
         let id = site.site_id.to_string();
-        let post = |op, label| Post::site(&id, op, label);
+        let post = |op, label| {
+            let mut p = Post::site(&id, op, label);
+            p.note = connection.impacts.get(op).cloned();
+            p
+        };
         let mut lines = vec![format!("{} · {engines}", Block::site_kind(site))];
         if let Some(account) = &site.account {
-            lines.push(format!("Requested DP account {account} (not verified)"))
+            lines.push(format!(
+                "Requested DP account {account} (identity not confirmed)"
+            ))
         }
         let mut registration = Block::new(
             "Registration",
@@ -484,38 +502,33 @@ impl Model {
         registration.kind = Some(Block::site_kind(site));
         registration.engines = Some(engines);
         registration.account = site.account.clone();
-        let mut authentication = Block::new(
-            "Authentication",
-            vec![],
-            vec![
-                post("login", "Start or redo sign-in"),
-                post("disconnect", "Disconnect and forget saved sign-in"),
-            ],
-        );
-        authentication.auth = Some(auth.into());
-        authentication.badge =
-            Some(json!({"label":label,"tone":if auth=="ready"{"success"}else{"warning"}}));
-        if pending {
-            authentication.link(
-                "Pending trusted logins",
-                format!("{PREFIX}/#pending-logins"),
-            )
+        let mut forms = vec![post("disconnect", "Disconnect and forget saved sign-in")];
+        if connection.state.login() {
+            let mut login = post("login", connection.state.next_action);
+            if auth == "ready" {
+                login.note = Some(connection::REUSE.into());
+            }
+            forms.insert(0, login);
         }
+        let mut authentication = Block::new("Authentication", vec![], forms);
+        authentication.auth = Some(auth.into());
+        authentication.badge = Some(
+            json!({"label":connection.state.label(),"tone":if connection.state.status=="connected"{"success"}else{"warning"}}),
+        );
+        let mut work = Block::new(
+            "Work",
+            vec![work],
+            vec![post(
+                "close",
+                "End working session for this app across all Work",
+            )],
+        );
+        work.connection = native;
+        authentication.connection = Some(connection);
         self.card(
             Some(format!("site-{id}")),
             &site.alias,
-            vec![
-                registration,
-                authentication,
-                Block::new(
-                    "Work",
-                    vec![work],
-                    vec![post(
-                        "close",
-                        "End working session for this app across all Work",
-                    )],
-                ),
-            ],
+            vec![registration, authentication, work],
         )
     }
     fn encoded(&self) -> String {
@@ -612,6 +625,7 @@ impl Model {
         };
         let mut authentication = Block::new("Authentication", lines, forms);
         authentication.sessions = sessions;
+        authentication.connection = Some(connection::Connection::rdp(target, data));
         let mut registration = Block::new(
             "Registration",
             vec![target.alias.clone(), "Independent of Browser. Sign in to a desktop target from a Work that your AI client opened.".into()],
@@ -766,6 +780,7 @@ fn overview_member_details_and_attention() {
         alias: "Office".into(),
     });
     data.desktops.push(portal::Desktop {
+        result: None,
         id: "office".into(),
         alias: "Office".into(),
         work: "private".into(),
@@ -992,6 +1007,9 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
                         }
                     }
                 }
+                if let Some(note) = x["note"].as_str() {
+                    assert!(html.contains(&escape(note)), "{note}");
+                }
                 if x["confirm"].is_object() {
                     assert!(html.contains(r#"required type="checkbox" name="confirm" value="yes""#))
                 }
@@ -1016,15 +1034,44 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
             m["logout"],
             json!({
                 "method":"post", "action":format!("{PREFIX}/logout"), "fields":[],
-                "submit":{"label":"Sign out","variant":"primary"}
+                "note":connection::LOGOUT,"submit":{"label":"Sign out","variant":"primary"}
             })
         );
         if page == "applications" {
             forms(&m["logout"], fallback);
         }
     }
-    // Applications adds desktop login only in the portal UI. Verify those
-    // exact posts separately, then check every pre-existing fallback form.
+    // Check every projected status and impact, including Work-scoped rows, against fallback HTML.
+    if page == "applications" {
+        for block in m["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|c| c["sections"].as_array().unwrap())
+        {
+            if let Some(c) = block.get("connection") {
+                for state in std::iter::once(c).chain(c["works"].as_array().unwrap()) {
+                    let label = match state["status"].as_str().unwrap() {
+                        "connected" => "Connected",
+                        "action_required" => "Action required",
+                        "expired" => "Expired",
+                        "unavailable" => "Unavailable",
+                        _ => panic!("unexpected status"),
+                    };
+                    assert!(fallback.contains(label));
+                    for key in ["reason", "next_action", "progress"] {
+                        if let Some(text) = state[key].as_str() {
+                            assert!(fallback.contains(&escape(text)), "{text}");
+                        }
+                    }
+                }
+                for text in c["impacts"].as_object().unwrap().values() {
+                    assert!(fallback.contains(&escape(text.as_str().unwrap())));
+                }
+            }
+        }
+    }
+    // Verify desktop generation binding independently, including replacement forms.
     let mut cards = m["cards"].clone();
     if page == "applications" {
         for card in cards.as_array_mut().unwrap() {
@@ -1107,6 +1154,7 @@ fn desktop_registration_binds_logins_to_current_member_works() {
             });
         }
         data.desktops.push(portal::Desktop {
+            result: None,
             id: if i == 5 { "other" } else { "office" }.into(),
             alias: "Office".into(),
             work,

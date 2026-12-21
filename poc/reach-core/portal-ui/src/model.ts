@@ -2,6 +2,7 @@ import schema from "../model.schema.json";
 import type { ProductNavigationItem } from "@datarelay-labs/foundation";
 type Tone = "info" | "success" | "warning" | "critical";
 export type Post = {
+  note?: string;
   action: string;
   method: "post";
   fields: { name: string; value: string }[];
@@ -34,7 +35,22 @@ export type DesktopSession = {
   control: string;
   login?: "link_pending" | "form_open";
 };
+export type ConnectionState = {
+  status: "connected" | "action_required" | "expired" | "unavailable";
+  reason: string;
+  next_action: string;
+  progress?: "Saving sign-in" | "Link issued" | "Form open" | "Connecting" | "Authenticating";
+  target_auth: { evidence: string; control_owner: string; save_phase: string; scope: string };
+};
+export type Connection = ConnectionState & {
+  kind: "browser" | "rdp" | "native_api";
+  registration: { id: string; alias: string; reference: string };
+  ai_access: string;
+  works: (ConnectionState & { id: string; generation: string; label: string })[];
+  impacts: Partial<Record<"remove" | "disconnect" | "close" | "login" | "desktop", string>>;
+};
 export type Block = {
+  connection?: Connection;
   work?: Work;
   browsers?: { site: string; control: string; native: string }[];
   account?: string;

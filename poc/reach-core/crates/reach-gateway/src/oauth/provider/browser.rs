@@ -471,7 +471,7 @@ fn continue_flight(
 
 fn continuation_page(returned: bool) -> Response {
     let body = if returned {
-        "<h1>Sign-in complete</h1><p>Finishing the connection to your assistant. This page continues automatically; keep this tab open.</p>"
+        "<h1>Approval sent</h1><p>Your AI client finishes connecting. This page continues automatically; keep this tab open.</p>"
     } else {
         "<h1>Preparing your DP sign-in</h1><p>This page continues automatically to your DP sign-in. Keep this tab open.</p>"
     };
@@ -594,7 +594,6 @@ mod tests {
         .unwrap();
         assert!(body.starts_with(REFRESH_HEAD));
         assert!(body.contains(crate::viewer::brand()));
-        assert!(body
-            .contains("<h1>Sign-in complete</h1><p>Finishing the connection to your assistant."));
+        assert!(body.contains("<h1>Approval sent</h1><p>Your AI client finishes connecting."));
     }
 }

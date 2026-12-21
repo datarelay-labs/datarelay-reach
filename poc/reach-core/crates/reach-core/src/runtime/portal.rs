@@ -233,6 +233,10 @@ impl Portal for MemberPortal {
         Box::pin(async move {
             let registry = self.current(a)?;
             let mut data = Summary {
+                console_browsers: self
+                    .workers
+                    .portal_browsers(&a.member, crate::workers::CONSOLE_WORK, 0)
+                    .await,
                 limit: registry.limit(),
                 grants: self.enrollment.portal_grants(|extra| owns(a, extra)),
                 desktop_targets: self.desktop_targets(&a.member),
@@ -266,12 +270,13 @@ impl Portal for MemberPortal {
                     let scope = WorkScope::from(r);
                     for row in d.targets.for_member(&a.member) {
                         let bound = row.bind(Some(&scope));
-                        let (state, _) = d.manager.state(&a.member, &bound);
+                        let (state, result) = d.manager.state(&a.member, &bound);
                         let control = d
                             .manager
                             .controller(&a.member, &bound)
                             .map_or("none", |c| c.owner.name());
                         data.desktops.push(Desktop {
+                            result,
                             id: row.id.clone(),
                             alias: row.alias.clone(),
                             work: r.id.clone(),

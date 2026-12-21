@@ -13,7 +13,16 @@ for (const name of files) {
   assert.doesNotMatch(JSON.stringify(model), /"(?:cookie|token|access_token|refresh_token|resume)"\s*:/i, name);
   if (model.page === "applications") {
     for (const card of model.cards.filter(c => c.sections[0]?.kind === "Desktop target")) {
-      const {sessions = [], forms = []} = card.sections[1];
+      const {sessions = [], forms = [], connection} = card.sections[1];
+      assert.equal(connection.kind, "rdp");
+      assert.equal(connection.registration.id, card.id.slice(8));
+      assert.equal(connection.works.length, sessions.length);
+      for (const row of connection.works) {
+        const session = sessions.find(s => s.work_id === row.id);
+        assert.ok(session);
+        if (session.login_generation) assert.equal(row.generation,session.login_generation);
+        if (session.login) assert.equal(row.next_action,"Finish the sign-in page you opened");
+      }
       const waiting = sessions.filter(s => ["none","disconnected"].includes(s.state));
       assert.equal(forms.length, waiting.length, name);
       for (const session of waiting) {
@@ -33,6 +42,13 @@ for (const name of files) {
     for (const card of model.cards.filter(c => c.id?.startsWith("site-"))) {
       const [registration, authentication] = card.sections;
       assert.ok(registration.kind && registration.engines && authentication.auth, name);
+      const c = authentication.connection;
+      assert.equal(c.kind, "browser");
+      assert.equal("site-" + c.registration.id, card.id);
+      assert.equal(c.registration.alias,card.title);
+      assert.ok(c.impacts.disconnect && c.impacts.remove && c.impacts.close);
+      assert.equal(card.sections[2].connection?.kind,registration.kind === "DP" ? "native_api" : undefined);
+      assert.doesNotMatch(JSON.stringify(c),/\/native-login\/|login complete/i);
       assert.ok(registration.forms.every(f => f.fields.some(x =>
         x.name === "site_id" && "site-" + x.value === card.id)), name);
     }
@@ -96,4 +112,21 @@ for (const page of ["clients","files"]) {
     }
   }
 }
+
+
+// A connection and every nested record use the same closed schema as the rest of v1.
+const emptyDesktop = JSON.parse(readFileSync("fixtures/applications-desktop-empty.json","utf8"));
+assert.ok(validate(emptyDesktop), JSON.stringify(validate.errors));
+for (const key of ["registration", "target_auth", "impacts", null]) {
+  const invalid = structuredClone(emptyDesktop);
+  const c = invalid.cards[0].sections[1].connection;
+  (key ? c[key] : c).unexpected = "private";
+  assert.equal(validate(invalid), false);
+}
+for (const change of [{status:"ready"}, {next_action:""}, {works:[{principal:"private"}]}]) {
+  const invalid = structuredClone(emptyDesktop);
+  Object.assign(invalid.cards[0].sections[1].connection,change);
+  assert.equal(validate(invalid), false);
+}
+
 console.log(files.length + " models validated across " + pages.size + " pages");
