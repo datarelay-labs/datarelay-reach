@@ -242,3 +242,100 @@ async fn portal_member_boundaries() {
     assert_eq!(p.acquire(&alice, kept, 0).await.err(), Some("EXPIRED"));
     assert_eq!(p.act(&alice, Action::Revoke(grant)).await, Err("EXPIRED"));
 }
+
+#[tokio::test]
+async fn desktop_login_is_bound_to_the_exact_same_name_work() {
+    use sha2::{Digest, Sha256};
+
+    let root = tempfile::tempdir().unwrap();
+    let p = fixture(root.path());
+    let actor = |member: &str| Actor {
+        member: member.into(),
+        fingerprint: p.runtime.auth.member_fingerprint(member).unwrap(),
+        cancelled: CancellationToken::new(),
+    };
+    let alice = actor("alice");
+    let bob = actor("bob");
+    let grant = &p.summary(&alice).await.unwrap().grants[0].0;
+    let works = &p.workers.settings.works;
+    let first = works.open("alice", grant, "Report").unwrap();
+    // New Works start at generation one. Renew A before opening B.
+    assert_eq!(works.renew_all().unwrap(), 1);
+    let second = works.open("alice", grant, "Report").unwrap();
+    works
+        .open("bob", &p.summary(&bob).await.unwrap().grants[0].0, "Report")
+        .unwrap();
+    let data = p.summary(&alice).await.unwrap();
+    assert_eq!(data.desktops.len(), 2);
+    let target = &data.desktops[0].id;
+    let scope = |id: &str| {
+        let row = data.desktops.iter().find(|d| d.work == id).unwrap();
+        assert_eq!(row.work_label, "Report");
+        assert_eq!(&row.id, target);
+        assert_eq!(row.state, "none");
+        assert_eq!(row.login, None);
+        Scope {
+            work: id.into(),
+            generation: row.generation,
+            id: target.clone(),
+            desktop: true,
+            site: String::new(),
+        }
+    };
+    let a = scope(&first.id);
+    let b = scope(&second.id);
+    assert_ne!(a.work, b.work);
+    assert_eq!(a.generation, first.generation + 1);
+    assert_eq!(b.generation, second.generation);
+    let desktop = p.runtime.desktop.as_ref().unwrap();
+    let calls = || std::mem::take(&mut *desktop.login_calls.lock().unwrap());
+    let check_issue = |request: &Scope, url: String| {
+        assert_eq!(
+            calls(),
+            vec![Some(WorkScope {
+                member: "alice".into(),
+                work: request.work.clone(),
+                generation: request.generation
+            })]
+        );
+        let digest: [u8; 32] = Sha256::digest(url).into();
+        assert!(desktop.issued_digest.lock().unwrap().take() == Some(digest));
+    };
+    for (who, request, generation) in [
+        (&alice, &a, b.generation),
+        (&alice, &b, a.generation),
+        (&alice, &a, a.generation + 1),
+        (&bob, &a, a.generation),
+    ] {
+        let invalid = Scope {
+            generation,
+            ..request.clone()
+        };
+        assert_eq!(p.desktop_login(who, &invalid).await.err(), Some("DENIED"));
+        assert!(calls().is_empty());
+    }
+    check_issue(&a, p.desktop_login(&alice, &a).await.unwrap());
+    let after = p.summary(&alice).await.unwrap();
+    assert_eq!(after.desktops.len(), 2);
+    let progress = |s: &Scope| {
+        after
+            .desktops
+            .iter()
+            .find(|d| d.work == s.work && d.generation == s.generation && d.id == s.id)
+            .unwrap()
+            .login
+    };
+    assert_eq!(progress(&a), Some("link_pending"));
+    assert_eq!(progress(&b), None);
+
+    p.act(&alice, Action::End(a.work.clone(), a.generation))
+        .await
+        .unwrap();
+    assert_eq!(p.desktop_login(&alice, &a).await.err(), Some("DENIED"));
+    assert!(calls().is_empty());
+    check_issue(&b, p.desktop_login(&alice, &b).await.unwrap());
+    let left = p.summary(&alice).await.unwrap();
+    assert_eq!(left.desktops.len(), 1);
+    assert_eq!(left.desktops[0].work, b.work);
+    assert_eq!(left.desktops[0].login, Some("link_pending"));
+}
