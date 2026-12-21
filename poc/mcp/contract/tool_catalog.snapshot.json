@@ -1183,6 +1183,7 @@
       "OBJECT_IN_USE",
       "OBSERVATION_FAILED",
       "OPERATION_TIMEOUT",
+      "OPERATION_UNAVAILABLE_ON_BUILD",
       "OUTCOME_UNKNOWN",
       "OUTCOME_UNVERIFIED",
       "OVERRIDE_NOT_SAVED",
@@ -1243,7 +1244,7 @@
       "UNCHANGED",
       "active"
     ],
-    "contracts_sha256": "df6284637e4b5d89c7f9e71ab2316e5282dd294ebe661c43417354a9a5b56b03"
+    "contracts_sha256": "b7b32164696ac5cc2e6ef587bc64479cce38780612333471154168dfc1358624"
   },
   "state_files": {
     "oauth-grants.enc": {

@@ -7807,7 +7807,7 @@ test("APAC checks every captured AIO operation before authentication",async t=>{
   const denied=input.op.method!=="GET"||input.op.id==="connector.ad.test"||
     Object.hasOwn(input.parameters??{},"desired_active");
   const result=evaluateRead({...input,origin});
-  if(denied)await assert.rejects(result,{message:"Unsupported product build"},key);
+  if(denied)await assert.rejects(result,{message:"OPERATION_UNAVAILABLE_ON_BUILD"},key);
   else await result;
   assert.deepEqual(paths,denied?["/auth/build_hash"]:["/auth/build_hash","/auth/is_authenticated"],key);
  }
