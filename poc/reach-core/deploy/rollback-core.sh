@@ -77,7 +77,7 @@ fi
 # the first check. Keep the backup and restore the same compatible Core only.
 if native_history_present; then
   log "refusing Node rollback: native intent history appeared during shutdown" >&2
-  if [[ -x $RELEASE_DIR/reach-core ]] && "$RELEASE_DIR/reach-core" check-native-history "$CONFIG_DIR/core.json"; then
+  if [[ -x $RELEASE_DIR/reach-core ]] && history_check "$RELEASE_DIR/reach-core" "$LIVE"; then
     "$SYSTEMCTL" start "$CORE_UNIT"
     wait_ready "$CORE_UNIT" core_ready || die "compatible Core did not become ready" 5
   fi

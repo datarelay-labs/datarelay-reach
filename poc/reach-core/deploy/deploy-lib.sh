@@ -35,26 +35,76 @@ die() {
   exit "${2:-1}"
 }
 
-# The explicit initialized-mode configuration is itself a fence even if
-# the entire Native namespace or canonical metadata path has disappeared.
-# Invalid/unknown mode or non-directory metadata is not permission to fall
-# back to a runtime that cannot share the state.
-state_startup_mode() {
-  jq -er 'if has("state_startup") then .state_startup | select(. == "legacy" or . == "existing_native") else "legacy" end' "$1" 2>/dev/null
+# Print one state. Only initial Node adoption may opt into the pristine-host
+# exception. No Core compatibility check or bare rollback ever opts in.
+native_history_state() {
+  local result
+  result=$("$NODE" - "$LIVE" "${1:-$LIVE}" "$CORE_STATE/state" "${2:-}" <<'JS'
+const fs = require("node:fs");
+const {execFileSync} = require("node:child_process");
+const [live, tested, canonical, context] = process.argv.slice(2);
+
+// Shell -e cannot distinguish ENOENT from EACCES/EIO. Never follow the
+// final component, including dangling links and empty intent directories.
+function entry(path) {
+  try { return fs.lstatSync(path); }
+  catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  }
 }
+function config(path) {
+  if (!entry(path)?.isFile()) throw Error();
+  const data = JSON.parse(execFileSync("jq", ["-ces", "select(length == 1) | .[0]", path],
+                                      {stdio: ["ignore", "pipe", "ignore"]}));
+  for (const field of ["state_dir", "state_key_file"]) {
+    const value = data[field];
+    if (typeof value !== "string" || !value.startsWith("/") || value.includes("\0")) throw Error();
+  }
+  if (!Object.hasOwn(data, "state_startup")) data.state_startup = "legacy";
+  if (!["legacy", "existing_native"].includes(data.state_startup)) throw Error();
+  return data;
+}
+function metadata(state) {
+  const parent = entry(state);
+  if (!parent) return "missing";
+  if (!parent.isDirectory()) return "unknown";
+  const dir = state + "/metadata";
+  const info = entry(dir);
+  if (!info) return "missing";
+  if (!info.isDirectory()) return "unknown";
+  return entry(dir + "/native-intents") ? "present" : "absent";
+}
+function probe() {
+  const base = metadata(canonical);
+  if (!entry(live)) {
+    if (context === "initial" && base === "missing") {
+      const candidate = config(tested);
+      if (candidate.state_startup === "legacy" && metadata(candidate.state_dir) === "missing")
+        return "absent";
+    }
+    return "unknown";
+  }
+  const current = config(live);
+  const target = tested === live ? current : config(tested);
+  if (target.state_dir !== current.state_dir || target.state_key_file !== current.state_key_file ||
+      (current.state_startup === "existing_native" && target.state_startup !== "existing_native"))
+    return "unknown";
+  const store = metadata(current.state_dir);
+  if (base === "unknown" || store === "unknown") return "unknown";
+  if (base === "present" || store === "present" ||
+      current.state_startup === "existing_native" || target.state_startup === "existing_native")
+    return "present";
+  return store === "absent" ? "absent" : "unknown";
+}
+try { console.log(probe()); } catch { console.log("unknown"); }
+JS
+  ) || result=unknown
+  printf '%s\n' "$result"
+}
+
 native_history_present() {
-  local metadata="$CORE_STATE/state/metadata" state mode
-  [[ -e $metadata/native-intents || -L $metadata/native-intents ]] && return 0
-  if [[ -e $metadata || -L $metadata ]] && [[ ! -d $metadata || -L $metadata ]]; then return 0; fi
-  if [[ -e $CONFIG_DIR/core.json || -L $CONFIG_DIR/core.json ]]; then
-    state=$(jq -er '.state_dir | select(type=="string" and startswith("/"))' "$CONFIG_DIR/core.json" 2>/dev/null) || return 0
-    mode=$(state_startup_mode "$CONFIG_DIR/core.json") || return 0
-    [[ $mode == existing_native ]] && return 0
-    metadata="$state/metadata"
-    [[ -e $metadata/native-intents || -L $metadata/native-intents ]] && return 0
-    if [[ -e $metadata || -L $metadata ]] && [[ ! -d $metadata || -L $metadata ]]; then return 0; fi
-  fi
-  return 1
+  [[ $(native_history_state "$@") != absent ]]
 }
 
 # ---- Readiness -----------------------------------------------------------------------------------------------------
@@ -298,18 +348,21 @@ verify_loaded() {
 }
 
 history_check() {
-  if ! native_history_present; then
-    HISTORY=absent
-    return 0
-  fi
-  as_aella "$1" check-native-history "$2" || return 1
-  HISTORY=verified
+  unset HISTORY
+  case $(native_history_state "$2") in
+    absent) HISTORY=absent ;;
+    present)
+      as_aella "$1" check-native-history "$2" || return 1
+      HISTORY=verified ;;
+    *) return 1 ;;
+  esac
 }
 
 save_previous() {
   local rev=$1 cfg=$2 pin=$3 bin=$RELEASE_DIR/reach-core.$1 saved=$LIVE.pre-$SHA
   verify_files "$rev" "$cfg" "$pin" || die "previous release incomplete" 6
   history_check "$bin" "$cfg" || die "previous release incompatible with current history" 6
+  if [[ -e $saved ]]; then saved=$(mktemp "$saved.XXXXXXXX"); fi
   install_owned -m 0600 "$cfg" "$saved.new"
   mv -f "$saved.new" "$saved"
   local rdp rdp_hash
@@ -326,7 +379,12 @@ save_previous() {
   mv -f "$SET.new" "$SET"
 }
 
+valid_history_record() {
+  jq -es 'length == 1 and (.[0].check_native_history == "verified" or .[0].check_native_history == "absent")' "$1" >/dev/null
+}
+
 previous_ready() {
+  valid_history_record "$SET" || return 1
   local saved bin
   OLD=$(jq -er .sha "$SET") || return 1
   OLD_PIN=$(jq -er .bundle.manifest_sha256 "$SET") || return 1
@@ -343,23 +401,16 @@ previous_ready() {
   fi
   jq -e --arg bin "$bin" --arg dir "$RELEASE_DIR/reach-worker.$OLD" --slurpfile c "$saved" '
     .core.path==$bin and .bundle.path==$dir and ($c[0].rdp==null or
-    (.rdp.path==$c[0].rdp.worker and .rdp.sha256==$c[0].rdp.worker_sha256)) and
-    (.check_native_history=="verified" or .check_native_history=="absent")' "$SET" >/dev/null || return 1
+    (.rdp.path==$c[0].rdp.worker and .rdp.sha256==$c[0].rdp.worker_sha256))' "$SET" >/dev/null || return 1
   OLD_CFG=$CONFIG_DIR/previous.json
   install_owned -m 0600 "$saved" "$OLD_CFG" || return 1
   [[ $(digest "$OLD_CFG") == "$OLD_HASH" ]] || return 1
-  jq -e --slurpfile previous "$OLD_CFG" '
-    (.state_dir | type=="string" and startswith("/")) and
-    .state_dir==$previous[0].state_dir and .state_key_file==$previous[0].state_key_file' "$LIVE" >/dev/null || return 1
-  local mode
-  mode=$(state_startup_mode "$LIVE") || return 1
-  [[ $mode == legacy || $(state_startup_mode "$OLD_CFG") == existing_native ]] || return 1
   verify_files "$OLD" "$OLD_CFG" "$OLD_PIN" || return 1
   history_check "$bin" "$OLD_CFG"
 }
 
 restore_previous() {
-  previous_ready || die "previous set invalid or incompatible with CURRENT state; refusing fallback" 6
+  previous_ready || die "previous set invalid or incompatible with CURRENT state; refusing fallback; investigate the recorded set and current state" 6
   mv -f "$OLD_CFG" "$LIVE" || die "config restore failed" 6
   ln -sfn "$RELEASE_DIR/reach-core.$OLD" "$RELEASE_DIR/reach-core" || die "link restore failed" 6
   "$SYSTEMCTL" start "$CORE_UNIT" && wait_ready "$CORE_UNIT" core_ready &&
