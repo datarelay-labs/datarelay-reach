@@ -581,7 +581,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,approvedBuilds,requiresAllEffects=false,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null,nativeDetectionCreate=null,nativeTrafficConfig=null,nativeIngestionScope=null}) {
+export async function browserRead({origin,op,field,expected,denial,approvedBuilds,scopedAlertRead=null,requiresAllEffects=false,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null,nativeDetectionCreate=null,nativeTrafficConfig=null,nativeIngestionScope=null}) {
       // Exact observed UUID + timestamp + base64(index) SER identity. No generic ID relaxation.
       const validSerReference=(id,index)=>{
         if(typeof id!=="string"||typeof index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(index))return false;
@@ -1855,13 +1855,30 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         }
       }else if(op.id!=="data.enrichment"&&parameters!==null)return {status:"INVALID_INPUT"};
       if(location.origin!==origin) throw new Error("Wrong browser origin");
-      let getOnly=false;
+      let restrictedBuild=false;
       // Protect nested requests too (e.g. case.detail can resolve alerts via POST).
-      const fetch=(url,options)=>{
-        if(getOnly&&options.method!=="GET")throw Error("Unsupported product build");
+      // Compare the actual serialized wire body with an independent, closed
+      // representation. Only readScopedAlert supplies the verified reference.
+      const scopedPost=(url,options,ref)=>{
+        if(!ref||!allowScopedAlert||options.method!=="POST"||url!=="/api/asset_events"||
+           location.origin!==origin||!validSerReference(ref.id,ref.index))return false;
+        const expected={query:{size:1,timeout:"2s",track_total_hits:false,
+          _source:parameters.include_source===true?true:["tenantid","timestamp","score","severity"],
+          query:{constant_score:{filter:{bool:{must:[
+            {term:{"tenantid.keyword":parameters.selected_tenant_id}},
+            {term:{_index:ref.index}},{ids:{values:[ref.id]}}
+          ]}}}}}};
+        const exact=(actual,want)=>actual===want||(
+          want!==null&&typeof want==="object"&&actual!==null&&typeof actual==="object"&&
+          Array.isArray(actual)===Array.isArray(want)&&Object.keys(actual).length===Object.keys(want).length&&
+          Object.keys(want).every(key=>Object.hasOwn(actual,key)&&exact(actual[key],want[key])));
+        try{return exact(JSON.parse(options.body),expected);}catch{return false;}
+      };
+      const fetch=(url,options,ref)=>{
+        if(restrictedBuild&&options.method!=="GET"&&!scopedPost(url,options,ref))throw Error("Unsupported product build");
         return globalThis.fetch(url,options);
       };
-      const read=async(path,max,body=null,probe=false)=>{
+      const read=async(path,max,body=null,probe=false,ref=null)=>{
         const manualRun=athManual!==null&&body!==null&&
           path==="/api/alert_watchers/run_playbook/"+encodeURIComponent(athManual.id);
         const draftPreview=parserDraft!==null&&body!==null&&path==="/api/connector-dl/api/v1/parsers/dryrun";
@@ -1892,7 +1909,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             (queryCreate!==null&&path==="/api/queries")||
             (caseCreate!==null&&path==="/api/cases")||
             (viewClone!==null&&!viewClone.rename&&path==="/api/view_configs"))?
-            {"X-ISOC-Native-Effect":nativeEffect}:{})},body:JSON.stringify(body)})}).catch(error=>{if(probe)throw new Error("Native upstream unavailable");throw error;});
+            {"X-ISOC-Native-Effect":nativeEffect}:{})},body:JSON.stringify(body)})},ref).catch(error=>{if(probe)throw new Error("Native upstream unavailable");throw error;});
           if(r.status!==200&&!(createObject&&r.status===201)){
             // Once a status is known, a broken response body cannot change that verdict.
             try{await r.body?.cancel();}catch(error){if(!probe)throw error;}
@@ -1934,14 +1951,22 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
       const [aio,apac]=approvedBuilds??[];
       const unrestricted=hash==="13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72"&&
         aio?.build_sha256===hash&&aio.effects==="all"&&aio.origins.length===0;
+      const policy=apac?.scoped_alert_post;
+      const allowScopedAlert=strictSocInventory===true&&field==="trusted_binding"&&
+        Object.hasOwn(parameters??{},"selected_tenant_id")&&policy?.path==="/api/asset_events"&&
+        policy.operations.includes(scopedAlertRead)&&(
+          (scopedAlertRead==="soc.alert.detail"&&op.id==="alert.detail"&&op.method==="POST")||
+          (["soc.case.inventory","soc.case.evidence"].includes(scopedAlertRead)&&op.id==="case.detail"&&
+           op.method==="GET"&&parameters.include_alerts===true&&
+           (scopedAlertRead==="soc.case.evidence"||parameters.include_source!==true)));
       const readOnly=hash==="0bd0de6307f4144c20579350d78f8d0b3bf2f3da13858aefca7cf8a21bd7bdfc"&&
         apac?.build_sha256===hash&&origin==="https://poc-apac.stellarcyber.cloud"&&
         apac.origins.includes(location.origin)&&apac.effects.includes("read")&&
-        !requiresAllEffects&&op.method==="GET"&&op.id!=="connector.ad.test"&&
+        !requiresAllEffects&&(op.method==="GET"||allowScopedAlert)&&op.id!=="connector.ad.test"&&
         !Object.hasOwn(parameters??{},"desired_active")&&!nativePlan&&!nativeEffect&&!nativeCreationInspection&&
         !nativeManualInspection&&!nativeManualEffect&&!nativeCaseCommentPlan&&!nativeAthReconcile;
       if(!unrestricted&&!readOnly)throw new Error("Unsupported product build");
-      getOnly=readOnly;
+      restrictedBuild=readOnly;
       const auth=await read("/auth/is_authenticated",65536,null,identityProbe);
       if(auth.status>=500) throw new Error("Native upstream unavailable");
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
@@ -3959,7 +3984,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           const query={size:1,timeout:"2s",track_total_hits:false,_source:include_source?true:["tenantid","timestamp","score","severity"],
             query:{constant_score:{filter:{bool:{must:[
               {term:{"tenantid.keyword":tenant}},{term:{_index:index}},{ids:{values:[id]}}]}}}}};
-          const result=await read("/api/asset_events",262144,{query}),data=result.body?.data,hits=data?.hits?.hits;
+          const result=await read("/api/asset_events",262144,{query},false,selectedRead?{id,index}:null),data=result.body?.data,hits=data?.hits?.hits;
           if(!await sameIdentity()||result.status===401)return {status:"AUTH_REQUIRED"};
           if(result.status===403)return {status:"FORBIDDEN"};
           if(result.status!==200||data?.timed_out!==false||data?._shards?.failed!==0||!Array.isArray(hits))

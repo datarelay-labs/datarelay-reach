@@ -565,7 +565,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
      throw Error("Native creation unavailable");
     let result;
     const request=current?.live===live?current.request:null;
-    try{result=await page.evaluate(fn,request?.requiresAllEffects?{...args,requiresAllEffects:true}:args);}
+    try{result=await page.evaluate(fn,request?.requiresAllEffects?{...args,requiresAllEffects:true}:
+      request?.scopedAlertRead?{...args,scopedAlertRead:request.scopedAlertRead}:args);}
     catch(error){
      // Playwright prefixes evaluator errors with the API name and Error type.
      if(unsupportedBuild(error)){
@@ -875,7 +876,15 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   }
  }
  async function execute(page,input){
-  if(!input||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).length!==2||
+  // Core supplies provenance on the private worker envelope, never in tool parameters.
+  const tagged=Object.hasOwn(input??{},"scoped_alert_read");
+  const scopedAlertRead=tagged?input.scoped_alert_read:null;
+  if(tagged&&!(origin==="https://poc-apac.stellarcyber.cloud"&&(
+     (scopedAlertRead==="soc.alert.detail"&&input.operation==="internal.soc.selected_alert")||
+     (["soc.case.inventory","soc.case.evidence"].includes(scopedAlertRead)&&input.operation==="internal.soc.selected_case_inventory")||
+     (scopedAlertRead==="soc.case.evidence"&&input.operation==="internal.soc.selected_case_alerts"&&input.parameters?.include_source===true)
+  )))return fail("INVALID_INPUT");
+  if(!input||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).length!==(tagged?3:2)||
      !Object.hasOwn(input,"operation")||!Object.hasOwn(input,"parameters"))return fail("INVALID_INPUT");
   const creation=Object.hasOwn(creationOperations,input.operation)?creationOperations[input.operation]:null;
   const reconcile=Object.hasOwn(creationReconciliations,input.operation)?creationReconciliations[input.operation]:null;
@@ -1036,7 +1045,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   busy=true;
   // Outer plans and lifecycle inspections may start with ordinary GET leaves.
   // Preserve the build rejection even when a nested engine redacts exceptions.
-  const request=active.request={denied:false,requiresAllEffects:admission||
+  const request=active.request={denied:false,scopedAlertRead,requiresAllEffects:admission||
     !(workTenant||athRead||socRead||input.operation===profileInspect)||
     ["internal.ath.lifecycle","internal.ath.selected_lifecycle"].includes(input.operation)};
   if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan||input.operation===logSourcePlan||input.operation===profilePlan||input.operation===connectorPlan||input.operation===receiverPlan||input.operation===detectionPlan||input.operation===enrichmentPlan||input.operation===trafficPlan)active.plan=null;
