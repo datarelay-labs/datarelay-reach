@@ -1,7 +1,6 @@
 import {test,expect} from "@playwright/test";
-import {createHash} from "node:crypto";
 import {exerciseNativeChart} from "../native_chart_proof.mjs";
-const origin="https://fixture.invalid",build="fixture-chart-build",digest=createHash("sha256").update(build).digest("hex");
+const origin="https://fixture.invalid",build="1d34e22e";
 const A={cust_id:"fixture-A",cust_name:"MCP-Test-A"};
 const original={id:"fixture-chart",cust_id:A.cust_id,object_type:"chart",name:"MCP-Test-Chart",data:{title:"Synthetic"},acls:[],modified_at:0};
 for(const mode of ["normal","collateral","reader-allowed","reader-expired","missing","dry-mutates","wrong-role"]){
@@ -42,8 +41,7 @@ for(const mode of ["normal","collateral","reader-allowed","reader-expired","miss
        return respond(405,{});
      });
      const page=await ctx.newPage();await page.goto(origin);
-     // Only in this test, substitute synthetic build evidence for real product digest.
-     return {url:()=>page.url(),evaluate:(fn,args)=>page.evaluate(fn,{...args,digest})};
+     return page;
    }
    try{
      const admin=await make("admin"),reader=await make("mcp-reader");

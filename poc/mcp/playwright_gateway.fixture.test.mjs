@@ -5,7 +5,6 @@ import https from "node:https";
 import {createHash} from "node:crypto";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {InMemoryTransport} from "@modelcontextprotocol/sdk/inMemory.js";
-import {browserRead} from "../browser/read_catalog.mjs";
 import {openPlaywrightBinding} from "../browser/playwright_binding.mjs";
 import {allowPlaywrightRequest} from "../browser/playwright_policy.mjs";
 import {createRelayCertificate} from "../browser/pinned_browser_proxy.mjs";
@@ -13,7 +12,7 @@ import {createReadMcpServer} from "./native_read_batch.mjs";
 
 test("synthetic Chromium keeps Native API helpers and Universal Browser state isolated for the same account and site",{timeout:300000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
- const build="synthetic-playwright-gateway-build",fixtureDigest=createHash("sha256").update(build).digest("hex");
+ const build="1d34e22e";
  let loggedIn=false,tokens=0,logouts=0,revoked=false,alertMode,searches=0,relatedMode,aggregations=0,aggregationMode,unknownRequests=0;
  const alertIndex="aella-ser-2026.12.01",alertId="alert-1";
  const alertPath="/alerts/alert/"+alertIndex+"/"+alertId;
@@ -164,10 +163,6 @@ test("synthetic Chromium keeps Native API helpers and Universal Browser state is
      allowRequest:allowPlaywrightRequest,
      attachHuman:async({page})=>{
        fixturePage=page;
-       // Supply only this fixture's build fingerprint. The production adapter
-       // continues to require its reviewed build and identity evidence.
-       const evaluate=page.evaluate.bind(page);
-       page.evaluate=(fn,input)=>evaluate(fn,fn===browserRead?{...input,buildDigest:fixtureDigest}:input);
        await page.getByRole("button",{name:"Fixture sign in"}).click();
        await page.waitForURL(origin+"/home");
        return {revoke:async()=>{revoked=true;return true;},close:async()=>{}};

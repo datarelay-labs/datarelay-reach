@@ -1,3 +1,4 @@
+import {approvedBuilds} from "../browser/read_catalog.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
@@ -5,7 +6,7 @@ import {verifyChartAcceptance} from "./chart_acceptance.mjs";
 import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {createNativeLifecycle} from "./native_lifecycle.mjs";
 import {browserChart} from "../browser/native_chart_proof.mjs";
-const origin="https://fixture.invalid",build="fixture-chart",hash=s=>createHash("sha256").update(s).digest("hex");
+const origin="https://fixture.invalid",build="1d34e22e",hash=s=>createHash("sha256").update(s).digest("hex");
 const refs=["fixture-A","fixture-B"],target={id:"fixture-chart",cust_id:refs[0]};
 const base={...target,name:"MCP-Test-Chart",object_type:"chart",data:{title:"Synthetic"},permissions:{edit:true}};
 const reference={status:"OK",targets:refs,report:{authenticated:true,identity_match:true,scope_match:true,privilege_match:true,list_http:200,list_unambiguous:true,tenant_a_listed:true,tenant_b_listed:true,tenant_a_matched:true,tenant_b_matched:true}};
@@ -29,15 +30,15 @@ test("fixed chart coordinator performs only designated reversible actions and re
    }else throw Error("Unexpected route");
    return new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  };
- const make=role=>({proof:{inspectRoleCandidate:async()=>reference,inspectChartCandidate:async(action,custId,t,b)=>{calls.push([role,action]);assert.equal(custId,refs[0]);activeRole=role;return browserChart({origin,digest:hash(build),role,action,custId,target:t,baseline:b,binding:fingerprint(identity(role))});}}});
+ const make=role=>({proof:{inspectRoleCandidate:async()=>reference,inspectChartCandidate:async(action,custId,t,b)=>{calls.push([role,action]);assert.equal(custId,refs[0]);activeRole=role;return browserChart({origin,approvedBuilds,role,action,custId,target:t,baseline:b,binding:fingerprint(identity(role))});}}});
  try{
    const admin=make("admin"),reader=make("mcp-reader");
    assert.equal((await verifyChartAcceptance({admin,reader})).target,"NOT_RUN");assert.equal(calls.length,0);
    assert.equal((await verifyChartAcceptance({admin,reader:admin,labObjectConfirmed:true})).target,"NOT_RUN");assert.equal(calls.length,0);
    const result=await verifyChartAcceptance({admin,reader,labObjectConfirmed:true});assert.deepEqual(result,{target:"OK",baseline:"PASS",validate_only:"PASS",admin_change:"PASS",reader_denial:"PASS",unchanged_after_denial:"PASS",restore:"PASS"});assert.deepEqual(state,base);assert.doesNotMatch(JSON.stringify(result),/fixture-/);
    assert.deepEqual(writes,[["admin",true,"MCP-Test-Chart-Renamed"],["admin",false,"MCP-Test-Chart-Renamed"],["mcp-reader",false,"MCP-Test-Chart-Denied"],["admin",false,"MCP-Test-Chart"]]);
-   activeRole="admin";const b=await browserChart({origin,digest:hash(build),role:"admin",action:"read",custId:refs[0],target,binding:fingerprint(identity("admin"))});assert.equal(b.status,"OK");
-   mode="switch";idReads=0;const rejected=await browserChart({origin,digest:hash(build),role:"admin",action:"change",custId:refs[0],target,baseline:b,binding:fingerprint(identity("admin"))});assert.equal(rejected.status,"AUTH_REQUIRED");assert.equal(writes.length,4);assert.deepEqual(state,base);
+   activeRole="admin";const b=await browserChart({origin,approvedBuilds,role:"admin",action:"read",custId:refs[0],target,binding:fingerprint(identity("admin"))});assert.equal(b.status,"OK");
+   mode="switch";idReads=0;const rejected=await browserChart({origin,approvedBuilds,role:"admin",action:"change",custId:refs[0],target,baseline:b,binding:fingerprint(identity("admin"))});assert.equal(rejected.status,"AUTH_REQUIRED");assert.equal(writes.length,4);assert.deepEqual(state,base);
  }finally{globalThis.fetch=prevFetch;if(prevLocation===undefined)delete globalThis.location;else globalThis.location=prevLocation;}
 });
 test("anonymous binding never calls chart evaluator; closing after dispatched write is unknown",async()=>{

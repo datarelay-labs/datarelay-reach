@@ -1,5 +1,6 @@
 // Fixed read-only PoC catalog; no arbitrary URL, method, headers, or body.
 import {readFileSync} from "node:fs";
+import {validateBuilds} from "./build_policy.mjs";
 import {settings} from "./target_settings.mjs";
 
 const raw=JSON.parse(readFileSync(new URL("./operation_catalog.json",import.meta.url),"utf8"));
@@ -11,7 +12,9 @@ if(raw.status!=="poc-only"||! /^[a-f0-9]{64}$/.test(raw.build_sha256)||
    raw.operations.some(x=>!Object.hasOwn(fixed,x.id)||x.path!==fixed[x.id]||x.method!=="GET"||
       x.effect!=="read"||x.native_auth_required!==(x.id==="user.current")))
   throw new Error("Invalid PoC catalog");
-export const buildDigest=raw.build_sha256;
+const catalogBuilds=validateBuilds(raw);
+export const approvedBuilds=catalogBuilds;
+export const buildDigest=approvedBuilds[0].build_sha256;
 
 export function operation(id, input={}) {
   if(!Object.hasOwn(fixed,id)||!input||Object.getPrototypeOf(input)!==Object.prototype||
@@ -23,6 +26,8 @@ export function operation(id, input={}) {
 // No response data or secret-bearing headers are returned from the browser.
 export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcpUpdate=null,allowPrivateIpAdd=false,authorizePrivateIpAdd=null,allowDnsTrackingAdd=false,authorizeDnsTrackingAdd=null,allowCustomGeoCreate=false,authorizeCustomGeoCreate=null,allowCustomGeoUpdate=false,authorizeCustomGeoUpdate=null,allowNotificationFlagUpdate=false,allowNotificationRecipientsUpdate=false,allowReceiverCreate=false,allowLogSourceCreate=false,authorizeLogSourceCreate=null,allowLogSourceParserUpdate=false,authorizeLogSourceParserUpdate=null,allowLogSourceAddressesAdd=false,allowSavedQueryRename=false,authorizeSavedQueryRename=null,allowSavedQueryCreate=false,authorizeSavedQueryCreate=null,allowDashboardCreate=false,authorizeDashboardCreate=null,allowDashboardMove=false,allowDashboardRename=false,authorizeDashboardRename=null,allowTextChartCreate=false,authorizeTextChartCreate=null,allowViewFilterClone=false,authorizeViewFilterClone=null,allowViewFilterRename=false,authorizeViewFilterRename=null,allowAthCreate=false,authorizeAthCreate=null,allowAthSchedule=false,authorizeAthSchedule=null,allowAthInspection=false,allowCreationInspection=false,strictAthInventory=false,strictSocInventory=false,allowAthManualRun=false,allowSensorAssignment=false,authorizeSensorAssignment=null,allowSensorProfileCreate=false,authorizeSensorProfileCreate=null,allowSensorProfileClone=false,authorizeSensorProfileClone=null,allowWatchlistCreate=false,authorizeWatchlistCreate=null,allowWatchlistRename=false,authorizeWatchlistRename=null,allowWatchlistValuesUpdate=false,authorizeWatchlistValuesUpdate=null,allowConnectorActivate=false,approvedReportDestinations=[],allowSensorIdsNetworks=false,authorizeSensorIdsNetworks=null,allowLogFilterCreate=false,authorizeLogFilterCreate=null,allowLogFilterRename=false,authorizeLogFilterRename=null,allowClusterHealthRuleCreate=false,allowAutoTriageRename=false,authorizeAutoTriageRename=null,allowDetectionProfileCreate=false,authorizeDetectionProfileCreate=null,allowDetectionPreferenceUpdate=false,authorizeDetectionPreferenceUpdate=null,allowDetectionProfileRename=false,authorizeDetectionProfileRename=null,allowBuiltinParserActivate=false,authorizeBuiltinParserActivate=null,approvedParserDrafts=[],allowApprovedParserActivate=false,allowTrafficApplicationCreate=false,authorizeTrafficApplicationCreate=null,authorizeTrafficApplicationUpdate=null,authorizeTrafficGroupCreate=null,authorizeTrafficGroupUpdate=null,allowTrafficApplicationUpdate=false,allowTrafficGroupCreate=false,allowTrafficGroupUpdate=false,allowEmailRecipientCreate=false,allowAdConnectorTest=false,allowAdIntervalUpdate=false,authorizeAdIntervalUpdate=null,allowCaseRename=false,authorizeCaseRename=null,allowCaseStatusUpdate=false,authorizeCaseStatus=null,allowCaseCommentCreate=false,authorizeCaseCommentCreate=null,allowCaseCommentUpdate=false,authorizeCaseCommentUpdate=null,allowCaseCreate=false,authorizeCaseCreate=null,allowConnectorFiltersUpdate=false,allowReceiverEndpointUpdate=false,allowSensorBufferUpdate=false,allowSensorNetworkTuning=false,allowSensorTrafficFilter=false,approvedPacketReceivers=[],allowSensorLogForwarderUpdate=false,allowSensorLogFiltersUpdate=false,allowDetectionTenantAssignment=false,allowAlertSuppressionUpdate=false,allowCounterChartCreate=false,authorizeCounterChartCreate=null,allowLogSourceMetadataUpdate=false,allowAssetTagsUpdate=false,authorizeAssetTagsUpdate=null,allowTipFeedEnable=false,allowOrganizationAiSettings=false,allowSystemTimezoneUpdate=false,allowSystemRuleDescriptionUpdate=false,allowRecipientTimezoneUpdate=false}={}) {
   const origin=settings(target).origin;
+  // A canonicalized alias must not acquire an exact-origin approval.
+  const approvedBuilds=target===origin?catalogBuilds:Object.freeze([catalogBuilds[0]]);
   const reportDestinations=approvedReportDestinations.map(({cust_id,email})=>({cust_id,email}));
   const receiverBindings=["id","ip","port","engine_id","vxlan1_id"];
   if(!Array.isArray(approvedPacketReceivers)||approvedPacketReceivers.some(receiver=>!receiver||
@@ -43,7 +48,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
   async function read(id, field=null, expected=null, denial=false) {
     const op=operation(id);
     if(new URL(page.url()).origin!==origin) throw new Error("Wrong browser origin");
-    return page.evaluate(browserRead,{origin,op,field,expected,denial,buildDigest});
+    return page.evaluate(browserRead,{origin,op,field,expected,denial,approvedBuilds});
   }
   return Object.freeze({
     status:()=>read("auth.status"),
@@ -57,7 +62,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
       if(typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
          (binding!==null&&!/^[a-f0-9]{64}$/.test(binding)))throw new Error("Invalid trusted identity binding");
       if(new URL(page.url()).origin!==origin)throw Object.assign(new Error("Wrong browser origin"),{proofReason:"proof_origin"});
-      return page.evaluate(browserRead,{origin,op:operation("user.current"),field:"trusted_binding",expected,denial:false,buildDigest,binding});
+      return page.evaluate(browserRead,{origin,op:operation("user.current"),field:"trusted_binding",expected,denial:false,approvedBuilds,binding});
     },
     compareVisibleIdentifier:(expected)=>{
       if(expected!==null && (typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)))
@@ -72,7 +77,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
       if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
         typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Fixed candidate and existing identity required");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id,path,method:"GET"},field:"trusted_binding",expected,denial:false,buildDigest,binding});
+      return page.evaluate(browserRead,{origin,op:{id,path,method:"GET"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding});
     },
     // Candidate only: resolve an explicit selection against the native user's roster.
     // Selection evidence is not authorization for another operation.
@@ -81,156 +86,156 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
         typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Existing identity required");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"tenant.list",path:"/api/tenants?fields=cust_name,cust_id",method:"GET"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     },
     // Reviewed read contracts. Only bounded scalar search inputs; no arbitrary DSL or scope.
     ...(allowSystemTimezoneUpdate===true?{updateSystemTimezone:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"system.timezone.update",path:"/api/ui-settings",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowOrganizationAiSettings===true?{updateOrganizationAiSetting:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"organization.ai_setting.update",path:"/api/ui-settings",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowDhcpUpdate===true?{updateDhcpLease:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"system.dhcp_lease_period.update",path:"/api/system-config/dhcp_lease_period",method:"PUT"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeDhcpUpdate?authorizeDhcpUpdate(parameters,run):run();
     }}:{}),
     ...(allowSavedQueryRename===true?{renameSavedQuery:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const read=nativeEffect=>page.evaluate(browserRead,{origin,op:{id:"query.saved.rename",path:"/api/queries",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,...(nativeEffect?{nativeEffect}:{})});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,...(nativeEffect?{nativeEffect}:{})});
       return authorizeSavedQueryRename?authorizeSavedQueryRename(parameters,read):read();
     }}:{}),
     ...(allowSavedQueryCreate===true?{createSavedQuery:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"query.saved.create",path:"/api/queries",method:"POST"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"query.saved.create",path:"/api/queries",method:"POST"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeSavedQueryCreate?authorizeSavedQueryCreate(parameters,read):read();
     }}:{}),
     ...(allowDashboardCreate===true?{createDashboard:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const read=(nativeEffect=null,nativeCreateId=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"dashboard.custom.create",path:"/api/custom_objects/dashboard",method:"POST"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativeCreateId,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativeCreateId,nativePlan});
       return authorizeDashboardCreate?authorizeDashboardCreate(parameters,read):read();
     }}:{}),
     ...(allowDashboardRename===true?{renameDashboard:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"dashboard.custom.rename",path:"/api/custom_objects/dashboard",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeDashboardRename?authorizeDashboardRename(parameters,read):read();
     }}:{}),
     ...(allowDashboardMove===true?{moveDashboardChart:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id:"dashboard.custom.move_chart",path:"/api/custom_objects/dashboard",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+      return page.evaluate(browserRead,{origin,op:{id:"dashboard.custom.move_chart",path:"/api/custom_objects/dashboard",method:"PUT"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowCounterChartCreate===true?{createCounterChart:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const run=(nativeEffect=null,nativeCreateId=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"chart.counter.create",path:"/api/custom_objects/chart",method:"POST"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativeCreateId,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativeCreateId,nativePlan});
       return authorizeCounterChartCreate?authorizeCounterChartCreate(parameters,run):run();
     }}:{}),
     ...(allowTextChartCreate===true?{createTextChart:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       const run=(nativeEffect=null,nativeCreateId=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"chart.text.create",path:"/api/custom_objects/chart",method:"POST"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativeCreateId,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativeCreateId,nativePlan});
       return authorizeTextChartCreate?authorizeTextChartCreate(parameters,run):run();
     }}:{}),
     ...(allowViewFilterClone===true?{cloneViewFilter:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"alert.view_filter.clone",path:"/api/view_configs",method:"POST"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"alert.view_filter.clone",path:"/api/view_configs",method:"POST"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeViewFilterClone?authorizeViewFilterClone(parameters,read):read();
     }}:{}),
     ...(allowViewFilterRename===true?{renameViewFilter:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"alert.view_filter.rename",path:"/api/view_configs",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"alert.view_filter.rename",path:"/api/view_configs",method:"PUT"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeViewFilterRename?authorizeViewFilterRename(parameters,read):read();
     }}:{}),
     ...(allowAthCreate===true?{createAthDefinition:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false,plan=null)=>page.evaluate(browserRead,
         {origin,op:{id:"ath.definition.create",path:"/api/alert_watchers",method:"POST"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan,
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan,
          nativeAthQueryRevision:plan?.query_revision??null});
       return authorizeAthCreate?authorizeAthCreate(parameters,run):run();
     }}:{}),
     ...(allowAthManualRun===true?{runAthManual:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"ath.run.manual",path:"/api/alert_watchers/run_playbook",method:"POST"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowAthSchedule===true?{updateAthSchedule:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false,plan=null)=>page.evaluate(browserRead,
         {origin,op:{id:"ath.definition.schedule",path:"/api/alert_watchers",method:"PUT"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan,
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan,
          nativeAthQueryRevision:plan?.query_revision??null});
       return authorizeAthSchedule?authorizeAthSchedule(parameters,run):run();
     }}:{}),
     ...(allowAthInspection===true?{planAthManual:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id:"ath.run.manual",path:"/api/alert_watchers/run_playbook",method:"POST"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativePlan:true,nativeManualInspection:true});
+      return page.evaluate(browserRead,{origin,op:{id:"ath.run.manual",path:"/api/alert_watchers/run_playbook",method:"POST"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativePlan:true,nativeManualInspection:true});
     }}:{}),
     // Creation preflight is private and read-only, independent of legacy write opt-ins.
     ...(allowCreationInspection===true?{planCreation:async(id,expected,binding,parameters,nativeCompiledQuery=null)=>{
       const path=id==="ath.definition.create"?"/api/alert_watchers":id==="query.saved.create"?"/api/queries":null;
       if(!path||new URL(page.url()).origin!==origin)throw Error("Invalid creation preflight");
       return page.evaluate(browserRead,{origin,op:{id,path,method:"POST"},field:"trusted_binding",expected,
-        denial:false,buildDigest,binding,parameters,nativePlan:true,nativeCreationInspection:true,nativeCompiledQuery});
+        denial:false,approvedBuilds,binding,parameters,nativePlan:true,nativeCreationInspection:true,nativeCompiledQuery});
     }}:{}),
     // A distinct read-only capability; it does not enable updateAthSchedule.
     ...(allowAthInspection===true||allowAthSchedule===true?{
     planAthSchedule:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"ath.definition.schedule",path:"/api/alert_watchers",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativePlan:true,
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativePlan:true,
         nativeAthEdit:allowAthInspection===true&&Object.hasOwn(parameters,"expected_definition")});
     },
     // Trusted recovery only. No effect permit, no write and no public tool.
     inspectAthScheduleOutcome:async(expected,binding,parameters,queryRevision)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"ath.definition.schedule",path:"/api/alert_watchers",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,
         nativeAthQueryRevision:queryRevision,nativeAthReconcile:true,
         nativeAthEdit:allowAthInspection===true&&Object.hasOwn(parameters,"expected_definition")});
     }}:{}),
     ...(allowSensorAssignment===true?{assignSensorProfile:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"sensor.profile.assign",path:"/api/devices/_assign_policy_to_engine",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"sensor.profile.assign",path:"/api/devices/_assign_policy_to_engine",method:"PUT"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeSensorAssignment?authorizeSensorAssignment(parameters,read):read();
     }}:{}),
     ...(allowSensorProfileCreate===true?{createSensorProfile:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"sensor.profile.create",path:"/api/sifter_policies",method:"POST"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"sensor.profile.create",path:"/api/sifter_policies",method:"POST"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeSensorProfileCreate?authorizeSensorProfileCreate(parameters,read):read();
     }}:{}),
     ...(allowSensorProfileClone===true?{cloneSensorProfile:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"sensor.profile.clone",path:"/api/sifter_policies",method:"POST"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"sensor.profile.clone",path:"/api/sifter_policies",method:"POST"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeSensorProfileClone?authorizeSensorProfileClone(parameters,read):read();
     }}:{}),
     ...(allowWatchlistCreate===true?{createWatchlist:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"watchlist.create",path:"/api/lookups",method:"POST"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"watchlist.create",path:"/api/lookups",method:"POST"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeWatchlistCreate?authorizeWatchlistCreate(parameters,read):read();
     }}:{}),
     ...(allowWatchlistRename===true?{renameWatchlist:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"watchlist.rename",path:"/api/lookups",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+      const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"watchlist.rename",path:"/api/lookups",method:"PUT"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeWatchlistRename?authorizeWatchlistRename(parameters,read):read();
     }}:{}),
     ...(allowWatchlistValuesUpdate===true?{updateWatchlistValues:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"watchlist.values.update",path:"/api/lookups",method:"PUT"},field:"trusted_binding",
-         expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       if(!authorizeWatchlistValuesUpdate)return run();
       if(!Object.hasOwn(parameters??{},"mode"))return {status:"INVALID_INPUT"};
       return authorizeWatchlistValuesUpdate(parameters,run);
@@ -238,305 +243,305 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
     ...(allowReceiverEndpointUpdate===true?{updateReceiverEndpoint:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"receiver.endpoint.update",path:"/api/receivers",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowReceiverCreate===true?{createReceiver:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id:"receiver.create",path:"/api/receivers",method:"POST"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+      return page.evaluate(browserRead,{origin,op:{id:"receiver.create",path:"/api/receivers",method:"POST"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowLogSourceCreate===true?{createLogSource:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"log_source.create",path:"/api/logfwd_ingestion_ports",method:"POST"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeLogSourceCreate?authorizeLogSourceCreate(parameters,run):run();
     }}:{}),
     ...(allowTipFeedEnable===true?{enableTipFeed:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"tip.feed.enable",path:"/api/tips/enable_feed",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowAssetTagsUpdate===true?{updateAssetTags:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const run=nativeEffect=>page.evaluate(browserRead,{origin,op:{id:"asset.tags.update",path:"/api/assets",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,...(nativeEffect?{nativeEffect}:{})});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,...(nativeEffect?{nativeEffect}:{})});
       return authorizeAssetTagsUpdate?authorizeAssetTagsUpdate(parameters,run):run();
     }}:{}),
     ...(allowLogSourceMetadataUpdate===true?{updateLogSourceMetadata:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"enrichment.log_source_metadata.upsert",path:"/api/enrich/log_source_tags",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowLogSourceAddressesAdd===true?{addLogSourceAddresses:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"log_source.addresses.add",path:"/api/logfwd_ingestion_ports",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowLogSourceParserUpdate===true?{updateLogSourceParser:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"log_source.parser.update",path:"/api/logfwd_ingestion_ports",method:"PUT"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeLogSourceParserUpdate?authorizeLogSourceParserUpdate(parameters,run):run();
     }}:{}),
     ...(allowRecipientTimezoneUpdate===true?{updateRecipientTimezone:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"recipient.email.timezone.update",path:"/api/alert_recipients",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowEmailRecipientCreate===true?{createEmailRecipient:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"recipient.email.create",path:"/api/alert_recipients",method:"POST"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(reportDestinations.length?{changeReportScheduleDay:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"report.schedule.change_day",path:"/api/report-configs",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,reportDestinations});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,reportDestinations});
     }}:{}),
     ...(reportDestinations.length?{rescheduleReport:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"report.schedule.reschedule",path:"/api/report-configs",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,reportDestinations});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,reportDestinations});
     }}:{}),
     ...(reportDestinations.length?{createReportSchedule:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"report.schedule.create",path:"/api/report-configs",method:"POST"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,reportDestinations});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,reportDestinations});
     }}:{}),
     ...(allowSensorLogFiltersUpdate===true?{updateSensorLogFilters:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"sensor.profile.log_filters.update",path:"/api/sifter_policies",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowSensorBufferUpdate===true?{updateSensorBuffers:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"sensor.profile.buffering.update",path:"/api/sifter_policies",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(packetReceivers.length?{updateSensorForwarding:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"sensor.profile.forwarding.update",path:"/api/sifter_policies",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,packetReceivers});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,packetReceivers});
     }}:{}),
     ...(allowSensorTrafficFilter===true?{updateSensorTrafficFilter:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"sensor.profile.traffic_filter.update",path:"/api/sifter_policies",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowSensorNetworkTuning===true?{updateSensorNetworkTuning:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"sensor.profile.network_tuning.update",path:"/api/sifter_policies",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowSensorLogForwarderUpdate===true?{updateSensorLogForwarder:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"sensor.profile.log_forwarder.update",path:"/api/sifter_policies",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowSensorIdsNetworks===true?{updateSensorIdsNetworks:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"sensor.ids.networks.update",path:"/api/sifter_policies",method:"PUT"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeSensorIdsNetworks?authorizeSensorIdsNetworks(parameters,run):run();
     }}:{}),
     ...(allowAlertSuppressionUpdate===true?{updateAlertSuppression:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const path=parameters?.scope==="profile"?"/api/dms/profile_settings":"/api/dms/v2/detections/global-settings";
       return page.evaluate(browserRead,{origin,op:{id:"detection.alert_suppression.update",path,method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowDetectionTenantAssignment===true?{assignDetectionProfile:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"detection.profile.assign_tenants",path:"/api/dms/profile",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowDetectionProfileCreate===true?{createDetectionProfile:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const run=(nativeEffect=null)=>page.evaluate(browserRead,
         {origin,op:{id:"detection.profile.create",path:"/api/dms/profile",method:"POST"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect});
       return authorizeDetectionProfileCreate?authorizeDetectionProfileCreate(parameters,run):run();
     }}:{}),
     ...(allowDetectionProfileRename===true?{renameDetectionProfile:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"detection.profile.rename",path:"/api/dms/profile_settings",method:"PUT"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeDetectionProfileRename?authorizeDetectionProfileRename(parameters,run):run();
     }}:{}),
     ...(allowDetectionPreferenceUpdate===true?{updateDetectionPreference:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"detection.preference.update",path:"/api/dms/profile_settings",method:"PUT"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeDetectionPreferenceUpdate?authorizeDetectionPreferenceUpdate(parameters,run):run();
     }}:{}),
     ...(allowTrafficGroupCreate===true?{createTrafficGroup:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"traffic.group.create",path:"/api/traffic_filter_tags",method:"POST"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeTrafficGroupCreate?authorizeTrafficGroupCreate(parameters,run):run();
     }}:{}),
     ...(allowTrafficGroupUpdate===true?{updateTrafficGroup:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"traffic.group.update",path:"/api/traffic_filter_tags",method:"PUT"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeTrafficGroupUpdate?authorizeTrafficGroupUpdate(parameters,run):run();
     }}:{}),
     ...(allowTrafficApplicationUpdate===true?{updateTrafficApplication:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"traffic.application.update",path:"/api/user_apps",method:"PUT"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeTrafficApplicationUpdate?authorizeTrafficApplicationUpdate(parameters,run):run();
     }}:{}),
     ...(allowTrafficApplicationCreate===true?{createTrafficApplication:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"traffic.application.create",path:"/api/user_apps",method:"POST"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeTrafficApplicationCreate?authorizeTrafficApplicationCreate(parameters,run):run();
     }}:{}),
     ...(parserDraftApprovals.length?{saveParserDraft:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"parser.modular.draft.create",path:"/api/connector-dl/api/v1/parsers",method:"POST"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,parserDraftApprovals});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,parserDraftApprovals});
     }}:{}),
     ...(parserDraftApprovals.length?{finalizeParserDraft:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"parser.modular.draft.finalize",path:"/api/connector-dl/api/v1/parsers",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,parserDraftApprovals});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,parserDraftApprovals});
     }}:{}),
     ...(allowApprovedParserActivate===true&&parserDraftApprovals.length?{activateApprovedParser:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"parser.modular.activate",path:"/api/connector-dl/api/v1/parsers",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,parserDraftApprovals});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,parserDraftApprovals});
     }}:{}),
     ...(allowBuiltinParserActivate===true?{activateBuiltinParser:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"parser.builtin.activate",path:"/api/connector-dl/api/v1/parsers",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeBuiltinParserActivate?authorizeBuiltinParserActivate(parameters,run):run();
     }}:{}),
     ...(allowAutoTriageRename===true?{renameAutoTriage:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const read=nativeEffect=>page.evaluate(browserRead,{origin,op:{id:"auto_triage.rename",path:"/api/auto_triage_management",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,...(nativeEffect?{nativeEffect}:{})});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,...(nativeEffect?{nativeEffect}:{})});
       return authorizeAutoTriageRename?authorizeAutoTriageRename(parameters,read):read();
     }}:{}),
     ...(allowSystemRuleDescriptionUpdate===true?{updateSystemRuleDescription:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"system_action.rule.description.update",path:"/api/rules",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowClusterHealthRuleCreate===true?{createClusterHealthRule:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"system_action.cluster_health.create",path:"/api/rules",method:"POST"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowLogFilterRename===true?{renameLogFilter:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"log_filter.rename",path:"/api/logfwd_filters",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeLogFilterRename?authorizeLogFilterRename(parameters,read):read();
     }}:{}),
     ...(allowLogFilterCreate===true?{createLogFilter:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"log_filter.create",path:"/api/logfwd_filters",method:"POST"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeLogFilterCreate?authorizeLogFilterCreate(parameters,run):run();
     }}:{}),
     ...(allowAdConnectorTest===true?{testAdConnector:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"connector.ad.test",path:"/api/connectors/connection_test",method:"GET"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowCaseCreate===true?{createCase:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const read=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,{origin,op:{id:"case.create",path:"/api/cases",method:"POST"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeCaseCreate?authorizeCaseCreate(parameters,read):read();
     }}:{}),
     ...(allowCaseCommentUpdate===true?{updateCaseComment:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const run=nativeEffect=>page.evaluate(browserRead,{origin,op:{id:"case.comment.update",path:"/api/cases",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,...(nativeEffect?{nativeEffect}:{})});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,...(nativeEffect?{nativeEffect}:{})});
       return authorizeCaseCommentUpdate?authorizeCaseCommentUpdate(parameters,run):run();
     }}:{}),
     ...(allowCaseCommentCreate===true?{createCaseComment:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const read=nativeEffect=>page.evaluate(browserRead,{origin,op:{id:"case.comment.create",path:"/api/cases",method:"POST"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,...(nativeEffect?{nativeEffect}:{})});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,...(nativeEffect?{nativeEffect}:{})});
       return authorizeCaseCommentCreate?authorizeCaseCommentCreate(parameters,read):read();
     }}:{}),
     ...(allowCaseStatusUpdate===true?{updateCaseStatus:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const read=nativeEffect=>page.evaluate(browserRead,{origin,op:{id:"case.status.update",path:"/api/cases",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,...(nativeEffect?{nativeEffect}:{})});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,...(nativeEffect?{nativeEffect}:{})});
       return authorizeCaseStatus?authorizeCaseStatus(parameters,read):read();
     }}:{}),
     ...(allowCaseRename===true?{renameCase:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const read=nativeEffect=>page.evaluate(browserRead,{origin,op:{id:"case.rename",path:"/api/cases",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,...(nativeEffect?{nativeEffect}:{})});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,...(nativeEffect?{nativeEffect}:{})});
       return authorizeCaseRename?authorizeCaseRename(parameters,read):read();
     }}:{}),
     ...(allowAdIntervalUpdate===true?{updateAdInterval:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"connector.ad.interval.update",path:"/api/connectors",method:"PUT"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeAdIntervalUpdate?authorizeAdIntervalUpdate(parameters,run):run();
     }}:{}),
     ...(allowConnectorFiltersUpdate===true?{updateConnectorFilters:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"connector.filters.update",path:"/api/connectors",method:"PUT"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowConnectorActivate===true?{activateConnector:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       const path="/api/connectors/activate";
-      return page.evaluate(browserRead,{origin,op:{id:"connector.activate",path,method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+      return page.evaluate(browserRead,{origin,op:{id:"connector.activate",path,method:"PUT"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowNotificationFlagUpdate===true?{updateNotificationFlag:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id:"system.notification.flag.update",path:"/api/system-config/system_notification",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+      return page.evaluate(browserRead,{origin,op:{id:"system.notification.flag.update",path:"/api/system-config/system_notification",method:"PUT"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowNotificationRecipientsUpdate===true?{updateNotificationRecipients:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id:"system.notification.recipients.update",path:"/api/system-config/system_notification",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters});
+      return page.evaluate(browserRead,{origin,op:{id:"system.notification.recipients.update",path:"/api/system-config/system_notification",method:"PUT"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters});
     }}:{}),
     ...(allowPrivateIpAdd===true?{addPrivateIpRanges:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"enrichment.private_ip.add",path:"/api/enrich/private_ip_ranges",method:"PUT"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizePrivateIpAdd?authorizePrivateIpAdd(parameters,run):run();
     }}:{}),
     ...(allowDnsTrackingAdd===true?{addDnsTrackingDomains:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"enrichment.dns_tracking.add",path:"/api/enrich/dns_tracking",method:"PUT"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeEffect,nativePlan});
       return authorizeDnsTrackingAdd?authorizeDnsTrackingAdd(parameters,run):run();
     }}:{}),
     ...(allowCustomGeoCreate===true?{createCustomGeoOverride:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"enrichment.custom_geo.create",path:"/api/enrich/custom_geo",method:"PUT"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,countryCodes,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,countryCodes,nativeEffect,nativePlan});
       return authorizeCustomGeoCreate?authorizeCustomGeoCreate(parameters,run):run();
     }}:{}),
     ...(allowCustomGeoUpdate===true?{updateCustomGeoCoordinates:async(expected,binding,parameters)=>{
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       const run=(nativeEffect=null,nativePlan=false)=>page.evaluate(browserRead,
         {origin,op:{id:"enrichment.custom_geo.coordinates.update",path:"/api/enrich/custom_geo",method:"PUT"},
-         field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,countryCodes,nativeEffect,nativePlan});
+         field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,countryCodes,nativeEffect,nativePlan});
       return authorizeCustomGeoUpdate?authorizeCustomGeoUpdate(parameters,run):run();
     }}:{}),
     inspectInventory:async(id,expected,binding,parameters=null)=>{
@@ -544,16 +549,16 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
       if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
         typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Fixed candidate and existing identity required");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id,path,method:["event.recent","event.search","event.count_by_minute","alert.detail","query.saved.test","ath.query.preview","dashboard.counter.render","ingestion.syslog.verify","ingestion.syslog.errors"].includes(id)?"POST":"GET"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,strictAthInventory,strictSocInventory});
+      return page.evaluate(browserRead,{origin,op:{id,path,method:["event.recent","event.search","event.count_by_minute","alert.detail","query.saved.test","ath.query.preview","dashboard.counter.render","ingestion.syslog.verify","ingestion.syslog.errors"].includes(id)?"POST":"GET"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,strictAthInventory,strictSocInventory});
     },
     ...(strictAthInventory?{inspectQueryRename:async(expected,binding,parameters,nativeQueryRename)=>{
       if(new URL(page.url()).origin!==origin||!["plan","reconcile"].includes(nativeQueryRename?.mode))throw Error("Invalid rename inspection");
-      return page.evaluate(browserRead,{origin,op:{id:"query.saved.rename",path:"/api/queries",method:"PUT"},field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativeQueryRename});
+      return page.evaluate(browserRead,{origin,op:{id:"query.saved.rename",path:"/api/queries",method:"PUT"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativeQueryRename});
     }}:{}),
     ...(strictAthInventory?{inspectPinnedPreview:async(id,expected,binding,parameters,nativeHistoricalQuery=null)=>{
       if(!["internal.query.saved.test","internal.ath.query.preview"].includes(id)||new URL(page.url()).origin!==origin)throw Error("Invalid pinned preview");
       return page.evaluate(browserRead,{origin,op:{id:id==="internal.ath.query.preview"?"ath.query.preview":"query.saved.test",path:"/api/queries/_test",method:"POST"},
-        field:"trusted_binding",expected,denial:false,buildDigest,binding,parameters,nativePinnedPreview:true,strictAthInventory:true,nativeHistoricalQuery});
+        field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,nativePinnedPreview:true,strictAthInventory:true,nativeHistoricalQuery});
     }}:{}),
     ...(strictAthInventory?{inspectAthDefinition:async(id,expected,binding,parameters)=>{
       const watcher=["ath.definition.read","internal.ath.selected_lifecycle","internal.ath.selected_references"].includes(id);
@@ -561,7 +566,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:watcher?"alert.watcher.detail":"query.saved.detail",
         path:watcher?"/api/alert_watchers":"/api/queries",method:"GET"},field:"trusted_binding",
-        expected,denial:false,buildDigest,binding,parameters,strictAthInventory:true,nativeDefinitionRead:true});
+        expected,denial:false,approvedBuilds,binding,parameters,strictAthInventory:true,nativeDefinitionRead:true});
     }}:{}),
     inspectPreferences:async (timezone,language)=>{
       if(typeof timezone!=="string"||!timezone||timezone.length>128||
@@ -570,13 +575,13 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
       if(new URL(page.url()).origin!==origin) throw new Error("Wrong browser origin");
       return page.evaluate(browserRead,{origin,op:{id:"candidate.user.preferences",
         path:"/api/user-settings",method:"GET"},field:timezone,expected:language,
-        denial:false,buildDigest});
+        denial:false,approvedBuilds});
     }
   });
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,buildDigest,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null,nativeDetectionCreate=null,nativeTrafficConfig=null,nativeIngestionScope=null}) {
+export async function browserRead({origin,op,field,expected,denial,approvedBuilds,requiresAllEffects=false,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null,nativeDetectionCreate=null,nativeTrafficConfig=null,nativeIngestionScope=null}) {
       // Exact observed UUID + timestamp + base64(index) SER identity. No generic ID relaxation.
       const validSerReference=(id,index)=>{
         if(typeof id!=="string"||typeof index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(index))return false;
@@ -1850,6 +1855,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         }
       }else if(op.id!=="data.enrichment"&&parameters!==null)return {status:"INVALID_INPUT"};
       if(location.origin!==origin) throw new Error("Wrong browser origin");
+      let getOnly=false;
+      // Protect nested requests too (e.g. case.detail can resolve alerts via POST).
+      const fetch=(url,options)=>{
+        if(getOnly&&options.method!=="GET")throw Error("Unsupported product build");
+        return globalThis.fetch(url,options);
+      };
       const read=async(path,max,body=null,probe=false)=>{
         const manualRun=athManual!==null&&body!==null&&
           path==="/api/alert_watchers/run_playbook/"+encodeURIComponent(athManual.id);
@@ -1918,7 +1929,19 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
       if(build.status!==200||typeof value!=="string"||!value||value.length>4096) throw new Error("Build unavailable");
       const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))))
         .map(x=>x.toString(16).padStart(2,"0")).join("");
-      if(hash!==buildDigest) throw new Error("Unsupported product build");
+      // Playwright serializes this function without its module scope. Pin both
+      // identities here too, so replacing evaluator arguments cannot grant access.
+      const [aio,apac]=approvedBuilds??[];
+      const unrestricted=hash==="13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72"&&
+        aio?.build_sha256===hash&&aio.effects==="all"&&aio.origins.length===0;
+      const readOnly=hash==="0bd0de6307f4144c20579350d78f8d0b3bf2f3da13858aefca7cf8a21bd7bdfc"&&
+        apac?.build_sha256===hash&&origin==="https://poc-apac.stellarcyber.cloud"&&
+        apac.origins.includes(location.origin)&&apac.effects.includes("read")&&
+        !requiresAllEffects&&op.method==="GET"&&op.id!=="connector.ad.test"&&
+        !Object.hasOwn(parameters??{},"desired_active")&&!nativePlan&&!nativeEffect&&!nativeCreationInspection&&
+        !nativeManualInspection&&!nativeManualEffect&&!nativeCaseCommentPlan&&!nativeAthReconcile;
+      if(!unrestricted&&!readOnly)throw new Error("Unsupported product build");
+      getOnly=readOnly;
       const auth=await read("/auth/is_authenticated",65536,null,identityProbe);
       if(auth.status>=500) throw new Error("Native upstream unavailable");
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");

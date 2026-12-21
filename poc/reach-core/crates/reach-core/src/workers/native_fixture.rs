@@ -72,7 +72,7 @@ fn fixture_executables_use_path_order_and_skip_non_executable_entries() {
 }
 
 // A private copy of the reviewed runtime, with only the fixture's build
-// digest substituted in its own catalog. Production config/catalog/code are
+// digest substituted in its catalog and evaluator pins. Production config/catalog/code are
 // never changed and the copied worker cannot route to an external fixture.
 fn fixture_runtime(source: &Path, dest: &Path, build: &str) -> PathBuf {
     for dir in [
@@ -105,7 +105,15 @@ fn fixture_runtime(source: &Path, dest: &Path, build: &str) -> PathBuf {
     }
     let catalog = dest.join("browser/operation_catalog.json");
     let mut value: Value = serde_json::from_slice(&fs::read(&catalog).unwrap()).unwrap();
-    value["build_sha256"] = json!(format!("{:x}", Sha256::digest(build.as_bytes())));
+    let original = value["build_sha256"].as_str().unwrap().to_owned();
+    let digest = format!("{:x}", Sha256::digest(build.as_bytes()));
+    for name in ["build_policy.mjs", "read_catalog.mjs"] {
+        let path = dest.join("browser").join(name);
+        let source = fs::read_to_string(&path).unwrap();
+        fs::write(path, source.replace(&original, &digest)).unwrap();
+    }
+    value["build_sha256"] = json!(digest);
+    value["approved_builds"][0]["build_sha256"] = json!(digest);
     value["ui_build"] = json!(build);
     fs::write(catalog, serde_json::to_vec(&value).unwrap()).unwrap();
     dest.join("worker-host/worker_main.mjs")

@@ -4,7 +4,29 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {createNativeLifecycle} from "../cert-verify/native_lifecycle.mjs";
-import {operation,createReadProof,buildDigest,browserRead} from "./read_catalog.mjs";
+import {operation,createReadProof,buildDigest,approvedBuilds,browserRead as evaluateRead} from "./read_catalog.mjs";
+
+// Reuse the valid synthetic AIO vectors. Capture only inputs that actually
+// reached build discovery, never invalid parameter cases or response data.
+const buildVectors=new Map();
+async function browserRead(input){
+ const original=globalThis.fetch;
+ const mode=input.nativePlan?"plan":input.nativeEffect?"execute":input.nativeCaseCommentPlan?.mode??"base";
+ const key=[input.op.id,input.op.method,mode].join(" ");
+ if(buildVectors.has(key))return evaluateRead(input);
+ try{
+  globalThis.fetch=(url,options)=>{
+   if(url==="/auth/build_hash")buildVectors.set(key,structuredClone(input));
+   return original(url,options);
+  };
+  return await evaluateRead(input);
+ }finally{globalThis.fetch=original;}
+}
+function evaluateFixture(fn,input){
+ assert.equal(fn,evaluateRead);
+ return browserRead(input);
+}
+
 // The same auth endpoints are used by standalone proof reads and by in-operation checks.
 function assertFixtureRedirect(url,options){
  if(["/auth/build_hash","/auth/is_authenticated","/auth/getcurrentuser"].includes(url))
@@ -32,14 +54,14 @@ test("native tenant candidate projects the actual fixed list contract, never arb
  const origin="https://fixture.invalid",path="/api/tenants?fields=cust_name,cust_id";
  const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,op:{id:"tenant.list",path,method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,identity.cust_id]))};
+ const args={origin,op:{id:"tenant.list",path,method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,identity.cust_id]))};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  let calls=0,mode="ok",active=true;
  const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
    assert.equal(options.method,"GET");assert.equal(options.redirect,"error");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(url,path);calls++;
@@ -67,7 +89,7 @@ test("AIO roster",async t=>{
  const sha=v=>createHash("sha256").update(v).digest("hex");
  let identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"},body=aioRoster;
  const args=(id)=>({origin,op:{id:"tenant.list",path,method:"GET"},field:"trusted_binding",
-  expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+  expected:identity.name,denial:false,approvedBuilds,
   binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id??null,identity.cust_id??null])),
   parameters:{selected_tenant_id:id}});
  const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
@@ -75,7 +97,7 @@ test("AIO roster",async t=>{
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
   assert.equal(options.method,"GET");
-  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/build_hash")return response({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
   if(url==="/auth/getcurrentuser"){
    return response({data:identity});
@@ -107,7 +129,7 @@ test("explicit tenant selection is roster evidence only across root, partner and
  const sha=v=>createHash("sha256").update(v).digest("hex");
  let identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"},mode="ok",calls=0,reads=0;
  const args=(id)=>({origin,op:{id:"tenant.list",path,method:"GET"},field:"trusted_binding",
-  expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+  expected:identity.name,denial:false,approvedBuilds,
   binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id??null,identity.cust_id??null])),
   parameters:{selected_tenant_id:id}});
  const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
@@ -115,7 +137,7 @@ test("explicit tenant selection is roster evidence only across root, partner and
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
   assert.equal(options.method,"GET");
-  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/build_hash")return response({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
   if(url==="/auth/getcurrentuser"){
    reads++;return response({data:mode==="drift"&&reads===2?{...identity,org_id:"other-org"}:identity});
@@ -150,7 +172,7 @@ test("explicit tenant selection is roster evidence only across root, partner and
 test("reviewed connector and parser inventory candidates expose only bounded display fields",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
+ const args={origin,field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
  const paths={"connector.list":"/api/connectors","parser.list":"/api/cust_log/parsers"};
  const op=id=>({id,path:paths[id],method:"GET"});
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
@@ -161,7 +183,7 @@ test("reviewed connector and parser inventory candidates expose only bounded dis
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
   assert.equal(options.method,"GET");assert.equal(options.redirect,"error");
-  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/build_hash")return response({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
   if(url==="/auth/getcurrentuser")return response({data:identity});
   assert.ok(Object.values(paths).includes(url));calls++;
@@ -191,14 +213,14 @@ test("reviewed connector and parser inventory candidates expose only bounded dis
 test("reviewed IDS rule existence contract is boolean only and never a write",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,op:{id:"ids.custom.exists",path:"/api/custom-rules/exists",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
+ const args={origin,op:{id:"ids.custom.exists",path:"/api/custom-rules/exists",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  let active=true,value=true,calls=0;
  const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
    assert.equal(options.method,"GET");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(url,args.op.path);calls++;return response({data:{exists:value,extra:"discard"}});
@@ -214,7 +236,7 @@ test("reviewed IDS rule existence contract is boolean only and never a write",as
 test("case and report candidates use reviewed response envelopes and bounded display metadata",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
+ const args={origin,field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
  const paths={"case.list":"/api/cases?limit=50&include_details=false","report.config.list":"/api/report-configs"};
  const op=id=>({id,path:paths[id],method:"GET"});
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
@@ -225,7 +247,7 @@ test("case and report candidates use reviewed response envelopes and bounded dis
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
   assert.equal(options.method,"GET");assert.equal(options.redirect,"error");
-  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/build_hash")return response({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
   if(url==="/auth/getcurrentuser")return response({data:identity});
   assert.ok(Object.values(paths).includes(url));calls++;
@@ -254,7 +276,7 @@ test("case and report candidates use reviewed response envelopes and bounded dis
 test("detection list uses reviewed bounded read envelope and only display metadata",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,op:{id:"detection.list",path:"/api/dms/v2/detections?limit=50",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
+ const args={origin,op:{id:"detection.list",path:"/api/dms/v2/detections?limit=50",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  let active=true,mode="ok",calls=0;
  const row={detection_id:"fixture-id",name:"Fixture Detection",status:"Ready",type:"RULE",description:"discard"};
@@ -262,7 +284,7 @@ test("detection list uses reviewed bounded read envelope and only display metada
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
   assert.equal(options.method,"GET");assert.equal(options.redirect,"error");
-  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/build_hash")return response({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
   if(url==="/auth/getcurrentuser")return response({data:identity});
   assert.equal(url,args.op.path);calls++;
@@ -284,7 +306,7 @@ test("detection list uses reviewed bounded read envelope and only display metada
 test("sensor records project bounded observation buckets, not raw nested records",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,op:{id:"sensor.record",path:"/api/get_sensor_record",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
+ const args={origin,op:{id:"sensor.record",path:"/api/get_sensor_record",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  let active=true,mode="ok",calls=0;
  const row={key:"sensor-1",doc_count:42,last_timestamp:{hits:{hits:[{_source:{hidden:"discard"}}]}}};
@@ -292,7 +314,7 @@ test("sensor records project bounded observation buckets, not raw nested records
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
    assert.equal(options.method,"GET");assert.equal(options.redirect,"error");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    calls++;
@@ -336,7 +358,7 @@ test("sensor records project bounded observation buckets, not raw nested records
 test("bound user preference candidate reads only root locale display fields",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,op:{id:"user.preferences",path:"/api/user-settings",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
+ const args={origin,op:{id:"user.preferences",path:"/api/user-settings",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  let active=true,mode="ok",calls=0;
  const locale={timezone:"Asia/Seoul",language:"ko",use24HourTime:true,startOfWeek:1,extra:"discard"};
@@ -344,7 +366,7 @@ test("bound user preference candidate reads only root locale display fields",asy
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
    assert.equal(options.method,"GET");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(url,args.op.path);calls++;
@@ -366,13 +388,13 @@ test("bound user preference candidate reads only root locale display fields",asy
 test("recent event candidate sends only one fixed bounded native read query",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,op:{id:"event.recent",path:"/api/asset_events",method:"POST"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
+ const args={origin,op:{id:"event.recent",path:"/api/asset_events",method:"POST"},field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,null]))};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  let active=true,mode="ok",calls=0,window;
  const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash"){assert.equal(options.method,"GET");return response({data:"fixture-build"});}
+   if(url==="/auth/build_hash"){assert.equal(options.method,"GET");return response({data:"1d34e22e"});}
    if(url==="/auth/is_authenticated"){assert.equal(options.method,"GET");return response({isAuthenticated:active});}
    if(url==="/auth/getcurrentuser"){assert.equal(options.method,"GET");return response({data:identity});}
    assert.equal(url,args.op.path);assert.equal(options.method,"POST");assert.equal(options.credentials,"same-origin");assert.equal(options.redirect,"error");calls++;
@@ -404,7 +426,7 @@ test("recent event candidate sends only one fixed bounded native read query",asy
 test("enrichment reads only fixed types for the authenticated tenant and returns counts",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,op:{id:"data.enrichment",path:"/api/enrich",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,identity.cust_id]))};
+ const args={origin,op:{id:"data.enrichment",path:"/api/enrich",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,identity.cust_id]))};
  const types=["dns_tracking","private_ip_ranges","custom_geo"];
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  let mode="ok",active=true,calls=[];
@@ -412,7 +434,7 @@ test("enrichment reads only fixed types for the authenticated tenant and returns
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
   assert.equal(options.method,"GET");assert.equal(options.credentials,"same-origin");assert.equal(options.redirect,"error");
-  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/build_hash")return response({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
   if(url==="/auth/getcurrentuser")return response({data:identity});
   assert.ok(types.map(t=>"/api/enrich/"+t+"?cust_id=tenant-a").includes(url));calls.push(url);
@@ -463,14 +485,14 @@ test("structured event search validates parameters and retains native scope",asy
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const end=Date.now()-1000,start=end-3600000,parameters={start,end,limit:2,offset:4,min_score:70};
- const args={origin,op:{id:"event.search",path:"/api/asset_events",method:"POST"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,identity.cust_id])),parameters};
+ const args={origin,op:{id:"event.search",path:"/api/asset_events",method:"POST"},field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,identity.cust_id])),parameters};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  let mode="ok",active=true,calls=0,allCalls=0;
  const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
    allCalls++;
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(url,args.op.path);assert.equal(options.method,"POST");calls++;
@@ -502,13 +524,13 @@ test("phishing license usage projects only counts from the bound organization",a
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const path="/api/license/usage/tenants?license_type=phishing_email_users";
- const args={origin,op:{id:"license.phishing_usage",path,method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,null]))};
+ const args={origin,op:{id:"license.phishing_usage",path,method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,null]))};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  let org="org-a",active=true;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:active});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    assert.equal(url,path);assert.equal(options.method,"GET");
@@ -529,13 +551,13 @@ test("receiver list uses native tenant scope and drops receiver configuration",a
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const path="/api/receivers";
- const args={origin,op:{id:"receiver.list",path,method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,identity.cust_id]))};
+ const args={origin,op:{id:"receiver.list",path,method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,identity.cust_id]))};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  let tenant="tenant-a",calls=0,missing=false;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    calls++;assert.equal(options.method,"GET");
@@ -603,13 +625,13 @@ test("native DHCP update is tenant-bound, verifies readback, and never retries",
  const identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const args={origin,op:{id:"system.dhcp_lease_period.update",method:"PUT",path},field:"trusted_binding",expected:identity.name,
-   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,identity.cust_id])),parameters:{expected:73,value:74}};
+   approvedBuilds,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,null,identity.cust_id])),parameters:{expected:73,value:74}};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  let saved=73,writes=0,mode="ok";
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(options.method==="GET"){
@@ -637,7 +659,7 @@ test("native DHCP update is tenant-bound, verifies readback, and never retries",
 test("DHCP write adapter requires an explicit trusted opt-in",async()=>{
  const origin="https://fixture.invalid",binding="a".repeat(64),parameters={expected:73,value:74};
  const page={url:()=>origin+"/home",evaluate:async(fn,args)=>{
-   assert.equal(fn,browserRead);
+   assert.equal(fn,evaluateRead);
    assert.deepEqual(args.op,{id:"system.dhcp_lease_period.update",path:"/api/system-config/dhcp_lease_period",method:"PUT"});
    assert.equal(args.binding,binding);assert.deepEqual(args.parameters,parameters);
    return {status:"OK",data:{val_num:74}};
@@ -653,14 +675,14 @@ test("saved-query rename sends only the name and verifies the saved definition",
  const origin="https://fixture.invalid",path="/api/queries",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const args={origin,op:{id:"query.saved.rename",method:"PUT",path},field:"trusted_binding",expected:identity.name,
-   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{id:"q1",expected:" Before ",name:" After "}};
+   approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{id:"q1",expected:" Before ",name:" After "}};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const saved={id:"q1",type:"query",name:"Before",cust_id:"tenant-a",conditions:{operator:"and",items:["first","second"]}};
  let writes=0,mode="denied";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    assert.equal(url,path+"/q1");
@@ -689,7 +711,7 @@ test("saved-query rename sends only the name and verifies the saved definition",
 test("saved-query rename adapter requires its own trusted opt-in",async()=>{
  const origin="https://fixture.invalid",binding="a".repeat(64),parameters={id:"q1",expected:"Before",name:"After"};
  const page={url:()=>origin+"/home",evaluate:async(fn,args)=>{
-   assert.equal(fn,browserRead);
+   assert.equal(fn,evaluateRead);
    assert.deepEqual(args.op,{id:"query.saved.rename",path:"/api/queries",method:"PUT"});
    assert.equal(args.binding,binding);assert.deepEqual(args.parameters,parameters);
    return {status:"OK",data:{id:"q1",name:"After"}};
@@ -704,13 +726,13 @@ test("saved-query create posts one structured condition and verifies native read
  const origin="https://fixture.invalid",path="/api/queries",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const args={origin,op:{id:"query.saved.create",path,method:"POST"},field:"trusted_binding",expected:identity.name,
-   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{name:" Fixture query ",event_type:"fixture_event"}};
+   approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{name:" Fixture query ",event_type:"fixture_event"}};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  let mode="duplicate",writes=0,saved;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url===path+"?cust_id=tenant-a")return json({data:mode==="duplicate"?[{name:"Fixture query",cust_id:"tenant-a",type:"query"}]:[]});
@@ -730,7 +752,7 @@ test("saved-query create posts one structured condition and verifies native read
    mode="ok";
    const planned=await browserRead({...args,nativePlan:true,nativeCreationInspection:true});
    assert.equal(planned.status,"NATIVE_PLAN");assert.equal(planned.data.tenant_id,"tenant-a");
-   assert.equal(planned.data.organization_id,"default-organization");assert.equal(planned.data.build_revision,args.buildDigest);
+   assert.equal(planned.data.organization_id,"default-organization");assert.equal(planned.data.build_revision,buildDigest);
    assert.equal(planned.data.body.name,"Fixture query");assert.equal(writes,0);
    assert.deepEqual(await browserRead({...args,nativeCreationInspection:true}),{status:"INVALID_INPUT"});
    assert.deepEqual(await browserRead({...args,nativePlan:true,nativeCreationInspection:true,nativeEffect:"marker"}),{status:"INVALID_INPUT"});
@@ -745,7 +767,7 @@ test("saved-query create posts one structured condition and verifies native read
 test("saved-query create requires an independent trusted adapter opt-in",async()=>{
  const origin="https://fixture.invalid",binding="a".repeat(64),parameters={name:"Fixture query",event_type:"fixture_event"};
  const page={url:()=>origin+"/home",evaluate:async(fn,args)=>{
-   assert.equal(fn,browserRead);
+   assert.equal(fn,evaluateRead);
    assert.deepEqual(args.op,{id:"query.saved.create",path:"/api/queries",method:"POST"});
    assert.equal(args.binding,binding);assert.deepEqual(args.parameters,parameters);
    return {status:"OK",data:{id:"q1",name:parameters.name}};
@@ -761,7 +783,7 @@ test("custom dashboard create verifies the tenant and saved blank layout",async(
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const args={origin,op:{id:"dashboard.custom.create",path,method:"POST"},field:"trusted_binding",expected:identity.name,
-   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{name:"Fixture dashboard"}};
+   approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{name:"Fixture dashboard"}};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  let mode="duplicate",writes=0,saved;
@@ -771,7 +793,7 @@ test("custom dashboard create verifies the tenant and saved blank layout",async(
  const widget=placement=>({...placement,templateID:placement.id,chart_title:"Fixture chart",chart_type:"counter",type:"custom"});
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url==="/api/custom_objects/chart/chart-1"+scope)return json({data:{id:chart.id,name:"Fixture chart",object_type:"chart",cust_id:mode==="foreign"?"other":"tenant-a",data:{chart_type:"counter"}}});
@@ -821,7 +843,7 @@ test("custom dashboard create verifies the tenant and saved blank layout",async(
 test("custom dashboard create requires an independent trusted adapter opt-in",async()=>{
  const origin="https://fixture.invalid",binding="a".repeat(64),parameters={name:"Fixture dashboard"};
  const page={url:()=>origin+"/home",evaluate:async(fn,args)=>{
-   assert.equal(fn,browserRead);
+   assert.equal(fn,evaluateRead);
    assert.deepEqual(args.op,{id:"dashboard.custom.create",path:"/api/custom_objects/dashboard",method:"POST"});
    assert.equal(args.binding,binding);assert.deepEqual(args.parameters,parameters);
    return {status:"FORBIDDEN"};
@@ -838,7 +860,7 @@ test("dashboard chart move preserves saved content and authorization metadata",a
  const placement={...expected,col_start:2,col_end:4};
  const grid={x:0,y:0,w:4,h:2},movedGrid={...grid,x:6};
  const args={origin,op:{id:"dashboard.custom.move_chart",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
-   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{id:"d1",chart_id:"c1",expected,placement}};
+   approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters:{id:"d1",chart_id:"c1",expected,placement}};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const original={id:"d1",object_type:"dashboard",cust_id:"tenant-a",name:"Dashboard",acls:[{subject_type:"user"}],
@@ -846,7 +868,7 @@ test("dashboard chart move preserves saved content and authorization metadata",a
  let saved=structuredClone(original),mode="denied",writes=0;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    assert.equal(url,target);
@@ -882,7 +904,7 @@ test("dashboard chart move preserves saved content and authorization metadata",a
 test("dashboard chart move requires an independent trusted opt-in",async()=>{
  const origin="https://fixture.invalid",binding="a".repeat(64);
  const page={url:()=>origin+"/home",evaluate:async(fn,args)=>{
-   assert.equal(fn,browserRead);
+   assert.equal(fn,evaluateRead);
    assert.deepEqual(args.op,{id:"dashboard.custom.move_chart",path:"/api/custom_objects/dashboard",method:"PUT"});
    assert.equal(args.binding,binding);
    return {status:"FORBIDDEN"};
@@ -897,13 +919,13 @@ test("native text chart creation verifies stored title and plain text without re
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const parameters={title:"Fixture text",text:"First line\nSecond line"};
  const args={origin,op:{id:"chart.text.create",path,method:"POST"},field:"trusted_binding",expected:identity.name,
-   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
+   approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  let saved,writes=0,mode="denied";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(saved&&url===path+"/"+saved.id+"?cust_id=tenant-a")return json({data:mode==="mismatch"?{...saved,cust_id:"other"}:saved});
@@ -921,7 +943,7 @@ test("native text chart creation verifies stored title and plain text without re
    mode="mismatch";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
    mode="ok";const result=await browserRead(args);
    assert.deepEqual(result,{status:"OK",data:{id:saved.id,title:parameters.title}});
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest:args.buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowTextChartCreate:true}),identity.name));
    const bound=await proof.createTextChartCandidate(parameters);
@@ -935,7 +957,7 @@ test("native text chart creation verifies stored title and plain text without re
 test("text chart creation requires a separate trusted adapter opt-in",async()=>{
  const origin="https://fixture.invalid",binding="a".repeat(64),parameters={title:"Fixture",text:"Plain text"};
  const page={url:()=>origin+"/home",evaluate:async(fn,args)=>{
-   assert.equal(fn,browserRead);
+   assert.equal(fn,evaluateRead);
    assert.deepEqual(args.op,{id:"chart.text.create",path:"/api/custom_objects/chart",method:"POST"});
    assert.equal(args.binding,binding);assert.deepEqual(args.parameters,parameters);
    return {status:"FORBIDDEN"};
@@ -948,14 +970,14 @@ test("text chart creation requires a separate trusted adapter opt-in",async()=>{
 test("view-filter clone uses the bound account inventory and verifies the saved copy",async()=>{
  const origin="https://fixture.invalid",path="/api/view_configs";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
- const digest=createHash("sha256").update("fixture-build").digest("hex");
+ const digest=createHash("sha256").update("1d34e22e").digest("hex");
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const source={_id:"source",ownerId:"u1",name:"Original",type:"table",context:"alerts",config:{visible:["name"]}};
  let mode="foreign",writes=0,saved;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    assert.equal(url,path);
@@ -966,7 +988,7 @@ test("view-filter clone uses the bound account inventory and verifies the saved 
    saved={...source,_id:"copy",name:"Copy",config:mode==="mismatch"?{}:source.config};
    return json({data:{_id:"copy"}},201);
  };
- const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest:digest})};
+ const page={url:()=>origin+"/home",evaluate:evaluateFixture};
  const proof=bindNativeIdentity(createReadProof(page,origin,{allowViewFilterClone:true}),identity.name);
  const input={id:"source",name:"Copy"};
  try{
@@ -983,14 +1005,14 @@ test("view-filter clone uses the bound account inventory and verifies the saved 
 test("view-filter rename preserves account-owned configuration and verifies the saved name",async()=>{
  const origin="https://fixture.invalid",path="/api/view_configs";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
- const digest=createHash("sha256").update("fixture-build").digest("hex");
+ const digest=createHash("sha256").update("1d34e22e").digest("hex");
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const original={_id:"source",ownerId:"u1",name:"Original",type:"table",context:"alerts",config:{visible:["name"]}};
  let saved=original,writes=0,mode="denied";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url===path&&options.method==="GET")return json({data:[saved]});
@@ -1000,7 +1022,7 @@ test("view-filter rename preserves account-owned configuration and verifies the 
    saved={...original,name:"Renamed",config:mode==="mismatch"?{}:original.config};
    return json({});
  };
- const page={url:()=>origin+"/home",evaluate:(fn,args)=>fn({...args,buildDigest:digest})};
+ const page={url:()=>origin+"/home",evaluate:evaluateFixture};
  const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
  const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowViewFilterRename:true}),identity.name));
  const input={id:"source",expected:"Original",name:"Renamed"};
@@ -1024,13 +1046,13 @@ test("native ATH creation verifies an inactive definition without actions",async
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const parameters={name:"Lab definition",query_id:"q1",interval_minutes:5,minimum_hits:2};
  const args={origin,op:{id:"ath.definition.create",path,method:"POST"},field:"trusted_binding",expected:identity.name,
-   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
+   approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  let mode="foreign",writes=0,saved;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url==="/api/queries/q1")return json({data:{id:"q1",type:"query",cust_id:mode==="foreign"?"other":"tenant-a"}});
@@ -1069,7 +1091,7 @@ test("native ATH creation verifies an inactive definition without actions",async
    mode="denied";assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
    mode="active";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
    mode="ok";assert.deepEqual(await browserRead(args),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false}});
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest:args.buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).createAthDefinition,undefined);
    assert.equal(createReadProof(page,origin,{allowAthCreate:true}).updateAthSchedule,undefined);
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
@@ -1093,7 +1115,7 @@ test("ATH schedule plan fences query revision and reconciles a lost response wit
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const parameters={id:"ath-1",name:"Lab definition",query_id:"q1",interval_minutes:8,minimum_hits:2,expected_minutes:5};
  const args={origin,op:{id:"ath.definition.schedule",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
-   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
+   approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
  const body=minutes=>{
    const interval=minutes+"m",scheduled="{{ctx.trigger.scheduled_time}}";
    const conf={input:{search:{indices:["aella-ser-*"],reference:"q1",aggs:{},
@@ -1108,7 +1130,7 @@ test("ATH schedule plan fences query revision and reconciles a lost response wit
  let saved=body(5),query={id:"q1",type:"query",cust_id:"tenant-a",conditions:{fixture:"before"}},writes=0,mode="lost";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url==="/api/queries/q1")return json({data:query});
@@ -1125,7 +1147,7 @@ test("ATH schedule plan fences query revision and reconciles a lost response wit
    const plan=await browserRead({...args,nativePlan:true});
    assert.equal(plan.status,"NATIVE_PLAN");
    assert.match(plan.data.query_revision,/^[a-f0-9]{64}$/);
-   assert.equal(plan.data.build_revision,args.buildDigest);
+   assert.equal(plan.data.build_revision,buildDigest);
    assert.equal(plan.data.tenant_id,"tenant-a");
    assert.equal(plan.data.organization_id,"default-organization");
    assert.equal(writes,0);
@@ -1160,7 +1182,7 @@ test("ATH schedule plan fences query revision and reconciles a lost response wit
    assert.deepEqual(await browserRead(execute),{status:"OUTCOME_UNKNOWN"});
    assert.equal(writes,1);
    assert.deepEqual(await browserRead(recovery),{status:"OK",data:{id:"ath-1",name:parameters.name,active:false,
-     interval_minutes:8,query_revision:revision,build_revision:args.buildDigest,tenant_id:"tenant-a",organization_id:"default-organization"}});
+     interval_minutes:8,query_revision:revision,build_revision:buildDigest,tenant_id:"tenant-a",organization_id:"default-organization"}});
    assert.equal(writes,1);
    const committed=structuredClone(saved);
    for(const extra of drift){
@@ -1201,7 +1223,7 @@ test("ATH schedule transport fault matrix: 5 classes x 200 distinct intents, no 
  const totals=Object.fromEntries(classes.map(key=>[key,0]));
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url==="/api/queries/q1")return json({data:query});
@@ -1236,7 +1258,7 @@ test("ATH schedule transport fault matrix: 5 classes x 200 distinct intents, no 
          cust_id:"tenant-a",tenants:["tenant-a"],tenant_grps:[],per_tenant:false,active:false}};
        const parameters={id,name,query_id:"q1",expected_minutes:5,interval_minutes:8,minimum_hits:2};
        const args={origin,op:{id:"ath.definition.schedule",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
-         buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
+         approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
        const plan=await browserRead({...args,nativePlan:true});
        assert.equal(plan.status,"NATIVE_PLAN",id);
        assert.equal(run.writes,0,id);
@@ -1248,7 +1270,7 @@ test("ATH schedule transport fault matrix: 5 classes x 200 distinct intents, no 
        // Recovery uses a GET-only observation. No write permit is provided.
        const witness=await browserRead({...args,nativeAthQueryRevision:revision,nativeAthReconcile:true});
        assert.deepEqual(witness,{status:"OK",data:{id,name,active:false,interval_minutes:8,query_revision:revision,
-         build_revision:args.buildDigest,tenant_id:"tenant-a",organization_id:"default-organization"}},id);
+         build_revision:buildDigest,tenant_id:"tenant-a",organization_id:"default-organization"}},id);
        assert.equal(run.writes,1,id);
        // Even a stale old-state preflight must refuse a new attempt.
        const stale=await browserRead({...args,nativePlan:true});
@@ -1268,13 +1290,13 @@ test("native sensor assignment writes one scoped device and verifies saved polic
  const expected={profile_id:"old",policy_group:"group-old"},assignment={profile_id:"new",policy_group:"group-new"};
  const parameters={id:"sensor-1",expected,assignment};
  const args={origin,op:{id:"sensor.profile.assign",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
-   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
+   approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  let mode="foreign",saved=expected,writes=0;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url==="/api/devices/sensor-1")return json({data:{engid:"sensor-1",hostname:"fixture-sensor",cust_id:mode==="foreign"?"other":"tenant-a",
@@ -1297,7 +1319,7 @@ test("native sensor assignment writes one scoped device and verifies saved polic
    assert.equal(writes,0);
    assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
    mode="mismatch";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest:args.buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).assignSensorProfile,undefined);
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowSensorAssignment:true}),identity.name));
@@ -1314,13 +1336,13 @@ test("native sensor profile creation verifies receiver ownership and saved membe
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const parameters={name:"Fixture profile",receiver_ids:["r1","r2"]};
  const args={origin,op:{id:"sensor.profile.create",path,method:"POST"},field:"trusted_binding",expected:identity.name,
-   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
+   approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","tenant",null,"tenant-a"])),parameters};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  let mode="foreign",writes=0,saved;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:mode==="rebound"?{...identity,user_id:"u2"}:identity});
    if(url==="/api/receivers"+query){
@@ -1348,7 +1370,7 @@ test("native sensor profile creation verifies receiver ownership and saved membe
    mode="denied";assert.deepEqual(await browserRead(args),{status:"FORBIDDEN"});
    mode="mismatch";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
    mode="repeated-readback";assert.deepEqual(await browserRead(args),{status:"OUTCOME_UNKNOWN"});
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest:args.buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin,{allowSensorAssignment:true}).createSensorProfile,undefined);
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowSensorProfileCreate:true}),identity.name));
@@ -1367,14 +1389,13 @@ test("native sensor profile creation verifies receiver ownership and saved membe
 test("private watchlist creation verifies typed tenant readback",async()=>{
  const origin="https://fixture.invalid",path="/api/lookups";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
- const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const parameters={name:"Fixture watchlist",type:"number",values:[1,2]};
  let mode="ok",saved,writes=0;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url===path+"/watch-1")return json({data:{...saved,cust_id:mode==="foreign"?"tenant-b":saved.cust_id,values:mode==="mismatch"?[1,1]:[2,1]}});
@@ -1386,7 +1407,7 @@ test("private watchlist creation verifies typed tenant readback",async()=>{
    saved={_id:"watch-1",...body};return json({data:{_id:saved._id}},201);
  };
  try{
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).createWatchlist,undefined);
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowWatchlistCreate:true}),identity.name));
@@ -1408,7 +1429,6 @@ test("private watchlist creation verifies typed tenant readback",async()=>{
 test("private watchlist rename checks prior name and verifies unchanged entries",async()=>{
  const origin="https://fixture.invalid",target="/api/lookups/watch-1";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
- const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const parameters={id:"watch-1",expected:"Old name",name:"New name"};
@@ -1416,7 +1436,7 @@ test("private watchlist rename checks prior name and verifies unchanged entries"
  let saved=initial,writes=0,mode="foreign";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    assert.equal(url,target);
@@ -1429,7 +1449,7 @@ test("private watchlist rename checks prior name and verifies unchanged entries"
    return json({data:saved});
  };
  try{
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowWatchlistRename:true}),identity.name));
    assert.deepEqual(await proof.renameWatchlistCandidate(parameters),{status:"FORBIDDEN"});
@@ -1453,7 +1473,7 @@ test("configured Watchlist value changes run only through the delta permit",asyn
  const origin="https://fixture.invalid";
  const calls=[];
  const page={url:()=>origin,evaluate:async(fn,args)=>{
-   assert.equal(fn,browserRead);
+   assert.equal(fn,evaluateRead);
    calls.push(args);
    return {status:args.nativePlan?"NATIVE_PLAN":"OK"};
  }};
@@ -1473,7 +1493,6 @@ test("configured Watchlist value changes run only through the delta permit",asyn
 test("private watchlist value update checks expected entries and saved values",async()=>{
  const origin="https://fixture.invalid",target="/api/lookups/watch-1";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
- const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const parameters={id:"watch-1",type:"string",expected:["old","keep"],values:["keep","new"]};
@@ -1481,7 +1500,7 @@ test("private watchlist value update checks expected entries and saved values",a
  let saved=initial,writes=0,mode="ok";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    assert.equal(url,target);
@@ -1494,7 +1513,7 @@ test("private watchlist value update checks expected entries and saved values",a
    return json({data:saved});
  };
  try{
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowWatchlistValuesUpdate:true}),identity.name));
    assert.deepEqual(await proof.updateWatchlistValuesCandidate({...parameters,values:["new","new"]}),{status:"INVALID_INPUT"});
@@ -1516,7 +1535,6 @@ test("private watchlist value update checks expected entries and saved values",a
 test("native sensor profile clone verifies visible configuration and blocks a masked key",async()=>{
  const origin="https://fixture.invalid",path="/api/sifter_policies",scope="?cust_id=tenant-a";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
- const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const source={id:"source",name:"Original",cust_id:"tenant-a",receiver_ids:["r1"],type:"",
@@ -1524,7 +1542,7 @@ test("native sensor profile clone verifies visible configuration and blocks a ma
  let mode="masked",writes=0,saved;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url===path+"/source"+scope)return json({data:{...source,
@@ -1541,7 +1559,7 @@ test("native sensor profile clone verifies visible configuration and blocks a ma
    return json({data:{id:saved.id}},201);
  };
  try{
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowSensorProfileClone:true}),identity.name));
    const parameters={source_id:"source",name:"Copy"};
@@ -1561,7 +1579,6 @@ test("native sensor profile clone verifies visible configuration and blocks a ma
 test("receiver create requires native root and verifies saved destination",async()=>{
  const origin="https://fixture.invalid",path="/api/receivers";
  const root={name:"fixture",user_id:"u1",user_role:"root"};
- const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location,oldDocument=globalThis.document;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const parameters={name:"Lab receiver",type:"json",host:"receiver.example",port:8889,transport:"https"};
@@ -1569,7 +1586,7 @@ test("receiver create requires native root and verifies saved destination",async
  globalThis.location={origin};
  globalThis.document={querySelector:()=>({getAttribute:()=>mode==="saas"?"true":"false"})};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:mode==="tenant"?{...root,user_role:"tenant",cust_id:"tenant-a"}:root});
    if(url===path+"/new-receiver")return json({data:{...saved,port:mode==="mismatch"?8888:saved.port}});
@@ -1583,7 +1600,7 @@ test("receiver create requires native root and verifies saved destination",async
    return json({data:saved},201);
  };
  try{
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    const newProof=()=>bindNativeIdentity(createReadProof(page,origin,{allowReceiverCreate:true}),root.name);
    assert.deepEqual(await newProof().createReceiverCandidate(parameters),{status:"FORBIDDEN"});
    mode="saas";assert.deepEqual(await newProof().createReceiverCandidate(parameters),{status:"FORBIDDEN"});
@@ -1609,14 +1626,13 @@ test("receiver create requires native root and verifies saved destination",async
 test("native log source creation verifies saved parser routing and tenant",async()=>{
  const origin="https://fixture.invalid",path="/api/logfwd_ingestion_ports";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
- const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const parameters={addresses:["192.0.2.1","192.0.2.2"],ingestion_port:6514,parser_port:5523,parser_port_name:"AIX",tls:true,udp:true};
  let saved,writes=0,mode="denied";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url===path+"?cust_id=tenant-a")return json({data:saved?[{...saved,cust_id:mode==="foreign"?"other":saved.cust_id}]:[]});
@@ -1628,7 +1644,7 @@ test("native log source creation verifies saved parser routing and tenant",async
    return json({data:saved},201);
  };
  try{
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowLogSourceCreate:true}),identity.name));
    assert.deepEqual(await proof.createLogSourceCandidate({...parameters,tls:false}),{status:"INVALID_INPUT"});
@@ -1649,7 +1665,6 @@ test("native log source creation verifies saved parser routing and tenant",async
 test("log source parser update preserves routing fields and verifies saved parser",async()=>{
  const origin="https://fixture.invalid",path="/api/logfwd_ingestion_ports";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
- const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const parameters={id:"log-1",expected_port:5523,expected_name:"AIX",parser_port:5568,parser_port_name:"Versa"};
@@ -1658,7 +1673,7 @@ test("log source parser update preserves routing fields and verifies saved parse
  let saved=original,writes=0,mode="foreign";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url===path+"?cust_id=tenant-a")return json({data:[{...saved,cust_id:mode==="foreign"?"other":"tenant-a"}]});
@@ -1670,7 +1685,7 @@ test("log source parser update preserves routing fields and verifies saved parse
    return json({data:[saved]});
  };
  try{
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowLogSourceParserUpdate:true}),identity.name));
    assert.deepEqual(await proof.updateLogSourceParserCandidate(parameters),{status:"FORBIDDEN"});
@@ -1692,7 +1707,6 @@ test("log source parser update preserves routing fields and verifies saved parse
 test("native notification update verifies one flag and retains recipients",async()=>{
  const origin="https://fixture.invalid",path="/api/system-config/system_notification";
  const identity={name:"fixture",user_id:"u1",user_role:"root"};
- const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const parameters={flag:"license_expiring",expected:false,value:true};
@@ -1700,7 +1714,7 @@ test("native notification update verifies one flag and retains recipients",async
  let saved=prior,writes=0,mode="stale";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url===path+"?cust_id=all-tenants")return json({data:{key:"system_notification",cust_id:"all-tenants",val_str:JSON.stringify(saved)}});
@@ -1716,7 +1730,7 @@ test("native notification update verifies one flag and retains recipients",async
    return json({data:{}});
  };
  try{
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowNotificationFlagUpdate:true}),identity.name));
    assert.deepEqual(await proof.updateNotificationFlagCandidate({...parameters,flag:"recipients"}),{status:"INVALID_INPUT"});
@@ -1741,7 +1755,6 @@ test("native notification update verifies one flag and retains recipients",async
 test("notification recipient update preserves native representation and verifies saved recipients",async()=>{
  const origin="https://fixture.invalid",path="/api/system-config/system_notification";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
- const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const parameters={expected:["old@example.invalid"],recipients:["new@example.invalid","next@example.invalid"]};
@@ -1749,7 +1762,7 @@ test("notification recipient update preserves native representation and verifies
  let saved=arrayMode,writes=0,mode="denied";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url===path+"?cust_id=tenant-a")return json({data:{key:"system_notification",cust_id:"tenant-a",val_str:JSON.stringify(saved)}});
@@ -1763,7 +1776,7 @@ test("notification recipient update preserves native representation and verifies
    return json({data:{}});
  };
  try{
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowNotificationRecipientsUpdate:true}),identity.name));
    assert.deepEqual(await proof.updateNotificationRecipientsCandidate({...parameters,recipients:["invalid"]}),{status:"INVALID_INPUT"});
@@ -1794,7 +1807,6 @@ test(`${fixture.type} verifies the complete saved tenant list`,async()=>{
  const {type,field,count,op,option,method}=fixture;
  const origin="https://fixture.invalid",path="/api/enrich/"+type;
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
- const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const parameters={[field]:[fixture.entry]};
@@ -1802,7 +1814,7 @@ test(`${fixture.type} verifies the complete saved tenant list`,async()=>{
  let saved=existing,writes=0,mode="denied";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url===path+"?cust_id=tenant-a")return json({data:[{cust_id:"tenant-a",[field]:saved}]});
@@ -1814,7 +1826,7 @@ test(`${fixture.type} verifies the complete saved tenant list`,async()=>{
    return new Response("OK",{status:200});
  };
  try{
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{[option]:true}),identity.name));
    assert.deepEqual(await proof[method]({[field]:[fixture.invalid]}),{status:"INVALID_INPUT"});
@@ -1835,14 +1847,13 @@ test(`${fixture.type} verifies the complete saved tenant list`,async()=>{
 test("Custom Geo creation checks coordinates and reads back the tenant override",async()=>{
  const origin="https://fixture.invalid",path="/api/enrich/custom_geo";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
- const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const parameters={ip:"2001:db8::1",latitude:0,longitude:-40,city:"Fixture"};
  let saved=[],writes=0,mode="denied";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url===path+"?cust_id=tenant-a")return json({data:saved});
@@ -1855,7 +1866,7 @@ test("Custom Geo creation checks coordinates and reads back the tenant override"
    return new Response("OK",{status:200});
  };
  try{
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowCustomGeoCreate:true}),identity.name));
    assert.deepEqual(await proof.createCustomGeoOverrideCandidate({...parameters,latitude:91}),{status:"INVALID_INPUT"});
@@ -1881,7 +1892,6 @@ test("Custom Geo creation checks coordinates and reads back the tenant override"
 test("Custom Geo coordinates update checks prior location and preserves metadata",async()=>{
  const origin="https://fixture.invalid",path="/api/enrich/custom_geo";
  const identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a"};
- const buildDigest=createHash("sha256").update("fixture-build").digest("hex");
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=body=>new Response(JSON.stringify(body),{headers:{"content-type":"application/json"}});
  const parameters={ip:"2001:db8::1",expected_latitude:10,expected_longitude:20,latitude:30,longitude:40};
@@ -1889,7 +1899,7 @@ test("Custom Geo coordinates update checks prior location and preserves metadata
  let saved=initial,writes=0,mode="mismatch";
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return json({data:"fixture-build"});
+   if(url==="/auth/build_hash")return json({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return json({data:identity});
    if(url===path+"?cust_id=tenant-a")return json({data:[saved]});
@@ -1910,7 +1920,7 @@ test("Custom Geo coordinates update checks prior location and preserves metadata
    return new Response("OK",{status:200});
  };
  try{
-   const page={url:()=>origin+"/home",evaluate:(fn,input)=>fn({...input,buildDigest})};
+   const page={url:()=>origin+"/home",evaluate:evaluateFixture};
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
    const proof=lifecycle.wrapProof(bindNativeIdentity(createReadProof(page,origin,{allowCustomGeoUpdate:true}),identity.name));
    assert.deepEqual(await proof.updateCustomGeoCoordinatesCandidate({...parameters,expected_longitude:19}),{status:"CONFLICT"});
@@ -1981,7 +1991,7 @@ test("connector activation checks identity, tenant, unique native target and sav
  globalThis.fetch=async(url,options)=>{
    assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
    if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
    if(url==="/api/connectors/"+row._id){
@@ -2002,7 +2012,7 @@ test("connector activation checks identity, tenant, unique native target and sav
    return response({data:"success"});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).activateConnector,undefined);
    assert.throws(()=>operation("connector.activate"));
    const candidate=()=>bindNativeIdentity(createReadProof(page,origin,{allowConnectorActivate:true}),identity.name);
@@ -2051,7 +2061,7 @@ test("report schedule uses an approved tenant destination and verifies saved del
  globalThis.fetch=async(url,options)=>{
    assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
    if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
    if(url==="/api/custom_objects/dashboard/dashboard-1?cust_id=tenant-a"){
@@ -2080,7 +2090,7 @@ test("report schedule uses an approved tenant destination and verifies saved del
    return response({data:stored});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).createReportSchedule,undefined);
    assert.throws(()=>operation("report.schedule.create"));
    const approvedReportDestinations=[{cust_id:"tenant-a",email:address},{cust_id:"other",email:"other@example.invalid"}];
@@ -2129,7 +2139,7 @@ test("IDS network update uses native presets and preserves the rest of the senso
  globalThis.fetch=async(url,options)=>{
    assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:signedIn});
    if(url==="/auth/getcurrentuser")return signedIn?response({data:identity}):response({},401);
    if(url==="/api/sifter_policies/profile-1?cust_id=tenant-a"){
@@ -2150,7 +2160,7 @@ test("IDS network update uses native presets and preserves the rest of the senso
    return response({data:{id:body.id}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateSensorIdsNetworks,undefined);
    assert.throws(()=>operation("sensor.ids.networks.update"));
    const proof=createReadProof(page,origin,{allowSensorIdsNetworks:true});
@@ -2209,7 +2219,7 @@ test("log filter creation resolves the tenant and source, then verifies unassign
  globalThis.fetch=async(url,options)=>{
    assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:signedIn});
    if(url==="/auth/getcurrentuser")return signedIn?
      response({data:mode==="tenant"?{...identity,user_role:"tenant",cust_id:"tenant-a"}:identity}):response({},401);
@@ -2240,7 +2250,7 @@ test("log filter creation resolves the tenant and source, then verifies unassign
    return response({data:stored});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).createLogFilter,undefined);
    assert.throws(()=>operation("log_filter.create"));
    const proof=createReadProof(page,origin,{allowLogFilterCreate:true});
@@ -2287,7 +2297,7 @@ test("Cluster Health rule creation verifies the organization rule and configured
  globalThis.fetch=async(url,options)=>{
    assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:signedIn});
    if(url==="/auth/getcurrentuser")return signedIn?response({data:mode==="tenant"?
      {...identity,user_role:"tenant",cust_id:"tenant-a"}:identity}):response({},401);
@@ -2311,7 +2321,7 @@ test("Cluster Health rule creation verifies the organization rule and configured
    return response({data:saved});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).createClusterHealthRule,undefined);
    assert.throws(()=>operation("system_action.cluster_health.create"));
    const candidate=()=>bindNativeIdentity(createReadProof(page,origin,{allowClusterHealthRuleCreate:true}),identity.name);
@@ -2354,7 +2364,7 @@ test("Auto Triage rename preserves scope, credentials and operational configurat
  globalThis.fetch=async(url,options)=>{
    assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
    if(url==="/auth/getcurrentuser")return active?response({data:identity}):response({},401);
    if(url===path+"?cust_id=tenant-a"){
@@ -2376,7 +2386,7 @@ test("Auto Triage rename preserves scope, credentials and operational configurat
    return response({data:saved});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).renameAutoTriage,undefined);
    assert.throws(()=>operation("auto_triage.rename"));
    const bind=()=>bindNativeIdentity(createReadProof(page,origin,{allowAutoTriageRename:true}),identity.name);
@@ -2425,7 +2435,7 @@ test("detection profile writes verify settings and preserve tenant assignments",
  globalThis.fetch=async(url,options)=>{
    assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
    if(url==="/auth/getcurrentuser")return active?response({data:mode==="tenant"?
      {...identity,user_role:"tenant",cust_id:"tenant-a"}:identity}):response({},401);
@@ -2462,7 +2472,7 @@ test("detection profile writes verify settings and preserve tenant assignments",
    return response({data:{_id:profile._id}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).createDetectionProfile,undefined);
    assert.equal(createReadProof(page,origin).updateDetectionPreference,undefined);
    assert.equal(createReadProof(page,origin).renameDetectionProfile,undefined);
@@ -2537,7 +2547,7 @@ test("saved query test uses native execution and returns scoped match evidence o
  globalThis.fetch=async(url,options)=>{
    assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
    if(url==="/auth/getcurrentuser")return active?response({data:identity}):response({},401);
    if(url==="/api/queries/query-1"){
@@ -2574,7 +2584,7 @@ test("saved query test uses native execution and returns scoped match evidence o
    return response({data:{total:7,results:[{_source:row}]}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    const candidate=()=>bindNativeIdentity(createReadProof(page,origin),identity.name);
    assert.throws(()=>operation("query.saved.test"));
    for(const [scenario,status,count] of [["ok","OK",1],["zero","OK",1],["denied","FORBIDDEN",1],["lost","AUTH_REQUIRED",1],
@@ -2619,7 +2629,7 @@ test("syslog verification checks the parser and normalized sample without releas
  globalThis.fetch=async(url,options)=>{
    assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
    if(url==="/auth/getcurrentuser")return active?response({data:identity}):response({},401);
    assert.equal(url,path);
@@ -2646,7 +2656,7 @@ test("syslog verification checks the parser and normalized sample without releas
 
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    const candidate=()=>bindNativeIdentity(createReadProof(page,origin),identity.name);
    assert.throws(()=>operation("ingestion.syslog.verify"));
    for(const [scenario,sample] of [["match","normalized_match"],["parse-error","parser_error"],["empty","not_observed"]]){
@@ -2698,7 +2708,7 @@ test("adding log source addresses preserves routing and verifies the full saved 
  globalThis.fetch=async(url,options)=>{
    assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
    if(url==="/auth/getcurrentuser")return active?response({data:identity}):response({},401);
    if(url===path+"?cust_id=tenant-a"){
@@ -2718,7 +2728,7 @@ test("adding log source addresses preserves routing and verifies the full saved 
    return response({data:[saved]});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).addLogSourceAddresses,undefined);
    assert.throws(()=>operation("log_source.addresses.add"));
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
@@ -2773,7 +2783,7 @@ test("built-in parser activation checks native success and stable identity witho
  globalThis.fetch=async(url,options)=>{
    assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
    if(url==="/auth/getcurrentuser")return active?response({data:mode==="tenant"?
      {...identity,user_role:"tenant",cust_id:"tenant-a"}:identity}):response({},401);
@@ -2798,7 +2808,7 @@ test("built-in parser activation checks native success and stable identity witho
      summary:{total:1,success_count:1,failure_count:0}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).activateBuiltinParser,undefined);
    assert.throws(()=>operation("parser.builtin.activate"));
    const candidate=()=>bindNativeIdentity(createReadProof(page,origin,{allowBuiltinParserActivate:true}),identity.name);
@@ -2849,7 +2859,7 @@ test("custom traffic application creation verifies native criteria and no assign
  globalThis.fetch=async(url,options)=>{
    assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:mode==="tenant"?
      {...identity,user_role:"tenant",cust_id:"tenant-a"}:identity});
@@ -2875,7 +2885,7 @@ test("custom traffic application creation verifies native criteria and no assign
    return response({data:saved});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).createTrafficApplication,undefined);
    assert.throws(()=>operation("traffic.application.create"));
    const candidate=()=>bindNativeIdentity(createReadProof(page,origin,{allowTrafficApplicationCreate:true}),identity.name);
@@ -2920,7 +2930,7 @@ test("traffic group creation and updates verify tenant-visible applications and 
  globalThis.fetch=async(url,options)=>{
    assertFixtureRedirect(url,options);
    assert.equal(options.credentials,"same-origin");
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:active});
    if(url==="/auth/getcurrentuser")return active?response({data:mode==="tenant"?
      {...identity,user_role:"tenant",cust_id:"tenant-a"}:identity}):response({},401);
@@ -2949,7 +2959,7 @@ test("traffic group creation and updates verify tenant-visible applications and 
    return response({data:{_id:original._id}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:sha("fixture-build")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).createTrafficGroup,undefined);
    assert.equal(createReadProof(page,origin).updateTrafficGroup,undefined);
    assert.throws(()=>operation("traffic.group.create"));
@@ -2996,7 +3006,7 @@ test("email recipient creation uses native tenant scope and verifies the stored 
  let mode,posts,stored,role;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:{...identity,user_role:role}});
    assert.equal(options.redirect,"error");
@@ -3022,7 +3032,7 @@ test("email recipient creation uses native tenant scope and verifies the stored 
    return response({data:{_id:row._id}},201);
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).createEmailRecipient,undefined);
    assert.throws(()=>operation("recipient.email.create"));
    const proof=createReadProof(page,origin,{allowEmailRecipientCreate:true});
@@ -3074,7 +3084,7 @@ test("AD connector test resolves the saved target and projects only connectivity
  let mode,tests,loggedIn;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
    if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
    assert.equal(options.credentials,"same-origin");
@@ -3102,7 +3112,7 @@ test("AD connector test resolves the saved target and projects only connectivity
    return response({data:{status,log:"private LDAP response",msg:"private destination"}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).testAdConnector,undefined);
    assert.throws(()=>operation("connector.ad.test"));
    const proof=createReadProof(page,origin,{allowAdConnectorTest:true});
@@ -3148,7 +3158,7 @@ test("connector log filter update preserves saved configuration and verifies nat
  let mode,stored,updates,details,loggedIn;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
    if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
    assert.equal(options.redirect,"error");
@@ -3189,7 +3199,7 @@ test("connector log filter update preserves saved configuration and verifies nat
    return response({data:{conf:"ignored"}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateConnectorFilters,undefined);
    assert.throws(()=>operation("connector.filters.update"));
    const proof=createReadProof(page,origin,{allowConnectorFiltersUpdate:true});
@@ -3245,7 +3255,7 @@ test("JSON receiver endpoint update uses native transport configuration and veri
    }};
  }};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
    if(url==="/auth/getcurrentuser")return loggedIn?response({data:mode==="tenant"?{...root,user_role:"tenant"}:root}):response({},401);
    assert.equal(url,path);
@@ -3271,7 +3281,7 @@ test("JSON receiver endpoint update uses native transport configuration and veri
    return response({data:{id:stored.id}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateReceiverEndpoint,undefined);
    assert.throws(()=>operation("receiver.endpoint.update"));
    const proof=createReadProof(page,origin,{allowReceiverEndpointUpdate:true});
@@ -3323,7 +3333,7 @@ test("packet receiver uses a supported native sensor and verifies saved VXLAN se
  globalThis.location={origin};
  globalThis.document={querySelector:()=>({getAttribute:()=>mode==="saas"?"true":"false"})};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:root});
    assert.equal(options.redirect,"error");
@@ -3356,7 +3366,7 @@ test("packet receiver uses a supported native sensor and verifies saved VXLAN se
    return response({data:{id:stored.id}},201);
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    const proof=createReadProof(page,origin,{allowReceiverCreate:true});
    const invoke=parameters=>bindNativeIdentity(proof,root.name).createReceiverCandidate(parameters);
    for(const [scenario,status,count] of [
@@ -3400,7 +3410,7 @@ test("Data Analyzer receiver creation and reassignment use native analyzer assoc
  globalThis.location={origin};
  globalThis.document={querySelector:()=>({getAttribute:()=>mode==="saas"?"true":"false"})};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:root});
    assert.equal(options.redirect,"error");
@@ -3438,7 +3448,7 @@ test("Data Analyzer receiver creation and reassignment use native analyzer assoc
    return response({data:{id:stored.id}},writing==="create"?201:200);
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    const proof=createReadProof(page,origin,{allowReceiverCreate:true,allowReceiverEndpointUpdate:true});
    for(const action of ["create","update"]){
      writing=action;
@@ -3489,7 +3499,7 @@ test("modular sensor Log Forwarder settings preserve the rest of the active prof
  let mode,calls,stored,loggedIn;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
    if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
    assert.equal(options.credentials,"same-origin");
@@ -3520,7 +3530,7 @@ test("modular sensor Log Forwarder settings preserve the rest of the active prof
    return response({data:{id:row.id}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateSensorLogForwarder,undefined);
    assert.throws(()=>operation("sensor.profile.log_forwarder.update"));
    const proof=createReadProof(page,origin,{allowSensorLogForwarderUpdate:true});
@@ -3589,7 +3599,7 @@ test("sensor profile log filters use native IDs and preserve other profile setti
  let mode,calls,stored,reads,inventoryReads;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(options.credentials,"same-origin");
@@ -3625,7 +3635,7 @@ test("sensor profile log filters use native IDs and preserve other profile setti
    return response({data:{id:row.id}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateSensorLogFilters,undefined);
    assert.throws(()=>operation("sensor.profile.log_filters.update"));
    const proof=createReadProof(page,origin,{allowSensorLogFiltersUpdate:true});
@@ -3673,7 +3683,7 @@ test("DMS tenant assignment moves only selected tenants and verifies native memb
  let mode,puts,stored,loggedIn;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
    if(url==="/auth/getcurrentuser")return loggedIn?response({data:mode==="tenant"?{...root,user_role:"tenant"}:root}):response({},401);
    assert.equal(options.credentials,"same-origin");
@@ -3705,7 +3715,7 @@ test("DMS tenant assignment moves only selected tenants and verifies native memb
    return response({data:{}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).assignDetectionProfile,undefined);
    assert.throws(()=>operation("detection.profile.assign_tenants"));
    const proof=createReadProof(page,origin,{allowDetectionTenantAssignment:true});
@@ -3749,7 +3759,7 @@ test("alert suppression selects the deployed native scope and verifies saved set
  let mode,perProfile,calls,stored,loggedIn;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
    if(url==="/auth/getcurrentuser")return loggedIn?response({data:mode==="tenant"?{...root,user_role:"tenant"}:root}):response({},401);
    assert.equal(options.credentials,"same-origin");
@@ -3781,7 +3791,7 @@ test("alert suppression selects the deployed native scope and verifies saved set
    return response({data:{}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateAlertSuppression,undefined);
    assert.throws(()=>operation("detection.alert_suppression.update"));
    const proof=createReadProof(page,origin,{allowAlertSuppressionUpdate:true});
@@ -3839,7 +3849,7 @@ test("ATH preview evaluates only the saved query and hit threshold through the n
  let mode,tests;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(options.credentials,"same-origin");
@@ -3872,7 +3882,7 @@ test("ATH preview evaluates only the saved query and hit threshold through the n
      event_type:"fixture-event",timestamp:start,secrets:"discard"}}]:[]}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.throws(()=>operation("ath.query.preview"));
    const proof=createReadProof(page,origin);
    const invoke=()=>bindNativeIdentity(proof,identity.name).inspectInventoryCandidate("ath.query.preview",parameters);
@@ -3910,7 +3920,7 @@ test("ATH run history projects only scoped native manual or scheduled stage resu
  let mode;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(options.method,"GET");
@@ -3930,7 +3940,7 @@ test("ATH run history projects only scoped native manual or scheduled stage resu
    return response({data:{run_history,watch_status:[{private:"discard"}]}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.throws(()=>operation("ath.run.history"));
    const proof=createReadProof(page,origin);
    const invoke=kind=>bindNativeIdentity(proof,identity.name).inspectInventoryCandidate("ath.run.history",{id,kind});
@@ -3967,7 +3977,7 @@ test("saved counter creation and dashboard data rendering verify native configur
  let mode,stored,saves,renders;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(options.credentials,"same-origin");
@@ -4008,7 +4018,7 @@ test("saved counter creation and dashboard data rendering verify native configur
      data:{value:mode==="zero"?0:mode==="invalid-count"?"17":17,raw:"discard"}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).createCounterChart,undefined);
    assert.throws(()=>operation("chart.counter.create"));
    assert.throws(()=>operation("dashboard.counter.render"));
@@ -4061,7 +4071,7 @@ test("log source metadata upsert checks native scope and verifies label and tags
  let mode,writes,stored,loggedIn;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
    if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
    assert.equal(options.credentials,"same-origin");
@@ -4092,7 +4102,7 @@ test("log source metadata upsert checks native scope and verifies label and tags
    return response({data:{}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateLogSourceMetadata,undefined);
    assert.throws(()=>operation("enrichment.log_source_metadata.upsert"));
    const proof=createReadProof(page,origin,{allowLogSourceMetadataUpdate:true});
@@ -4140,7 +4150,7 @@ test("asset tag updates verify native scope and distinguish delayed readback",as
  let mode,puts,stored,loggedIn;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
    if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
    assert.equal(options.redirect,"error");
@@ -4163,7 +4173,7 @@ test("asset tag updates verify native scope and distinguish delayed readback",as
    return response({data:{id,tag:parameters.tags}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateAssetTags,undefined);
    assert.throws(()=>operation("asset.tags.update"));
    assert.throws(()=>operation("asset.tags.read"));
@@ -4214,7 +4224,7 @@ test("TIP feed enablement uses the native toggle and preserves saved configurati
  let mode,puts,stored,loggedIn;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
    if(url==="/auth/getcurrentuser"){
      const current=mode==="tenant"?{...identity,user_role:"tenant"}:
@@ -4241,7 +4251,7 @@ test("TIP feed enablement uses the native toggle and preserves saved configurati
    return response({data:{}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).enableTipFeed,undefined);
    assert.throws(()=>operation("tip.feed.enable"));
    const proof=createReadProof(page,origin,{allowTipFeedEnable:true});
@@ -4286,7 +4296,7 @@ test("TIP feed status returns observed ingestion time without exposing feed secr
  let mode,reads;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser"){
      const current=mode==="unlicensed"?{...identity,feature_flags:{enableTIP2:false}}:
@@ -4306,7 +4316,7 @@ test("TIP feed status returns observed ingestion time without exposing feed secr
    return response({data:[entry]});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.throws(()=>operation("tip.feed.status"));
    const proof=createReadProof(page,origin);
    const inspect=parameters=>bindNativeIdentity(proof,identity.name).inspectInventoryCandidate("tip.feed.status",parameters);
@@ -4355,7 +4365,7 @@ test("scheduled report time and day edits preserve native delivery configuration
  let mode,puts,stored,loggedIn,expectedUpdate={send_time:input.send_time},scheduleBaseline=report;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
    if(url==="/auth/getcurrentuser")return loggedIn?response({data:identity}):response({},401);
    assert.equal(url,path);
@@ -4379,7 +4389,7 @@ test("scheduled report time and day edits preserve native delivery configuration
    return response({data:{_id:report._id}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).rescheduleReport,undefined);
    assert.throws(()=>operation("report.schedule.reschedule"));
    const proof=createReadProof(page,origin,{approvedReportDestinations:[{cust_id:tenant,email:address}]});
@@ -4460,7 +4470,7 @@ test("self-managed AI settings update submits only the selected native field",as
    return {getAttribute:()=>mode==="saas"?"true":"false"};
  }};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
    if(url==="/auth/getcurrentuser"){
      const current=mode==="limited"||mode==="lost-privilege"&&puts>0?{...identity,profile_info:{name:"platform_admin"}}:
@@ -4489,7 +4499,7 @@ test("self-managed AI settings update submits only the selected native field",as
    return response({data:"updated"});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateOrganizationAiSetting,undefined);
    assert.throws(()=>operation("organization.ai_setting.update"));
    const proof=createReadProof(page,origin,{allowOrganizationAiSettings:true});
@@ -4538,7 +4548,7 @@ test("self-managed timezone saves the native UTC lag and verifies dedicated read
  globalThis.location={origin};
  globalThis.document={querySelector:()=>({getAttribute:()=>mode==="saas"?"true":"false"})};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    if(url==="/api/running_mode/deployment_mode")return response({data:"onprem"});
@@ -4560,7 +4570,7 @@ test("self-managed timezone saves the native UTC lag and verifies dedicated read
    return response({data:"updated"});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateSystemTimezone,undefined);
    assert.throws(()=>operation("system.timezone.update"));
    const proof=createReadProof(page,origin,{allowSystemTimezoneUpdate:true});
@@ -4605,7 +4615,7 @@ test("license overview projects expiration and capacity without activation data"
  let mode,reads;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:mode==="tenant"?{...root,user_role:"tenant"}:root});
    assert.equal(url,"/api/license");
@@ -4621,7 +4631,7 @@ test("license overview projects expiration and capacity without activation data"
    return response({data:mode==="minimal"?{expiration_state:1000}:license});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.throws(()=>operation("license.overview"));
    const proof=createReadProof(page,origin);
    const inspect=parameters=>bindNativeIdentity(proof,root.name).inspectInventoryCandidate("license.overview",parameters);
@@ -4659,7 +4669,7 @@ test("System Action Center description edit preserves the rule check and notific
  let mode,writes,stored,loggedIn;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:loggedIn});
    if(url==="/auth/getcurrentuser")return loggedIn?response({data:mode==="tenant"?{...identity,user_role:"tenant"}:identity}):
      response({},401);
@@ -4683,7 +4693,7 @@ test("System Action Center description edit preserves the rule check and notific
    return response({data:{id}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateSystemRuleDescription,undefined);
    assert.throws(()=>operation("system_action.rule.description.update"));
    const proof=createReadProof(page,origin,{allowSystemRuleDescriptionUpdate:true});
@@ -4727,7 +4737,7 @@ test("email recipient timezone edits preserve the native destination and tenant"
  let mode,stored,writes,reads,role;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:{...identity,user_role:role}});
    assert.equal(options.redirect,"error");
@@ -4752,7 +4762,7 @@ test("email recipient timezone edits preserve the native destination and tenant"
    return response({});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateRecipientTimezone,undefined);
    assert.throws(()=>operation("recipient.email.timezone.update"));
    const proof=createReadProof(page,origin,{allowRecipientTimezoneUpdate:true});
@@ -4809,7 +4819,7 @@ test("Modular Sensor network tuning checks native flags, ranges and complete pro
  let stored,mode,writes,desired;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(options.credentials,"same-origin");
@@ -4833,7 +4843,7 @@ test("Modular Sensor network tuning checks native flags, ranges and complete pro
    return response({});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateSensorNetworkTuning,undefined);
    assert.throws(()=>operation("sensor.profile.network_tuning.update"));
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
@@ -4964,7 +4974,7 @@ test("Modular Sensor buffering enables and resizes selected buffers without a cl
  let stored,mode,writes;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(options.credentials,"same-origin");
@@ -4986,7 +4996,7 @@ test("Modular Sensor buffering enables and resizes selected buffers without a cl
    return response({});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateSensorBuffers,undefined);
    assert.throws(()=>operation("sensor.profile.buffering.update"));
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
@@ -5044,7 +5054,7 @@ test("AD connector interval edit preserves masked credentials, configuration and
  let mode,stored,writes,reads;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(options.redirect,"error");
@@ -5070,7 +5080,7 @@ test("AD connector interval edit preserves masked credentials, configuration and
    return response({});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateAdInterval,undefined);
    assert.throws(()=>operation("connector.ad.interval.update"));
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
@@ -5114,7 +5124,7 @@ test("case rename changes only the name of a case in the native tenant",async()=
  let mode,stored,writes,role;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:{...identity,user_role:role}});
    assert.equal(url,detail);
@@ -5138,7 +5148,7 @@ test("case rename changes only the name of a case in the native tenant",async()=
    return response({});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).renameCase,undefined);
    assert.throws(()=>operation("case.rename"));
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
@@ -5196,7 +5206,7 @@ test("ATH manual run sends only a scoped actionless definition and checks manual
  let mode,writes,reads;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(options.redirect,"error");
@@ -5229,7 +5239,7 @@ test("ATH manual run sends only a scoped actionless definition and checks manual
    return response({data:{status:mode==="error"?500:200,response:"private diagnostic",mimetype:"text/plain"}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).runAthManual,undefined);
    assert.throws(()=>operation("ath.run.manual"));
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
@@ -5266,7 +5276,7 @@ test("case status changes use the native resolution values and leave linked aler
  let mode,stored,writes,desired;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(url,detail);
@@ -5286,7 +5296,7 @@ test("case status changes use the native resolution values and leave linked aler
    return response({});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateCaseStatus,undefined);
    assert.throws(()=>operation("case.status.update"));
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
@@ -5346,7 +5356,7 @@ test("tenant RBAC inventory projects only scoped user assignments and referenced
  let mode,requests,role;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:{...identity,user_role:role}});
    assert.equal(options.method,"GET");
@@ -5370,7 +5380,7 @@ test("tenant RBAC inventory projects only scoped user assignments and referenced
      [profile,{profile_id:"unused",display_name:"Private profile"}]});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    const proof=createReadProof(page,origin);
    const invoke=p=>bindNativeIdentity(proof,identity.name).inspectInventoryCandidate("tenant.rbac.inventory",p);
    const common={cust_id,completeness:"unverified"},items=[{user_id:user.user_id,profile_id:profile.profile_id}];
@@ -5417,7 +5427,7 @@ test("pre-DPI filter edits preserve the scoped native profile and verify saved e
  let mode,writes,stored;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(options.redirect,"error");
@@ -5437,7 +5447,7 @@ test("pre-DPI filter edits preserve the scoped native profile and verify saved e
    return response({});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateSensorTrafficFilter,undefined);
    assert.throws(()=>operation("sensor.profile.traffic_filter.update"));
    const lifecycle=createNativeLifecycle({cleanup:async()=>{}});
@@ -5487,7 +5497,7 @@ test("packet forwarding uses the native VXLAN fields and a fixed approved receiv
  let mode,writes,reads,stored;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    if(url==="/api/receivers/"+approval.id){
@@ -5514,7 +5524,7 @@ test("packet forwarding uses the native VXLAN fields and a fixed approved receiv
    return response({});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateSensorForwarding,undefined);
    assert.throws(()=>operation("sensor.profile.forwarding.update"));
    const invoke=(input,approved=approval)=>bindNativeIdentity(
@@ -5562,7 +5572,7 @@ test("Parser Studio draft creation requires exact approval, native sample valida
  let mode,role,previews,writes,saved,detailReads;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:{...identity,user_role:role}});
    assert.equal(options.redirect,"error");
@@ -5608,7 +5618,7 @@ test("Parser Studio draft creation requires exact approval, native sample valida
    return response(mode==="finalize-race"&&detailReads===2?{...saved,version:"changed"}:saved);
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).saveParserDraft,undefined);
    assert.throws(()=>operation("parser.modular.draft.create"));
    const proof=createReadProof(page,origin,{approvedParserDrafts:[approval]});
@@ -5679,7 +5689,7 @@ test("case comment creation verifies new native comment and case scope without r
  let mode,writes,reads;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:mode==="identity-swapped"&&writes?
      {...identity,user_id:"other"}:identity});
@@ -5709,7 +5719,7 @@ test("case comment creation verifies new native comment and case scope without r
    return response({data:item});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).createCaseComment,undefined);
    assert.throws(()=>operation("case.comment.create"));
    for(const [scenario,status,count] of [["success","OK",1],["foreign","FORBIDDEN",0],["missing","NOT_OBSERVED",0],
@@ -5749,7 +5759,7 @@ test("case creation checks exact scoped SER alert references and verifies saved 
  let mode,writes,lookups,reads;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:mode==="identity-swapped"&&writes?
      {...identity,user_id:"other"}:identity});
@@ -5786,7 +5796,7 @@ test("case creation checks exact scoped SER alert references and verifies saved 
    return response({data:mode==="wrong-links"?[alerts[0],alerts[0],alerts[2]]:alerts.toReversed()});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).createCase,undefined);
    assert.throws(()=>operation("case.create"));
    for(const [scenario,status,count] of [["success","OK",1],["missing","NOT_OBSERVED",0],["wrong-index","NOT_OBSERVED",0],
@@ -5829,7 +5839,7 @@ test("structured event counts use fixed tenant-scoped minute buckets and bounded
  let mode,calls;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:mode!=="lost"||!calls});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(url,path);
@@ -5853,7 +5863,7 @@ test("structured event counts use fixed tenant-scoped minute buckets and bounded
      aggregations:{events_by_minute:{buckets}}}});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.throws(()=>operation("event.count_by_minute"));
    for(const [scenario,status] of [["success","OK"],["empty","OK"],["deny","FORBIDDEN"],["lost","AUTH_REQUIRED"],
      ...["duplicate","out-of-order","unaligned","out-of-window","unsafe-count","timeout","shards"].map(name=>[name,"UPSTREAM_ERROR"])]){
@@ -5887,7 +5897,7 @@ test("case comment edits require the native author and expected text before savi
  let mode,writes,stored;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(options.credentials,"same-origin");
@@ -5907,7 +5917,7 @@ test("case comment edits require the native author and expected text before savi
    return response({data:base._id});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateCaseComment,undefined);
    assert.throws(()=>operation("case.comment.update"));
    const proof=bindNativeIdentity(createReadProof(page,origin,{allowCaseCommentUpdate:true}),identity.name);
@@ -5942,7 +5952,7 @@ test("custom dashboard inventory returns tenant-owned references without native 
  let scenario,calls;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:scenario!=="expired"||calls===0});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(url,path);
@@ -5958,7 +5968,7 @@ test("custom dashboard inventory returns tenant-owned references without native 
      [own,{...dashboard,cust_id:"all-tenants",name:"Shared"}, {...dashboard,cust_id:"",name:"Legacy shared"}]});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.throws(()=>operation("dashboard.custom.list"));
    for(const [mode,status] of [["success","OK"],["empty","OK"],["denied","FORBIDDEN"],["foreign","FORBIDDEN"],
      ["foreign-org","FORBIDDEN"],["duplicate","UPSTREAM_ERROR"],["unexpected-type","UPSTREAM_ERROR"],["expired","AUTH_REQUIRED"]]){
@@ -5991,7 +6001,7 @@ test("custom dashboard rename updates the saved title and preserves layout and A
  let scenario,stored,writes;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:scenario!=="expired"||!writes});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(url,target);
@@ -6011,7 +6021,7 @@ test("custom dashboard rename updates the saved title and preserves layout and A
    return response({});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).renameDashboard,undefined);
    assert.throws(()=>operation("dashboard.custom.rename"));
    for(const [mode,status,count] of [["success","OK",1],["unchanged","UNCHANGED",0],["title-mismatch","CONFLICT",0],
@@ -6050,7 +6060,7 @@ test("native watchlist inventory and detail project counts and enforce scope",as
  let mode,calls;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:mode!=="expired"||!calls});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(options.method,"GET");
@@ -6068,7 +6078,7 @@ test("native watchlist inventory and detail project counts and enforce scope",as
      [row,{...watchlist,_id:"shared-list",cust_id:"all-tenants"}]});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.throws(()=>operation("watchlist.list"));
    assert.throws(()=>operation("watchlist.detail"));
    for(const [operation,params] of [["watchlist.list",null],["watchlist.detail",{id:"list-1"}]]){
@@ -6106,7 +6116,7 @@ test("log filter rename preserves native rules and existing assignments",async()
  let mode,stored,writes;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:identity});
    assert.equal(url,target);
@@ -6124,7 +6134,7 @@ test("log filter rename preserves native rules and existing assignments",async()
    return response({data:stored});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).renameLogFilter,undefined);
    assert.throws(()=>operation("log_filter.rename"));
    const proof=bindNativeIdentity(createReadProof(page,origin,{allowLogFilterRename:true}),identity.name);
@@ -6161,7 +6171,7 @@ test("traffic inventory uses native tenant filtering and projects application an
  let mode,calls,application,role=identity;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:mode==="expired"&&calls?{...role,user_id:"changed"}:role});
    assert.equal(url,(application?"/api/user_apps":"/api/traffic_filter_tags")+"?cust_id=tenant-a");
@@ -6177,7 +6187,7 @@ test("traffic inventory uses native tenant filtering and projects application an
      [item,{...item,_id:"shared",cust_id:"all-tenants",...(application?{}:{system:true})}]});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    for(const op of ["traffic.application.list","traffic.group.list"]){
      assert.throws(()=>operation(op));
      application=op==="traffic.application.list";
@@ -6221,7 +6231,7 @@ test("custom traffic application update verifies native criteria without alterin
  let mode,stored,writes,desired=after;
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-   if(url==="/auth/build_hash")return response({data:"fixture-build"});
+   if(url==="/auth/build_hash")return response({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return response({data:mode==="expired"&&writes?
      {...identity,user_id:"changed"}:mode==="tenant"?{...identity,user_role:"tenant",cust_id:"tenant-a"}:identity});
@@ -6248,7 +6258,7 @@ test("custom traffic application update verifies native criteria without alterin
    return response({data:stored});
  };
  try{
-   const page={url:()=>origin,evaluate:(fn,args)=>fn({...args,buildDigest:createHash("sha256").update("fixture-build").digest("hex")})};
+   const page={url:()=>origin,evaluate:evaluateFixture};
    assert.equal(createReadProof(page,origin).updateTrafficApplication,undefined);
    assert.throws(()=>operation("traffic.application.update"));
    const tcp={proto:"tcp",is_src:false,src_ip:"any",dst_ip:"192.0.2.1",dst_port:"443"};
@@ -6284,7 +6294,7 @@ test("C02 the DP status and identity probes tell a transient upstream failure fr
  const origin="https://fixture.invalid";
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const identity={name:"fixture",user_id:"fixture-id",user_role:"root"};
- const base={origin,field:null,expected:null,denial:false,buildDigest:sha("fixture-build")};
+ const base={origin,field:null,expected:null,denial:false,approvedBuilds};
  const statusArgs={...base,op:operation("auth.status")};
  const identityArgs={...base,op:operation("user.current"),field:"trusted_binding",expected:identity.name,binding:null};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
@@ -6297,7 +6307,7 @@ test("C02 the DP status and identity probes tell a transient upstream failure fr
    return answer();
  };
  globalThis.fetch=fetchFixture;
- const reset=()=>{globalThis.fetch=fetchFixture;build=()=>response({data:"fixture-build"});auth=()=>response({isAuthenticated:true});user=()=>response({data:identity});};
+ const reset=()=>{globalThis.fetch=fetchFixture;build=()=>response({data:"1d34e22e"});auth=()=>response({isAuthenticated:true});user=()=>response({data:identity});};
  const abort=Object.assign(new Error("This operation was aborted"),{name:"AbortError"});
  try{
   reset();
@@ -6360,14 +6370,14 @@ test("C02 the DP status and identity probes tell a transient upstream failure fr
 test("private ATH inventory requires exact tenant and watcher organization scope",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+ const args={origin,field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,
   binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,identity.cust_id])),strictAthInventory:true};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  let changes={},calls=0;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-  if(url==="/auth/build_hash")return json({data:"fixture-build"});
+  if(url==="/auth/build_hash")return json({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return json({data:identity});
   calls++;assert.equal(options.method,"GET");
@@ -6395,7 +6405,7 @@ test("private ATH inventory requires exact tenant and watcher organization scope
 test("strict SOC case inventory and detail refuse missing or foreign tenant scope before projection",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),strictSocInventory:true};
+ const args={origin,field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,strictSocInventory:true};
  const binding=()=>sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,identity.cust_id]));
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  let mode="ok",calls=0;
@@ -6404,7 +6414,7 @@ test("strict SOC case inventory and detail refuse missing or foreign tenant scop
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
   assert.equal(options.method,"GET");
-  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/build_hash")return response({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return response({data:identity});
   calls++;
@@ -6432,14 +6442,14 @@ test("root selected query inventory classifies shared and selected rows, refuses
  const sha=v=>createHash("sha256").update(v).digest("hex");
  let identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"},mode="ok",calls=[],rosters=0;
  const args=(id)=>({origin,op:{id:"query.saved.list",path,method:"GET"},field:"trusted_binding",
-  expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+  expected:identity.name,denial:false,approvedBuilds,
   binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id??null,identity.cust_id??null])),
   strictAthInventory:true,parameters:{selected_tenant_id:id}});
  const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;globalThis.location={origin};
  globalThis.fetch=async(url,opts)=>{
   assert.equal(opts.method,"GET");calls.push(url);
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url===roster){
@@ -6491,7 +6501,7 @@ test("selected lab query preserves flat AND, multivalue and tenant detail owners
  const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  globalThis.fetch=async(url,opts)=>{
    assert.equal(opts.method,"GET");
-   if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+   if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
    if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return reply({data:identity});
    if(url==="/api/tenants?fields=cust_name,cust_id")return reply(aioRoster);
@@ -6500,7 +6510,7 @@ test("selected lab query preserves flat AND, multivalue and tenant detail owners
    assert.equal(url,path+"/q1");return reply({data:mode==="unknown-data"?{...query,data:{description:"Lab only",other:true}}:query});
  };
  const run=()=>browserRead({origin,op:{id:"query.saved.detail",path,method:"GET"},field:"trusted_binding",expected:identity.name,
-  denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,null])),
+  denial:false,approvedBuilds,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,null])),
   strictAthInventory:true,nativeDefinitionRead:true,parameters:{id:"q1",selected_tenant_id:tenant}});
  try{
   const good=await run();assert.equal(good.status,"OK",JSON.stringify(good));assert.deepEqual(good.data.conditions,conditions);
@@ -6520,7 +6530,7 @@ test("root selected SOC list and event pages require exact organization ownershi
  let page={cases:[own],total:1},http=200,lastPath;
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;globalThis.location={origin};
  globalThis.fetch=async(url,opts)=>{
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[{cust_id:"",cust_name:"root_tenant"},{cust_id:tenant,cust_name:"Lab"}]});
@@ -6540,7 +6550,7 @@ test("root selected SOC list and event pages require exact organization ownershi
   assert.ok(JSON.parse(opts.body).query.query.constant_score.filter.bool.must.some(m=>m.term?.["tenantid.keyword"]===tenant));
   return reply({data:{timed_out:false,_shards:{failed:0},hits:{hits:[{_id:"event-1",_index:"aella-ser-fixture",_source:{tenantid:tenant,timestamp:1000}}]}}});
  };
- const base={origin,field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+ const base={origin,field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,
   binding:sha(JSON.stringify(["u1","fixture","root","org-a",null])),strictSocInventory:true};
  try{
   for(const req of [
@@ -6686,7 +6696,7 @@ test("selected case alert inventory verifies every retained SER and stable case 
  const composite=i=>"12345678-1234-4123-8123-123456789abc"+String(1797468000000+i)+"-"+btoa("aella-ser-fixture");
  const refs=()=>Array.from({length:mode==="cap"?21:mode==="empty"?0:2},(_,i)=>({_id:mode.startsWith("composite")?composite(i):"alert-"+String(i).padStart(2,"0"),_index:mode==="composite-mismatch"?"aella-ser-other":"aella-ser-fixture"})).reverse();
  globalThis.fetch=async(url,opts)=>{
-  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/build_hash")return response({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return response({data:identity});
   if(url==="/api/tenants?fields=cust_name,cust_id")return response({data:["tenant-a","tenant-b"].map(cust_id=>({cust_id,cust_name:cust_id}))});
@@ -6724,7 +6734,7 @@ test("selected case alert inventory verifies every retained SER and stable case 
  };
  const run=async(m,overrides={})=>{mode=m;relations=details=lookups=owners=0;
   return browserRead({origin,op:{id:"case.detail",path:"/api/cases",method:"GET"},field:"trusted_binding",expected:identity.name,denial:false,
-    buildDigest:sha("fixture-build"),binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,null])),
+    approvedBuilds,binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,null])),
     strictSocInventory:true,parameters:{selected_tenant_id:tenant,id:"case-1",include_alerts:true,...overrides}});
  };
  try{
@@ -6780,13 +6790,13 @@ for(const role of ["tenant","root"])test("private SOC comment plan validates sco
  const origin="https://fixture.invalid",detail="/api/cases/case-1",target=detail+"/comments";
  const identity={name:"fixture",user_id:"fixture-id",user_role:role,...(role==="tenant"?{cust_id:"tenant-a"}:{}),org_id:"org-a"};
  const row={_id:"case-1",cust_id:"tenant-a",org_id:"org-a",status:"New",severity:"Low",size:1};
- const digest=createHash("sha256").update("fixture-build").digest("hex");
+ const digest=createHash("sha256").update("1d34e22e").digest("hex");
  const pin=createHash("sha256").update(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,identity.cust_id??null])).digest("hex");
  const artifact="a".repeat(64),comment="DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: "+artifact+"\nSummary";
  const refs=[{id:"alert-a",index:"aella-ser-fixture"}];
  const relation=(org)=>createHash("sha256").update(JSON.stringify([pin,digest,"tenant-a","case-1",org,"New","Low",1,refs])).digest("hex");
  const request={origin,op:{id:"case.comment.create",path:"/api/cases",method:"POST"},field:"trusted_binding",
-  expected:"fixture",denial:false,buildDigest:digest,binding:pin,parameters:{id:"case-1",comment},
+  expected:"fixture",denial:false,approvedBuilds,binding:pin,parameters:{id:"case-1",comment},
   nativeCaseCommentPlan:{tenant_id:"tenant-a",analysis_sha256:artifact,relation_revision:relation("org-a")}};
  const savedLocation=globalThis.location,savedFetch=globalThis.fetch;
  let mode,caseReads,commentReads,rosterReads=0,ownerReads=0,relationReads=0,writes=0,created=null;
@@ -6800,7 +6810,7 @@ for(const role of ["tenant","root"])test("private SOC comment plan validates sco
     created={_id:"assigned-comment",case_id:"case-1",user:identity.user_id,comment};
     return response({data:created},201);
   }
-  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/build_hash")return response({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return response({data:identity});
   if(url==="/api/tenants?fields=cust_name,cust_id"){
@@ -6893,7 +6903,7 @@ for(const role of ["tenant","root"])test("private SOC comment plan validates sco
 
 test("private SOC asset context binds the actual signed-in tenant and exposes only verified tags",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
- const digest=createHash("sha256").update("fixture-build").digest("hex");
+ const digest=createHash("sha256").update("1d34e22e").digest("hex");
  const pin=createHash("sha256").update(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id,identity.cust_id])).digest("hex");
  const savedLocation=globalThis.location,savedFetch=globalThis.fetch;
  let mode="ok",reads=0;
@@ -6901,7 +6911,7 @@ test("private SOC asset context binds the actual signed-in tenant and exposes on
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
   assert.equal(options.method,"GET");
-  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/build_hash")return response({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return response({data:identity});
   assert.equal(url,"/api/assets/asset-1");reads++;
@@ -6909,7 +6919,7 @@ test("private SOC asset context binds the actual signed-in tenant and exposes on
     tag:mode==="oversize"?Array.from({length:101},(_,i)=>String(i)):["server"],unrelated:"not returned"}});
  };
  const run=(tenant="tenant-a")=>browserRead({origin,op:{id:"asset.tags.read",path:"/api/assets",method:"GET"},
-   field:"trusted_binding",expected:"fixture",denial:false,buildDigest:digest,binding:pin,strictSocInventory:true,
+   field:"trusted_binding",expected:"fixture",denial:false,approvedBuilds,binding:pin,strictSocInventory:true,
    parameters:{id:"asset-1",selected_tenant_id:tenant}});
  try{
   assert.deepEqual(await run(),{status:"OK",data:{id:"asset-1",tags:["server"],selected_tenant_id:"tenant-a",
@@ -6928,7 +6938,7 @@ test("private root SOC asset context reuses exact tenant ownership and never aut
  let mode="ok",owners=0,reads=0;
  globalThis.fetch=async(url,opts)=>{
   assert.equal(opts.method,"GET");
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:mode==="missing"?[]:[{cust_id:tenant,cust_name:"Lab"}]});
@@ -6940,7 +6950,7 @@ test("private root SOC asset context reuses exact tenant ownership and never aut
   return reply({data:{id:mode==="wrong-id"?"other":asset,tenantid:mode==="foreign-asset"?"tenant-b":tenant,
     org_id:mode==="foreign-asset-org"?"org-b":"org-a",tag:["server"],other:"not projected"}});
  };
- const base={origin,field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+ const base={origin,field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,
   binding:sha(JSON.stringify(["fixture-id","fixture","root","org-a",null])),strictSocInventory:true};
  const run=()=>browserRead({...base,op:{id:"asset.tags.read",path:"/api/assets",method:"GET"},parameters:{id:asset,selected_tenant_id:tenant}});
  try{
@@ -6978,7 +6988,7 @@ test("private ATH activation changes only pinned actionless active state and rec
  const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url==="/api/queries/q1")return reply({data:query});
@@ -6991,7 +7001,7 @@ test("private ATH activation changes only pinned actionless active state and rec
   writes++;saved={...saved,...body};return reply({});
  };
  const request=(expected_active,desired_active)=>({origin,op:{id:"ath.definition.schedule",path,method:"PUT"},
-   field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+   field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,
    binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"])),nativeAthEdit:true,
    parameters:{id:"ath-1",name,query_id:"q1",interval_minutes:8,minimum_hits:2,expected_minutes:8,
     expected_definition:{name,minimum_hits:2,revision:revision(saved),query_id:"q1",
@@ -7020,12 +7030,12 @@ test("private watchlist plans preserve values and scope across rename add remove
  const origin="https://fixture.invalid",path="/api/lookups",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const args={origin,op:{id:"watchlist.rename",path,method:"PUT"},field:"trusted_binding",expected:identity.name,denial:false,
-  buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"]))};
+  approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"]))};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  let saved={_id:"w1",name:"Lab watchlist",type:"string",values:["one","two"],cust_id:"tenant-a",org_id:"org-a"},writes=0;
  const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};globalThis.fetch=async(url,options)=>{
-  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/build_hash")return response({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return response({data:identity});
   assert.equal(url,path+"/w1");
@@ -7063,14 +7073,14 @@ test("private sensor assignment pins destination and recovers saved assignment w
  const expected={profile_id:"old",policy_group:"group-old"},assignment={profile_id:"new",policy_group:"group-new"};
  const parameters={id:"sensor-1",expected,assignment};
  const args={origin,op:{id:"sensor.profile.assign",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
-   buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"])),parameters};
+   approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"])),parameters};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  let saved=expected,writes=0,lost=true;
  let profile={id:"new",cust_id:"tenant-a",org_id:"org-a",dev_conf:"fixture"};
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-  if(url==="/auth/build_hash")return json({data:"fixture-build"});
+  if(url==="/auth/build_hash")return json({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return json({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return json({data:identity});
   if(url==="/api/devices/sensor-1")return json({data:{engid:"sensor-1",hostname:"fixture-sensor",cust_id:"tenant-a",org_id:"org-a",
@@ -7104,12 +7114,12 @@ test("private log source routing changes preserve ingestion settings and normali
  const origin="https://fixture.invalid",path="/api/logfwd_ingestion_ports",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const args={origin,op:{id:"log_source.parser.update",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
-  buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"]))};
+  approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"]))};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  let saved={_id:"log-1",cust_id:"tenant-a",org_id:"org-a",addresses:["192.0.2.1","2001:db8::1"],ingestion_port:514,tls:false,udp:true,parser_port:5523,parser_port_name:"AIX"},writes=0;
  const response=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};globalThis.fetch=async(url,options)=>{
-  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/build_hash")return response({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return response({data:identity});
   if(url===path+"?cust_id=tenant-a")return response({data:[saved]});
@@ -7145,7 +7155,7 @@ test("private log source routing changes preserve ingestion settings and normali
 test("private sensor profile configuration pins all six setting families and preserves other fields",async()=>{
  const origin="https://fixture.invalid",path="/api/sifter_policies",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,field:"trusted_binding",expected:identity.name,buildDigest:sha("fixture-build"),
+ const args={origin,field:"trusted_binding",expected:identity.name,approvedBuilds,
    binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"]))};
  const initial={enabled_modules:{module_list:["network traffic","log forwarder","sandbox"]},
    ipport_groups:{HOME_NET:"any",EXTERNAL_NET:"any"},sensor:{log_forwarder:{worker_num:2,batch_size:100,filter_list:[],unrelated:42}},
@@ -7156,7 +7166,7 @@ test("private sensor profile configuration pins all six setting families and pre
  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url===path+"/profile-1?cust_id=tenant-a")return reply({data:saved});
@@ -7210,7 +7220,7 @@ test("private sensor profile configuration pins all six setting families and pre
 test("private connector configuration pins interval and filter changes with read-only recovery",async()=>{
  const origin="https://fixture.invalid",path="/api/connectors",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,field:"trusted_binding",expected:identity.name,buildDigest:sha("fixture-build"),
+ const args={origin,field:"trusted_binding",expected:identity.name,approvedBuilds,
    binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"]))};
  const schema={common_fields:[{field_name:"interval",type:"number",backend_validator:"positive_integer"},
    {field_name:"ad_domain",type:"text"},{field_name:"use_ssl",type:"boolean",dependency:"advanced_setting"},{field_name:"password",type:"password"}]};
@@ -7221,7 +7231,7 @@ test("private connector configuration pins interval and filter changes with read
  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url===path+"/c1")return reply({data:saved});
@@ -7258,7 +7268,7 @@ test("private receiver configuration requires explicit root tenant and pins dire
  const origin="https://fixture.invalid",path="/api/receivers",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const args={origin,op:{id:"receiver.endpoint.update",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
-  buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null]))};
+  approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","root","org-a",null]))};
  const old={host:"old.example.invalid",port:8088,transport:"http"},endpoint={host:"new.example.invalid",port:8889,transport:"https"};
  const parameters={id:"r1",selected_tenant_id:"tenant-a",expected:old,endpoint};
  let saved={id:"r1",name:"Lab",cust_id:"tenant-a",org_id:"org-a",type:"json",dr_name:"",ip:old.host,port:old.port,
@@ -7267,7 +7277,7 @@ test("private receiver configuration requires explicit root tenant and pins dire
  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};globalThis.document={querySelector:()=>({getAttribute:()=>"false"})};
  globalThis.fetch=async(url,options)=>{
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url==="/api/data_refinery")return reply({data:[]});
@@ -7301,7 +7311,7 @@ test("private managed receiver pins analyzer association and rejects destination
  const origin="https://fixture.invalid",path="/api/receivers",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const args={origin,op:{id:"receiver.endpoint.update",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
-  buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null]))};
+  approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","root","org-a",null]))};
  const expected={data_analyzer:"DA A",analyzer_address:"192.0.2.1",transport:"http"};
  const endpoint={data_analyzer:"DA B",analyzer_address:"192.0.2.2",transport:"https"};
  let saved={id:"r1",name:"Lab",cust_id:"tenant-a",org_id:"org-a",type:"json",dr_name:"DA A",ip:"192.0.2.1",receiver_conf:JSON.stringify({transport:"http",retained_option:1})};
@@ -7310,7 +7320,7 @@ test("private managed receiver pins analyzer association and rejects destination
  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};globalThis.document={querySelector:()=>({getAttribute:()=>"false"})};
  globalThis.fetch=async(url,options)=>{
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url==="/api/data_refinery")return reply({data:analyzers});
@@ -7341,7 +7351,7 @@ test("private managed receiver pins analyzer association and rejects destination
 test("private forwarding profile refuses absent or changed trusted receiver and reconciles exact stored settings",async()=>{
  const origin="https://fixture.invalid",path="/api/sifter_policies",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,field:"trusted_binding",expected:identity.name,buildDigest:sha("fixture-build"),
+ const args={origin,field:"trusted_binding",expected:identity.name,approvedBuilds,
    binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"]))};
  const approval={id:"packet-1",ip:"192.0.2.10",port:4789,engine_id:"sensor-1",vxlan1_id:7};
  const original={enabled_modules:{module_list:["network traffic"]},vxlan:{vxlan_enabled:0,other:7},nic:{max_rx_pktlen:2048,max_tx_pktlen:512}};
@@ -7350,7 +7360,7 @@ test("private forwarding profile refuses absent or changed trusted receiver and 
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};globalThis.fetch=async(url,options)=>{
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url==="/api/receivers/packet-1")return reply({data:receiver});
@@ -7379,13 +7389,13 @@ test("private forwarding profile refuses absent or changed trusted receiver and 
 test("private detection profile configuration preserves assigned tenants and exact preference delta",async()=>{
  const origin="https://fixture.invalid",path="/api/dms/profile_settings",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,field:"trusted_binding",expected:identity.name,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null]))};
+ const args={origin,field:"trusted_binding",expected:identity.name,approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","root","org-a",null]))};
  const initial={suppression_timeout:12,new_detection_preference:{ml:"on","3rd party":"on",rule:{tier1:"on",tier2:"on",experimental:"silent"}}};
  let saved={_id:"p1",name:"Lab profile",org_id:"org-a",tenants:["tenant-b","tenant-a"],settings:structuredClone(initial)},writes=0;
  const previous={fetch:globalThis.fetch,location:globalThis.location};
  const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};globalThis.fetch=async(url,options)=>{
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url==="/api/dms/profile")return reply({data:[saved]});
@@ -7422,7 +7432,7 @@ test("private DMS assignment binds complete organization roster and recovers wit
  const origin="https://fixture.invalid",path="/api/dms/profile",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const args={origin,op:{id:"detection.profile.assign_tenants",path,method:"PUT"},field:"trusted_binding",expected:identity.name,
-  buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null]))};
+  approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","root","org-a",null]))};
  const profiles=["default","destination","another"].map(_id=>({_id,org_id:"org-a",name:_id,settings:{suppression_timeout:12}}));
  let roster=[{tenant_id:"a",profile_id:"default",org_id:"org-a"},{tenant_id:"b",profile_id:"another",org_id:"org-a"},
   {tenant_id:"c",profile_id:"another",org_id:"org-a"}],writes=0;
@@ -7430,7 +7440,7 @@ test("private DMS assignment binds complete organization roster and recovers wit
  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url==="/api/dms/tenants")return reply({data:{tenants:roster}});
@@ -7457,7 +7467,7 @@ test("private DMS assignment binds complete organization roster and recovers wit
 test("private enrichment list updates preserve existing entries and reconcile reordered readback",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,field:"trusted_binding",expected:identity.name,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"]))};
+ const args={origin,field:"trusted_binding",expected:identity.name,approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"]))};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
@@ -7469,7 +7479,7 @@ test("private enrichment list updates preserve existing entries and reconcile re
   for(const v of variants){
    let saved=[...v.before],writes=0,org="org-a";
    globalThis.fetch=async(url,options)=>{
-    if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+    if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
     if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
     if(url==="/auth/getcurrentuser")return reply({data:identity});
     if(url===v.path+"?cust_id=tenant-a")return reply({data:[{cust_id:"tenant-a",org_id:org,[v.field]:saved}]});
@@ -7497,12 +7507,12 @@ test("private detection creation uses organization scope and server assigned rec
  const origin="https://fixture.invalid",path="/api/dms/profile",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const args={origin,op:{id:"detection.profile.create",path,method:"POST"},field:"trusted_binding",expected:identity.name,
-  buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null])),parameters:{name:"Lab profile"}};
+  approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","root","org-a",null])),parameters:{name:"Lab profile"}};
  let rows=[{_id:"default",name:"Default Profile",org_id:"org-a",tenants:[]}],writes=0;
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};globalThis.fetch=async(url,options)=>{
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   assert.equal(url,path);
@@ -7527,12 +7537,12 @@ test("private detection creation uses organization scope and server assigned rec
 test("private Custom Geo creation and update pin exact scoped IP record",async()=>{
  const origin="https://fixture.invalid",path="/api/enrich/custom_geo",identity={name:"fixture",user_id:"u1",user_role:"tenant",cust_id:"tenant-a",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,field:"trusted_binding",expected:identity.name,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"])),countryCodes:{"South Korea":"KR"}};
+ const args={origin,field:"trusted_binding",expected:identity.name,approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","tenant","org-a","tenant-a"])),countryCodes:{"South Korea":"KR"}};
  let records=[],writes=0;
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};globalThis.fetch=async(url,options)=>{
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url===path+"?cust_id=tenant-a")return reply({data:records});
@@ -7567,7 +7577,7 @@ test("private Custom Geo creation and update pin exact scoped IP record",async()
 test("private Traffic application and group edits bind exact unassigned tenant objects",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const args={origin,field:"trusted_binding",expected:identity.name,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null]))};
+ const args={origin,field:"trusted_binding",expected:identity.name,approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","root","org-a",null]))};
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
@@ -7580,7 +7590,7 @@ test("private Traffic application and group edits bind exact unassigned tenant o
   for(const v of variants){
    let saved={...v.row,cust_id:"tenant-a",org_id:"org-a",in_use:[]},writes=0;
    globalThis.fetch=async(url,options)=>{
-    if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+    if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
     if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
     if(url==="/auth/getcurrentuser")return reply({data:identity});
     if(url==="/api/app_list?cust_id=tenant-a")return reply({data:{"1":"One","2":"Two","3":"Three"}});
@@ -7618,7 +7628,7 @@ test("selected actionful ATH exposes bounded structure without treating it as an
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
   assert.equal(options.method,"GET");
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[{cust_id:"tenant-a",cust_name:"Test A"}]});
@@ -7627,7 +7637,7 @@ test("selected actionful ATH exposes bounded structure without treating it as an
   return reply({data:drift&&detailReads===2?{...row,active:true}:row});
  };
  const run=()=>browserRead({origin,op:{id:"alert.watcher.detail",path:"/api/alert_watchers",method:"GET"},
-  field:"trusted_binding",expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+  field:"trusted_binding",expected:identity.name,denial:false,approvedBuilds,
   binding:sha(JSON.stringify(["u1","fixture","root","org-a",null])),strictAthInventory:true,nativeDefinitionRead:true,
   parameters:{id,selected_tenant_id:"tenant-a"}});
  try{
@@ -7687,7 +7697,7 @@ test("selected lifecycle compares embedded saved-query condition trees without g
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
   assert.equal(options.method,"GET");
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[{cust_id:"tenant-a",cust_name:"Test A"}]});
@@ -7707,7 +7717,7 @@ test("selected lifecycle compares embedded saved-query condition trees without g
   return reply({data:query});
  };
  const run=()=>browserRead({origin,op:{id:"alert.watcher.detail",path:"/api/alert_watchers",method:"GET"},field:"trusted_binding",expected:identity.name,
-  denial:false,buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null])),
+  denial:false,approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","root","org-a",null])),
   strictAthInventory:true,nativeDefinitionRead:true,parameters:{id,selected_tenant_id:"tenant-a",desired_active:true}});
  try{
   const good=await run();assert.equal(good.status,"OK",JSON.stringify(good));
@@ -7737,7 +7747,7 @@ test("selected alert source reads exact tenant document and preserves nested nat
  let row=structuredClone(source),mode="normal",requests=0,include=true,owners=0;
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
-  if(url==="/auth/build_hash")return reply({data:"fixture-build"});
+  if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
   if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[{cust_id:"tenant-a",cust_name:"Lab"}]});
@@ -7754,7 +7764,7 @@ test("selected alert source reads exact tenant document and preserves nested nat
   return reply({data:{timed_out:false,_shards:{failed:0},hits:{hits:[{_id:"a",_index:"aella-ser-fixture",_source:row}]}}});
  };
  const run=(flag=true)=>browserRead({origin,op:{id:"alert.detail",path:"/api/asset_events",method:"POST"},field:"trusted_binding",expected:identity.name,
-  buildDigest:sha("fixture-build"),binding:sha(JSON.stringify(["u1","fixture","root","org-a",null])),strictSocInventory:true,
+  approvedBuilds,binding:sha(JSON.stringify(["u1","fixture","root","org-a",null])),strictSocInventory:true,
   parameters:{id:"a",index:"aella-ser-fixture",selected_tenant_id:"tenant-a",...(flag?{include_source:true}:{})}});
  try{
   const good=await run();assert.equal(good.status,"OK",JSON.stringify(good));assert.deepEqual(good.data.source,source);assert.equal(good.data.source_fidelity,"native_json");
@@ -7779,6 +7789,26 @@ test("catalog rejects a mismatched build before any identity request",async t=>{
   return Response.json({data:"synthetic-unsupported"});
  });
  await assert.rejects(browserRead({origin,op:operation("user.current"),field:"trusted_binding",expected:"fixture",
-  denial:false,buildDigest}),{message:"Unsupported product build"});
+  denial:false,approvedBuilds}),{message:"Unsupported product build"});
  assert.deepEqual(paths,["/auth/build_hash"]);
+});
+
+test("APAC checks every captured AIO operation before authentication",async t=>{
+ const origin="https://poc-apac.stellarcyber.cloud",previous=globalThis.location;
+ globalThis.location={origin};
+ t.after(()=>{globalThis.location=previous;});
+ const paths=[];
+ t.mock.method(globalThis,"fetch",async path=>{
+  paths.push(path);
+  return Response.json(path==="/auth/build_hash"?{data:"72c8920"}:{isAuthenticated:false});
+ });
+ for(const [key,input] of buildVectors){
+  paths.length=0;
+  const denied=input.op.method!=="GET"||input.op.id==="connector.ad.test"||
+    Object.hasOwn(input.parameters??{},"desired_active");
+  const result=evaluateRead({...input,origin});
+  if(denied)await assert.rejects(result,{message:"Unsupported product build"},key);
+  else await result;
+  assert.deepEqual(paths,denied?["/auth/build_hash"]:["/auth/build_hash","/auth/is_authenticated"],key);
+ }
 });

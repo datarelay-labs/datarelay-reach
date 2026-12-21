@@ -3,7 +3,7 @@
 import {BrowserWindow} from "electron";
 import {newMemorySession,isMemorySession,clearMemorySession} from "./memory_session.mjs";
 import {createVerifier} from "./verifier.mjs";
-import {createReadProof,browserRead,buildDigest} from "../browser/read_catalog.mjs";
+import {createReadProof,browserRead,approvedBuilds,buildDigest} from "../browser/read_catalog.mjs";
 import {browserChart} from "../browser/native_chart_proof.mjs";
 import {browserRoleRead,rolePlan} from "../browser/tenant_role_proof.mjs";
 import {requestCurrentSessionLogout,browserLogout} from "../browser/native_logout.mjs";
@@ -119,7 +119,7 @@ export async function openNativeBinding({origin,pin,account,readOnly=false,visib
      return page.evaluate(browserRoleRead,{origin,digest:buildDigest,role,binding,targets});
    },...(chartAcceptance?{inspectChart:(role,binding,action,custId,target,baseline)=>{
      if(role!==account)throw Error("Role mismatch");
-     return page.evaluate(browserChart,{origin,digest:buildDigest,role,binding,action,custId,target,baseline});
+     return page.evaluate(browserChart,{origin,approvedBuilds,role,binding,action,custId,target,baseline});
    }}:{})}:raw;
    requireAllocation();
    allocating=false;

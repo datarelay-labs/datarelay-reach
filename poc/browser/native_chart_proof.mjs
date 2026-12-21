@@ -1,10 +1,10 @@
 // Explicit operator-only lab proof; not an MCP catalog entry.
 // Fixed named disposable chart, fixed mutations, no general API access.
 import {settings} from "./target_settings.mjs";
-import {buildDigest} from "./read_catalog.mjs";
+import {approvedBuilds} from "./read_catalog.mjs";
 const BASE="MCP-Test-Chart", CHANGED="MCP-Test-Chart-Renamed", DENIED="MCP-Test-Chart-Denied";
 
-export async function browserChart({origin,digest,role,action,custId,target,baseline,binding=null}){
+export async function browserChart({origin,approvedBuilds,role,action,custId,target,baseline,binding=null}){
  const validId=x=>typeof x==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
  const BASE="MCP-Test-Chart",CHANGED="MCP-Test-Chart-Renamed",DENIED="MCP-Test-Chart-Denied";
  const names=[BASE,CHANGED,DENIED];
@@ -31,7 +31,12 @@ export async function browserChart({origin,digest,role,action,custId,target,base
  const sha=async v=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v)))).map(x=>x.toString(16).padStart(2,"0")).join("");
  const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
  const b=await request("/auth/build_hash");
- if(b.status!==200||typeof b.data?.data!=="string"||!b.data.data||b.data.data.length>4096||await sha(b.data.data)!==digest)throw Error("Wrong build");
+ if(b.status!==200||typeof b.data?.data!=="string"||!b.data.data||b.data.data.length>4096)throw Error("Wrong build");
+ // This mixed mutation proof has no read-only operation definition.
+ const digest=await sha(b.data.data);
+ if(digest!=="13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72"||
+    approvedBuilds?.[0]?.build_sha256!==digest||approvedBuilds[0].effects!=="all")
+   throw Error("Unsupported product build");
  const a=await request("/auth/is_authenticated");
  if(a.status!==200||a.data?.isAuthenticated!==true)return {status:"AUTH_REQUIRED"};
  const u=await request("/auth/getcurrentuser"), user=u.data?.data;
@@ -96,7 +101,7 @@ export async function exerciseNativeChart(adminPage,readerPage,origin,custId){
  return exerciseChartActions((role,action,target,baseline)=>{
    const page=role==="admin"?adminPage:readerPage;
    if(new URL(page.url()).origin!==origin)throw Error("Wrong origin");
-   return page.evaluate(browserChart,{origin,digest:buildDigest,role,action,custId,target,baseline});
+   return page.evaluate(browserChart,{origin,approvedBuilds,role,action,custId,target,baseline});
  });
 }
 // Shared fixed batch. Only a trusted caller may supply the action adapter.
