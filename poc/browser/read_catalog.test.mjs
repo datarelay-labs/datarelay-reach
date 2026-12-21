@@ -6511,17 +6511,19 @@ test("selected lab query preserves flat AND, multivalue and tenant detail owners
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 
-test("root selected SOC list and event pages require exact organization ownership before and after read",async()=>{
+test("root selected SOC list and event pages require exact organization ownership before and after read",async t=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
  const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const tenant="tenant-a";let mode="ok",owners=0,reads=0;
+ const own={_id:"case-1",name:"Lab Case",cust_id:tenant,status:"New",severity:"Low",score:10,created_at:1000};
+ let cases=[own];
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;globalThis.location={origin};
  globalThis.fetch=async(url,opts)=>{
   if(url==="/auth/build_hash")return reply({data:"fixture-build"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
-  if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[{cust_id:tenant,cust_name:"Lab"}]});
+  if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[{cust_id:"",cust_name:"root_tenant"},{cust_id:tenant,cust_name:"Lab"}]});
   if(url==="/api/tenants/"+tenant){
    owners++;assert.equal(opts.method,"GET");
    if(mode==="denied")return reply({},403);
@@ -6531,7 +6533,7 @@ test("root selected SOC list and event pages require exact organization ownershi
   reads++;
   if(url==="/api/cases?limit=50&include_details=false"){
    assert.equal(opts.method,"GET");
-   return reply({data:{cases:[{_id:"case-1",name:"Lab Case",cust_id:tenant,status:"New",severity:"Low",score:10,created_at:1000}],total:1}});
+   return reply({data:{cases,total:cases.length}});
   }
   assert.equal(url,"/api/asset_events");assert.equal(opts.method,"POST");
   assert.ok(JSON.parse(opts.body).query.query.constant_score.filter.bool.must.some(m=>m.term?.["tenantid.keyword"]===tenant));
@@ -6552,6 +6554,29 @@ test("root selected SOC list and event pages require exact organization ownershi
     if(m==="ok")assert.equal(owners,2);
    }
   }
+  const list=rows=>{
+   mode="ok";cases=rows;
+   return browserRead({...base,op:{id:"case.list",path:"/api/cases?limit=50&include_details=false",method:"GET"},
+    parameters:{selected_tenant_id:tenant}});
+  };
+  const root={...own,cust_id:"",_id:"root-id",name:"Root Case",tenant_name:"Root Tenant"};
+  const other={...own,cust_id:"tenant-b",_id:"other-id",name:"Other Case"};
+  const expected=items=>({status:"OK",data:{selected_tenant_id:tenant,items,observed_count:items.length,
+   coverage:"root_page_projection",completeness:"unverified",execution_authority:"unverified"}});
+  await t.test("root-only case page with total one projects no items",async()=>{
+   assert.deepEqual(await list([root]),expected([]));
+  });
+  await t.test("mixed case page exposes only the selected tenant",async()=>{
+   const result=await list([root,own,other]);
+   assert.deepEqual(result,expected([{...own,organization_evidence:"not_returned"}]));
+   assert.doesNotMatch(JSON.stringify(result),/root-id|Root Case|Root Tenant|tenant-b|other-id|Other Case/);
+  });
+  await t.test("invalid case rows still fail closed",async()=>{
+   for(const cust_id of [undefined,null,1," ","a".repeat(129),"a/b","a\u0000b"])
+    assert.deepEqual(await list([{...own,cust_id}]),{status:"UPSTREAM_ERROR"});
+   for(const row of [null,1,[],{...root,name:""},{...own,name:""},{...own,status:"unknown"}])
+    assert.deepEqual(await list([row]),{status:"UPSTREAM_ERROR"});
+  });
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 
