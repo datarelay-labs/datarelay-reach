@@ -143,6 +143,8 @@ test("case and report metadata is revalidated inside the bound native adapter",a
   const row=id==="case.list"?{_id:"case-1",name:"Case",status:"New",severity:"High",score:85,created_at:123,secret:"discard"}:{name:"Report",_id:"report-1",processing_status:"fixture",secret:"discard"};
   return {status:"OK",data:{items:[mode==="bad"?{...row,name:9}:row],reported_total:mode==="total"?0:7,completeness:"unverified"}};
  }},"fixture");
+ for(const bounds of [{},{from_created_at:0},{to_created_at:2000}])
+  assert.deepEqual(await p.inspectInventoryCandidate("case.list",{selected_tenant_id:"tenant-a",offset:1,...bounds}),{status:"INVALID_INPUT"});
  assert.deepEqual(await p.inspectInventoryCandidate("case.list"),{status:"OK",data:{items:[{_id:"case-1",name:"Case",status:"New",severity:"High",score:85,created_at:123}],reported_total:7,completeness:"unverified"}});
  assert.deepEqual(await p.inspectInventoryCandidate("report.config.list"),{status:"OK",data:{items:[{_id:"report-1",name:"Report",processing_status:"fixture"}],reported_total:7,completeness:"unverified"}});
  assert.deepEqual(await p.inspectInventoryCandidate("report.config.readback",{id:"report-1"}),{status:"OK",data:{_id:"report-1",name:"Report",processing_status:"fixture"}});

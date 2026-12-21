@@ -932,6 +932,10 @@ fn public_soc_allowlist() {
         .unwrap()
         .remove("to_created_at");
     assert!(operation_input(&list).is_none());
+    list["parameters"] = json!({"selected_tenant_id":"tenant-a","offset":50});
+    assert!(operation_input(&list).is_none());
+    list["parameters"]["offset"] = json!(0);
+    assert!(operation_input(&list).is_some());
     let foreign = json!({"site_id":"s","page_id":"p","operation_id":"soc.alert.detail","parameters":{
         "selected_tenant_id":"1".repeat(32),"id":"a","index":format!("aella-ser-2026.12.17-{}","2".repeat(32))}});
     assert!(operation_input(&foreign).is_none());

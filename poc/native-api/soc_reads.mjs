@@ -35,7 +35,7 @@ const caseOffset={...time,maximum:100000};
 const caseBounds={from_created_at:time,to_created_at:time};
 export function validCasePageInput(a){
  const from=Object.hasOwn(a,"from_created_at"),to=Object.hasOwn(a,"to_created_at");
- return from===to&&(!from||(Number.isSafeInteger(a.from_created_at)&&Number.isSafeInteger(a.to_created_at)&&
+ return from===to&&(from||!Object.hasOwn(a,"offset")||a.offset===0)&&(!from||(Number.isSafeInteger(a.from_created_at)&&Number.isSafeInteger(a.to_created_at)&&
    a.from_created_at>=0&&a.from_created_at<=a.to_created_at&&a.to_created_at-a.from_created_at<=31*86400000&&
    a.to_created_at<=Date.now()+60000))&&(!Object.hasOwn(a,"offset")||(Number.isSafeInteger(a.offset)&&a.offset>=0&&a.offset<=100000));
 }
@@ -43,7 +43,7 @@ export function validCasePage(a,d){
  const w=d.window,n=d.items?.length,next=d.offset+n,more=next<d.total;
  return w&&Object.getPrototypeOf(w)===Object.prototype&&Reflect.ownKeys(w).length===3&&
    Object.hasOwn(w,"from_created_at")&&Object.hasOwn(w,"to_created_at")&&validCasePageInput(w)&&
-   (a.from_created_at===undefined?w.defaulted===true&&w.to_created_at-w.from_created_at===86400000:
+   (a.from_created_at===undefined?d.offset===0&&w.defaulted===true&&w.to_created_at-w.from_created_at===86400000:
     w.defaulted===false&&w.from_created_at===a.from_created_at&&w.to_created_at===a.to_created_at)&&
    d.offset===(a.offset??0)&&Number.isSafeInteger(d.total)&&d.total>=next&&(n>0||d.total===0)&&
    d.has_more===more&&(more?d.next_offset===next:!Object.hasOwn(d,"next_offset"))&&
@@ -106,9 +106,14 @@ const reportData=obj({start:time,end_exclusive:time,min_score:window.min_score,
 const selectedReportArgs=obj({...reportArgs.properties,selected_tenant_id:id},[...reportArgs.required,"selected_tenant_id"]);
 const selectedReportData=obj({...reportData.properties,windows:{type:"array",minItems:1,maxItems:4,items:selectedCollection},
  selected_tenant_id:id,execution_authority:unknown,timeline_basis:{const:"retained_rows"}},[...reportData.required,"selected_tenant_id","execution_authority","timeline_basis"]);
+const casePageInput={
+ ...obj({selected_tenant_id:id,...caseBounds,offset:caseOffset},["selected_tenant_id"]),
+ dependencies:{from_created_at:["to_created_at"],to_created_at:["from_created_at"]},
+ anyOf:[{properties:{offset:{const:0}}},{required:["from_created_at","to_created_at"]}]
+};
 const spec=(operation_id,summary,parameters,data)=>({operation:{operation_id,summary,area:"soc",effect:"read",risk_class:"ordinary_read",native_auth_required:true},parameters,result_schema:obj({status:{const:"OK"},data})});
 export const socReadRegistry=createNativeRegistry([
- spec("internal.soc.selected_cases","Read a selected tenant case page in a bounded creation window",obj({selected_tenant_id:id,...caseBounds,offset:caseOffset},["selected_tenant_id"]),selectedCaseList),
+ spec("internal.soc.selected_cases","Read a selected tenant case page in a bounded creation window. For each next page, copy from_created_at and to_created_at from the first response's window and send both with offset = next_offset. A nonzero offset requires both bounds.",casePageInput,selectedCaseList),
  spec("internal.soc.selected_case","Read exact selected tenant case summary",obj({selected_tenant_id:id,id,alert:ref},["selected_tenant_id","id"]),selectedCaseDetail),
  spec("internal.soc.selected_case_inventory","Collect all bounded observed case association pages with one pinned relation revision",obj({selected_tenant_id:id,id}),selectedCaseInventory),
  spec("internal.soc.selected_case_alerts","Collect bounded verified associated alerts from an exact selected case",caseAlertsInput,selectedCaseAlerts),
