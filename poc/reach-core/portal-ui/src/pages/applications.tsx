@@ -1,8 +1,8 @@
-import { DesktopFacts } from "../ui/desktop";
-import { authReason, needsSignIn } from "../ui/status";
+import { localDateTime } from "../ui/work";
+import { authReason, desktopControl, desktopSignIn, needsSignIn } from "../ui/status";
 import { useEffect, useState, type MouseEvent } from "react";
 import { Card } from "@datarelay-labs/foundation";
-import type { Block } from "../model";
+import type { Block, DesktopSession, Post } from "../model";
 import {
   ActionMenu,
   DetailPanel,
@@ -74,6 +74,79 @@ function useRefreshOnReturn(armed: boolean) {
     };
   }, [armed]);
 }
+function waiting(session: DesktopSession) {
+  return session.state === "none" || session.state === "disconnected";
+}
+
+function desktopStatus(sessions?: DesktopSession[]) {
+  if (!sessions) return "Unavailable";
+  if (!sessions.length) return "Disconnected";
+  const states = new Set(sessions.map((session) => {
+    if (waiting(session)) return "Waiting for sign-in";
+    if (["active", "connected"].includes(session.state)) return "Connected";
+    return desktopSignIn(session.state);
+  }));
+  return [...states].join(" · ");
+}
+
+function desktopLogins(app: App) {
+  const logins = new Map<string, Post>();
+  for (const form of app.authentication.forms ?? []) {
+    const fields = Object.fromEntries(form.fields.map(({ name, value }) => [name, value]));
+    if (form.action !== "/native-login/member/portal" || form.fields.length !== 6 ||
+        "desktop-" + fields.id !== app.id || fields.site !== "" ||
+        fields.action !== "login" || fields.surface !== "desktop" ||
+        !fields.work || !fields.generation) continue;
+    logins.set(JSON.stringify([fields.work, fields.generation]), form);
+  }
+  return logins;
+}
+
+function DesktopDetail({ app }: { app: App }) {
+  const [started, setStarted] = useState(false);
+  useRefreshOnReturn(started);
+  const { sessions } = app.authentication;
+  const works = new Map(sessions?.map((row) => [row.work_id, row]));
+  const logins = desktopLogins(app);
+  const names = new Map<string, number>();
+  const starts = new Map<string, number>();
+  const startKey = (row: DesktopSession) => JSON.stringify([row.work_label, row.created_ms]);
+  for (const row of works.values()) {
+    names.set(row.work_label, (names.get(row.work_label) ?? 0) + 1);
+    starts.set(startKey(row), (starts.get(startKey(row)) ?? 0) + 1);
+  }
+  return (
+    <DetailPanel>
+      <header className="reach-line">
+        <h2>{app.name}</h2>
+        <StatusPill label={desktopStatus(sessions)} />
+      </header>
+      <section className="reach-stack">
+        {!sessions ? "Status unavailable right now" : !works.size ? "연결된 세션 없음" :
+          [...works.values()].map((row) => {
+            const { work_label, work_id, created_ms, control, login_generation } = row;
+            const login = waiting(row) && login_generation
+              ? logins.get(JSON.stringify([work_id, login_generation])) : undefined;
+            let name = work_label;
+            if (names.get(work_label)! > 1) {
+              name += " · started " + localDateTime(created_ms);
+              if (created_ms % 1000) name += "." + String(created_ms % 1000).padStart(3, "0");
+              if (starts.get(startKey(row))! > 1) name += " · " + work_id.slice(-6);
+            }
+            return (
+              <div className="reach-line" key={work_id}>
+                <span>{name}</span>
+                {login && <Form form={login} label="Sign in" newTab onSubmit={() => setStarted(true)} />}
+                {!waiting(row) && (control === "human" || control === "ai") &&
+                  <span>{desktopControl(control)}</span>}
+              </div>
+            );
+          })}
+      </section>
+    </DetailPanel>
+  );
+}
+
 function Detail({ app }: { app: App }) {
   const {
     name,
@@ -89,7 +162,6 @@ function Detail({ app }: { app: App }) {
   useRefreshOnReturn(started || state === "login_required");
   const primary = !!state && (needsSignIn(state) || state === "none" || state === "saved");
   const reason = state && authReason(state);
-  const sessions = authentication.sessions;
   const rows: [string, string][] = [
     ["Kind", kind],
     ["Alias", name],
@@ -128,7 +200,7 @@ function Detail({ app }: { app: App }) {
         <KeyValueList rows={rows} />
         {registration.account && <div>Requested DP account {registration.account} (not verified)</div>}
         {registration.lines
-          .slice(registration.account ? 2 : registration.engines || app.desktop ? 1 : 0)
+          .slice(registration.account ? 2 : registration.engines ? 1 : 0)
           .map((line) => (
             <div key={line}>{line}</div>
           ))}
@@ -143,9 +215,6 @@ function Detail({ app }: { app: App }) {
           </ActionMenu>}
         </header>
         {reason && <div>{reason}</div>}
-        {app.desktop && (sessions?.length
-          ? <DesktopFacts sessions={sessions} section="authentication" />
-          : authentication.lines.map(line => <div key={line}>{line}</div>))}
       </section>
       <section className="reach-stack">
         <header className="reach-line">
@@ -154,7 +223,7 @@ function Detail({ app }: { app: App }) {
             <Form form={app.close} variant="danger" />
           </ActionMenu>}
         </header>
-        {sessions?.length ? <DesktopFacts sessions={sessions} section="work" /> : work.lines.map((line) => (
+        {work.lines.map((line) => (
           <div key={line}>{line}</div>
         ))}
       </section>
@@ -276,7 +345,9 @@ export function Applications({
             >
               Back to applications
             </a>
-            <Detail key={active.id} app={active} />
+            {active.desktop
+              ? <DesktopDetail key={active.id} app={active} />
+              : <Detail key={active.id} app={active} />}
           </div>
         )}
       </div>

@@ -117,8 +117,21 @@ impl Post {
 pub(super) fn confirm(op: &str) -> bool {
     matches!(op, "revoke" | "delete" | "end" | "desktop")
 }
+fn desktop_scope(d: &portal::Desktop) -> portal::Scope {
+    portal::Scope {
+        id: d.id.clone(),
+        work: d.work.clone(),
+        generation: d.generation,
+        site: String::new(),
+        desktop: true,
+    }
+}
+
 #[derive(Serialize)]
 struct DesktopSession {
+    // Only Applications login rows need an independent key for matching the POST.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    login_generation: Option<String>,
     created_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     client: Option<portal::ClientLabel>,
@@ -132,6 +145,7 @@ struct DesktopSession {
 impl DesktopSession {
     fn new(d: &portal::Desktop, w: &portal::Work) -> Self {
         Self {
+            login_generation: None,
             created_ms: w.created,
             client: w.client,
             work_label: d.work_label.clone(),
@@ -546,13 +560,7 @@ impl Model {
         let line = format!("{} · {}", session.sign_in(), session.controller());
         let mut b = Block::new("Work", vec![line], vec![]);
         b.sessions = Some(vec![session]);
-        let scope = portal::Scope {
-            id: d.id.clone(),
-            work: d.work.clone(),
-            generation: d.generation,
-            site: String::new(),
-            desktop: true,
-        };
+        let scope = desktop_scope(d);
         if target && matches!(d.state.as_str(), "none" | "disconnected") {
             b.lines.push("One-use desktop sign-in for this Work replaces any earlier link for this target in this Work.".into());
             b.forms
@@ -568,6 +576,7 @@ impl Model {
         target: &portal::DesktopTarget,
         data: Option<&portal::Summary>,
     ) {
+        let mut forms = Vec::new();
         let sessions = data.map(|data| {
             data.works
                 .iter()
@@ -577,7 +586,14 @@ impl Model {
                         .find(|d| {
                             d.id == target.id && d.work == w.id && d.generation == w.generation
                         })
-                        .map(|d| DesktopSession::new(d, w))
+                        .map(|d| {
+                            let mut session = DesktopSession::new(d, w);
+                            if matches!(d.state.as_str(), "none" | "disconnected") {
+                                session.login_generation = Some(w.generation.to_string());
+                                forms.push(Post::control("login", "Sign in", &desktop_scope(d)));
+                            }
+                            session
+                        })
                 })
                 .collect::<Vec<_>>()
         });
@@ -594,7 +610,7 @@ impl Model {
                 .map(|row| format!("{}: {}", row.work_label, row.controller()))
                 .collect(),
         };
-        let mut authentication = Block::new("Authentication", lines, vec![]);
+        let mut authentication = Block::new("Authentication", lines, forms);
         authentication.sessions = sessions;
         let mut registration = Block::new(
             "Registration",
@@ -762,7 +778,14 @@ fn overview_member_details_and_attention() {
     let mut desktop = Model::member("applications", "alice");
     desktop.desktop_registration(&data.desktop_targets[0], Some(&data));
     desktop.desktop(&data.desktops[0], true, &data.works);
-    let cards = serde_json::to_value(desktop).unwrap();
+    let mut cards = serde_json::to_value(desktop).unwrap();
+    assert_eq!(
+        cards["cards"][0]["sections"][1]["sessions"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("login_generation"),
+        Some(json!("1"))
+    );
     for block in [
         &cards["cards"][0]["sections"][1],
         &cards["cards"][1]["sections"][0],
@@ -1000,9 +1023,45 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
             forms(&m["logout"], fallback);
         }
     }
-    for key in ["login", "cards", "readiness"] {
-        forms(&m[key], fallback);
+    // Applications adds desktop login only in the portal UI. Verify those
+    // exact posts separately, then check every pre-existing fallback form.
+    let mut cards = m["cards"].clone();
+    if page == "applications" {
+        for card in cards.as_array_mut().unwrap() {
+            if card["sections"][0]["kind"] != "Desktop target" {
+                continue;
+            }
+            let id = card["id"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("desktop-")
+                .unwrap()
+                .to_owned();
+            let auth = &mut card["sections"][1];
+            let mut expected = Vec::new();
+            for row in auth["sessions"].as_array().into_iter().flatten() {
+                if matches!(row["state"].as_str(), Some("none" | "disconnected")) {
+                    let scope = portal::Scope {
+                        id: id.clone(),
+                        site: String::new(),
+                        desktop: true,
+                        work: row["work_id"].as_str().unwrap().to_owned(),
+                        generation: row["login_generation"].as_str().unwrap().parse().unwrap(),
+                    };
+                    expected.push(Post::control("login", "Sign in", &scope));
+                }
+            }
+            if !expected.is_empty() {
+                assert_eq!(
+                    auth.as_object_mut().unwrap().remove("forms"),
+                    Some(json!(expected))
+                );
+            }
+        }
     }
+    forms(&m["login"], fallback);
+    forms(&cards, fallback);
+    forms(&m["readiness"], fallback);
     if let Some(dir) = std::env::var_os("REACH_PORTAL_MODEL_DUMP") {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -1012,4 +1071,77 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
         .unwrap();
     }
     m
+}
+
+#[test]
+fn desktop_registration_binds_logins_to_current_member_works() {
+    let mut data = portal::Summary::default();
+    let target = portal::DesktopTarget {
+        id: "office".into(),
+        alias: "Office".into(),
+    };
+    for (i, state) in [
+        "none",
+        "disconnected",
+        "connecting",
+        "connected",
+        "none",
+        "none",
+        "none",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let generation = i as u64 + 1;
+        let work = format!("work-{i}");
+        // A desktop outside the member's Work list must never join.
+        if i != 4 {
+            data.works.push(portal::Work {
+                id: work.clone(),
+                label: "Report".into(),
+                generation,
+                client: None,
+                created: 0,
+                last_used: 0,
+                browsers: vec![],
+            });
+        }
+        data.desktops.push(portal::Desktop {
+            id: if i == 5 { "other" } else { "office" }.into(),
+            alias: "Office".into(),
+            work,
+            work_label: "Report".into(),
+            generation: generation + u64::from(i == 6),
+            state: (*state).into(),
+            control: "none".into(),
+            login: None,
+        });
+    }
+    let mut model = Model::member("applications", "alice");
+    model.desktop_registration(&target, Some(&data));
+    let value = serde_json::to_value(model).unwrap();
+    let auth = &value["cards"][0]["sections"][1];
+    assert_eq!(auth["sessions"].as_array().unwrap().len(), 4);
+    assert_eq!(auth["forms"].as_array().unwrap().len(), 2);
+    for i in 0..4 {
+        let session = &auth["sessions"][i];
+        assert_eq!(session["work_id"], format!("work-{i}"));
+        if i >= 2 {
+            assert!(session.get("login_generation").is_none());
+            continue;
+        }
+        let generation = (i + 1).to_string();
+        assert_eq!(session["login_generation"], generation);
+        let form = &auth["forms"][i];
+        assert_eq!(form["action"], format!("{PREFIX}/portal"));
+        assert_eq!(form["method"], "post");
+        assert_eq!(
+            form["fields"],
+            json!([
+                {"name":"id","value":"office"}, {"name":"generation","value":generation},
+                {"name":"work","value":format!("work-{i}")}, {"name":"site","value":""},
+                {"name":"action","value":"login"}, {"name":"surface","value":"desktop"}
+            ])
+        );
+    }
 }
