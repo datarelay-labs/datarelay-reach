@@ -92,7 +92,7 @@ export const loginCss=`
 [hidden] { display: none !important; }
 html, body { height: 100%; }
 body { margin: 0; display: flex; flex-direction: column; }
-#bar { flex: none; display: flex; align-items: center; gap: .75rem; padding: .35rem .75rem; border-bottom: 1px solid #8886; }
+#bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; padding: .35rem .75rem; border-bottom: 1px solid #8886; }
 #brand { display: inline-flex; align-items: center; gap: .4rem; font-weight: 700; font-size: .95rem; white-space: nowrap; padding-right: .75rem; border-right: 1px solid #8886; }
 #brand svg { width: 26px; height: auto; flex: none; display: block; }
 @media (prefers-color-scheme: dark) { .reach-mark { stroke: #2dd4bf; } }
@@ -111,7 +111,7 @@ body { margin: 0; display: flex; flex-direction: column; }
 #address-toggle { flex: none; font-size: .8rem; padding: .3rem; }
 #tab-choices, #tabs { min-width: 0; max-width: 100%; font-size: .85rem; }
 #tab-choices { max-width: min(100%, 18rem); overflow-wrap: anywhere; }
-#state { flex: 1; min-width: 0; display: flex; gap: .75rem; font-size: .85rem; }
+#state { flex: 1 1 12rem; min-width: 0; display: flex; gap: .75rem; font-size: .85rem; }
 #state > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #work { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #stage { position: relative; flex: 1; min-height: 0; overflow: hidden; display: flex; justify-content: center; align-items: flex-start; }

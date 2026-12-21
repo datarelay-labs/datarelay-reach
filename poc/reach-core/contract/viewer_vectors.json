@@ -1544,10 +1544,10 @@
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
       "content-type": "text/css; charset=utf-8",
-      "content-length": "4429",
-      "etag": "W/\"114d-iHKTajWa29DCqYJFvwz/nu1wDDM\""
+      "content-length": "4454",
+      "etag": "W/\"1166-hFLBN1SXQ29HXTL697CIHqlafng\""
     },
-    "bodySha256": "95f042e8949da71607d69ad6693af86b212b75b4f8c6a301a6a6ab0bda392ab7"
+    "bodySha256": "d7e970d9bdab859463e2aa123aa7b3be8d686fd65ef4e06b94cf4e1fa2d7c3d6"
   },
   {
     "method": "GET",
