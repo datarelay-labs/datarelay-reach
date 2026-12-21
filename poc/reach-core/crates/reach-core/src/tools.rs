@@ -103,8 +103,7 @@ pub(crate) trait Plane: Send + Sync {
     ) -> BoxFuture<'a, SiteActivation>;
     /// Ends this work session's browser for the site; the saved sign-in stays. Other work sessions' browsers stay open.
     fn close<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, bool>;
-    /// Ends the member's browsers for the site in every work session: what a sign-out or a fresh sign-in ends is the
-    /// site's session, not one job's.
+    /// A reported site sign-out ends the site's browsers in every Work.
     fn close_everywhere<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, bool> {
         self.close(member, id)
     }
@@ -264,6 +263,16 @@ pub(crate) fn alias_length(value: &str) -> usize {
     value.encode_utf16().count()
 }
 
+impl LiveState {
+    pub(crate) fn human_link(&self, plane: &dyn Plane) -> String {
+        let link = plane.link(&self.site);
+        match self.handoff_scope {
+            Some(scope) => format!("{link}&workspace={scope}"),
+            None => link,
+        }
+    }
+}
+
 /// The status record of one registered site: its sign-in, session and control state.
 fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveState>) -> Value {
     let live = live.filter(|state| state.site == site.site_id.to_string());
@@ -302,7 +311,7 @@ fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveS
         }
         Some(state) if state.ready => record["auth_evidence"] = json!("signed_in_by_user"),
         Some(state) => {
-            record["login_url"] = json!(plane.link(&site.site_id.to_string()));
+            record["login_url"] = json!(state.human_link(plane));
             if let Some((reason, kept)) = &state.restore_failure {
                 // A saved sign-in was offered and the site did not take it back: say why, and whether it is kept.
                 record["restore_failed"] = json!(reason);
@@ -335,12 +344,14 @@ fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveS
 pub(crate) fn sign_in_state(plane: &dyn Plane, mut record: Value) -> Value {
     let id = record["site_id"].as_str().unwrap_or_default().to_owned();
     let object = record.as_object_mut().expect("a status record");
-    object.remove("login_url");
+    let link = object
+        .remove("login_url")
+        .unwrap_or_else(|| json!(plane.link(&id)));
     if object.get("control") == Some(&json!("human")) {
-        object.insert("control_url".into(), json!(plane.link(&id)));
+        object.insert("control_url".into(), link.clone());
     }
     if object.get("auth_state") != Some(&json!("ready")) {
-        object.insert("login_url".into(), json!(plane.link(&id)));
+        object.insert("login_url".into(), link);
     }
     record
 }
@@ -874,10 +885,14 @@ async fn managed(
             {
                 return invalid();
             }
+            if signed_out.is_some() && !plane.close_everywhere(member, &id).await {
+                return status("OUTCOME_UNKNOWN");
+            }
             let activation = plane.open(member, &id, signed_out.is_some()).await;
             let mut result = opened(plane, member, &site, activation).await;
-            if result.get("login_url").is_some()
-                || result["status"] == "OK" && result["auth_state"] != "ready"
+            if result.get("login_url").is_none()
+                && result["status"] == "OK"
+                && result["auth_state"] != "ready"
             {
                 result["login_url"] = json!(plane.link(&id));
             }
@@ -1046,13 +1061,7 @@ impl Plane for CorePlane {
     ) -> BoxFuture<'a, SiteActivation> {
         Box::pin(async move {
             if fresh {
-                // Starting over: end the site's browsers, whichever work session had them, then forget what they saved.
-                if !self.workers.close_site_everywhere(member, id).await {
-                    return SiteActivation::OutcomeUnknown;
-                }
-                if !self.workers.forget_saved_sign_in(member, id) {
-                    return SiteActivation::OutcomeUnknown;
-                }
+                return self.workers.fresh_login(member, &self.work, id).await;
             }
             self.workers
                 .open_for_connection(member, &self.work, id)
@@ -1426,6 +1435,7 @@ pub(crate) mod tests {
         }
         pub(crate) fn with_live(self, ready: bool, restored: bool, site: &Site) -> Self {
             self.world.lock().unwrap().live = Some(LiveState {
+                handoff_scope: None,
                 site: site.site_id.to_string(),
                 ready,
                 restored,
@@ -1436,6 +1446,7 @@ pub(crate) mod tests {
         /// The member has this site open too, used before the one `with_live` names.
         pub(crate) fn also_live(self, ready: bool, site: &Site) -> Self {
             self.world.lock().unwrap().also_live.push(LiveState {
+                handoff_scope: None,
                 site: site.site_id.to_string(),
                 ready,
                 restored: false,
@@ -1500,6 +1511,7 @@ pub(crate) mod tests {
                     .iter()
                     .chain(world.also_live.iter())
                     .map(|state| LiveState {
+                        handoff_scope: state.handoff_scope,
                         site: state.site.clone(),
                         ready: state.ready,
                         restored: state.restored,
@@ -1635,6 +1647,7 @@ pub(crate) mod tests {
                     };
                     if let Some(ready) = ready {
                         world.live = Some(LiveState {
+                            handoff_scope: None,
                             site: id.to_owned(),
                             ready,
                             restored: ready,

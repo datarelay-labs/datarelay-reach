@@ -1097,6 +1097,7 @@ mod tests {
         let site = plane.world.lock().unwrap().sites[0].site_id.to_string();
         // Only the first work session's browser is open.
         plane.scope(&reach).world.lock().unwrap().live = Some(crate::workers::LiveState {
+            handoff_scope: None,
             site: site.clone(),
             ready: true,
             restored: false,

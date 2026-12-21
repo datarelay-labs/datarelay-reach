@@ -742,7 +742,105 @@ async function sibling_interference() {
   check("every browser is given back", await eventually(() => browsers().length === 0, 40), `${browsers().length}`);
 }
 
-const scenarios = { sibling_interference, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
+// Two independent clients for one synthetic member. Resolve the original URLs again
+// after the sibling's requests, just as a person following an earlier chat would.
+async function viewer_isolation() {
+  const left = await connect("left"), right = await connect("right");
+  const a = (await openWork(left, "a")).id, b = (await openWork(right, "b")).id;
+  const call = (chat, name, extra = {}) => tool(chat, name, {
+    site_id: SITE, work_session: chat === left ? a : b, ...extra,
+  });
+  const get = path => request("GET", path, { headers: { cookie: COOKIE } });
+  const post = (path, body = {}) => request("POST", path, {
+    headers: { cookie: COOKIE, "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  async function resolve(link) {
+    if (!link) return null;
+    const url = new URL(link);
+    const response = await get(url.pathname + url.search);
+    const path = new URL(response.headers.location ?? "/", ORIGIN).pathname;
+    return /^\/native-login\/[0-9a-f-]{36}\/$/u.test(path) ? path : null;
+  }
+  const link = (await call(left, "site_login")).data.login_url;
+  const first = await resolve(link);
+  const live = first && (await get(first)).status === 200;
+  const second = (await call(right, "site_login")).data.login_url;
+  if (!check("B reuses the pending link, viewer and single browser", live && second === link &&
+      await resolve(link) === first && await resolve(second) === first && browsers().length === 1)) return;
+  check("the original viewer remains usable", (await get(first)).status === 200);
+  check("A returns control", [200, 204].includes((await post(first + "return")).status));
+  check("A is ready", (await readySite(left, a)).ok);
+  check("B restores without another sign-in", (await readySite(right, b)).ok && browsers().length === 2);
+  const page = await pickTenant(left, a, "alpha");
+  const capture = await call(left, "browser_capture", { page_id: page, kind: "viewport" });
+  const artifact = /"(?:artifact_id|id)":"([0-9a-f-]{36})"/u.exec(textOf(capture))?.[1];
+  const observation = (await observe(left, a, page, "interactive")).data.data;
+  const ref = observation?.items?.find(item => item.role === "button")?.ref;
+  const other = await pickTenant(right, b, "beta");
+  check("B navigates and observes its own page", page !== other && holds(await sees(right, b, other), "beta"));
+  const action = (chat, id, data, target) => call(chat, "browser_act_ref", {
+    page_id: id, revision: data.revision, ref: target, kind: "click",
+  });
+  const parent = pageOf(await navigate(right, b, "/tabs"));
+  const links = (await observe(right, b, parent, "interactive")).data.data;
+  check("B opens a child tab", succeeded(await action(right, parent, links, links.items.find(item => item.role === "link").ref)));
+  check("A can use the original reference after B navigates, observes and opens a tab",
+    Boolean(ref) && succeeded(await action(left, page, observation, ref)));
+  const control = async chat => (await call(chat, "site_request_control")).data.control_url;
+  const urlA = await control(left), viewerA = await resolve(urlA);
+  const urlB = await control(right), viewerB = await resolve(urlB);
+  if (!check("both Works have distinct viewers", viewerA && viewerB && viewerA !== viewerB)) return;
+  check("B cannot redirect A's handoff link", await resolve(urlA) === viewerA);
+  const unknown = new URL(urlA);
+  unknown.searchParams.set("workspace", crypto.randomUUID());
+  check("an unknown handoff never falls back to the active browser", !await resolve(unknown));
+  check("A's status and page refusal both retain A's handoff",
+    (await call(left, "auth_status")).data.login_url === urlA &&
+    (await observe(left, a, page, "compact")).data.control_url === urlA);
+  const tabs = await get(viewerB + "tabs");
+  const choices = tabs.status === 200 ? JSON.parse(tabs.text) : {};
+  check("B can select its second tab", choices.tabs?.length === 2 &&
+    (await post(viewerB + "switch", { id: choices.tabs.find(tab => tab.id !== choices.selected).id })).status === 204,
+    [tabs.status, choices.tabs?.length]);
+  check("B returns its own browser", [200, 204].includes((await post(viewerB + "return")).status));
+  const child = (await call(right, "auth_status")).data.page_ids?.find(id => id !== parent);
+  if (check("B has a child page", Boolean(child))) {
+    const buttons = (await observe(right, b, child, "interactive")).data.data;
+    const close = buttons?.items?.find(item => item.role === "button");
+    if (close) await action(right, child, buttons, close.ref);
+    check("B closes its child tab", Boolean(close) && await eventually(async () => {
+      const pages = (await call(right, "auth_status")).data.page_ids;
+      return pages?.length === 1 && pages[0] === parent;
+    }));
+  }
+  check("A stays under human control", (await call(left, "auth_status")).data.control === "human" &&
+    (await get(viewerA)).status === 200);
+  check("A's handoff link still opens A after B returns control", await resolve(urlA) === viewerA);
+  check("B closes only its own site", succeeded(await call(right, "site_close")) && (await get(viewerA)).status === 200);
+  check("A can still return control", [200, 204].includes((await post(viewerA + "return")).status));
+  check("A keeps its page and tenant", holds(await sees(left, a, page), "alpha"));
+  check("A keeps its artifact", Boolean(artifact) && textOf(await call(left, "artifact_list")).includes(artifact));
+  const nextA = await control(left), nextViewer = await resolve(nextA);
+  check("a new takeover invalidates earlier handoffs", nextViewer && nextViewer !== viewerA &&
+    !await resolve(urlA) && !await resolve(urlB));
+  if (nextViewer) check("A returns the new viewer", [200, 204].includes((await post(nextViewer + "return")).status));
+  check("B can restore after site_close", (await readySite(right, b)).ok);
+  const fresh = await call(right, "site_login", { force: true });
+  const freshViewer = await resolve(fresh.data.login_url);
+  check("forced sign-in starts a new viewer and leaves A's browser open", freshViewer &&
+    browsers().length === 2 && holds(await sees(left, a, page), "alpha"));
+  if (freshViewer) check("the person completes B's fresh sign-in", [200, 204].includes((await post(freshViewer + "return")).status));
+  check("member logout ends both browsers", succeeded(await tool(right, "logout", { site_id: SITE })) &&
+    await eventually(() => browsers().length === 0));
+  const pending = (await call(left, "site_login")).data.login_url;
+  const original = await resolve(pending);
+  check("logout removed saved sign-in", Boolean(original));
+  const forced = await call(right, "site_login", { force: true });
+  check("even force reuses another Work's pending sign-in", original && forced.data.login_url === pending &&
+    await resolve(pending) === original && (await get(original)).status === 200);
+}
+
+const scenarios = { viewer_isolation, sibling_interference, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
 const scenario = scenarios[env.REACH_SCENARIO];
 if (!scenario) { log(`unknown scenario ${env.REACH_SCENARIO}`); process.exit(2); }
 try {

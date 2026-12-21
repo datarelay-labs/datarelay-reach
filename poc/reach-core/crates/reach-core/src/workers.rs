@@ -353,6 +353,8 @@ struct Live {
     artifacts: Arc<std::sync::Mutex<ArtifactStore<ArtifactSession>>>,
     spool: PathBuf,
     viewer_url: String,
+    // Independent of both the Work id and the viewer address. Rotated on each takeover.
+    handoff_scope: Option<Uuid>,
 }
 
 /// What each (member, work session)'s latest opening closed to make room: the site and whether its sign-in was saved.
@@ -363,6 +365,7 @@ type MadeRoom = HashMap<(String, String), Vec<(String, bool)>>;
 
 /// What a connector may learn about a member's open site.
 pub(crate) struct LiveState {
+    pub(crate) handoff_scope: Option<Uuid>,
     pub(crate) site: String,
     pub(crate) ready: bool,
     pub(crate) restored: bool,
@@ -374,7 +377,7 @@ pub(crate) struct LiveState {
 /// What asking the person to take over a signed-in browser came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Takeover {
-    /// The person has the browser now; the site's stable link opens its viewer.
+    /// The person has the browser now. Its handoff link opens this viewer.
     Taken,
     /// A browser action is still running, so the browser cannot be handed over yet; nothing changed.
     Busy,
@@ -425,6 +428,7 @@ struct Control {
     save_lock: Mutex<()>,
     last_save: Mutex<Instant>,
     saving: AtomicBool,
+    opened_at: Instant,
     /// Page operations running in the browser now. A browser with one is never closed to make room for another.
     running: AtomicUsize,
     native_tenant: Mutex<Option<native_worker::NativeTenantBinding>>,
@@ -451,6 +455,7 @@ impl Control {
             save_lock: Mutex::new(()),
             last_save: Mutex::new(Instant::now()),
             saving: AtomicBool::new(false),
+            opened_at: Instant::now(),
             running: AtomicUsize::new(0),
             native_tenant: Mutex::new(None),
             native_scope_gate: tokio::sync::Mutex::new(()),
@@ -762,20 +767,20 @@ impl Workers {
         self.evidence.clone()
     }
 
+    fn current_member(&self, member: &str) -> bool {
+        !self.stopping.load(Ordering::Acquire)
+            && MEMBER_HEADERS
+                .try_with(|headers| self.settings.auth.identify(headers).as_deref() == Some(member))
+                .unwrap_or(false)
+    }
+
     /// Opens a site for the member whose console request is in flight (the trusted sign-in route). The browser is the
     /// one the person's request is about: the work session that asked for the sign-in or the hand-over, else the
     /// member's most recently used browser for the site, else one of the console's own.
     async fn open(&self, member: &str, id: &str) -> SiteActivation {
-        let current = || {
-            !self.stopping.load(Ordering::Acquire)
-                && MEMBER_HEADERS
-                    .try_with(|headers| {
-                        self.settings.auth.identify(headers).as_deref() == Some(member)
-                    })
-                    .unwrap_or(false)
-        };
+        let current = || self.current_member(member);
         let work = self.console_work(member, id).await;
-        self.open_while(member, &work, id, &current).await
+        self.open_while(member, &work, id, false, &current).await
     }
 
     /// Opens a site in a work session for a connector call: the connection's grant names the member, who must still exist.
@@ -786,7 +791,7 @@ impl Workers {
         id: &str,
     ) -> SiteActivation {
         let current = || self.connection_current(member) && self.work_open(member, work);
-        self.open_while(member, work, id, &current).await
+        self.open_while(member, work, id, false, &current).await
     }
 
     /// The work session whose browser a person's console request about (member, site) is for.
@@ -799,6 +804,18 @@ impl Workers {
             .cloned();
         let live = self.live.lock().await;
         let open = |entry: &Live| !entry.control.closed.load(Ordering::Acquire);
+        // The unscoped, shared first-login URL must continue to reach the
+        // pending sign-in even when a sibling requests a separate handoff.
+        if let Some(((_, work, _), _)) = live.iter().find(|((owner, _, id), entry)| {
+            owner == member
+                && id == site
+                && matches!(
+                    entry.control.phase(),
+                    Phase::LoginWait | Phase::Authenticating
+                )
+        }) {
+            return work.clone();
+        }
         if let Some(work) = named.filter(|work| {
             live.get(&(member.to_owned(), work.clone(), site.to_owned()))
                 .is_some_and(open)
@@ -841,11 +858,17 @@ impl Workers {
             .map(|((_, other, _), entry)| (other.clone(), entry.viewer_url.clone()))
     }
 
+    pub(crate) async fn fresh_login(&self, member: &str, work: &str, id: &str) -> SiteActivation {
+        let current = || self.connection_current(member) && self.work_open(member, work);
+        self.open_while(member, work, id, true, &current).await
+    }
+
     async fn open_while(
         &self,
         member: &str,
         work: &str,
         id: &str,
+        fresh: bool,
         current: &(dyn Fn() -> bool + Sync),
     ) -> SiteActivation {
         if !current() {
@@ -855,6 +878,11 @@ impl Workers {
         let _opening = Gate::enter(&self.opening, key.clone()).await;
         if !current() {
             return SiteActivation::SiteUnavailable;
+        }
+        // Force replaces only this Work's browser. If another Work is already
+        // signing in, join its pending viewer instead of invalidating it.
+        if fresh && !self.end_work_site(member, work, id, false).await {
+            return SiteActivation::OutcomeUnknown;
         }
         {
             let live = self.live.lock().await;
@@ -900,7 +928,7 @@ impl Workers {
         // Without a saved sign-in the person has to sign in to the site, and does so once, whichever work session asked:
         // these openings go one after another, so that the next finds this one's sign-in waiting. With a saved sign-in
         // every work session restores its own browser and none waits for another.
-        let _sign_in = if matches!(self.saved_standing(member, id), Saved::Usable) {
+        let _sign_in = if !fresh && matches!(self.saved_standing(member, id), Saved::Usable) {
             None
         } else {
             let gate = Gate::enter(&self.signing_in, (member.to_owned(), id.to_owned())).await;
@@ -909,6 +937,9 @@ impl Workers {
             }
             if !current() {
                 return SiteActivation::SiteUnavailable;
+            }
+            if fresh && !self.forget_saved_sign_in(member, id) {
+                return SiteActivation::OutcomeUnknown;
             }
             Some(gate)
         };
@@ -1156,6 +1187,7 @@ impl Workers {
         let settings = &self.settings;
         let supervisor = Arc::clone(&settings.supervisor);
         let member = lease.member.clone();
+        let opened_at = Instant::now();
         let (saved, discarded) = restore_checked(
             &settings.store,
             &settings.state_key,
@@ -1239,7 +1271,10 @@ impl Workers {
             Ok((Arc::new(worker), ready, browser, result["restore"].clone()))
         }).await.map_err(|_| SiteActivation::OutcomeUnknown)??;
 
-        let control = Arc::new(Control::new(ready));
+        let control = Arc::new(Control {
+            opened_at,
+            ..Control::new(ready)
+        });
         *control.settings.lock().unwrap() = browser;
         if offered {
             let verdict = restore_verdict(&restore_report);
@@ -1338,6 +1373,7 @@ impl Workers {
             artifacts,
             spool,
             viewer_url,
+            handoff_scope: None,
         })
     }
 
@@ -1434,8 +1470,15 @@ impl Workers {
                                     ],
                                 );
                                 let _saving = control.save_lock.lock().unwrap();
-                                let saved =
-                                    save_state(&store, &key, &registry, &worker, &lease, &site);
+                                let saved = save_state(
+                                    &store,
+                                    &key,
+                                    &registry,
+                                    &worker,
+                                    &lease,
+                                    &site,
+                                    control.opened_at,
+                                );
                                 note_save(&control, &lease, &site, "hand_back", &saved, true);
                                 *control.last_save.lock().unwrap() = Instant::now();
                             }
@@ -1651,6 +1694,10 @@ impl Workers {
                     *entry.control.last_activity.lock().unwrap(),
                     LiveState {
                         site: entry.site.site_id.to_string(),
+                        // A scoped link only resumes a running handoff; after hand-back the plain link applies.
+                        handoff_scope: entry
+                            .handoff_scope
+                            .filter(|_| entry.control.phase() == Phase::HandedOver),
                         ready: entry.control.ready.load(Ordering::Acquire),
                         restored: entry.control.restored.load(Ordering::Acquire),
                         restore_failure: entry.control.restore_failure.lock().unwrap().clone(),
@@ -1675,6 +1722,7 @@ impl Workers {
                     *entry.control.last_activity.lock().unwrap(),
                     LiveState {
                         site: entry.site.site_id.to_string(),
+                        handoff_scope: None,
                         ready: false,
                         restored: false,
                         restore_failure: None,
@@ -1689,12 +1737,12 @@ impl Workers {
 
     /// Hands the member's signed-in browser for the site to the person: the same browser, page and sign-in. The worker
     /// shows a viewer for one new lease, the AI has no page until the person returns control (the same hand-back as a
-    /// first sign-in), and the site's stable link opens that viewer.
+    /// first sign-in), with a fresh link bound to this handoff.
     pub(crate) async fn take_control(&self, member: &str, work: &str, site: &str) -> Takeover {
         let (worker, control, origin) = {
-            let live = self.live.lock().await;
+            let mut live = self.live.lock().await;
             let Some(entry) = live
-                .get(&(member.to_owned(), work.to_owned(), site.to_owned()))
+                .get_mut(&(member.to_owned(), work.to_owned(), site.to_owned()))
                 .filter(|entry| !entry.control.closed.load(Ordering::Acquire))
             else {
                 return Takeover::Required;
@@ -1706,6 +1754,8 @@ impl Workers {
             if !entry.control.claim_for_person() {
                 return Takeover::Taken;
             }
+            entry.handoff_scope = Some(Uuid::new_v4());
+            entry.viewer_url.clear();
             (
                 entry.worker.clone(),
                 entry.control.clone(),
@@ -1776,7 +1826,7 @@ impl Workers {
             Some(entry) => {
                 entry.viewer_url = url;
                 drop(live);
-                // The site's stable link now opens this work session's browser.
+                // Keep the console's default selection separate from scoped handoff links.
                 self.attend(member, work, site);
                 Takeover::Taken
             }
@@ -1792,12 +1842,22 @@ impl Workers {
         let Some(site) = sites.iter().find(|site| site.site_id.to_string() == id) else {
             return false;
         };
-        (|| {
+        let mut order = SAVED_CAPTURE.lock().unwrap();
+        let deleted = (|| {
             let mut tx = self.settings.store.begin()?;
             tx.delete("session-state", &state_path(member, site))?;
             tx.commit()
         })()
-        .is_ok()
+        .is_ok();
+        if deleted {
+            // Live siblings keep their pages, but their old cookies must not
+            // repopulate the cleared snapshot on a periodic save or close.
+            order
+                .entry((member.to_owned(), id.to_owned()))
+                .or_default()
+                .reset = Some(Instant::now());
+        }
+        deleted
     }
 
     /// The one stable link that opens a site's own sign-in screen for the member (never a viewer address).
@@ -1898,7 +1958,15 @@ impl Workers {
                 let _saving = control.save_lock.lock().unwrap();
                 if control.ready.load(Ordering::Acquire) && !control.closed.load(Ordering::Acquire)
                 {
-                    let saved = save_state(&store, &key, &registry, &worker, &lease, &site);
+                    let saved = save_state(
+                        &store,
+                        &key,
+                        &registry,
+                        &worker,
+                        &lease,
+                        &site,
+                        control.opened_at,
+                    );
                     note_save(&control, &lease, &site, "periodic", &saved, false);
                 }
             }
@@ -1930,6 +1998,7 @@ impl Workers {
                     &entry.worker,
                     &entry.lease,
                     &entry.site,
+                    entry.control.opened_at,
                 );
                 note_save(
                     &entry.control,
@@ -2220,6 +2289,10 @@ impl Workers {
     /// Ends one work session's browser for the site and keeps the saved sign-in for the next opening. `true` when
     /// nothing of it remains. No other work session's browser is touched.
     pub(crate) async fn close_work_site(&self, member: &str, work: &str, site: &str) -> bool {
+        self.end_work_site(member, work, site, true).await
+    }
+
+    async fn end_work_site(&self, member: &str, work: &str, site: &str, save: bool) -> bool {
         let key = (member.to_owned(), work.to_owned(), site.to_owned());
         let entry = self.live.lock().await.remove(&key);
         self.evicted.lock().unwrap().remove(&key);
@@ -2229,7 +2302,7 @@ impl Workers {
             .unwrap()
             .retain(|(owner, id), held| !(owner == member && id == site && held == work));
         match entry {
-            Some(entry) => self.close(entry, true).await,
+            Some(entry) => self.close(entry, save).await,
             None => true,
         }
     }
@@ -2442,17 +2515,35 @@ impl site_ticket::Workspace for Workers {
     ) -> BoxFuture<'a, site_ticket::Open> {
         Box::pin(async move {
             use site_ticket::Open;
-            if scope.is_some() {
-                return Open::Refused("CONNECT_VIA_ASSISTANT");
-            }
-            match self.open(member, &site.site_id.to_string()).await {
-                SiteActivation::Ready => Open::Ready,
-                SiteActivation::Login(url) => url
-                    .trim_end_matches('/')
+            let viewer = |url: &str| {
+                url.trim_end_matches('/')
                     .rsplit('/')
                     .next()
                     .and_then(|id| Uuid::parse_str(id).ok())
-                    .map_or(Open::Refused("VIEWER_UNAVAILABLE"), Open::Viewer),
+                    .map_or(Open::Refused("VIEWER_UNAVAILABLE"), Open::Viewer)
+            };
+            if let Some(scope) = scope {
+                // A handoff link may only resume that live viewer. Never open a new browser
+                // or fall back to the last Work that requested attention for this site.
+                if !self.current_member(member) {
+                    return Open::Refused("CONNECT_VIA_ASSISTANT");
+                }
+                let live = self.live.lock().await;
+                return live
+                    .iter()
+                    .find(|((owner, _, _), entry)| {
+                        owner == member
+                            && entry.site == *site
+                            && entry.handoff_scope == Some(scope)
+                            && entry.control.phase() == Phase::HandedOver
+                    })
+                    .map_or(Open::Refused("VIEWER_UNAVAILABLE"), |(_, entry)| {
+                        viewer(&entry.viewer_url)
+                    });
+            }
+            match self.open(member, &site.site_id.to_string()).await {
+                SiteActivation::Ready => Open::Ready,
+                SiteActivation::Login(url) => viewer(&url),
                 SiteActivation::SiteBusy => Open::Refused("SITE_BUSY"),
                 SiteActivation::LimitExceeded => Open::Refused("LIMIT_EXCEEDED"),
                 SiteActivation::OutcomeUnknown => Open::Refused("OUTCOME_UNKNOWN"),
@@ -2824,6 +2915,7 @@ fn save_state(
     worker: &WorkerHandle,
     lease: &Lease,
     site: &Site,
+    opened_at: Instant,
 ) -> io::Result<Save> {
     let captured = Instant::now();
     let snapshot = request(worker, "close", json!({"phase":"snapshot"}), 10_000);
@@ -2840,16 +2932,22 @@ fn save_state(
     let result = worker
         .read_result(&snapshot)
         .map_err(|_| io::Error::other("snapshot_unreadable"))?;
-    persist_in_order(&lease.member, &site.site_id.to_string(), captured, || {
-        let registered = registry
-            .list(&lease.member)
-            .map_err(|_| io::Error::other("registry_unreadable"))?;
-        if !registered.contains(site) {
-            return Ok(Save::Skipped("site_not_registered"));
-        }
-        persist_state(store, key, &lease.member, site, result)
-            .map_err(|error| io::Error::other(known_word(&error, "persist_failed")))
-    })
+    persist_in_order(
+        &lease.member,
+        &site.site_id.to_string(),
+        opened_at,
+        captured,
+        || {
+            let registered = registry
+                .list(&lease.member)
+                .map_err(|_| io::Error::other("registry_unreadable"))?;
+            if !registered.contains(site) {
+                return Ok(Save::Skipped("site_not_registered"));
+            }
+            persist_state(store, key, &lease.member, site, result)
+                .map_err(|error| io::Error::other(known_word(&error, "persist_failed")))
+        },
+    )
 }
 
 /// Browsers of several work sessions save the one sign-in of the site. A snapshot taken before another browser's was
@@ -2858,23 +2956,33 @@ fn save_state(
 fn persist_in_order(
     member: &str,
     site: &str,
+    opened_at: Instant,
     captured: Instant,
     persist: impl FnOnce() -> io::Result<Save>,
 ) -> io::Result<Save> {
     let mut order = SAVED_CAPTURE.lock().unwrap();
     let key = (member.to_owned(), site.to_owned());
-    if order.get(&key).is_some_and(|saved| *saved > captured) {
+    if order.get(&key).is_some_and(|saved| {
+        saved.last.is_some_and(|last| last > captured)
+            || saved.reset.is_some_and(|reset| opened_at <= reset)
+    }) {
         return Ok(Save::Skipped("stale"));
     }
     let saved = persist()?;
     if matches!(saved, Save::Written | Save::WrittenPartial) {
-        order.insert(key, captured);
+        order.entry(key).or_default().last = Some(captured);
     }
     Ok(saved)
 }
 
+#[derive(Default)]
+struct SaveOrder {
+    last: Option<Instant>,
+    reset: Option<Instant>,
+}
+
 /// When the snapshot behind each saved sign-in was taken (this run only; a restart has no browser of an earlier run).
-static SAVED_CAPTURE: std::sync::LazyLock<std::sync::Mutex<HashMap<(String, String), Instant>>> =
+static SAVED_CAPTURE: std::sync::LazyLock<std::sync::Mutex<HashMap<(String, String), SaveOrder>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// The reason words a failed save may carry into the journal; anything else is reported as `fallback`.
@@ -3235,42 +3343,85 @@ mod tests {
     }
 
     #[test]
+    fn a_live_sibling_cannot_restore_pre_reset_cookies_by_saving_later() {
+        let before = Instant::now();
+        let reset = before + Duration::from_secs(1);
+        let after = reset + Duration::from_secs(1);
+        SAVED_CAPTURE
+            .lock()
+            .unwrap()
+            .entry(("m-reset".into(), "s".into()))
+            .or_default()
+            .reset = Some(reset);
+        assert_eq!(
+            persist_in_order("m-reset", "s", before, after, || panic!(
+                "stale browser wrote"
+            ))
+            .unwrap(),
+            Save::Skipped("stale")
+        );
+        assert_eq!(
+            persist_in_order("m-reset", "s", after, after, || Ok(Save::Written)).unwrap(),
+            Save::Written
+        );
+    }
+
+    #[test]
     fn an_older_snapshot_never_replaces_a_newer_saved_sign_in() {
         let (older, newer) = (Instant::now(), Instant::now() + Duration::from_millis(5));
         let written = |save: Save| move || -> io::Result<Save> { Ok(save) };
         // Another site and another member are ordered on their own.
         assert_eq!(
-            persist_in_order("m-order", "s-1", newer, written(Save::Written)).unwrap(),
+            persist_in_order("m-order", "s-1", older, newer, written(Save::Written)).unwrap(),
             Save::Written
         );
         assert_eq!(
-            persist_in_order("m-order", "s-1", older, || panic!(
+            persist_in_order("m-order", "s-1", older, older, || panic!(
                 "an older snapshot is not written"
             ))
             .unwrap(),
             Save::Skipped("stale")
         );
         assert_eq!(
-            persist_in_order("m-order", "s-2", older, written(Save::Written)).unwrap(),
+            persist_in_order("m-order", "s-2", older, older, written(Save::Written)).unwrap(),
             Save::Written
         );
         assert_eq!(
-            persist_in_order("m-other", "s-1", older, written(Save::WrittenPartial)).unwrap(),
+            persist_in_order(
+                "m-other",
+                "s-1",
+                older,
+                older,
+                written(Save::WrittenPartial)
+            )
+            .unwrap(),
             Save::WrittenPartial
         );
         // A snapshot taken later, or the same one again, is written; a failed or skipped write orders nothing.
         let later = newer + Duration::from_millis(5);
         assert_eq!(
-            persist_in_order("m-order", "s-1", later, written(Save::Skipped("no_state"))).unwrap(),
+            persist_in_order(
+                "m-order",
+                "s-1",
+                older,
+                later,
+                written(Save::Skipped("no_state"))
+            )
+            .unwrap(),
             Save::Skipped("no_state")
         );
         assert_eq!(
-            persist_in_order("m-order", "s-1", newer, written(Save::Written)).unwrap(),
+            persist_in_order("m-order", "s-1", older, newer, written(Save::Written)).unwrap(),
             Save::Written
         );
-        assert!(persist_in_order("m-order", "s-1", later, || Err(io::Error::other("x"))).is_err());
+        assert!(
+            persist_in_order("m-order", "s-1", older, later, || Err(io::Error::other(
+                "x"
+            )))
+            .is_err()
+        );
         assert_eq!(
-            persist_in_order("m-order", "s-1", later, written(Save::Written)).unwrap(),
+            persist_in_order("m-order", "s-1", older, later, written(Save::Written)).unwrap(),
             Save::Written
         );
     }
