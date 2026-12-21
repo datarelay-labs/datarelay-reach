@@ -50,10 +50,7 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
             .unwrap()
             .push(json!("site_id"));
         tools.push(tool);
-        tools.push(
-            serde_json::from_str(include_str!("../../../../mcp/contract/work_operation.json"))
-                .expect("Work operation schema"),
-        );
+        tools.push(rest["work_operation"].clone());
         listed.insert(name.to_owned(), json!(tools));
     }
     let profiles = listed
@@ -207,6 +204,7 @@ pub fn error_contract(status: &str, data: &Value) -> Option<&'static Value> {
     }
     let special = &CATALOG.rest["special"];
     Some(match status {
+        "WRITE_NOT_ENABLED" | "REQUEST_ID_IN_USE" => &CATALOG.rest["statuses"]["FORBIDDEN"],
         "AUTH_REQUIRED" if data["reason"] == "site_registration_required" => &special["register"],
         "FORBIDDEN"
             if data["credential_isolation"] == "unavailable"
@@ -495,6 +493,17 @@ mod tests {
     }
 
     #[test]
+    fn all_catalog_tools_have_object_inputs() {
+        for (profile, listed) in &CATALOG.profiles {
+            for tool in listed {
+                let name = tool["name"].as_str().unwrap();
+                let schema = &tool["inputSchema"];
+                assert_eq!(schema["type"], "object", "{profile}/{name}");
+            }
+        }
+    }
+
+    #[test]
     fn optional_preview_profiles_extend_only_the_reviewed_helper() {
         for (base, extended) in [
             (
@@ -506,6 +515,46 @@ mod tests {
             let ordinary = tools(base).unwrap();
             let native = tools(extended).unwrap();
             assert_eq!(native.len(), ordinary.len() + 2);
+            // CoreRuntime serves these two base/extended pairs. The frozen Node
+            // native profiles have a separate tool with the same name.
+            assert!(ordinary.iter().all(|t| t["name"] != "execute_operation"));
+            let operation = native
+                .iter()
+                .find(|t| t["name"] == "execute_operation")
+                .unwrap();
+            let schema = &operation["inputSchema"];
+            for key in ["oneOf", "anyOf", "allOf"] {
+                assert!(
+                    schema.get(key).is_none(),
+                    "{extended}/execute_operation/{key}"
+                );
+            }
+            assert_eq!(schema["additionalProperties"], false);
+            assert_eq!(
+                schema["required"],
+                json!(["site_id", "page_id", "operation_id", "parameters"])
+            );
+            assert_eq!(
+                schema["properties"]["parameters"],
+                json!({"type":"object","additionalProperties":true})
+            );
+            assert_eq!(
+                schema["properties"]["operation_id"]["enum"],
+                json!([
+                    "work.tenant.verify",
+                    "ath.inventory",
+                    "ath.detail",
+                    "ath.lifecycle",
+                    "soc.original_reference",
+                    "soc.case.list",
+                    "soc.case.inventory",
+                    "soc.alert.detail",
+                    "soc.case.evidence",
+                    "soc.analysis.admit",
+                    "soc.case.comment.plan",
+                    "soc.case.comment.write"
+                ])
+            );
             let preview = native
                 .iter()
                 .find(|t| t["name"] == "native_preview_query")
@@ -567,6 +616,14 @@ mod tests {
         ))
         .unwrap();
         assert!(work_scoped("execute_operation"));
+        for code in ["WRITE_NOT_ENABLED", "REQUEST_ID_IN_USE"] {
+            assert_eq!(error_contract(code, &json!({})).unwrap()["retry"], "never");
+        }
+        assert_eq!(CATALOG.rest["work_operation"], frozen["work_operation"]);
+        assert_eq!(
+            frozen["work_operation"]["annotations"]["readOnlyHint"],
+            false
+        );
         let mut expected = frozen["work_operation"].clone();
         add_argument(&mut expected["inputSchema"]);
         assert!(tools("desktop_with_native_preview")

@@ -53,6 +53,8 @@ pub struct Config {
     /// Optional reviewed Native DP read plugin; Core-only is the default.
     #[serde(default)]
     pub(crate) native_reads: bool,
+    #[serde(default)]
+    pub(crate) native_write_tenants: Vec<String>,
     pub(crate) openssl: PathBuf,
     /// The single-owner channel. Central deployments, which serve members only, leave it out.
     #[serde(default)]
@@ -365,6 +367,13 @@ impl Config {
     }
 
     fn validate(self) -> io::Result<Self> {
+        if self
+            .native_write_tenants
+            .iter()
+            .any(|t| !crate::native::valid_selected_tenant(t))
+        {
+            return Err(invalid("native_write_tenants requires exact tenant IDs"));
+        }
         if !self.listen.ip().is_loopback()
             || !(1..=2_147_483_647).contains(&self.idle_ms)
             || self
@@ -642,6 +651,30 @@ mod tests {
             .unwrap()
             .client_metadata
             .is_none());
+    }
+
+    #[test]
+    fn native_write_tenants_are_exact_and_default_closed() {
+        assert!(serde_json::from_value::<Config>(base())
+            .unwrap()
+            .native_write_tenants
+            .is_empty());
+        for (tenants, valid) in [
+            (json!([]), true),
+            (json!(["tenant-a"]), true),
+            (json!(["*"]), false),
+            (json!(["all"]), false),
+            (json!([" tenant-a"]), false),
+            (json!("tenant-a"), false),
+            (json!([null]), false),
+        ] {
+            let mut v = base();
+            v["native_write_tenants"] = tenants;
+            assert_eq!(
+                serde_json::from_value::<Config>(v).is_ok_and(|c| c.validate().is_ok()),
+                valid
+            );
+        }
     }
 
     #[test]

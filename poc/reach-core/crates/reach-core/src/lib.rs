@@ -414,6 +414,7 @@ fn assemble_with(
             idle: Duration::from_millis(config.idle_ms),
             headless: !config.headed,
             native_reads: config.native_reads,
+            native_write_tenants: config.native_write_tenants.clone(),
             session_max_age_ms: config.session_state.max_age_ms,
             session_periodic_ms: config.session_state.periodic_ms,
             // A site needs a browser of its own, so no more sites than the member may hold browsers.

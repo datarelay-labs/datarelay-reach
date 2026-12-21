@@ -28,3 +28,24 @@ test("the snapshot shares the existing 66-operation Native freeze baseline", () 
   assert.equal(actual.native_catalog_sha256, BASELINE_SHA256);
   assert.equal(expected.native_catalog_sha256, BASELINE_SHA256);
 });
+
+test("Work SOC contract is closed and discloses comment effects", () => {
+  assert.deepEqual(actual.work_operation, expected.work_operation);
+  const {annotations,inputSchema} = actual.work_operation;
+  assert.deepEqual(annotations,{readOnlyHint:false,destructiveHint:true,idempotentHint:false,openWorldHint:true});
+  const fields = ["site_id","page_id","operation_id","parameters"];
+  assert.equal(inputSchema.type, "object");
+  assert.equal(inputSchema.additionalProperties, false);
+  assert.deepEqual(inputSchema.required, fields);
+  assert.deepEqual(Object.keys(inputSchema.properties), fields);
+  for (const key of ["oneOf","anyOf","allOf"]) assert.ok(!Object.hasOwn(inputSchema,key));
+  const {operation_id, parameters} = inputSchema.properties;
+  assert.deepEqual(parameters, {type:"object",additionalProperties:true});
+  assert.equal(operation_id.type, "string");
+  // The 13 input forms share 12 IDs. Evidence accepts either a case ID or continuation receipts.
+  assert.deepEqual(operation_id.enum, ["work.tenant.verify","ath.inventory","ath.detail","ath.lifecycle",
+    "soc.original_reference","soc.case.list","soc.case.inventory","soc.alert.detail","soc.case.evidence",
+    "soc.analysis.admit","soc.case.comment.plan","soc.case.comment.write"]);
+  for (const id of operation_id.enum) assert.ok(actual.work_operation.description.includes(id), id);
+  assert.match(actual.work_operation.description, /soc\.case\.evidence: id .* OR target .*sources .*resume/);
+});

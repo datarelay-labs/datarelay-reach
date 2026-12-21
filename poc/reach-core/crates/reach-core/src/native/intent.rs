@@ -975,7 +975,7 @@ impl WritePlan {
 
 /// Internal transport, pinned by Core to one current registered allocation.
 /// There is no public effect route and no arbitrary operation chosen by MCP.
-pub(crate) trait NativeScheduleTransport {
+pub(crate) trait NativeScheduleTransport: Sync {
     fn current(&self) -> BoxFuture<'_, bool>;
     fn call(&self, call: PageCall) -> BoxFuture<'_, PageOutcome>;
 }
@@ -1253,7 +1253,7 @@ impl ScheduleExecution<'_> {
         }
         let answer = self
             .child(request, parameters.clone())
-            .run_kind_scoped(transport, kind, Some((self.request, scope)))
+            .run_kind_scoped(transport, kind, Some((self.request, scope)), None)
             .await;
         if answer["status"] == "PENDING" {
             // A matching plan is necessary even when PENDING came from admission.
@@ -1638,14 +1638,23 @@ impl ScheduleExecution<'_> {
         self.run_kind(transport, WriteKind::TrafficConfig).await
     }
     async fn run_kind(self, transport: &dyn NativeScheduleTransport, kind: WriteKind) -> Value {
-        self.run_kind_scoped(transport, kind, None).await
+        self.run_kind_scoped(transport, kind, None, None).await
     }
 
+    pub(crate) async fn run_planned_comment(
+        self,
+        transport: &dyn NativeScheduleTransport,
+        expected: &Value,
+    ) -> Value {
+        self.run_kind_scoped(transport, WriteKind::CaseComment, None, Some(expected))
+            .await
+    }
     async fn run_kind_scoped(
         self,
         transport: &dyn NativeScheduleTransport,
         kind: WriteKind,
         workflow: Option<(Uuid, &Value)>,
+        expected_comment: Option<&Value>,
     ) -> Value {
         let status = tools::status;
         if self.request.is_nil()
@@ -1716,6 +1725,9 @@ impl ScheduleExecution<'_> {
         };
         if !self.current(transport).await {
             return status("ROUTE_UNAVAILABLE");
+        }
+        if expected_comment.is_some_and(|expected| expected != &body["data"]) {
+            return status("REVISION_CHANGED");
         }
         let reservation = match workflow {
             Some((parent, scope)) if plan.workflow_scope().as_ref() == Some(scope) => {
@@ -4203,6 +4215,8 @@ pub(crate) fn validate_inspection(
             "internal.work.tenant.verify"
                 | "internal.ath.selected_inventory"
                 | "internal.ath.selected_detail"
+                | "internal.soc.selected_cases"
+                | "internal.soc.selected_case_inventory"
                 | "internal.soc.selected_alert"
                 | "internal.ath.selected_lifecycle"
         )
