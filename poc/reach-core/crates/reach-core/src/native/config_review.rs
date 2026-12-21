@@ -164,6 +164,7 @@ impl ConfigReview<'_> {
                     item["state"] = json!("NOT_OBSERVED");
                 }
                 Some("AUTH_REQUIRED") => return tools::status("AUTH_REQUIRED"),
+                Some("UNSUPPORTED_BUILD") => return tools::status("UNSUPPORTED_BUILD"),
                 Some("FORBIDDEN") => return tools::status("FORBIDDEN"),
                 Some("REVISION_CHANGED") => return tools::status("REVISION_CHANGED"),
                 Some("DEADLINE_REACHED") => return tools::status("DEADLINE_REACHED"),

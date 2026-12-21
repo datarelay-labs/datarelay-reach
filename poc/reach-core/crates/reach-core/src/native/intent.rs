@@ -1714,8 +1714,9 @@ impl ScheduleExecution<'_> {
         if body["status"] != "NATIVE_PLAN" {
             return match body["status"].as_str() {
                 Some(
-                    code @ ("AUTH_REQUIRED" | "FORBIDDEN" | "CONFLICT" | "NOT_OBSERVED"
-                    | "REVISION_CHANGED" | "BROWSER_BUSY" | "INVALID_INPUT"),
+                    code @ ("AUTH_REQUIRED" | "UNSUPPORTED_BUILD" | "FORBIDDEN" | "CONFLICT"
+                    | "NOT_OBSERVED" | "REVISION_CHANGED" | "BROWSER_BUSY"
+                    | "INVALID_INPUT"),
                 ) => status(code),
                 _ => status("UPSTREAM_ERROR"),
             };
@@ -4246,6 +4247,7 @@ pub(crate) fn validate_inspection(
             matches!(
                 *s,
                 "AUTH_REQUIRED"
+                    | "UNSUPPORTED_BUILD"
                     | "FORBIDDEN"
                     | "CONFLICT"
                     | "NOT_OBSERVED"
@@ -4284,6 +4286,7 @@ pub(crate) fn validate_inspection(
                 matches!(
                     *s,
                     "AUTH_REQUIRED"
+                        | "UNSUPPORTED_BUILD"
                         | "FORBIDDEN"
                         | "NOT_OBSERVED"
                         | "REVISION_CHANGED"
@@ -4819,6 +4822,30 @@ mod tests {
     use crate::tools::tests::site;
     use reach_gateway::sites::Kind;
     use reach_state::{native_intent::Admission, StateStore};
+
+    #[test]
+    fn unsupported_build_is_redacted_and_page_bound() {
+        let site = site(
+            "fixture",
+            "https://fixture.invalid",
+            Kind::Dp,
+            Some("fixture"),
+        );
+        for (page, expected) in [("page", "UNSUPPORTED_BUILD"), ("other", "UPSTREAM_ERROR")] {
+            let outcome = validate_inspection(
+                &site,
+                "page",
+                &json!({"operation":"query.saved.list"}),
+                PageOutcome::Done {
+                    body: json!({"status":"UNSUPPORTED_BUILD","data":"private"}),
+                    pages: vec![page.into()],
+                },
+            );
+            assert!(
+                matches!(outcome, PageOutcome::Bare(body) if body == json!({"status":expected}))
+            );
+        }
+    }
 
     #[test]
     fn work_tenant_proof_requires_exact_page_roster_and_unverified_authority() {

@@ -610,6 +610,18 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_build_has_no_login_action() {
+        let mut reply = json!({"status":"UNSUPPORTED_BUILD"});
+        attach_error(&mut reply);
+        assert_eq!(
+            reply,
+            json!({"status":"UNSUPPORTED_BUILD","error":{
+                "class":"unsupported_build","retry":"never","next":"This build is not supported by the Native API."
+            }})
+        );
+    }
+
+    #[test]
     fn catalog_and_error_hashes_match_frozen_contract() {
         let frozen: Value = serde_json::from_str(include_str!(
             "../../../../mcp/contract/tool_catalog.snapshot.json"

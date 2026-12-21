@@ -615,6 +615,7 @@ pub(crate) async fn public_read(
                 body["status"].as_str(),
                 Some(
                     "AUTH_REQUIRED"
+                        | "UNSUPPORTED_BUILD"
                         | "FORBIDDEN"
                         | "CONFLICT"
                         | "NOT_OBSERVED"

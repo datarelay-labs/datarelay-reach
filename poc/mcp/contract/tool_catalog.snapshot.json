@@ -1217,6 +1217,7 @@
       "TARGET_UNCONFIRMED",
       "TENANT_UNCONFIRMED",
       "TRANSPORT_CLOSING",
+      "UNSUPPORTED_BUILD",
       "UNVERIFIED_OPERATION",
       "UPLOAD_FAILED",
       "UPLOAD_MULTIPLE_UNSUPPORTED",
@@ -1242,7 +1243,7 @@
       "UNCHANGED",
       "active"
     ],
-    "contracts_sha256": "edc39bc6482c053abe159e59884a33b7d9b253c599642da6470c4ce8e52b526c"
+    "contracts_sha256": "df6284637e4b5d89c7f9e71ab2316e5282dd294ebe661c43417354a9a5b56b03"
   },
   "state_files": {
     "oauth-grants.enc": {
