@@ -76,7 +76,7 @@ const inventoryDigest=v=>createHash("sha256").update(JSON.stringify(canonicalInv
 function commentInput(p){
  const keys=["id","comment","selected_tenant_id","relation_revision","analysis_sha256","inventory_sha256"];
  return plain(p)&&Reflect.ownKeys(p).length===keys.length&&keys.every(k=>Object.hasOwn(p,k))&&
-   identifier(p.id)&&identifier(p.selected_tenant_id)&&!["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())&&
+   identifier(p.id)&&identifier(p.selected_tenant_id)&&!["all","all-tenants","all_tenants","root","root_tenant"].includes(p.selected_tenant_id.toLowerCase())&&
    [p.relation_revision,p.analysis_sha256,p.inventory_sha256].every(hex)&&typeof p.comment==="string"&&
    Buffer.byteLength(p.comment)<=4000&&!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(p.comment)&&
    p.comment.startsWith("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: "+p.analysis_sha256+"\n")?
@@ -968,7 +968,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const internal=input.operation===planOperation||input.operation===recoveryOperation;
   const workTenant=input.operation==="internal.work.tenant.verify";
   if(workTenant&&(!plain(input.parameters)||Reflect.ownKeys(input.parameters).length!==1||
-    !identifier(input.parameters.selected_tenant_id)||["all","all-tenants","all_tenants","root"].includes(input.parameters.selected_tenant_id.toLowerCase())))return fail("INVALID_INPUT");
+    !identifier(input.parameters.selected_tenant_id)||["all","all-tenants","all_tenants","root","root_tenant"].includes(input.parameters.selected_tenant_id.toLowerCase())))return fail("INVALID_INPUT");
   const athRead=athReadRegistry.operation(input.operation,athReadRegistry.revision)!==undefined;
   const socRead=socReadRegistry.operation(input.operation,socReadRegistry.revision)!==undefined;
   const rename=input.operation===renamePlan||input.operation===renameReconcile;

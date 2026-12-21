@@ -863,7 +863,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         const required=list?["start","end","limit","offset",...(selectedEvent?["selected_tenant_id"]:[])]:["start","end"];
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>![...required,"min_score"].includes(k))||
            (selectedEvent&&(typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
-             ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())))||
+             ["all","all-tenants","all_tenants","root","root_tenant"].includes(p.selected_tenant_id.toLowerCase())))||
            !required.every(k=>Object.hasOwn(p,k))||
            !Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||p.start<0||p.end<=p.start||
            p.end-p.start>3600000||p.end>Date.now()||
@@ -889,7 +889,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            (selectedLifecycle&&(typeof parameters.desired_active!=="boolean"||
              pinned&&(typeof parameters.expected_revision!=="string"||!/^[a-f0-9]{64}$/.test(parameters.expected_revision))))||
            (selectedDetail&&(typeof parameters.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(parameters.selected_tenant_id)||
-             ["all","all-tenants","all_tenants","root"].includes(parameters.selected_tenant_id.toLowerCase()))))return {status:"INVALID_INPUT"};
+             ["all","all-tenants","all_tenants","root","root_tenant"].includes(parameters.selected_tenant_id.toLowerCase()))))return {status:"INVALID_INPUT"};
         detailId=parameters.id;
         if(typeof detailId!=="string"||!(selectedDetail&&op.id==="alert.watcher.detail"?/^[a-f0-9]{24}$/:/^[A-Za-z0-9_-]{1,128}$/).test(detailId))return {status:"INVALID_INPUT"};
         if(hasAlert){
@@ -1445,7 +1445,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(selectedAlert?3+Number(includeSource):2)||
            (includeSource&&p.include_source!==true)||
            (selectedAlert&&(typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
-             ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())))||
+             ["all","all-tenants","all_tenants","root","root_tenant"].includes(p.selected_tenant_id.toLowerCase())))||
            !Object.hasOwn(p,"id")||!Object.hasOwn(p,"index")||!validSerReference(p.id,p.index))return {status:"INVALID_INPUT"};
         alertRef={id:p.id,index:p.index,...(includeSource?{include_source:true}:{})};
       }else if(op.id==="case.create"){
@@ -1535,7 +1535,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
            !keys.every(key=>Object.hasOwn(p,key))||typeof p.id!=="string"||!/^[A-Za-z0-9:._-]+$/.test(p.id)||
            [".",".."].includes(p.id)||(selectedAsset&&(p.id.length>200||
              typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
-             ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())))||
+             ["all","all-tenants","all_tenants","root","root_tenant"].includes(p.selected_tenant_id.toLowerCase())))||
            (updating&&(!validList(p.expected)||!validList(p.tags))))
           return {status:"INVALID_INPUT"};
         assetTags=updating?{id:p.id,expected:[...p.expected],tags:[...p.tags]}:{id:p.id,...(selectedAsset?{selected_tenant_id:p.selected_tenant_id}:{})};
@@ -1547,7 +1547,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           address(v.host)&&Number.isInteger(v.port)&&v.port>=1&&v.port<=65535);
         if(!plain(p)||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
           typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
-          ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())||
+          ["all","all-tenants","all_tenants","root","root_tenant"].includes(p.selected_tenant_id.toLowerCase())||
           (nativeReceiverConfig.mode==="inspect"?Reflect.ownKeys(p).length!==2:
           Reflect.ownKeys(p).length!==4||!endpoint(p.expected)||!endpoint(p.endpoint)))return {status:"INVALID_INPUT"};
         receiverEndpoint=p;
@@ -1835,7 +1835,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||
            !Object.hasOwn(parameters,"selected_tenant_id")||typeof parameters.selected_tenant_id!=="string"||
            !/^[A-Za-z0-9_-]{1,128}$/.test(parameters.selected_tenant_id)||
-           ["all","all-tenants","all_tenants","root"].includes(parameters.selected_tenant_id.toLowerCase()))
+           ["all","all-tenants","all_tenants","root","root_tenant"].includes(parameters.selected_tenant_id.toLowerCase()))
           return {status:"INVALID_INPUT"};
       }else if(op.id!=="data.enrichment"&&parameters!==null)return {status:"INVALID_INPUT"};
       if(location.origin!==origin) throw new Error("Wrong browser origin");
@@ -1959,8 +1959,16 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           const d=r.body?.data;
           if(r.status!==200||!Array.isArray(d))return {status:"UPSTREAM_ERROR"};
           if(d.length>100)return {status:"LIMIT_EXCEEDED"};
-          const rows=[],seen=new Set();
+          const rows=[],seen=new Set();let rootSeen=false;
           for(const row of d){
+            // The empty root sentinel counts toward the input limit, never membership.
+            if(row?.cust_name==="root_tenant"){
+              if(row.cust_id!==""||Object.getPrototypeOf(row)!==Object.prototype||
+                 Reflect.ownKeys(row).length!==2||!Object.hasOwn(row,"cust_id")||
+                 !Object.hasOwn(row,"cust_name")||rootSeen)return {status:"UPSTREAM_ERROR"};
+              rootSeen=true;
+              continue;
+            }
             if(!row||typeof row.cust_id!=="string"||! /^[A-Za-z0-9_-]{1,128}$/.test(row.cust_id)||
               typeof row.cust_name!=="string"||!row.cust_name||new TextEncoder().encode(row.cust_name).length>256||
               /[\x00-\x1f\x7f-\x9f]/u.test(row.cust_name)||seen.has(row.cust_id))return {status:"UPSTREAM_ERROR"};

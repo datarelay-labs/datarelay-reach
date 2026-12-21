@@ -67,7 +67,7 @@ export function bindNativeIdentity(proof,expected){
    if(selected&&(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
       Reflect.ownKeys(parameters).length!==1||!Object.hasOwn(parameters,"selected_tenant_id")||
       typeof parameters.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(parameters.selected_tenant_id)||
-      ["all","all-tenants","all_tenants","root"].includes(parameters.selected_tenant_id.toLowerCase())))
+      ["all","all-tenants","all_tenants","root","root_tenant"].includes(parameters.selected_tenant_id.toLowerCase())))
      return {status:"INVALID_INPUT"};
    const selection=selected?Object.freeze({selected_tenant_id:parameters.selected_tenant_id}):null;
    if(typeof proof.inspectTenants!=="function")return {status:"UNVERIFIED_OPERATION"};
@@ -87,8 +87,16 @@ export function bindNativeIdentity(proof,expected){
          source:"native_roster",authorization:"unverified"}};
      }
      if(v?.status!=="OK"||v.data?.completeness!=="unverified"||!Array.isArray(v.data.items)||v.data.items.length>100)return {status:"UPSTREAM_ERROR"};
-     const items=[],seen=new Set();
+     const items=[],seen=new Set();let rootSeen=false;
      for(const row of v.data.items){
+       // The empty root sentinel counts toward the input limit, never membership.
+       if(row?.cust_name==="root_tenant"){
+         if(row.cust_id!==""||Object.getPrototypeOf(row)!==Object.prototype||
+            Reflect.ownKeys(row).length!==2||!Object.hasOwn(row,"cust_id")||
+            !Object.hasOwn(row,"cust_name")||rootSeen)return {status:"UPSTREAM_ERROR"};
+         rootSeen=true;
+         continue;
+       }
        if(!row||typeof row.cust_id!=="string"||! /^[A-Za-z0-9_-]{1,128}$/.test(row.cust_id)||
          typeof row.cust_name!=="string"||!row.cust_name||Buffer.byteLength(row.cust_name)>256||
          /[\x00-\x1f\x7f-\x9f]/u.test(row.cust_name)||seen.has(row.cust_id))return {status:"UPSTREAM_ERROR"};
@@ -142,7 +150,7 @@ export function bindNativeIdentity(proof,expected){
         (detail&&(typeof p.id!=="string"||!(id==="alert.watcher.detail"?/^[a-f0-9]{24}$/:/^[A-Za-z0-9_-]{1,128}$/).test(p.id)))||
         !Object.hasOwn(p,"selected_tenant_id")||typeof p.selected_tenant_id!=="string"||
         !/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
-        ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase()))return {status:"INVALID_INPUT"};
+        ["all","all-tenants","all_tenants","root","root_tenant"].includes(p.selected_tenant_id.toLowerCase()))return {status:"INVALID_INPUT"};
      if(hasAlert){
        const a=p.alert;
        if(!a||Object.getPrototypeOf(a)!==Object.prototype||Reflect.ownKeys(a).length!==2||
@@ -167,7 +175,7 @@ export function bindNativeIdentity(proof,expected){
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(selected?2:1)||!Object.hasOwn(p,"id")||
        (selected&&(typeof p.id!=="string"||!/^[A-Za-z0-9:._-]{1,200}$/.test(p.id)||[".",".."].includes(p.id)||
        typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
-       ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase()))))
+       ["all","all-tenants","all_tenants","root","root_tenant"].includes(p.selected_tenant_id.toLowerCase()))))
        return {status:"INVALID_INPUT"};
      search=Object.freeze({id:p.id,...(selected?{selected_tenant_id:p.selected_tenant_id}:{})});
    }else if(id==="dashboard.counter.render"){
@@ -186,7 +194,7 @@ export function bindNativeIdentity(proof,expected){
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(selected?3:2)+Number(source)||
         (source&&(!selected||p.include_source!==true))||
         (selected&&(typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
-         ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())))||
+         ["all","all-tenants","all_tenants","root","root_tenant"].includes(p.selected_tenant_id.toLowerCase())))||
         !Object.hasOwn(p,"id")||!Object.hasOwn(p,"index")||(selected?!validSerReference(p.id,p.index):
         typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||typeof p.index!=="string"||!/^aella-ser-[a-z0-9_.-]+$/u.test(p.index)))return {status:"INVALID_INPUT"};
      search=Object.freeze({id:p.id,index:p.index,...(selected?{selected_tenant_id:p.selected_tenant_id}:{}),...(source?{include_source:true}:{})});
@@ -196,7 +204,7 @@ export function bindNativeIdentity(proof,expected){
      const required=list?["start","end","limit","offset",...(selected?["selected_tenant_id"]:[])]:["start","end"];
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).some(k=>![...required,"min_score"].includes(k))||
         (selected&&(typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
-         ["all","all-tenants","all_tenants","root"].includes(p.selected_tenant_id.toLowerCase())))||
+         ["all","all-tenants","all_tenants","root","root_tenant"].includes(p.selected_tenant_id.toLowerCase())))||
         !required.every(k=>Object.hasOwn(p,k))||
         !Number.isSafeInteger(p.start)||!Number.isSafeInteger(p.end)||p.start<0||p.end<=p.start||
         p.end-p.start>3600000||p.end>Date.now()||
