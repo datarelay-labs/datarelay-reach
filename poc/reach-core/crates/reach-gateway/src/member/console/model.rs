@@ -1117,6 +1117,8 @@ fn desktop_registration_binds_logins_to_current_member_works() {
             login: None,
         });
     }
+    // Same label and target, both waiting. Desktop order must not select the Work.
+    data.desktops.swap(0, 1);
     let mut model = Model::member("applications", "alice");
     model.desktop_registration(&target, Some(&data));
     let value = serde_json::to_value(model).unwrap();
@@ -1125,6 +1127,7 @@ fn desktop_registration_binds_logins_to_current_member_works() {
     assert_eq!(auth["forms"].as_array().unwrap().len(), 2);
     for i in 0..4 {
         let session = &auth["sessions"][i];
+        assert_eq!(session["work_label"], "Report");
         assert_eq!(session["work_id"], format!("work-{i}"));
         if i >= 2 {
             assert!(session.get("login_generation").is_none());
@@ -1133,6 +1136,8 @@ fn desktop_registration_binds_logins_to_current_member_works() {
         let generation = (i + 1).to_string();
         assert_eq!(session["login_generation"], generation);
         let form = &auth["forms"][i];
+        assert_eq!(form["submit"]["label"], "Sign in");
+        assert!(!form.to_string().contains(&format!("work-{}", 1 - i)));
         assert_eq!(form["action"], format!("{PREFIX}/portal"));
         assert_eq!(form["method"], "post");
         assert_eq!(

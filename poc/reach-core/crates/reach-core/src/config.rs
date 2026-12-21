@@ -50,6 +50,7 @@ pub struct Config {
     pub(crate) members_file: PathBuf,
     pub(crate) node: PathBuf,
     pub(crate) worker_script: PathBuf,
+    pub(crate) worker_manifest_sha256: Option<String>,
     /// Optional reviewed Native DP read plugin; Core-only is the default.
     #[serde(default)]
     pub(crate) native_reads: bool,
@@ -366,6 +367,65 @@ impl Config {
         config.validate()
     }
 
+    pub(crate) fn bundle_root(&self) -> Option<PathBuf> {
+        self.worker_manifest_sha256.as_ref()?;
+        Some(self.worker_script.parent()?.parent()?.to_owned())
+    }
+
+    fn verify_worker(&self, pin: &str) -> io::Result<()> {
+        use sha2::{Digest, Sha256};
+        #[derive(Deserialize)]
+        struct Manifest {
+            source_sha: String,
+            files: BTreeMap<String, String>,
+            lock_sha256: String,
+            playwright: String,
+            ajv: String,
+        }
+        let refused = || invalid("browser worker manifest verification failed");
+        let root = self.bundle_root().ok_or_else(refused)?;
+        let read = |name: &str| {
+            let path = root.join(name);
+            if path.canonicalize().map_err(|_| refused())? != path
+                || !path.starts_with(&root)
+                || !path.is_file()
+            {
+                return Err(refused());
+            }
+            fs::read(path).map_err(|_| refused())
+        };
+        let bytes = read("WORKER.json")?;
+        if format!("{:x}", Sha256::digest(&bytes)) != pin {
+            return Err(refused());
+        }
+        let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|_| refused())?;
+        let entry = "worker-host/worker_main.mjs";
+        if self.worker_script != root.join(entry)
+            || !manifest.files.contains_key(entry)
+            || manifest.files.get("package-lock.json") != Some(&manifest.lock_sha256)
+            || manifest.source_sha.len() != 40
+            || !manifest.source_sha.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(refused());
+        }
+        for (name, hash) in manifest.files {
+            if !Path::new(&name).is_relative()
+                || format!("{:x}", Sha256::digest(read(&name)?)) != hash
+            {
+                return Err(refused());
+            }
+        }
+        for (name, version) in [("playwright", manifest.playwright), ("ajv", manifest.ajv)] {
+            let package: serde_json::Value =
+                serde_json::from_slice(&read(&format!("node_modules/{name}/package.json"))?)
+                    .map_err(|_| refused())?;
+            if package["version"] != version {
+                return Err(refused());
+            }
+        }
+        Ok(())
+    }
+
     fn validate(self) -> io::Result<Self> {
         if self
             .native_write_tenants
@@ -418,6 +478,9 @@ impl Config {
             .all(|path| path.is_file())
         {
             return Err(invalid("Core executable or worker script unavailable"));
+        }
+        if let Some(pin) = &self.worker_manifest_sha256 {
+            self.verify_worker(pin)?;
         }
         if !(1..=2_147_483_647).contains(&self.session_state.max_age_ms)
             || !(1..=2_147_483_647).contains(&self.session_state.periodic_ms)
@@ -856,6 +919,47 @@ mod tests {
             "state_dir":"/state", "state_key_file":"/key", "members_file":"/members",
             "node":"/bin/sh", "openssl":"/bin/sh", "worker_script":"/bin/sh"
         })
+    }
+
+    #[test]
+    fn worker_manifest_pin_enforces_files_and_allows_legacy() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let entry = "worker-host/worker_main.mjs";
+        let path = root.join(entry);
+        fs::create_dir(path.parent().unwrap()).unwrap();
+        fs::write(&path, "ok").unwrap();
+        fs::write(root.join("package-lock.json"), "ok").unwrap();
+        for name in ["ajv", "playwright"] {
+            let d = root.join("node_modules").join(name);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("package.json"), r#"{"version":"1"}"#).unwrap();
+        }
+        let hash = format!("{:x}", Sha256::digest(b"ok"));
+        let bytes=json!({"source_sha":"a".repeat(40),"files":{(entry):hash,"package-lock.json":hash},"lock_sha256":hash,"ajv":"1","playwright":"1"}).to_string();
+        let manifest = root.join("WORKER.json");
+        let mut cfg = base();
+        cfg["worker_script"] = json!(path);
+        let valid = |v: &serde_json::Value| {
+            serde_json::from_value::<Config>(v.clone())
+                .unwrap()
+                .validate()
+                .is_ok()
+        };
+        assert!(valid(&cfg));
+        cfg["worker_manifest_sha256"] = json!(format!("{:x}", Sha256::digest(&bytes)));
+        assert!(!valid(&cfg));
+        fs::write(&manifest, &bytes).unwrap();
+        assert!(valid(&cfg));
+        fs::write(&path, "changed").unwrap();
+        assert!(!valid(&cfg));
+        fs::write(&path, "ok").unwrap();
+        fs::write(&manifest, format!("{bytes} ")).unwrap();
+        assert!(!valid(&cfg));
+        fs::write(&manifest, &bytes).unwrap();
+        cfg["worker_manifest_sha256"] = json!(PIN);
+        assert!(!valid(&cfg));
     }
 
     fn roster_file(dir: &Path, value: &serde_json::Value) -> PathBuf {

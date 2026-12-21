@@ -2024,6 +2024,10 @@ pub(crate) struct Desktop {
     pub(crate) targets: Arc<Targets>,
     pub(crate) manager: Arc<Manager>,
     pub(crate) login: DesktopLogin,
+    #[cfg(test)]
+    pub(crate) login_calls: Arc<Mutex<Vec<Option<reach_lease::work::Scope>>>>,
+    #[cfg(test)]
+    pub(crate) issued_digest: Arc<Mutex<Option<[u8; 32]>>>,
     /// The person's own view of a desktop, which the AI asks for with `site_request_control`.
     pub(crate) view: DesktopViewer,
 }
@@ -2122,6 +2126,10 @@ impl Desktop {
             manager,
             scope: None,
             login: DesktopLogin::new(auth, backend),
+            #[cfg(test)]
+            login_calls: Default::default(),
+            #[cfg(test)]
+            issued_digest: Default::default(),
             view,
         }
     }
@@ -2131,6 +2139,10 @@ impl Desktop {
     }
 
     pub(crate) async fn tool(&self, member: &str, name: &str, arguments: &Value) -> Value {
+        #[cfg(test)]
+        if name == "desktop_login" {
+            self.login_calls.lock().unwrap().push(self.scope.clone());
+        }
         let invalid_input = || json!({"status": "INVALID_INPUT"});
         let empty = arguments.is_null() || arguments.as_object().is_some_and(|map| map.is_empty());
         if name == "desktop_list" {
@@ -2178,6 +2190,10 @@ impl Desktop {
         if name == "desktop_login" {
             return match self.login.issue(member, target).await {
                 Issue::Login { url, expires_in_s } => {
+                    #[cfg(test)]
+                    {
+                        *self.issued_digest.lock().unwrap() = Some(Sha256::digest(&url).into());
+                    }
                     json!({"status": "AUTH_REQUIRED", "login_url": url, "expires_in_s": expires_in_s})
                 }
                 Issue::Status(result) => match result.retry_in_s {

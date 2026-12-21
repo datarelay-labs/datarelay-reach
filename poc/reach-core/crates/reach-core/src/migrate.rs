@@ -7,6 +7,50 @@ use reach_state::{native_intent::NativeIntentKey, AdoptReport, StateStore};
 use std::{fs, io, path::Path};
 use zeroize::Zeroizing;
 
+/// Delete the exact registration and its member-scoped ciphertext in one transaction.
+pub(crate) fn retire_registrations(store: &StateStore) -> io::Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Retired {
+        site_id: String,
+    }
+    let ids: Vec<Retired> =
+        serde_json::from_str(include_str!("../../../contract/retired-registrations.json"))?;
+    let mut tx = store.begin()?;
+    let mut removed = Vec::new();
+    for key in tx.keys("registered-sites")? {
+        let Some(member) = key.strip_suffix(".json") else {
+            continue;
+        };
+        let Some(bytes) = tx.get("registered-sites", &key)? else {
+            continue;
+        };
+        let mut sites: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
+        let before = sites.len();
+        for id in &ids {
+            let count = sites.len();
+            sites.retain(|site| site["site_id"].as_str() != Some(&id.site_id));
+            if sites.len() != count {
+                tx.delete("session-state", &format!("{member}/{}.enc", id.site_id))?;
+                removed.extend(std::iter::repeat_n(
+                    id.site_id.as_str(),
+                    count - sites.len(),
+                ));
+            }
+        }
+        if before != sites.len() {
+            tx.put("registered-sites", &key, serde_json::to_vec(&sites)?)?;
+        }
+    }
+    if !removed.is_empty() {
+        tx.commit()?;
+        crate::observe::event(
+            "registrations_retired",
+            &[("count", &removed.len()), ("ids", &removed.join(","))],
+        );
+    }
+    Ok(())
+}
+
 /// Called with the Core instance lock held after the registry validated the original book.
 pub(crate) fn upgrade_works(store: &StateStore) -> io::Result<()> {
     if store.upgrade_work_document()?.is_some() {
@@ -33,7 +77,10 @@ pub fn migrate_state(config: &Config, legacy: &Path, backup: &Path) -> io::Resul
     let instance = lock_state(&config.state_dir)?;
     let metadata = config.state_dir.join("metadata");
     private_dir(&metadata)?;
-    instance.open_metadata(true)?.adopt_legacy(legacy, backup)
+    let store = instance.open_metadata(true)?;
+    let report = store.adopt_legacy(legacy, backup)?;
+    retire_registrations(&store)?;
+    Ok(report)
 }
 
 /// Puts the Core's state back to a backup made by `migrate_state` (or `StateStore::snapshot_backup`). The Core must be
@@ -45,11 +92,11 @@ pub fn restore_state(config: &Config, backup: &Path) -> io::Result<()> {
     let metadata = config.state_dir.join("metadata");
     require_private_dir(&metadata)?;
     let key = maintenance_key(config)?;
-    instance
-        .open_metadata(false)?
-        .restore_backup_checked(backup, |txn| {
-            verify_startup_history(&config.state_startup, &key, txn)
-        })
+    let store = instance.open_metadata(false)?;
+    store.restore_backup_checked(backup, |txn| {
+        verify_startup_history(&config.state_startup, &key, txn)
+    })?;
+    retire_registrations(&store)
 }
 
 /// Takes a verified backup of the Core's state into `backup` (a directory that does not exist yet, outside the state
@@ -211,6 +258,66 @@ mod tests {
 
     fn adopted(fixture: &Fixture) -> bool {
         fixture.root.path().join("state/metadata/oauth").exists()
+    }
+
+    #[test]
+    fn retired_registration_is_exact_on_adoption_restore_and_repeat() {
+        let f = fixture([7; 32], Some([7; 32]));
+        let retired = "bcac2123-f643-464d-826a-07f803b8bb54";
+        let other = "badc2123-f643-464d-826a-07f803b8bb54";
+        let mut sites: Vec<serde_json::Value> = serde_json::from_slice(SITES).unwrap();
+        let member = reach_state::legacy::member_hash("alice");
+        let registry = format!("registered-sites/{member}.json");
+        fs::create_dir_all(f.legacy.join("session-state").join(&member)).unwrap();
+        let saved = |id: &str| format!("session-state/{member}/{id}.enc");
+        for id in [other, retired] {
+            let mut site = sites[0].clone();
+            site["site_id"] = json!(id);
+            site["alias"] = json!(id);
+            site["origin"] = json!("https://rdp.isoc.ooo");
+            sites.push(site);
+            fs::write(f.legacy.join(saved(id)), SAVED).unwrap();
+        }
+        fs::write(
+            f.legacy.join(&registry),
+            serde_json::to_vec(&sites).unwrap(),
+        )
+        .unwrap();
+        let root = f.root.path();
+        let metadata = f.config.state_dir.join("metadata");
+        let old = root.join("old");
+        let legacy_store = StateStore::open(root.join("source")).unwrap();
+        legacy_store
+            .adopt_legacy(&f.legacy, root.join("empty"))
+            .unwrap();
+        legacy_store.snapshot_backup(&old).unwrap();
+        migrate_state(&f.config, &f.legacy, &root.join("before")).unwrap();
+        let verify = || {
+            let actual: Vec<serde_json::Value> =
+                serde_json::from_slice(&fs::read(metadata.join(&registry)).unwrap()).unwrap();
+            assert_eq!(actual, sites[..2]);
+            assert!(!metadata.join(saved(retired)).exists());
+            assert_eq!(fs::read(metadata.join(saved(other))).unwrap(), SAVED);
+        };
+        verify();
+        restore_state(&f.config, &old).unwrap();
+        verify();
+        // Simulate an older binary restoring the snapshot without the retirement sweep.
+        StateStore::open_existing(&metadata)
+            .unwrap()
+            .restore_backup(&old)
+            .unwrap();
+        assert!(metadata.join(saved(retired)).exists());
+        for _ in 0..2 {
+            drop(
+                crate::assemble(
+                    Config::load(&f.path).unwrap(),
+                    "127.0.0.1:4000".parse().unwrap(),
+                )
+                .unwrap(),
+            );
+            verify();
+        }
     }
 
     #[test]

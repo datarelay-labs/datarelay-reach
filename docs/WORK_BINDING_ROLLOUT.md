@@ -23,7 +23,7 @@ work session, which two chats of one client then share. `"required"` refuses suc
 
 Preconditions for applying it on the dev service (all of them, each checked and recorded before the restart):
 
-1. The exact candidate HEAD is deployed with `poc/reach-core/deploy/deploy-core.sh <40-hex sha>` (dev only).
+1. The exact candidate HEAD is deployed with `poc/reach-core/deploy/deploy.sh <40-hex sha>` (dev only).
 2. No live connection, Native Login viewer or person-held browser, and no soak running against this service (a restart ends
    every browser). The 24 h soak criteria are unchanged and are not waived by this setting.
 3. `members.json` and the OAuth grants are untouched: a restart keeps grants and work sessions; only a new consent creates a

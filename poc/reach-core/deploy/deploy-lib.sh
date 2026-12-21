@@ -35,26 +35,76 @@ die() {
   exit "${2:-1}"
 }
 
-# The explicit initialized-mode configuration is itself a fence even if
-# the entire Native namespace or canonical metadata path has disappeared.
-# Invalid/unknown mode or non-directory metadata is not permission to fall
-# back to a runtime that cannot share the state.
-state_startup_mode() {
-  jq -er 'if has("state_startup") then .state_startup | select(. == "legacy" or . == "existing_native") else "legacy" end' "$1" 2>/dev/null
+# Print one state. Only initial Node adoption may opt into the pristine-host
+# exception. No Core compatibility check or bare rollback ever opts in.
+native_history_state() {
+  local result
+  result=$("$NODE" - "$LIVE" "${1:-$LIVE}" "$CORE_STATE/state" "${2:-}" <<'JS'
+const fs = require("node:fs");
+const {execFileSync} = require("node:child_process");
+const [live, tested, canonical, context] = process.argv.slice(2);
+
+// Shell -e cannot distinguish ENOENT from EACCES/EIO. Never follow the
+// final component, including dangling links and empty intent directories.
+function entry(path) {
+  try { return fs.lstatSync(path); }
+  catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  }
 }
+function config(path) {
+  if (!entry(path)?.isFile()) throw Error();
+  const data = JSON.parse(execFileSync("jq", ["-ces", "select(length == 1) | .[0]", path],
+                                      {stdio: ["ignore", "pipe", "ignore"]}));
+  for (const field of ["state_dir", "state_key_file"]) {
+    const value = data[field];
+    if (typeof value !== "string" || !value.startsWith("/") || value.includes("\0")) throw Error();
+  }
+  if (!Object.hasOwn(data, "state_startup")) data.state_startup = "legacy";
+  if (!["legacy", "existing_native"].includes(data.state_startup)) throw Error();
+  return data;
+}
+function metadata(state) {
+  const parent = entry(state);
+  if (!parent) return "missing";
+  if (!parent.isDirectory()) return "unknown";
+  const dir = state + "/metadata";
+  const info = entry(dir);
+  if (!info) return "missing";
+  if (!info.isDirectory()) return "unknown";
+  return entry(dir + "/native-intents") ? "present" : "absent";
+}
+function probe() {
+  const base = metadata(canonical);
+  if (!entry(live)) {
+    if (context === "initial" && base === "missing") {
+      const candidate = config(tested);
+      if (candidate.state_startup === "legacy" && metadata(candidate.state_dir) === "missing")
+        return "absent";
+    }
+    return "unknown";
+  }
+  const current = config(live);
+  const target = tested === live ? current : config(tested);
+  if (target.state_dir !== current.state_dir || target.state_key_file !== current.state_key_file ||
+      (current.state_startup === "existing_native" && target.state_startup !== "existing_native"))
+    return "unknown";
+  const store = metadata(current.state_dir);
+  if (base === "unknown" || store === "unknown") return "unknown";
+  if (base === "present" || store === "present" ||
+      current.state_startup === "existing_native" || target.state_startup === "existing_native")
+    return "present";
+  return store === "absent" ? "absent" : "unknown";
+}
+try { console.log(probe()); } catch { console.log("unknown"); }
+JS
+  ) || result=unknown
+  printf '%s\n' "$result"
+}
+
 native_history_present() {
-  local metadata="$CORE_STATE/state/metadata" state mode
-  [[ -e $metadata/native-intents || -L $metadata/native-intents ]] && return 0
-  if [[ -e $metadata || -L $metadata ]] && [[ ! -d $metadata || -L $metadata ]]; then return 0; fi
-  if [[ -e $CONFIG_DIR/core.json || -L $CONFIG_DIR/core.json ]]; then
-    state=$(jq -er '.state_dir | select(type=="string" and startswith("/"))' "$CONFIG_DIR/core.json" 2>/dev/null) || return 0
-    mode=$(state_startup_mode "$CONFIG_DIR/core.json") || return 0
-    [[ $mode == existing_native ]] && return 0
-    metadata="$state/metadata"
-    [[ -e $metadata/native-intents || -L $metadata/native-intents ]] && return 0
-    if [[ -e $metadata || -L $metadata ]] && [[ ! -d $metadata || -L $metadata ]]; then return 0; fi
-  fi
-  return 1
+  [[ $(native_history_state "$@") != absent ]]
 }
 
 # ---- Readiness -----------------------------------------------------------------------------------------------------
@@ -222,4 +272,169 @@ backup_verified() {
 take_lock() {
   exec 9>"$LOCK_FILE"
   flock -n 9 || die "another deploy or rollback is running ($LOCK_FILE)" 7
+}
+
+RUN_AS=${RUN_AS-/usr/sbin/runuser -u aella --}
+as_aella() { $RUN_AS env HOME=/home/aella PATH=/home/aella/.cargo/bin:/usr/local/bin:/usr/bin:/bin "$@"; }
+install_owned() { install ${INSTALL_OWNER:+$INSTALL_OWNER} "$@"; }
+digest() { sha256sum -- "$1" | cut -d' ' -f1; }
+LIVE=$CONFIG_DIR/core.json
+SET=$RELEASE_DIR/previous.set
+UNIT=$UNIT_DIR/reach-core-dev.service
+BROWSERS=$(sed -n 's/^Environment=PLAYWRIGHT_BROWSERS_PATH=//p' "$HERE/reach-core-dev.service.example")
+NODE=$(jq -er .node "$HERE/core.dev.example.json")
+OPENSSL=$(jq -er .openssl "$HERE/core.dev.example.json")
+
+bundle_tool() {
+  as_aella env PLAYWRIGHT_BROWSERS_PATH="$BROWSERS" "$NODE" --experimental-vm-modules "$HERE/worker-bundle.mjs" "$@"
+}
+build_bundle() {
+  local dir=$RELEASE_DIR/reach-worker.$1
+  [[ ! -L $dir ]] || die "symlink worker bundle refused" 6
+  if [[ -f $dir/WORKER.json && -f $dir/WORKER.sha256 && -f $dir/worker-host/worker_main.mjs &&
+        -d $dir/node_modules && -f $dir/package-lock.json && -f $dir/worker-probe.mjs ]]; then
+    bundle_tool verify "$dir" "$1" || die "existing worker bundle failed verification" 6
+    return
+  fi
+  [[ ! -e $dir.new ]] || mv -T "$dir.new" "$dir.incomplete-$$"
+  install_owned -d -m 0755 "$dir.new"
+  bundle_tool build "$dir.new" "$1" "$2"
+  bundle_tool verify "$dir.new" "$1"
+  chmod -R a-w "$dir.new"
+  [[ ! -e $dir ]] || mv -T "$dir" "$dir.partial-$$"
+  mv -T "$dir.new" "$dir"
+}
+
+# Always check the expected paths, even when the previous Core predates manifest support.
+verify_files() {
+  local rev=$1 cfg=$2 pin=$3 bin=$RELEASE_DIR/reach-core.$1 dir=$RELEASE_DIR/reach-worker.$1 rdp
+  [[ $pin =~ ^[a-f0-9]{64}$ && ! -L $bin && ! -L $dir ]] || return 1
+  [[ $rev =~ ^[0-9a-f]{40}$ && -x $bin && -x $NODE && -x $OPENSSL &&
+     $(digest "$bin") == "$(cut -d' ' -f1 "$bin.sha256")" &&
+     $(digest "$dir/WORKER.json") == "$pin" ]] || return 1
+  jq -e --arg script "$dir/worker-host/worker_main.mjs" --arg pin "$pin" --arg node "$NODE" --arg ssl "$OPENSSL" '
+    .worker_script==$script and .node==$node and .openssl==$ssl and
+    ((.worker_manifest_sha256 // $pin)==$pin)' "$cfg" >/dev/null || return 1
+  rdp=$(jq -r '.rdp.worker // empty' "$cfg") || return 1
+  if [[ -f $RELEASE_DIR/reach-rdp-worker.$rev.sha256 ]]; then
+    [[ -x $RELEASE_DIR/reach-rdp-worker.$rev &&
+       $(digest "$RELEASE_DIR/reach-rdp-worker.$rev") == "$(cat "$RELEASE_DIR/reach-rdp-worker.$rev.sha256")" ]] || return 1
+  fi
+  if [[ -n $rdp ]]; then
+    [[ $rdp == "$RELEASE_DIR/reach-rdp-worker.$rev" && -x $rdp &&
+       $(digest "$rdp") == "$(jq -er .rdp.worker_sha256 "$cfg")" ]] || return 1
+  fi
+  bundle_tool verify "$dir" "$rev" || return 1
+  as_aella "$NODE" --check "$dir/worker-host/worker_main.mjs" || return 1
+  as_aella "$bin" check-config "$cfg"
+}
+
+verify_loaded() {
+  local rev=$1 cfg_hash=$2 pin=$3 pid exe dir=$RELEASE_DIR/reach-worker.$1 loaded
+  pid=$(unit_show MainPID "$CORE_UNIT")
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  local proc=${PROC_ROOT:-/proc}/$pid
+  exe=$proc/exe
+  local -a args
+  mapfile -d '' -t args <"$proc/cmdline" || return 1
+  [[ ${#args[@]} == 2 && ${args[0]} == "$RELEASE_DIR/reach-core" && ${args[1]} == "$LIVE" ]] || return 1
+  grep -zFxq "PLAYWRIGHT_BROWSERS_PATH=$BROWSERS" "$proc/environ" || return 1
+  [[ $(readlink "$exe") == "$RELEASE_DIR/reach-core.$rev" &&
+     $(digest "$exe") == "$(cut -d' ' -f1 "$RELEASE_DIR/reach-core.$rev.sha256")" &&
+     $(digest "$LIVE") == "$cfg_hash" ]] || return 1
+  verify_files "$rev" "$LIVE" "$pin" || return 1
+  loaded=$(as_aella env PLAYWRIGHT_BROWSERS_PATH="$BROWSERS" "$NODE" "$dir/worker-probe.mjs" "$(jq -er .worker_script "$LIVE")") || return 1
+  [[ $loaded == "$rev" && $(unit_show MainPID "$CORE_UNIT") == "$pid" ]]
+}
+
+history_check() {
+  unset HISTORY
+  case $(native_history_state "$2") in
+    absent) HISTORY=absent ;;
+    present)
+      as_aella "$1" check-native-history "$2" || return 1
+      HISTORY=verified ;;
+    *) return 1 ;;
+  esac
+}
+
+save_previous() {
+  local rev=$1 cfg=$2 pin=$3 bin=$RELEASE_DIR/reach-core.$1 saved=$LIVE.pre-$SHA
+  verify_files "$rev" "$cfg" "$pin" || die "previous release incomplete" 6
+  history_check "$bin" "$cfg" || die "previous release incompatible with current history" 6
+  if [[ -e $saved ]]; then saved=$(mktemp "$saved.XXXXXXXX"); fi
+  install_owned -m 0600 "$cfg" "$saved.new"
+  mv -f "$saved.new" "$saved"
+  local rdp rdp_hash
+  rdp=$(jq -r '.rdp.worker // empty' "$cfg")
+  if [[ -z $rdp && -f $RELEASE_DIR/reach-rdp-worker.$rev.sha256 ]]; then rdp=$RELEASE_DIR/reach-rdp-worker.$rev; fi
+  rdp_hash=""
+  if [[ -n $rdp ]]; then rdp_hash=$(digest "$rdp"); fi
+  jq -n --arg rdp "$rdp" --arg rdp_hash "$rdp_hash" --arg sha "$rev" --arg bin "$bin" --arg hash "$(digest "$bin")" \
+    --arg bundle "$RELEASE_DIR/reach-worker.$rev" --arg pin "$pin" --arg cfg "$saved" \
+    --arg cfg_hash "$(digest "$saved")" --arg backup "$BACKUP" --arg history "$HISTORY" '
+    {sha:$sha,core:{path:$bin,sha256:$hash},rdp:{path:$rdp,sha256:$rdp_hash},
+     bundle:{path:$bundle,manifest_sha256:$pin},config:{path:$cfg,sha256:$cfg_hash},
+     state_backup:$backup,check_native_history:$history}' >"$SET.new"
+  mv -f "$SET.new" "$SET"
+}
+
+valid_history_record() {
+  jq -es 'length == 1 and (.[0].check_native_history == "verified" or .[0].check_native_history == "absent")' "$1" >/dev/null
+}
+
+previous_ready() {
+  valid_history_record "$SET" || return 1
+  local saved bin
+  OLD=$(jq -er .sha "$SET") || return 1
+  OLD_PIN=$(jq -er .bundle.manifest_sha256 "$SET") || return 1
+  OLD_HASH=$(jq -er .config.sha256 "$SET") || return 1
+  saved=$(jq -er .config.path "$SET") || return 1
+  bin=$RELEASE_DIR/reach-core.$OLD
+  [[ $OLD =~ ^[0-9a-f]{40}$ && $saved == "$LIVE.pre-"* && $(digest "$saved") == "$OLD_HASH" &&
+     $(digest "$bin") == "$(jq -er .core.sha256 "$SET")" ]] || return 1
+  local rdp
+  rdp=$(jq -r .rdp.path "$SET") || return 1
+  if [[ -n $rdp ]]; then
+    [[ $rdp == "$RELEASE_DIR/reach-rdp-worker.$OLD" && -x $rdp &&
+       $(digest "$rdp") == "$(jq -er .rdp.sha256 "$SET")" ]] || return 1
+  fi
+  jq -e --arg bin "$bin" --arg dir "$RELEASE_DIR/reach-worker.$OLD" --slurpfile c "$saved" '
+    .core.path==$bin and .bundle.path==$dir and ($c[0].rdp==null or
+    (.rdp.path==$c[0].rdp.worker and .rdp.sha256==$c[0].rdp.worker_sha256))' "$SET" >/dev/null || return 1
+  OLD_CFG=$CONFIG_DIR/previous.json
+  install_owned -m 0600 "$saved" "$OLD_CFG" || return 1
+  [[ $(digest "$OLD_CFG") == "$OLD_HASH" ]] || return 1
+  verify_files "$OLD" "$OLD_CFG" "$OLD_PIN" || return 1
+  history_check "$bin" "$OLD_CFG"
+}
+
+restore_previous() {
+  previous_ready || die "previous set invalid or incompatible with CURRENT state; refusing fallback; investigate the recorded set and current state" 6
+  mv -f "$OLD_CFG" "$LIVE" || die "config restore failed" 6
+  ln -sfn "$RELEASE_DIR/reach-core.$OLD" "$RELEASE_DIR/reach-core" || die "link restore failed" 6
+  "$SYSTEMCTL" start "$CORE_UNIT" && wait_ready "$CORE_UNIT" core_ready &&
+    stable_for "$CORE_UNIT" core_ready && verify_loaded "$OLD" "$OLD_HASH" "$OLD_PIN" ||
+    die "previous release failed loaded verification" 5
+  record_current "$OLD" || die "cannot record restored release" 5
+}
+record_current() {
+  digest "$LIVE" >"$RELEASE_DIR/config.$1.sha256.new" &&
+    mv -f "$RELEASE_DIR/config.$1.sha256.new" "$RELEASE_DIR/config.$1.sha256" &&
+    printf '%s\n' "$1" >"$RELEASE_DIR/current-sha.new" && mv -f "$RELEASE_DIR/current-sha.new" "$RELEASE_DIR/current-sha"
+}
+
+# Check twice. A missing counter or failed probe cannot establish that a restart is safe.
+check_session_risk() {
+  local reply at_risk
+  reply=$(probe_body "$BASE/health")
+  [[ ${reply%%$'\n'*} == 200 ]] || die "refusing: session health unavailable" 3
+  at_risk=$(jq -es '
+    select(length == 1) | .[0] | select(.status == "ok") | .sessions
+    | select(all(.with_person, .desktops, .signed_in, .saved; type == "number" and . >= 0 and . == floor))
+    | select(.saved <= .signed_in)
+    | .with_person + .desktops + (.signed_in - .saved)
+  ' <<<"${reply#*$'\n'}" 2>/dev/null) || die "refusing: invalid session counts" 3
+  [[ $at_risk == 0 || ${ALLOW_SESSION_LOSS:-} == 1 ]] ||
+    die "refusing: a restart would end $at_risk sign-in(s)" 3
 }
