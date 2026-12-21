@@ -268,11 +268,14 @@ fn case_page(p: &Value, d: &Value) -> bool {
             w["from_created_at"] == p["from_created_at"] && w["to_created_at"] == p["to_created_at"]
         })
         && total >= next
+        && d["completeness"] == "unverified"
+        && d["pagination"] == "unstable_snapshot"
+        && d["snapshot"] == "non_atomic"
         && d["has_more"] == more
         && (if more {
-            d["next_offset"] == next && d["completeness"] == "partial"
+            d["next_offset"] == next
         } else {
-            d.get("next_offset").is_none() && d["completeness"] == "complete_for_window"
+            d.get("next_offset").is_none()
         })
 }
 fn input_ok(op: &str, p: &Value) -> bool {
@@ -1020,6 +1023,8 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                     "offset",
                     "window",
                     "has_more",
+                    "pagination",
+                    "snapshot",
                 ],
                 &["next_offset"],
             ) && d["selected_tenant_id"] == p["selected_tenant_id"]
@@ -1773,9 +1778,20 @@ mod tests {
         let mut body = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","items":[{"_id":"case-1","name":"Case","status":"New","severity":"Low",
             "score":30,"created_at":1000,"cust_id":"tenant-a","organization_evidence":"not_returned"}],"observed_count":1,
             "total":1,"offset":0,"has_more":false,"window":{"from_created_at":0,"to_created_at":86400000,"defaulted":true},
-            "coverage":"tenant_filtered_window","completeness":"complete_for_window","execution_authority":"unverified"}});
+            "coverage":"tenant_filtered_window","completeness":"unverified","pagination":"unstable_snapshot","snapshot":"non_atomic","execution_authority":"unverified"}});
         assert!(valid_result("internal.soc.selected_cases", p, &body));
         let op = "internal.soc.selected_cases";
+        for (more, legacy) in [(false, "complete_for_window"), (true, "partial")] {
+            let mut result = body.clone();
+            if more {
+                result["data"]["total"] = json!(2);
+                result["data"]["has_more"] = json!(true);
+                result["data"]["next_offset"] = json!(1);
+            }
+            assert!(valid_result(op, p, &result));
+            result["data"]["completeness"] = json!(legacy);
+            assert!(!valid_result(op, p, &result));
+        }
         let mut page = json!({"selected_tenant_id":"tenant-a","offset":0});
         assert!(input_ok(op, &page));
         assert!(case_page(&page, &body["data"]));

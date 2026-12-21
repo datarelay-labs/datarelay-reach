@@ -6570,7 +6570,7 @@ test("root selected SOC list and event pages require exact organization ownershi
    assert.deepEqual(w,{from_created_at:w.to_created_at-86400000,to_created_at:w.to_created_at,defaulted:true});
    assert.equal(lastPath,expectedPath(w,0));
    assert.deepEqual(result,{status:"OK",data:{selected_tenant_id:tenant,items:[],observed_count:0,total:0,
-    offset:0,has_more:false,window:w,coverage:"tenant_filtered_window",completeness:"complete_for_window",execution_authority:"unverified"}});
+    offset:0,has_more:false,window:w,coverage:"tenant_filtered_window",completeness:"unverified",pagination:"unstable_snapshot",snapshot:"non_atomic",execution_authority:"unverified"}});
   });
   await t.test("continuation pins the first window even five hours later",async t=>{
    const t0=1700000000000;
@@ -6601,12 +6601,45 @@ test("root selected SOC list and event pages require exact organization ownershi
    assert.equal(lastPath,expectedPath(bounds,0));
    assert.deepEqual(first,{status:"OK",data:{selected_tenant_id:tenant,items:rows.map(row=>({...row,organization_evidence:"not_returned"})),
     observed_count:50,total:51,offset:0,has_more:true,next_offset:50,window:{...bounds,defaulted:false},
-    coverage:"tenant_filtered_window",completeness:"partial",execution_authority:"unverified"}});
+    coverage:"tenant_filtered_window",completeness:"unverified",pagination:"unstable_snapshot",snapshot:"non_atomic",execution_authority:"unverified"}});
    const last=await list({cases:[own],total:51},{...bounds,offset:first.data.next_offset});
    assert.equal(lastPath,expectedPath(bounds,50));
    assert.deepEqual(last,{status:"OK",data:{selected_tenant_id:tenant,items:[{...own,organization_evidence:"not_returned"}],
     observed_count:1,total:51,offset:50,has_more:false,window:{...bounds,defaulted:false},
-    coverage:"tenant_filtered_window",completeness:"complete_for_window",execution_authority:"unverified"}});
+    coverage:"tenant_filtered_window",completeness:"unverified",pagination:"unstable_snapshot",snapshot:"non_atomic",execution_authority:"unverified"}});
+  });
+  await t.test("equal created_at across pages can hide an omission even with pinned bounds",async()=>{
+   const reference=Array.from({length:52},(_,i)=>({...own,_id:"id-"+i,created_at:2000-(i>=48&&i<=50?48:i)}));
+   function compare(pages){
+    const seen=new Set(),duplicates=[];
+    for(const {_id} of pages.flatMap(p=>p.items)){
+     if(seen.has(_id))duplicates.push(_id);
+     seen.add(_id);
+    }
+    return {duplicates,omissions:reference.map(r=>r._id).filter(id=>!seen.has(id))};
+   }
+   for(const unstable of [false,true]){
+    const order=reference.slice();
+    const read=params=>list({cases:order.slice(params.offset,params.offset+50),total:order.length},params);
+    const first=(await read({...bounds,offset:0})).data;
+    if(unstable)[order[49],order[50]]=[order[50],order[49]];
+    const {from_created_at,to_created_at}=first.window;
+    const last=(await read({from_created_at,to_created_at,offset:first.next_offset})).data;
+    assert.equal(lastPath,expectedPath(bounds,50));
+    assert.equal(last.has_more,false);
+    assert.deepEqual(compare([first,last]),unstable?
+     {duplicates:["id-49"],omissions:["id-50"]}:{duplicates:[],omissions:[]});
+    for(const page of [first,last]){
+     assert.equal(page.completeness,"unverified");
+     assert.equal(page.pagination,"unstable_snapshot");
+     assert.equal(page.snapshot,"non_atomic");
+    }
+   }
+  });
+  await t.test("duplicate or unusable Case IDs reject the whole page without rows",async()=>{
+   const {_id,...missing}=own;
+   for(const row of [missing,{...own,name:"Different name"},...[""," ",null,42,"a/b"].map(_id=>({...own,_id}))])
+    assert.deepEqual(await list({cases:[own,row],total:2}),{status:"UPSTREAM_ERROR"});
   });
   await t.test("root-only, foreign and mixed pages reject the entire response",async()=>{
    const root={...own,cust_id:"",_id:"root-id",name:"Root Case",tenant_name:"Root Tenant"};

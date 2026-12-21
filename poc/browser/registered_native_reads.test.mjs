@@ -240,7 +240,7 @@ test("selected case evidence rejects substituted tenant and completeness claims"
    return {status:"OK",data:{selected_tenant_id:tenant,items:[{_id:"case",name:"Case",status:"New",severity:"Low",
     score:10,created_at:1000,cust_id:mode==="foreign"?"other":tenant,organization_evidence:"not_returned"}],
     observed_count:1,total:2,offset:1,has_more:false,window:{from_created_at:0,to_created_at:2000,defaulted:false},
-    coverage:"tenant_filtered_window",completeness:mode==="complete"?"complete":"complete_for_window",execution_authority:"unverified"}};
+    coverage:"tenant_filtered_window",completeness:mode==="complete"?"complete":"unverified",pagination:"unstable_snapshot",snapshot:"non_atomic",execution_authority:"unverified"}};
   }})});
  assert.equal(await carrier.attach(page),true);phase="AI";
  for(const bounds of [{},{from_created_at:0},{to_created_at:2000}]){
@@ -250,7 +250,7 @@ test("selected case evidence rejects substituted tenant and completeness claims"
  }
  assert.equal(calls,0);
  const data={items:[{}],offset:0,total:1,has_more:false,coverage:"tenant_filtered_window",
-  completeness:"complete_for_window",window:{from_created_at:0,to_created_at:86400000,defaulted:true}};
+  completeness:"unverified",pagination:"unstable_snapshot",snapshot:"non_atomic",window:{from_created_at:0,to_created_at:86400000,defaulted:true}};
  assert.equal(validCasePage({offset:0},data),true);
  assert.equal(validCasePage({offset:1},{...data,offset:1,total:2}),false);
  const run=(extra={})=>carrier.execute(page,{operation:"internal.soc.selected_cases",parameters:{selected_tenant_id:"tenant-a",

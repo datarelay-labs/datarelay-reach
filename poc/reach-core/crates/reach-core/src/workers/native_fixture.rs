@@ -5217,7 +5217,9 @@ async fn run_fixture(mode: Fault) {
                 assert_eq!(result["data"]["observed_count"], 1);
                 assert_eq!(result["data"]["coverage"], "tenant_filtered_window");
                 assert_eq!(result["data"]["total"], 1);
-                assert_eq!(result["data"]["completeness"], "complete_for_window");
+                assert_eq!(result["data"]["completeness"], "unverified");
+                assert_eq!(result["data"]["pagination"], "unstable_snapshot");
+                assert_eq!(result["data"]["snapshot"], "non_atomic");
                 assert_eq!(result["data"]["items"][0]["cust_id"], tenant);
                 assert_eq!(result["data"]["items"][0]["organization_evidence"], org);
                 assert!(result["data"].get("reported_total").is_none());

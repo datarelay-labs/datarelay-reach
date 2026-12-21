@@ -316,7 +316,7 @@ export function bindNativeIdentity(proof,expected){
            selected_tenant_id:tenant,organization_evidence:d.organization_evidence,execution_authority:"unverified",
            ...(caseAlert?{related_alert:caseAlert}:{})}};
        }
-       if(!validCasePage(search,d)||Reflect.ownKeys(d).length!==10+Number(d.has_more)||
+       if(!validCasePage(search,d)||Reflect.ownKeys(d).length!==12+Number(d.has_more)||
           !Array.isArray(d.items)||d.items.length>50||d.observed_count!==d.items.length)return {status:"UPSTREAM_ERROR"};
        const seen=new Set(),items=[];
        for(const row of d.items){

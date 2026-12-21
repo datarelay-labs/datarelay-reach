@@ -6937,7 +6937,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             const next=caseOffset+items.length,has_more=next<total;
             return {status:"OK",data:{selected_tenant_id:selected,items,observed_count:items.length,total,offset:caseOffset,
               has_more,...(has_more?{next_offset:next}:{}),window:caseWindow,coverage:"tenant_filtered_window",
-              completeness:has_more?"partial":"complete_for_window",execution_authority:"unverified"}};
+              completeness:"unverified",pagination:"unstable_snapshot",snapshot:"non_atomic",execution_authority:"unverified"}};
           }
           // Total is the upstream-reported count, not proof of a full inventory.
           return {status:"OK",data:{items,reported_total:total,completeness:"unverified"}};
