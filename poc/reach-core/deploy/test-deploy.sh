@@ -175,7 +175,15 @@ EOF
 #!/bin/bash
 case $1 in
   check-config) [[ -e $T/fail_check ]] && { echo refused >&2; exit 1; }; echo "Configuration OK" ;;
-  check-native-history) [[ -e $T/reject_history ]] && exit 1; [[ -e $T/reject_previous_history && $0 == *1111111111111111111111111111111111111111 ]] && exit 1; echo "Native intent history compatible and authenticated" ;;
+  check-native-history)
+    state=$(jq -er .state_dir "$2") || exit 1
+    if [[ ! -s $state/metadata/native-intents/key-v1 ]]; then
+      echo "State command refused: native intent key anchor missing" >&2
+      exit 1
+    fi
+    [[ -e $T/reject_history ]] && exit 1
+    [[ -e $T/reject_previous_history && $0 == *1111111111111111111111111111111111111111 ]] && exit 1
+    echo "Native intent history compatible and authenticated" ;;
   migrate-state) [[ -e $T/fail_migrate ]] && exit 1; mkdir -p "$4"; echo migrated ;;
   backup-state) [[ -e $T/fail_backup ]] && exit 1; mkdir -p "$3"; echo backed-up ;;
 esac
@@ -391,7 +399,11 @@ ok "a Node gateway that does not start: exit 1 and the Core state is still kept"
 echo "== native intent rollback boundary"
 setup
 run_deploy $SHA1
-mkdir -p "$T/core-state/state/metadata/native-intents"
+fixture_history() {
+  mkdir -p "$T/core-state/state/metadata/native-intents"
+  printf 'fixture anchor' >"$T/core-state/state/metadata/native-intents/key-v1"
+}
+fixture_history
 printf 'fixture history' > "$T/core-state/state/metadata/native-intents/ledger.json"
 run_rollback
 ok "native history blocks Node rollback before stopping Core" is "$RC" 6
@@ -419,14 +431,26 @@ setup
 run_deploy $SHA1
 jq '.state_startup="existing_native"' "$T/etc/core.json" > "$T/strict.json"
 cat "$T/strict.json" > "$T/etc/core.json"
+sha256sum "$T/etc/core.json" | cut -d' ' -f1 >"$T/rel/config.$SHA1.sha256"
 run_rollback
 ok "initialized mode blocks Node rollback even with absent Native namespace" is "$RC" 6
 ok "Core stays running under the strict config" active reach-core-dev.service
 ok "Node stays stopped under the strict config" inactive isoc-mcp-dev.service
-touch "$T/reject_history"
 run_deploy $SHA2
 ok "initialized mode requires history compatibility even when namespace is absent" test "$RC" -ne 0
 ok "strict preflight refusal keeps the previous Core" active reach-core-dev.service
+ok "initialized mode reaches the missing anchor check" mentions "State command refused: native intent key anchor missing"
+fixture_history
+touch "$T/reject_previous_history"
+run_deploy "$SHA2"
+ok "incompatible previous binary blocks initialized upgrade" is "$RC" 6
+ok "previous binary failed the strict preflight" mentions "previous release incompatible with current history"
+ok "initialized refusal keeps the original binary" is "$(readlink "$T/rel/reach-core")" "$T/rel/reach-core.$SHA1"
+ok "initialized refusal leaves Core serving" active reach-core-dev.service
+rm "$T/reject_previous_history"
+run_deploy "$SHA2"
+ok "initialized upgrade with compatible history succeeds" is "$RC" 0
+ok "initialized set records verified history" is "$(jq -r .check_native_history "$T/rel/previous.set")" verified
 setup
 run_deploy $SHA1
 # The fence changes after snapshot, before fallback. A stale pre-file is never trusted.
@@ -515,6 +539,7 @@ for fault in fail_start partial probe; do
   fi
   run_deploy "$SHA2"
   ok "$fault fails the switch" is "$RC" 4
+  ok "$fault recovery records absent legacy history" is "$(jq -r .check_native_history "$T/rel/previous.set")" absent
   ok "$fault restores the previous verified set" pinned "$SHA1"
   rm "$T/$fault"
 done
@@ -523,6 +548,17 @@ mv "$T/rel/reach-worker.$SHA2" "$T/rel/negative-handshake"
 mkdir "$T/rel/reach-worker.$SHA2"
 run_deploy "$SHA2"
 ok "partial bundle replaced on successful upgrade" pinned "$SHA2"
+ok "legacy upgrade succeeds without a namespace" is "$RC" 0
+record=$T/rel/previous.set
+ok "legacy set records absent history" is "$(jq -r .check_native_history "$record")" absent
+cp "$record" "$T/valid-set"
+for value in "" unverified; do
+  jq --arg value "$value" '.check_native_history=$value' "$T/valid-set" >"$record"
+  run_rollback --previous-release
+  ok "invalid history value '$value' blocks rollback" is "$RC" 6
+  ok "invalid history value '$value' keeps running set" pinned "$SHA2"
+done
+cat "$T/valid-set" >"$record"
 echo current >"$T/core-state/marker"
 saved=$T/etc/core.json.pre-$SHA2
 cp "$saved" "$T/clean-config"
@@ -535,6 +571,17 @@ run_rollback --previous-release
 ok "explicit rollback verifies previous release" is "$RC" 0
 ok "rollback reselects the complete set" pinned "$SHA1"
 ok "rollback keeps current state" is "$(cat "$T/core-state/marker")" current
+run_deploy "$SHA2"
+ok "second upgrade records absent before history appears" is "$(jq -r .check_native_history "$record")" absent
+fixture_history
+touch "$T/reject_previous_history"
+run_rollback --previous-release
+ok "new history requires compatible previous binary despite absent record" is "$RC" 6
+ok "new incompatible history keeps running set" pinned "$SHA2"
+rm "$T/reject_previous_history"
+run_rollback --previous-release
+ok "compatible previous binary accepts new history" is "$RC" 0
+ok "compatible rollback restores pinned set" pinned "$SHA1"
 bundle=$T/rel/reach-worker.$SHA1
 mv "$bundle" "$T/rel/missing"
 run_deploy "$SHA2"

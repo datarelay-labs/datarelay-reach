@@ -298,6 +298,10 @@ verify_loaded() {
 }
 
 history_check() {
+  if ! native_history_present; then
+    HISTORY=absent
+    return 0
+  fi
   as_aella "$1" check-native-history "$2" || return 1
   HISTORY=verified
 }
@@ -339,7 +343,8 @@ previous_ready() {
   fi
   jq -e --arg bin "$bin" --arg dir "$RELEASE_DIR/reach-worker.$OLD" --slurpfile c "$saved" '
     .core.path==$bin and .bundle.path==$dir and ($c[0].rdp==null or
-    (.rdp.path==$c[0].rdp.worker and .rdp.sha256==$c[0].rdp.worker_sha256)) and .check_native_history=="verified"' "$SET" >/dev/null || return 1
+    (.rdp.path==$c[0].rdp.worker and .rdp.sha256==$c[0].rdp.worker_sha256)) and
+    (.check_native_history=="verified" or .check_native_history=="absent")' "$SET" >/dev/null || return 1
   OLD_CFG=$CONFIG_DIR/previous.json
   install_owned -m 0600 "$saved" "$OLD_CFG" || return 1
   [[ $(digest "$OLD_CFG") == "$OLD_HASH" ]] || return 1
