@@ -76,3 +76,7 @@ and `Sec-Fetch-Site` and allow at least 100 seconds for an upstream response on 
 can have to repeat endpoint verification before starting NLA if the prepared worker expired.
 
 Members sign in to Reach and enter remote credentials on the one-use desktop login page. Rolling submission limits are two per member and target in 15 minutes, and six per member in an hour. Authentication failure or account restriction adds a five-minute pause for that target. Restarting clears the in-memory submission limits and login links.
+
+### Reach team bootstrap
+
+With Core stopped and its private state initialized, use `reach-core team list --config /path/to/core.json` and `reach-core team bootstrap --config /path/to/core.json --team research --member existing-id`. Only verified roster members qualify. Additional administrators require `--add-admin`. Back up state first and follow the [team operator procedure](../docs/TEAM_ADMINISTRATION.md).

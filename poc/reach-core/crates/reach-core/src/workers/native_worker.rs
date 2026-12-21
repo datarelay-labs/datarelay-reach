@@ -212,7 +212,11 @@ impl PinnedNative<'_> {
             .expect("validated native scope")
     }
     pub(super) fn ready(&self) -> bool {
-        self.control_epoch_current()
+        self.workers
+            .settings
+            .auth
+            .allows(&self.scope.member, reach_gateway::member::team::Engine::Api)
+            && self.control_epoch_current()
             && self.workers.settings.works.current(self.scope)
             && self.workers.connection_current(&self.scope.member)
             && self.worker.generation() == self.generation
@@ -354,7 +358,11 @@ impl Workers {
         scope: &reach_lease::work::Scope,
         site: &str,
     ) -> Option<(Arc<WorkerHandle>, Arc<Control>, Lease, Site)> {
-        if !self.settings.native_reads
+        if !self
+            .settings
+            .auth
+            .allows(&scope.member, reach_gateway::member::team::Engine::Api)
+            || !self.settings.native_reads
             || !self.connection_current(&scope.member)
             || !self.settings.works.current(scope)
         {

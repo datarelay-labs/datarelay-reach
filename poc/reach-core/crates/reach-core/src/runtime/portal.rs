@@ -13,6 +13,7 @@ pub(crate) struct MemberPortal {
     pub(crate) enrollment: reach_gateway::oauth::Enrollment,
 }
 
+#[cfg(test)]
 fn owns(a: &Actor, extra: &str) -> bool {
     parse(extra)
         .is_some_and(|(member, fingerprint)| member == a.member && fingerprint == a.fingerprint)
@@ -171,9 +172,19 @@ fn owned_work(
 }
 
 impl MemberPortal {
+    fn check_team(&self, a: &Actor, owner: &str) -> ResultOf<()> {
+        let auth = &self.runtime.auth;
+        if !auth.admin(&a.member)
+            || auth.team_of(&a.member).ok_or("DENIED")?.team
+                != auth.team_of(owner).ok_or("DENIED")?.team
+        {
+            return Err("DENIED");
+        }
+        Ok(())
+    }
     fn current(&self, a: &Actor) -> ResultOf<&WorkRegistry> {
         if a.cancelled.is_cancelled()
-            || self.runtime.auth.member_fingerprint(&a.member).as_ref() != Some(&a.fingerprint)
+            || self.runtime.auth.scope_access(&a.member).as_ref() != Some(&a.fingerprint)
         {
             return Err("EXPIRED");
         }
@@ -214,10 +225,110 @@ impl MemberPortal {
 }
 
 impl Portal for MemberPortal {
+    fn team_resources(
+        &self,
+        a: &Actor,
+        owner: &str,
+    ) -> ResultOf<reach_gateway::member::console::portal::TeamResources> {
+        let registry = self.current(a)?;
+        self.check_team(a, owner)?;
+        let grants = self
+            .enrollment
+            .portal_grants(|extra| self.runtime.member_of(extra).as_deref() == Some(owner));
+        let works = registry
+            .open_of(owner)
+            .map_err(|_| "UNAVAILABLE")?
+            .into_iter()
+            .map(|r| (r.id, r.generation))
+            .collect();
+        Ok(reach_gateway::member::console::portal::TeamResources { grants, works })
+    }
+    fn manage<'a>(
+        &'a self,
+        a: &'a Actor,
+        owner: &'a str,
+        action: Action,
+    ) -> BoxFuture<'a, ResultOf<()>> {
+        Box::pin(async move {
+            let registry = self.current(a)?;
+            self.check_team(a, owner)?;
+            match action {
+                Action::End(id, generation) => {
+                    let r = owned_work(registry, owner, &id, generation)?;
+                    registry
+                        .close(owner, &r.principal, &id)
+                        .map_err(|_| "DENIED")?;
+                    let clean = self.workers.close_work(owner, &id).await;
+                    if let Some(d) = &self.runtime.desktop {
+                        d.manager.close_ended().await
+                    }
+                    if !clean {
+                        return Err("OUTCOME_UNKNOWN");
+                    }
+                    Ok(())
+                }
+                Action::Revoke(id) => {
+                    self.enrollment
+                        .portal_revoke(&id, |extra| {
+                            self.runtime.member_of(extra).as_deref() == Some(owner)
+                        })
+                        .await
+                }
+                _ => Err("DENIED"),
+            }
+        })
+    }
+    fn disable_engine<'a>(&'a self, owner: &'a str, engine: Engine) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            if self.runtime.auth.allows(owner, engine) {
+                return true;
+            }
+            match engine {
+                Engine::Browser => self.workers.close_scope_browsers(owner).await,
+                Engine::Rdp => {
+                    if let Some(d) = &self.runtime.desktop {
+                        d.view.clear(owner, None);
+                        d.login.revoke_member(owner).await
+                    } else {
+                        true
+                    }
+                }
+                Engine::Api => true,
+            }
+        })
+    }
+    fn end_scope<'a>(&'a self, owner: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            if let Some(d) = &self.runtime.desktop {
+                d.view.clear(owner, None)
+            }
+            let mut clean = true;
+            for grant in self
+                .enrollment
+                .portal_grants(|extra| parse(extra).is_some_and(|(m, _)| m == owner))
+            {
+                clean &= self
+                    .enrollment
+                    .portal_revoke(&grant.id, |extra| {
+                        parse(extra).is_some_and(|(m, _)| m == owner)
+                    })
+                    .await
+                    .is_ok();
+            }
+            clean
+        })
+    }
+
     fn native_state(&self, member: &str, site: uuid::Uuid) -> &'static str {
+        if !self.runtime.auth.allows(member, Engine::Api) {
+            return "disabled";
+        }
         self.workers.portal_native_state(member, &site.to_string())
     }
     fn desktop_targets(&self, member: &str) -> Vec<DesktopTarget> {
+        if !self.runtime.auth.allows(member, Engine::Rdp) {
+            return vec![];
+        }
         self.runtime.desktop.as_ref().map_or_else(Vec::new, |d| {
             d.targets
                 .for_member(member)
@@ -238,10 +349,15 @@ impl Portal for MemberPortal {
                     .portal_browsers(&a.member, crate::workers::CONSOLE_WORK, 0)
                     .await,
                 limit: registry.limit(),
-                grants: self.enrollment.portal_grants(|extra| owns(a, extra)),
+                grants: self.enrollment.portal_grants(|extra| {
+                    self.runtime.member_of(extra).as_ref() == Some(&a.member)
+                }),
                 desktop_targets: self.desktop_targets(&a.member),
-                desktop_deployed: self.runtime.desktop.is_some(),
-                native_deployed: self.workers.portal_native_deployed(),
+                browser_disabled: !self.runtime.auth.allows(&a.member, Engine::Browser),
+                desktop_deployed: self.runtime.desktop.is_some()
+                    && self.runtime.auth.allows(&a.member, Engine::Rdp),
+                native_deployed: self.workers.portal_native_deployed()
+                    && self.runtime.auth.allows(&a.member, Engine::Api),
                 ..Default::default()
             };
             let mut open = Vec::new();
@@ -264,7 +380,12 @@ impl Portal for MemberPortal {
                     browsers,
                 });
             }
-            if let Some(d) = &self.runtime.desktop {
+            if let Some(d) = self
+                .runtime
+                .desktop
+                .as_ref()
+                .filter(|_| data.desktop_deployed)
+            {
                 // A desktop session belongs to the Work that opened it, so each Work sees its own rows only.
                 for r in &open {
                     let scope = WorkScope::from(r);
@@ -396,7 +517,9 @@ impl Portal for MemberPortal {
             match action {
                 Action::Revoke(id) => {
                     self.enrollment
-                        .portal_revoke(&id, |extra| owns(a, extra))
+                        .portal_revoke(&id, |extra| {
+                            self.runtime.member_of(extra).as_ref() == Some(&a.member)
+                        })
                         .await?
                 }
                 Action::End(id, generation) => {

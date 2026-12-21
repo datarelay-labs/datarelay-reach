@@ -20,6 +20,7 @@ pub struct Summary {
     /// The member's registered IronRDP targets, whether or not any Work has opened a session on them.
     pub desktop_targets: Vec<DesktopTarget>,
     /// Which engines this deployment runs: IronRDP desktop service and Native API reads. Browser is always the base engine.
+    pub browser_disabled: bool,
     pub desktop_deployed: bool,
     pub native_deployed: bool,
     pub limit: usize,
@@ -116,6 +117,27 @@ pub type ResultOf<T> = Result<T, &'static str>;
 pub trait Portal: Send + Sync {
     /// Return only the current actor's grants, Work generations, console browsers and scoped desktop observations.
     /// Browser viewer capabilities are HTML-only and must never enter the serialized model.
+    fn team_resources(&self, _actor: &Actor, _owner: &str) -> ResultOf<TeamResources> {
+        Err("DENIED")
+    }
+    fn manage<'a>(
+        &'a self,
+        _actor: &'a Actor,
+        _owner: &'a str,
+        _action: Action,
+    ) -> BoxFuture<'a, ResultOf<()>> {
+        Box::pin(async { Err("DENIED") })
+    }
+    fn disable_engine<'a>(
+        &'a self,
+        _owner: &'a str,
+        _engine: crate::member::team::Engine,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
+    fn end_scope<'a>(&'a self, _owner: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
     fn summary<'a>(&'a self, actor: &'a Actor) -> BoxFuture<'a, ResultOf<Summary>>;
     fn files<'a>(&'a self, actor: &'a Actor) -> BoxFuture<'a, ResultOf<Vec<File>>>;
     fn act<'a>(&'a self, actor: &'a Actor, action: Action) -> BoxFuture<'a, ResultOf<()>>;
@@ -206,7 +228,7 @@ const DOCUMENTATION: &str = r#"<main><h1>Reach documentation</h1>
 <h2>Safety</h2>
 <p>Never type a target password or one-time code into an AI chat. Sign in to the target only in the trusted viewer. Check the application and account before you decide to return control. Desktop targets require a separate one-use sign-in.</p>
 <h2>Availability and support</h2>
-<p>Browser, IronRDP desktop and Native API availability depends on the deployment. Check Administration to see which are available. Contact your Reach operator for access, license terms and support.</p>
+<p>Browser, IronRDP desktop and Native API availability depends on the deployment. Check Workspace status to see which are available. Contact your Reach operator for access, license terms and support.</p>
 <a href="/reach">About Reach</a></main>"#;
 
 pub(super) fn styled(
@@ -246,11 +268,14 @@ async fn documentation() -> Response {
         .render(StatusCode::OK, DOCUMENTATION.into())
 }
 
-pub(super) fn links() -> String {
+pub(super) fn links(admin: bool) -> String {
     let mut out = String::from("<nav aria-label=\"Member pages\">");
     for (path, label, _, _) in model::NAV {
         let href = model::path(path);
         out.push_str(&format!(r#"<a href="{href}">{label}</a> "#));
+    }
+    if admin {
+        out.push_str(r#"<a href="/native-login/member/portal/team">Team administration</a>"#)
     }
     out + "</nav>"
 }
@@ -566,7 +591,12 @@ fn admin_view(member: &str, data: &Summary, model: &mut Model) -> String {
         (
             "Platform & Network",
             ReadOnly(format!(
-                "MCP · OAuth · Engines: Browser enabled · {} · {}",
+                "MCP · OAuth · Engines: Browser {} · {} · {}",
+                if data.browser_disabled {
+                    "disabled"
+                } else {
+                    "enabled"
+                },
                 if data.desktop_deployed {
                     "IronRDP deployed"
                 } else {
@@ -597,7 +627,7 @@ fn admin_view(member: &str, data: &Summary, model: &mut Model) -> String {
             Unavailable("Operator audit is process-wide and cannot be scoped to a member"),
         ),
     ];
-    let mut html = String::from("<h1>Administration</h1><p>Read-only member view</p>");
+    let mut html = String::from("<h1>Workspace status</h1><p>Read-only member view</p>");
     let mut tasks = vec![];
     for ((group, capability), label) in groups.into_iter().zip([
         "Membership",
@@ -650,13 +680,21 @@ pub(super) fn session_attention(names: &HashMap<String, String>, data: &Summary)
 }
 
 async fn page(State(c): State<Console>, Path(page): Path<String>, headers: HeaderMap) -> Response {
+    let page = if page == "workspace-status" {
+        "administration".to_owned()
+    } else {
+        page
+    };
     let Some((a, cookie)) = actor(&c, &headers) else {
         return failure("EXPIRED");
     };
     let Some(api) = &c.portal else {
         return failure("DENIED");
     };
-    let mut model = Model::member(&page, &a.member);
+    let mut model = Model::member(&page, &c.auth.display_member(&a.member));
+    if c.auth.admin(&a.member) {
+        model.team_menu(false)
+    }
     let result = match page.as_str() {
         "files" => api
             .files(&a)
@@ -673,7 +711,10 @@ async fn page(State(c): State<Console>, Path(page): Path<String>, headers: Heade
     }
     match result {
         Ok(content) => set_cookie(
-            model.render(StatusCode::OK, format!("{}<main>{content}</main>", links())),
+            model.render(
+                StatusCode::OK,
+                format!("{}<main>{content}</main>", links(c.auth.admin(&a.member))),
+            ),
             cookie,
         ),
         Err(e) => failure(e),
@@ -889,7 +930,9 @@ fn summary(
                 out.push_str("</article>");
             }
         }
-        "administration" => out.push_str(&admin_view(&a.member, &data, model)),
+        "administration" => {
+            out.push_str(&admin_view(&c.auth.display_member(&a.member), &data, model))
+        }
         _ => {
             let sites = c.sites.as_ref().ok_or("UNAVAILABLE")?.list(&a.member)?;
             let mut attention = String::new();
@@ -994,6 +1037,9 @@ async fn action(State(c): State<Console>, request: Request) -> Response {
     let Some(api) = c.portal.clone() else {
         return failure("DENIED");
     };
+    if fields.get("action").is_some_and(|x| x.starts_with("team_")) {
+        return super::admin::write(&c, &a, &fields).await;
+    }
     let Ok((op, scope, back)) = parse(&fields) else {
         return failure("INVALID");
     };
@@ -2161,4 +2207,9 @@ fn portal_filename_allowlist() {
         disposition(&chunk),
         "attachment; filename=reach-artifact.bin"
     );
+}
+
+pub struct TeamResources {
+    pub grants: Vec<PortalGrant>,
+    pub works: Vec<(String, u64)>,
 }

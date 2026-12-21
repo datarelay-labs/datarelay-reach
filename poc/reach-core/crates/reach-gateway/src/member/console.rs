@@ -16,6 +16,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+mod admin;
 mod connection;
 mod model;
 use model::{Block, Model, Post};
@@ -29,6 +30,9 @@ const PENDING_SCRIPT: &str = include_str!("pending.js");
 
 /// Operations supplied by the trusted workspace, keyed by the console identity.
 pub trait Workspace: Send + Sync {
+    fn revoke_scope<'a>(&'a self, _owner: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
     fn revoke<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool>;
     fn site_status(&self, _member: &str, _site_id: &str) -> Option<&'static str> {
         None
@@ -82,6 +86,7 @@ impl SiteActivation {
 
 #[derive(Clone)]
 pub struct Console {
+    mcp: Option<crate::mcp::Mcp>,
     auth: MemberAuth,
     workspace: Arc<dyn Workspace>,
     portal: Option<Arc<dyn portal::Portal>>,
@@ -130,6 +135,7 @@ impl Console {
         Ok(Self {
             auth,
             workspace,
+            mcp: None,
             portal: None,
             pending: Default::default(),
             login_ttl_ms,
@@ -145,6 +151,10 @@ impl Console {
         })
     }
 
+    pub fn with_mcp(mut self, mcp: crate::mcp::Mcp) -> Self {
+        self.mcp = Some(mcp);
+        self
+    }
     pub fn with_portal(mut self, portal: Arc<dyn portal::Portal>) -> Self {
         self.portal = Some(portal);
         self
@@ -168,7 +178,7 @@ impl Console {
 
     /// Revalidate a configured legacy target for the trusted member's next binding.
     pub async fn prepare_profile(&self, member: &str) -> Option<Profile> {
-        let fingerprint = self.auth.member_fingerprint(member)?;
+        let fingerprint = self.auth.scope_access(member)?;
         let profile = self.profile(member)?;
         let kind = if profile.account.is_some() {
             crate::sites::Kind::Dp
@@ -182,7 +192,7 @@ impl Console {
             .await
             .ok()?;
         if self.auth.is_closed()
-            || self.auth.member_fingerprint(member).as_deref() != Some(&fingerprint)
+            || self.auth.scope_access(member).as_deref() != Some(&fingerprint)
             || self.profile(member).as_ref() != Some(&profile)
             || fresh.origin != profile.target.origin
             || fresh.pin != profile.target.pin
@@ -222,6 +232,11 @@ impl Console {
 
     pub fn router(&self) -> Router {
         let mut router = Router::new()
+            .route(
+                "/native-login/member/join",
+                get(admin::join).post(admin::redeem),
+            )
+            .route("/native-login/member/portal/team", get(admin::page))
             .route(PREFIX, get(home))
             .route("/native-login/member/", get(home))
             .route("/native-login/member/pending", get(pending))
@@ -270,10 +285,10 @@ impl Console {
         {
             return false;
         }
-        let Some(record) = state.roster.get(member) else {
+        let Some(invitation) = state.scoped(member) else {
             return false;
         };
-        let invitation = super::fingerprint(&record.invitation);
+
         pending.push(Pending {
             member: member.into(),
             invitation,
@@ -328,7 +343,7 @@ impl Console {
         pending.retain(|entry| {
             entry.expires > now
                 && !entry.cancelled.is_cancelled()
-                && self.auth.member_fingerprint(&entry.member).as_deref() == Some(&entry.invitation)
+                && self.auth.scope_access(&entry.member).as_deref() == Some(&entry.invitation)
         });
     }
 
@@ -554,7 +569,10 @@ async fn home(
             cookie,
         );
     }
-    let mut model = Model::member("applications", &member);
+    let mut model = Model::member("applications", &console.auth.display_member(&member));
+    if console.auth.admin(&member) {
+        model.team_menu(false)
+    }
     let manager = match &console.sites {
         Some(sites) => match sites.list(&member) {
             Ok(sites) => {
@@ -627,7 +645,7 @@ async fn home(
         generic_button,
     );
     let links = if console.portal.is_some() {
-        portal::links()
+        portal::links(console.auth.admin(&member))
     } else {
         String::new()
     };
@@ -743,8 +761,10 @@ async fn logout(State(console): State<Console>, headers: HeaderMap) -> Response 
                 .lock()
                 .unwrap()
                 .retain(|entry| entry.member != member);
-            if !console.revoke_member(&member).await {
-                return status(StatusCode::INTERNAL_SERVER_ERROR);
+            for key in console.auth.global_keys(&member) {
+                if !console.revoke_member(&key).await {
+                    return status(StatusCode::INTERNAL_SERVER_ERROR);
+                }
             }
         }
         Err(_) => return status(StatusCode::SERVICE_UNAVAILABLE),
@@ -983,7 +1003,11 @@ async fn target(State(console): State<Console>, request: Request) -> Response {
     let Some(form) = form(request, 2048, 4).await else {
         return status(StatusCode::BAD_REQUEST);
     };
-    let Some((member, cookie)) = console.auth.renew(&headers) else {
+    let Some((member, cookie)) = console
+        .auth
+        .renew(&headers)
+        .filter(|(m, _)| console.auth.allows(m, super::team::Engine::Browser))
+    else {
         return status(StatusCode::UNAUTHORIZED);
     };
     let resume = form.get("resume").filter(|value| opaque(value));
@@ -1046,7 +1070,11 @@ async fn batch(State(console): State<Console>, request: Request) -> Response {
     let Some(form) = form(request, 32 * 1024, 2).await else {
         return status(StatusCode::BAD_REQUEST);
     };
-    let Some((member, cookie)) = console.auth.renew(&headers) else {
+    let Some((member, cookie)) = console
+        .auth
+        .renew(&headers)
+        .filter(|(m, _)| console.auth.allows(m, super::team::Engine::Browser))
+    else {
         return status(StatusCode::UNAUTHORIZED);
     };
     let lines = |field| {
@@ -1091,7 +1119,11 @@ async fn site_action(State(console): State<Console>, request: Request) -> Respon
     let Some(form) = form(request, 2048, 4).await else {
         return status(StatusCode::BAD_REQUEST);
     };
-    let Some((member, cookie)) = console.auth.renew(&headers) else {
+    let Some((member, cookie)) = console
+        .auth
+        .renew(&headers)
+        .filter(|(m, _)| console.auth.allows(m, super::team::Engine::Browser))
+    else {
         return status(StatusCode::UNAUTHORIZED);
     };
     let Some(sites) = &console.sites else {

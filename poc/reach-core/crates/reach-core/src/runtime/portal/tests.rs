@@ -28,7 +28,7 @@ fn fixture(root: &std::path::Path) -> MemberPortal {
                     client: client.clone(),
                     expires,
                     hard: expires,
-                    extra: Some(record(name, &app.auth.member_fingerprint(name).unwrap())),
+                    extra: Some(record(name, &app.auth.scope_access(name).unwrap())),
                 });
                 snapshot.refresh.push(RefreshDigest {
                     digest: format!("{i:064x}"),
@@ -92,7 +92,7 @@ async fn portal_member_boundaries() {
     let settings = &p.workers.settings;
     let actor = |member: &str| Actor {
         member: member.into(),
-        fingerprint: p.runtime.auth.member_fingerprint(member).unwrap(),
+        fingerprint: p.runtime.auth.scope_access(member).unwrap(),
         cancelled: CancellationToken::new(),
     };
     let alice = actor("alice");
@@ -253,7 +253,7 @@ async fn desktop_login_is_bound_to_the_exact_same_name_work() {
     let p = fixture(root.path());
     let actor = |member: &str| Actor {
         member: member.into(),
-        fingerprint: p.runtime.auth.member_fingerprint(member).unwrap(),
+        fingerprint: p.runtime.auth.scope_access(member).unwrap(),
         cancelled: CancellationToken::new(),
     };
     let alice = actor("alice");
@@ -344,4 +344,79 @@ async fn desktop_login_is_bound_to_the_exact_same_name_work() {
     assert_eq!(left.desktops.len(), 1);
     assert_eq!(left.desktops[0].work, b.work);
     assert_eq!(left.desktops[0].login, Some("link_pending"));
+}
+
+#[tokio::test]
+async fn team_legacy_and_second_grant_are_bound_to_distinct_epochs() {
+    use reach_gateway::member::team::{Action as TeamAction, Directory};
+    let tmp = tempfile::tempdir().unwrap();
+    let p = fixture(tmp.path());
+    let auth = &p.runtime.auth;
+    let store = &p.workers.settings.store;
+    let files = crate::Config::load(&tmp.path().join("core.json"))
+        .unwrap()
+        .roster()
+        .unwrap()
+        .members;
+    let old = record("alice", &auth.scope_access("alice").unwrap());
+    for (id, t, add) in [
+        ("bob", "red", false),
+        ("alice", "red", true),
+        ("alice", "blue", false),
+    ] {
+        Directory::bootstrap(store, &files, t, id, add)
+            .unwrap()
+            .unwrap();
+    }
+    auth.attach(store.clone()).unwrap();
+    let d = Directory::load(store).unwrap();
+    let blue = &d.active("alice", "blue").unwrap().owner;
+    let extra = json!({"m":blue,"f":auth.scope_access(blue).unwrap(),"team":"blue"}).to_string();
+    let bob = Actor {
+        member: "bob".into(),
+        fingerprint: auth.scope_access("bob").unwrap(),
+        cancelled: CancellationToken::new(),
+    };
+    assert_eq!(p.runtime.member_of(&old).as_deref(), Some("alice"));
+    assert!(p.team_resources(&bob, blue).is_err());
+    let grants = p.team_resources(&bob, "alice").unwrap().grants;
+    assert_eq!(grants.len(), 2);
+    p.manage(&bob, "alice", Action::Revoke(grants[0].id.clone()))
+        .await
+        .unwrap();
+    assert_eq!(p.team_resources(&bob, "alice").unwrap().grants.len(), 1);
+    let works = &p.workers.settings.works;
+    let first = works.open("alice", "one", "one").unwrap();
+    let second = works.open(blue, "two", "two").unwrap();
+    assert!(p
+        .manage(
+            &bob,
+            "alice",
+            Action::End(second.id.clone(), second.generation)
+        )
+        .await
+        .is_err());
+    p.manage(
+        &bob,
+        "alice",
+        Action::End(first.id.clone(), first.generation),
+    )
+    .await
+    .unwrap();
+    assert!(works.open_of("alice").unwrap().is_empty());
+    auth.apply_membership_change("bob", "red", "alice", TeamAction::Remove)
+        .unwrap();
+    assert!(p.end_scope("alice").await);
+    assert!(p.runtime.member_of(&old).is_none());
+    assert_eq!(p.runtime.member_of(&extra).as_ref(), Some(blue));
+    assert!(works.peek(blue, "two", &second.id).is_ok());
+    let fresh = MemberAuth::new(
+        reach_gateway::member::Config::new("https://reach.example".into()),
+        &files,
+    )
+    .unwrap();
+    fresh.attach(store.clone()).unwrap();
+    let runtime = CoreRuntime::new(fresh);
+    assert!(runtime.member_of(&old).is_none());
+    assert_eq!(runtime.member_of(&extra).as_ref(), Some(blue));
 }

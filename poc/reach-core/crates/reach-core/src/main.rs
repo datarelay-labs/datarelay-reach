@@ -73,6 +73,31 @@ fn check(arguments: &[std::ffi::OsString]) -> io::Result<()> {
 
 async fn serve() -> io::Result<()> {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    if arguments.first().is_some_and(|x| x == "team") {
+        let args = arguments
+            .iter()
+            .map(|s| {
+                s.to_str()
+                    .ok_or_else(|| io::Error::other("invalid team argument"))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        return match args.as_slice() {
+            ["team", "list", "--config", path] => {
+                reach_core::team_command(&Config::load(Path::new(path))?, None)
+            }
+            ["team", "bootstrap", "--config", path, "--team", team, "--member", id, flags @ ..]
+                if flags.is_empty() || flags == ["--add-admin"] =>
+            {
+                reach_core::team_command(
+                    &Config::load(Path::new(path))?,
+                    Some((team, id, !flags.is_empty())),
+                )
+            }
+            _ => Err(io::Error::other(
+                "expected team list --config PATH or team bootstrap --config PATH --team ID --member ID [--add-admin]",
+            )),
+        };
+    }
     if arguments
         .first()
         .is_some_and(|name| name == "migrate-state")
@@ -139,6 +164,7 @@ async fn main() -> ExitCode {
             // The migration command is run by the operator and its errors name what to fix; serving stays generic.
             if std::env::args_os().nth(1).is_some_and(|name| {
                 name == "migrate-state"
+                    || name == "team"
                     || name == "restore-state"
                     || name == "backup-state"
                     || name == "check-config"

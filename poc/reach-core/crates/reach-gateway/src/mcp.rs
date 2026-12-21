@@ -84,6 +84,9 @@ fn failure_of(value: &Value) -> Option<(i32, &str, &Value)> {
 pub trait BindingRuntime: Send + Sync {
     fn authorize<'a>(&'a self, bearer: &'a str) -> BoxFuture<'a, Option<Identity>>;
     fn capabilities(&self, identity: &Identity) -> Option<BindingCapabilities>;
+    fn tool_enabled(&self, _identity: &Identity, _name: &str) -> bool {
+        true
+    }
     /// Resolve only after dispatch finishes or the worker acknowledges cancellation.
     fn tool<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, BindingReply>;
 
@@ -526,6 +529,10 @@ impl Mcp {
             "ping" => json!({}),
             "tools/list" => {
                 let mut tools = listed.to_vec();
+                tools.retain(|t| {
+                    self.runtime
+                        .tool_enabled(&pending.session.owner, t["name"].as_str().unwrap_or(""))
+                });
                 if self.config.resource_metadata.is_some() {
                     let schemes = json!([{"type":"oauth2","scopes":["mcp:tools"]}]);
                     for tool in &mut tools {
@@ -555,10 +562,11 @@ impl Mcp {
             }
             "tools/call" => {
                 let name = params["name"].as_str();
-                let Some(tool) = listed
-                    .iter()
-                    .find(|tool| tool["name"].as_str() == name && name.is_some())
-                else {
+                let Some(tool) = listed.iter().find(|tool| {
+                    tool["name"].as_str() == name
+                        && name
+                            .is_some_and(|n| self.runtime.tool_enabled(&pending.session.owner, n))
+                }) else {
                     return Some(rpc_error(id, -32602, "Tool not found", None));
                 };
                 let arguments = match params.get("arguments") {

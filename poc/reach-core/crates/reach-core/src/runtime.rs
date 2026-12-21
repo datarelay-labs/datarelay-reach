@@ -11,6 +11,7 @@ use crate::{
     work,
 };
 use futures_util::future::BoxFuture;
+use reach_gateway::member::team::Engine;
 use reach_gateway::{
     catalog,
     mcp::{BindingCapabilities, BindingReply, BindingRuntime, Identity, ToolCall},
@@ -63,7 +64,9 @@ fn record(member: &str, fingerprint: &str) -> String {
 
 fn parse(extra: &str) -> Option<(String, String)> {
     let value: Value = serde_json::from_str(extra).ok()?;
-    let object = value.as_object().filter(|object| object.len() == 2)?;
+    let object = value.as_object().filter(|object| {
+        object.len() == 2 || (object.len() == 3 && object.get("team").is_some_and(Value::is_string))
+    })?;
     Some((
         object.get("m")?.as_str()?.to_owned(),
         object.get("f")?.as_str()?.to_owned(),
@@ -165,8 +168,15 @@ impl CoreRuntime {
     /// The member a record names, while that member and invitation still exist.
     fn member_of(&self, extra: &str) -> Option<String> {
         let (member, fingerprint) = parse(extra)?;
-        (self.auth.member_fingerprint(&member).as_deref() == Some(fingerprint.as_str()))
-            .then_some(member)
+        let data: Value = serde_json::from_str(extra).ok()?;
+        if let Some(t) = data.get("team") {
+            if self.auth.team_of(&member)?.team != t.as_str()? {
+                return None;
+            }
+        }
+        (self.auth.scope_access(&member).as_deref() == Some(&fingerprint)
+            || (data.get("team").is_none() && self.auth.accepts_legacy(&member, &fingerprint)))
+        .then_some(member)
     }
 }
 
@@ -176,7 +186,7 @@ impl EnrollmentRuntime for CoreRuntime {
             let Some(member) = self.auth.identify(&request.request.headers) else {
                 return false;
             };
-            if self.auth.member_fingerprint(&member).is_none() {
+            if self.auth.scope_access(&member).is_none() {
                 return false;
             }
             self.approved
@@ -223,7 +233,11 @@ impl EnrollmentRuntime for CoreRuntime {
 
     fn persistence_extra(&self, connection: Uuid) -> Option<String> {
         let member = self.approved.lock().unwrap().get(&connection)?.clone();
-        Some(record(&member, &self.auth.member_fingerprint(&member)?))
+        let f = self.auth.scope_access(&member)?;
+        Some(match self.auth.team_of(&member) {
+            Some(row) => json!({"m":member,"f":f,"team":row.team}).to_string(),
+            None => record(&member, &f),
+        })
     }
 
     fn persist_grant(&self, connection: Uuid) -> bool {
@@ -240,13 +254,31 @@ impl BindingRuntime for CoreRuntime {
         })
     }
 
+    fn tool_enabled(&self, identity: &Identity, name: &str) -> bool {
+        let key = &identity.member;
+        if catalog::is_work_tool(name) || artifacts::is_artifact_tool(name) {
+            return self.auth.scope_access(key).is_some();
+        }
+        if matches!(name, "native_preview_query" | "execute_operation") {
+            return self.auth.allows(key, Engine::Api);
+        }
+        if desktop::is_desktop_tool(name) {
+            return self.auth.allows(key, Engine::Rdp);
+        }
+        self.auth.allows(key, Engine::Browser)
+            || (self.auth.allows(key, Engine::Rdp)
+                && self.desktop.as_ref().is_some_and(|d| d.has_targets(key))
+                && desktop::routed(name))
+    }
     fn capabilities(&self, identity: &Identity) -> Option<BindingCapabilities> {
-        self.auth.member_fingerprint(&identity.member)?;
-        let desktop = self
-            .desktop
-            .as_ref()
-            .is_some_and(|desktop| desktop.has_targets(&identity.member));
-        let native = self.native_reads
+        self.auth.scope_access(&identity.member)?;
+        let desktop = self.auth.allows(&identity.member, Engine::Rdp)
+            && self
+                .desktop
+                .as_ref()
+                .is_some_and(|desktop| desktop.has_targets(&identity.member));
+        let native = self.auth.allows(&identity.member, Engine::Api)
+            && self.native_reads
             && self.plane.as_ref().is_some_and(|plane| {
                 plane
                     .sites(&identity.member)
@@ -283,7 +315,7 @@ impl BindingRuntime for CoreRuntime {
     ) -> BoxFuture<'a, Option<Value>> {
         Box::pin(async move {
             let member = &identity.member;
-            self.auth.member_fingerprint(member)?;
+            self.auth.scope_access(member)?;
             let wanted = artifacts::parse_resource(uri)?;
             if wanted.work.is_none() && self.binding == crate::config::WorkBinding::Required {
                 return None;
@@ -336,12 +368,11 @@ impl CoreRuntime {
     fn dispatch<'a>(&'a self, mut call: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
         Box::pin(async move {
             // A grant outlives neither its member nor the invitation it was approved under.
-            if self
-                .auth
-                .member_fingerprint(&call.identity.member)
-                .is_none()
-            {
+            if self.auth.scope_access(&call.identity.member).is_none() {
                 return BindingReply::Status(json!({"status": "AUTH_REQUIRED"}));
+            }
+            if !self.tool_enabled(call.identity, call.name) {
+                return BindingReply::Status(tools::status("ROUTE_UNAVAILABLE"));
             }
             if catalog::is_work_tool(call.name) {
                 let Some(works) = &self.works else {
@@ -465,6 +496,10 @@ impl CoreRuntime {
                 }
             } else if desktop_reply.is_some() {
                 desktop_reply
+            } else if !self.auth.allows(member, Engine::Browser)
+                && !artifacts::is_artifact_tool(call.name)
+            {
+                return BindingReply::Status(tools::status("ROUTE_UNAVAILABLE"));
             } else if let Some(plane) = plane {
                 if tools::is_site_tool(call.name) {
                     tools::site_tool(plane.as_ref(), member, call.name, call.arguments)
@@ -586,12 +621,12 @@ mod tests {
         let written: Value = serde_json::from_str(&extra).unwrap();
         assert_eq!(written.as_object().unwrap().len(), 2);
         assert_eq!(written["m"], "alice");
-        assert_eq!(written["f"], auth.member_fingerprint("alice").unwrap());
+        assert_eq!(written["f"], auth.scope_access("alice").unwrap());
         // And a record the Node gateway wrote is honoured.
         let node_written = StoredGrant {
             extra: Some(format!(
                 "{{\"m\":\"alice\",\"f\":\"{}\"}}",
-                auth.member_fingerprint("alice").unwrap()
+                auth.scope_access("alice").unwrap()
             )),
             ..grant.clone()
         };
@@ -603,7 +638,7 @@ mod tests {
         // This Core's earlier long-key form was never persisted and is not a record.
         let long_keys = StoredGrant {
             extra: Some(
-                json!({"member": "alice", "fingerprint": auth.member_fingerprint("alice").unwrap()})
+                json!({"member": "alice", "fingerprint": auth.scope_access("alice").unwrap()})
                     .to_string(),
             ),
             ..grant.clone()
