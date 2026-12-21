@@ -135,12 +135,12 @@ impl DesktopViewer {
     /// Takes the desktop for the person and makes the link they use. `Err` is the fixed code why control did not
     /// move; nothing is left behind then.
     pub async fn issue(&self, member: &str, target: Target) -> Result<Issued, &'static str> {
-        let fingerprint = self.auth.member_fingerprint(member).ok_or("CANCELLED")?;
+        let fingerprint = self.auth.desktop_access(member).ok_or("CANCELLED")?;
         let token = random().ok_or("VIEWER_UNAVAILABLE")?;
         let controller = self.backend.take(member, &target).await?;
         let mut sessions = self.sessions();
         // The member may have been revoked while control was moving; the desktop goes back to the AI then.
-        if self.auth.member_fingerprint(member).as_ref() != Some(&fingerprint) {
+        if self.auth.desktop_access(member).as_ref() != Some(&fingerprint) {
             drop(sessions);
             let _ = self.backend.give_back(member, &target).await;
             return Err("CANCELLED");
@@ -218,7 +218,7 @@ impl DesktopViewer {
         let mut sessions = self.sessions();
         let Some(held) = sessions.get_mut(&digest(token)).filter(|held| {
             held.member == member
-                && self.auth.member_fingerprint(&member).as_ref() == Some(&held.member_fingerprint)
+                && self.auth.desktop_access(&member).as_ref() == Some(&held.member_fingerprint)
                 && held.proof.is_some_and(|(expected_key, expected_proof)| {
                     bool::from(expected_key.ct_eq(&key)) && bool::from(expected_proof.ct_eq(&proof))
                 })
@@ -345,7 +345,7 @@ async fn open(
         let mut sessions = view.sessions();
         let Some(held) = sessions.get_mut(&digest(&token)).filter(|held| {
             held.member == member
-                && view.auth.member_fingerprint(&member).as_ref() == Some(&held.member_fingerprint)
+                && view.auth.desktop_access(&member).as_ref() == Some(&held.member_fingerprint)
         }) else {
             return finish(invalid(), cookie);
         };

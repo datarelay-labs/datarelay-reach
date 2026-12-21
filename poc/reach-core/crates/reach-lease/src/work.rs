@@ -64,6 +64,8 @@ pub enum State {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
     pub id: WorkId,
     pub member: String,
     /// The OAuth connection that opened it: the only principal that may use it.
@@ -252,6 +254,65 @@ impl WorkRegistry {
         Ok(book)
     }
 
+    // Serialized with membership changes. A dispatch admitted before removal
+    // cannot create a new Work after the revocation transaction commits.
+    fn owner_team(tx: &Txn, owner: &str) -> Result<Option<String>, Error> {
+        let Some(data) = tx.get("team", "directory.json")? else {
+            return Ok(None);
+        };
+        #[derive(Deserialize)]
+        struct Owners {
+            memberships: Vec<Owner>,
+        }
+        #[derive(Deserialize)]
+        struct Owner {
+            owner: String,
+            team: String,
+            removed: Option<(String, u64)>,
+        }
+        let directory: Owners = serde_json::from_slice(data).map_err(io::Error::from)?;
+        match directory.memberships.into_iter().find(|x| x.owner == owner) {
+            Some(x) if x.removed.is_none() => Ok(Some(x.team)),
+            Some(_) => Err(Error::Refused(Refusal::Forbidden)),
+            None if owner.starts_with('@') => Err(Error::Refused(Refusal::Forbidden)),
+            None => Ok(None),
+        }
+    }
+
+    /// Bind pre-upgrade Works once, or end every open Work of this exact
+    /// storage owner as part of the membership tombstone transaction.
+    pub fn update_scope_in(
+        tx: &mut Txn,
+        owner: &str,
+        team: &str,
+        removed: Option<u64>,
+    ) -> io::Result<()> {
+        let Some(data) = tx.get(NAMESPACE, KEY)? else {
+            return Ok(());
+        };
+        let mut book = Self::decode(Some(data)).map_err(io::Error::other)?;
+        let mut changed = false;
+        for r in book
+            .works
+            .values_mut()
+            .filter(|r| r.member == owner && r.state == State::Open)
+        {
+            if r.team.as_deref().is_some_and(|t| t != team) {
+                return Err(io::Error::other("Work team mismatch"));
+            }
+            r.team = Some(team.to_owned());
+            if let Some(at) = removed {
+                r.state = State::Closed;
+                r.closed_ms = Some(at)
+            }
+            changed = true;
+        }
+        if changed {
+            tx.put(NAMESPACE, KEY, serde_json::to_vec(&book)?)?
+        }
+        Ok(())
+    }
+
     fn book(&self) -> Result<Book, Error> {
         let txn = self.store.begin()?;
         Self::decode(txn.get(NAMESPACE, KEY)?)
@@ -259,12 +320,12 @@ impl WorkRegistry {
 
     fn transition<T>(
         &self,
-        change: impl FnOnce(&mut Book, u64) -> Result<T, Error>,
+        change: impl FnOnce(&mut Book, u64, &Txn) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let now = (self.clock)();
         let mut txn = self.store.begin()?;
         let mut book = Self::decode(txn.get(NAMESPACE, KEY)?)?;
-        let outcome = change(&mut book, now);
+        let outcome = change(&mut book, now, &txn);
         // A refusal leaves the book as it was; a success is written only when something changed.
         let outcome = outcome?;
         book.works.retain(|_, record| {
@@ -307,11 +368,13 @@ impl WorkRegistry {
             return Err(Error::Refused(Refusal::Unknown));
         }
         let label = clean_label(label)?;
-        self.transition(|book, now| {
+        self.transition(|book, now, txn| {
+            let team = Self::owner_team(txn, member)?;
             if book.open_count(member) >= self.per_member {
                 return Err(Error::Refused(Refusal::Capacity));
             }
             let record = Record {
+                team,
                 id: new_id(),
                 member: member.to_owned(),
                 principal: principal.to_owned(),
@@ -335,7 +398,8 @@ impl WorkRegistry {
             return Err(Error::Refused(Refusal::Unknown));
         }
         let grain = self.touch_grain_ms();
-        self.transition(|book, now| {
+        self.transition(|book, now, txn| {
+            let team = Self::owner_team(txn, member)?;
             if let Some(record) = book.works.values_mut().find(|record| {
                 record.kind == Kind::Default
                     && record.state == State::Open
@@ -349,6 +413,7 @@ impl WorkRegistry {
                 return Err(Error::Refused(Refusal::Capacity));
             }
             let record = Record {
+                team,
                 id: new_id(),
                 member: member.to_owned(),
                 principal: principal.to_owned(),
@@ -388,7 +453,7 @@ impl WorkRegistry {
     /// The open work session `id` of this member and principal; using it moves its last use.
     pub fn resolve(&self, member: &str, principal: &str, id: &str) -> Result<Record, Error> {
         let grain = self.touch_grain_ms();
-        self.transition(|book, now| {
+        self.transition(|book, now, _| {
             let record = Self::check(book, member, principal, id)?;
             Self::touch(record, now, grain);
             Ok(record.clone())
@@ -493,7 +558,7 @@ impl WorkRegistry {
 
     /// Closes the work session. Closing one that is already closed answers as closed, so a repeated close is visible.
     pub fn close(&self, member: &str, principal: &str, id: &str) -> Result<Record, Error> {
-        self.transition(|book, now| {
+        self.transition(|book, now, _| {
             let record = Self::check(book, member, principal, id)?;
             record.state = State::Closed;
             record.closed_ms = Some(now);
@@ -503,7 +568,7 @@ impl WorkRegistry {
 
     /// Closes every open work session of the member (revocation, member removal).
     pub fn revoke_member(&self, member: &str) -> Result<Vec<WorkId>, Error> {
-        self.transition(|book, now| {
+        self.transition(|book, now, _| {
             let mut ended = Vec::new();
             for record in book
                 .works
@@ -523,7 +588,7 @@ impl WorkRegistry {
         let Some(ttl) = self.ttl_ms else {
             return Ok(Vec::new());
         };
-        self.transition(|book, now| {
+        self.transition(|book, now, _| {
             let mut ended = Vec::new();
             for record in book.works.values_mut().filter(|record| {
                 record.state == State::Open && now.saturating_sub(record.last_used_ms) >= ttl
@@ -539,7 +604,7 @@ impl WorkRegistry {
     /// Moves every open work session to a new generation: the Core has just started, so none of the contexts, pages or
     /// references it handed out before exist any more. The identifiers and bindings are what survive.
     pub fn renew_all(&self) -> Result<usize, Error> {
-        self.transition(|book, _| {
+        self.transition(|book, _, _| {
             let mut count = 0;
             for record in book
                 .works

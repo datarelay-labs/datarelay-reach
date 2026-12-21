@@ -378,6 +378,12 @@ impl Desktop {
             .targets
             .resolve(member, site)?
             .bind(self.scope.as_ref());
+        if !self
+            .auth
+            .allows(member, reach_gateway::member::team::Engine::Rdp)
+        {
+            return Some(None);
+        }
         // A name that is a desktop and also a browser site would read from the wrong one.
         if let Some(plane) = plane {
             if plane
@@ -411,6 +417,12 @@ impl Desktop {
             .targets
             .resolve(member, selector)?
             .bind(self.scope.as_ref());
+        if !self
+            .auth
+            .allows(member, reach_gateway::member::team::Engine::Rdp)
+        {
+            return Some(status("ROUTE_UNAVAILABLE"));
+        }
         // A name that is a desktop and also a browser site would send an input to the wrong one.
         if let Some(plane) = plane {
             if plane

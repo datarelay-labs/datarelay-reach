@@ -1,5 +1,6 @@
 //! Invitation-backed member identity for the Native Login and consent surfaces.
 //! The state here contains invitation digests and console-token digests only.
+pub mod team;
 use crate::viewer::AuthorizeOwner;
 use axum::http::{header, request::Parts, HeaderMap, HeaderValue};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -46,6 +47,7 @@ impl Config {
     }
 }
 
+#[derive(Clone)]
 pub struct MemberRecord {
     pub id: String,
     pub code_hash: String,
@@ -67,6 +69,9 @@ pub enum SignIn {
 }
 
 struct State {
+    files: Vec<MemberRecord>,
+    directory: team::Directory,
+    store: Option<reach_state::StateStore>,
     roster: HashMap<String, Member>,
     order: Vec<String>,
     consoles: HashMap<Hash, Console>,
@@ -121,6 +126,9 @@ impl MemberAuth {
         Ok(Self {
             config: Arc::new(config),
             state: Arc::new(Mutex::new(State {
+                files: members.to_vec(),
+                directory: Default::default(),
+                store: None,
                 roster: roster(members)?,
                 order: members.iter().map(|record| record.id.clone()).collect(),
                 consoles: HashMap::new(),
@@ -182,10 +190,13 @@ impl MemberAuth {
                 return SignIn::Denied;
             }
         }
+        let Some(owner) = state.primary(member) else {
+            return SignIn::Denied;
+        };
         if state
             .consoles
             .values()
-            .filter(|console| console.member == member)
+            .filter(|console| console.member == owner)
             .count()
             >= self.config.max_consoles_per_member
         {
@@ -199,7 +210,7 @@ impl MemberAuth {
         state.consoles.insert(
             digest(token.as_bytes()),
             Console {
-                member: member.to_owned(),
+                member: owner,
                 expires: now.saturating_add(self.config.idle_ms),
                 cancel: CancellationToken::new(),
             },
@@ -264,7 +275,7 @@ impl MemberAuth {
             session.expires = now.saturating_add(self.config.idle_ms);
         }
         let member = session.member.clone();
-        let fingerprint = fingerprint(&state.roster.get(&member)?.invitation);
+        let fingerprint = state.scoped(&member)?;
         Some((member, fingerprint, cookie(token, self.config.idle_ms)))
     }
 
@@ -287,9 +298,8 @@ impl MemberAuth {
             .filter(|console| console.expires > now)
             .map(|console| console.member.clone());
         if let Some(member) = member.as_ref() {
-            state
-                .consoles
-                .retain(|_, console| &console.member != member);
+            let keys = state.keys(state.directory.owner(member).map_or(member, |x| &x.member));
+            state.consoles.retain(|_, c| !keys.contains(&c.member));
         }
         Ok(member)
     }
@@ -299,20 +309,31 @@ impl MemberAuth {
     }
 
     pub fn member_fingerprint(&self, member: &str) -> Option<String> {
-        let state = self.state.lock().unwrap();
-        let invitation = &state.roster.get(member)?.invitation;
-        Some(fingerprint(invitation))
+        self.scope_access(member)
     }
 
     pub fn reload(&self, members: &[MemberRecord]) -> Result<MemberReload, &'static str> {
-        let mut next = roster(members)?;
+        roster(members)?;
         let mut state = self.state.lock().unwrap();
         if state.closed {
             return Err("Member channel closed");
         }
+        let mut all = members.to_vec();
+        all.extend(
+            state
+                .directory
+                .dynamic
+                .iter()
+                .filter(|(id, _)| !members.iter().any(|r| &r.id == *id))
+                .map(|(id, h)| MemberRecord {
+                    id: id.clone(),
+                    code_hash: h.clone(),
+                }),
+        );
+        let mut next = roster(&all)?;
         let mut change = MemberReload::default();
         // Preserve insertion ordering of rotated members, as the Node roster does.
-        for record in members {
+        for record in &all {
             let Some(past) = state.roster.get(&record.id) else {
                 change.added += 1;
                 continue;
@@ -335,6 +356,8 @@ impl MemberAuth {
             .collect::<Vec<_>>();
         change.removed = removed.len();
         change.ended.append(&mut removed);
+        state.files = members.to_vec();
+        change.ended = change.ended.iter().flat_map(|id| state.keys(id)).collect();
         state
             .consoles
             .retain(|_, session| !change.ended.contains(&session.member));

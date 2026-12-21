@@ -53,7 +53,7 @@ pub(crate) struct Directory(pub Registry, pub MemberAuth);
 
 impl SiteDirectory for Directory {
     fn lookup(&self, member: &str, origin: &str) -> SiteLookup {
-        if self.1.member_fingerprint(member).is_none() {
+        if self.1.scope_access(member).is_none() {
             return SiteLookup::Unavailable;
         }
         site_lookup(self.0.list(member), origin)
@@ -766,6 +766,13 @@ impl Workers {
     /// one the person's request is about: the work session that asked for the sign-in or the hand-over, else the
     /// member's most recently used browser for the site, else one of the console's own.
     async fn open(&self, member: &str, id: &str) -> SiteActivation {
+        if !self
+            .settings
+            .auth
+            .allows(member, reach_gateway::member::team::Engine::Browser)
+        {
+            return SiteActivation::SiteUnavailable;
+        }
         let current = || {
             !self.stopping.load(Ordering::Acquire)
                 && MEMBER_HEADERS
@@ -1632,8 +1639,7 @@ impl Workers {
     }
 
     pub(crate) fn connection_current(&self, member: &str) -> bool {
-        !self.stopping.load(Ordering::Acquire)
-            && self.settings.auth.member_fingerprint(member).is_some()
+        !self.stopping.load(Ordering::Acquire) && self.settings.auth.scope_access(member).is_some()
     }
 
     /// The work session's open registered sites that have not ended, the one used most recently first. A site whose
@@ -2323,26 +2329,39 @@ impl Workers {
     }
 }
 
+impl Workers {
+    pub(crate) async fn close_scope_browsers(&self, member: &str) -> bool {
+        let public = self.close_public_of(member).await;
+        let mine: Vec<Live> = {
+            let mut live = self.live.lock().await;
+            let keys: Vec<_> = live
+                .keys()
+                .filter(|(owner, _, _)| owner == member)
+                .cloned()
+                .collect();
+            keys.iter().filter_map(|key| live.remove(key)).collect()
+        };
+        let mut clean = public;
+        for entry in mine {
+            clean = self.close(entry, false).await && clean;
+        }
+
+        clean
+    }
+}
+
 impl Workspace for Workers {
     fn revoke<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             self.evidence.forget(member);
+            self.revoke_scope(member).await
+        })
+    }
+    fn revoke_scope<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
             // Every work session of the member ends with the member's access.
-            let _ = self.settings.works.revoke_member(member);
-            let public = self.close_public_of(member).await;
-            let mine: Vec<Live> = {
-                let mut live = self.live.lock().await;
-                let keys: Vec<_> = live
-                    .keys()
-                    .filter(|(owner, _, _)| owner == member)
-                    .cloned()
-                    .collect();
-                keys.iter().filter_map(|key| live.remove(key)).collect()
-            };
-            let mut clean = public;
-            for entry in mine {
-                clean = self.close(entry, false).await && clean;
-            }
+            let revoked = self.settings.works.revoke_member(member).is_ok();
+            let clean = self.close_scope_browsers(member).await;
             self.evicted
                 .lock()
                 .unwrap()
@@ -2371,7 +2390,7 @@ impl Workspace for Workers {
                 }
                 tx.commit()
             })();
-            clean && deleted.is_ok()
+            revoked && clean && deleted.is_ok()
         })
     }
 

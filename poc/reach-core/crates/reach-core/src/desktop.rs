@@ -2013,6 +2013,9 @@ fn secret_record(username: &[u8], password: &[u8], domain: &[u8]) -> Option<Zero
 
 // ---- tools and login ----------------------------------------------------------------------------
 
+pub(crate) fn routed(name: &str) -> bool {
+    mcp::ROUTED.contains(&name)
+}
 pub(crate) fn is_desktop_tool(name: &str) -> bool {
     matches!(name, "desktop_list" | "desktop_login" | "desktop_close")
 }
@@ -2020,6 +2023,7 @@ pub(crate) fn is_desktop_tool(name: &str) -> bool {
 /// What the gateway's login page and the tools share: the targets, the session manager and the login tickets.
 #[derive(Clone)]
 pub(crate) struct Desktop {
+    auth: reach_gateway::member::MemberAuth,
     scope: Option<reach_lease::work::Scope>,
     pub(crate) targets: Arc<Targets>,
     pub(crate) manager: Arc<Manager>,
@@ -2125,6 +2129,7 @@ impl Desktop {
             targets,
             manager,
             scope: None,
+            auth: auth.clone(),
             login: DesktopLogin::new(auth, backend),
             #[cfg(test)]
             login_calls: Default::default(),
@@ -2145,6 +2150,12 @@ impl Desktop {
         }
         let invalid_input = || json!({"status": "INVALID_INPUT"});
         let empty = arguments.is_null() || arguments.as_object().is_some_and(|map| map.is_empty());
+        if !self
+            .auth
+            .allows(member, reach_gateway::member::team::Engine::Rdp)
+        {
+            return json!({"status":"ROUTE_UNAVAILABLE"});
+        }
         if name == "desktop_list" {
             if !empty {
                 return invalid_input();

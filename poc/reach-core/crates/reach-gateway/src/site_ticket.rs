@@ -288,6 +288,12 @@ async fn handle(State(tickets): State<SiteTickets>, request: Request) -> Respons
         (selection, session)
     };
     let (member, key, cookie) = session;
+    if !tickets
+        .auth
+        .allows(&member, crate::member::team::Engine::Browser)
+    {
+        return link_page(StatusCode::FORBIDDEN, "Browser disabled".into());
+    }
     let mut current = RequestOwner {
         tickets: &tickets,
         member: &member,

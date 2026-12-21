@@ -142,7 +142,7 @@ impl DesktopLogin {
     }
 
     pub async fn issue(&self, member: &str, target: Target) -> Issue {
-        let Some(fingerprint) = self.auth.member_fingerprint(member) else {
+        let Some(fingerprint) = self.auth.desktop_access(member) else {
             return Issue::Status(cancelled());
         };
         // Nothing is started for a link: the answer says whether a sign-in could begin, and the person's submit starts it.
@@ -151,7 +151,7 @@ impl DesktopLogin {
             return Issue::Status(result);
         }
         let mut tickets = self.tickets();
-        if self.auth.member_fingerprint(member).as_ref() != Some(&fingerprint) {
+        if self.auth.desktop_access(member).as_ref() != Some(&fingerprint) {
             return Issue::Status(cancelled());
         }
         self.drop_tickets(&mut tickets, member, Some(&target.id), "link_replaced");
@@ -358,7 +358,7 @@ fn form(login: DesktopLogin, token: &str, request: Request) -> Response {
     let mut tickets = login.tickets();
     let Some(ticket) = tickets.get_mut(&digest(token)).filter(|ticket| {
         ticket.member == member
-            && login.auth.member_fingerprint(&member).as_ref() == Some(&ticket.member_fingerprint)
+            && login.auth.desktop_access(&member).as_ref() == Some(&ticket.member_fingerprint)
     }) else {
         return with_cookie(invalid(), cookie);
     };
@@ -526,7 +526,7 @@ async fn submit_authenticated(
             .get(&hash)
             .filter(|ticket| {
                 ticket.member == member
-                    && login.auth.member_fingerprint(member).as_ref()
+                    && login.auth.desktop_access(member).as_ref()
                         == Some(&ticket.member_fingerprint)
             })
             .and_then(|ticket| ticket.proof)
@@ -612,14 +612,14 @@ async fn reopen(
     target: &Target,
     key: Hash,
 ) -> Option<(String, String)> {
-    let fingerprint = login.auth.member_fingerprint(member)?;
+    let fingerprint = login.auth.desktop_access(member)?;
     // The new form holds no connection either: the desktop is reached when the person submits it.
     if login.backend.check(member, target).await.status != "AUTH_REQUIRED" {
         return None;
     }
     let (token, csrf) = (random()?, random()?);
     let mut tickets = login.tickets();
-    if login.auth.member_fingerprint(member).as_ref() != Some(&fingerprint) {
+    if login.auth.desktop_access(member).as_ref() != Some(&fingerprint) {
         return None;
     }
     login.drop_tickets(&mut tickets, member, Some(&target.id), "link_replaced");

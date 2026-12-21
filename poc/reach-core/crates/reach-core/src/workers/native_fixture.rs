@@ -8753,7 +8753,7 @@ async fn public_fixture(
         };
         let actor = Actor {
             member: scope.member.clone(),
-            fingerprint: app.auth.member_fingerprint(&scope.member).unwrap(),
+            fingerprint: app.auth.scope_access(&scope.member).unwrap(),
             cancelled: fixture_bounds().cancellation,
         };
         assert!(portal
