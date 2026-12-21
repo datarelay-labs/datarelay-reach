@@ -1,5 +1,5 @@
 import {isIP} from "node:net";
-import {selectedCaseAlertsValid,validSerReference,socReadHandlers} from "../native-api/soc_reads.mjs";
+import {validCasePage,validCasePageInput,selectedCaseAlertsValid,validSerReference,socReadHandlers} from "../native-api/soc_reads.mjs";
 
 // Trusted operator identity binding around a dedicated native browser adapter.
 // No identity fingerprint, user data or credentials are returned to MCP.
@@ -142,7 +142,10 @@ export function bindNativeIdentity(proof,expected){
      const includeAlerts=id==="case.detail"&&Object.hasOwn(p??{},"include_alerts");
      const alertPage=includeAlerts&&(Object.hasOwn(p,"offset")||Object.hasOwn(p,"expected_revision"));
      const sourcePage=includeAlerts&&Object.hasOwn(p,"include_source");
-     if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1+Number(detail)+Number(hasAlert)+Number(includeAlerts)+2*Number(alertPage)+Number(sourcePage)||
+     const list=id==="case.list";
+     if(!p||Object.getPrototypeOf(p)!==Object.prototype||(list?
+        !validCasePageInput(p)||Reflect.ownKeys(p).some(k=>!["selected_tenant_id","offset","from_created_at","to_created_at"].includes(k)):
+        Reflect.ownKeys(p).length!==1+Number(detail)+Number(hasAlert)+Number(includeAlerts)+2*Number(alertPage)+Number(sourcePage))||
         (sourcePage&&(!alertPage||p.include_source!==true))||
         (includeAlerts&&(hasAlert||p.include_alerts!==true))||
         (alertPage&&(!Number.isSafeInteger(p.offset)||p.offset<(sourcePage?0:1)||p.offset>999||
@@ -157,7 +160,7 @@ export function bindNativeIdentity(proof,expected){
           !validSerReference(a.id,a.index))return {status:"INVALID_INPUT"};
        caseAlert=Object.freeze({id:a.id,index:a.index});
      }
-     search=Object.freeze({selected_tenant_id:p.selected_tenant_id,...(detail?{id:p.id}:{}),...(caseAlert?{alert:caseAlert}:{}),...(includeAlerts?{include_alerts:true}:{}) ,...(alertPage?{offset:p.offset,expected_revision:p.expected_revision}:{}) ,...(sourcePage?{include_source:true}:{})});
+     search=Object.freeze(list?{...p}:{selected_tenant_id:p.selected_tenant_id,...(detail?{id:p.id}:{}),...(caseAlert?{alert:caseAlert}:{}),...(includeAlerts?{include_alerts:true}:{}) ,...(alertPage?{offset:p.offset,expected_revision:p.expected_revision}:{}) ,...(sourcePage?{include_source:true}:{})});
    }else if(id==="tenant.rbac.inventory"){
      const p=parameters;
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==1||
@@ -313,7 +316,7 @@ export function bindNativeIdentity(proof,expected){
            selected_tenant_id:tenant,organization_evidence:d.organization_evidence,execution_authority:"unverified",
            ...(caseAlert?{related_alert:caseAlert}:{})}};
        }
-       if(Reflect.ownKeys(d).length!==6||d.coverage!=="root_page_projection"||d.completeness!=="unverified"||
+       if(!validCasePage(search,d)||Reflect.ownKeys(d).length!==10+Number(d.has_more)||
           !Array.isArray(d.items)||d.items.length>50||d.observed_count!==d.items.length)return {status:"UPSTREAM_ERROR"};
        const seen=new Set(),items=[];
        for(const row of d.items){
@@ -324,8 +327,7 @@ export function bindNativeIdentity(proof,expected){
          seen.add(row._id);items.push({_id:row._id,name:row.name,status:row.status,severity:row.severity,score:row.score,
            created_at:row.created_at,cust_id:tenant,organization_evidence:row.organization_evidence});
        }
-       return {status:"OK",data:{selected_tenant_id:tenant,items,observed_count:items.length,coverage:"root_page_projection",
-         completeness:"unverified",execution_authority:"unverified"}};
+       return {status:"OK",data:{...d,items}};
      }
      if(id==="case.detail"){
        if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};

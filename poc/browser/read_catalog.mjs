@@ -804,6 +804,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         return {status:"INVALID_INPUT"};
       // Structured search inputs are checked again inside the native evaluator.
       // A plain scalar contract only; never accept caller-supplied query DSL.
+      let caseWindow=null,caseOffset=0;
       let search=null,detailId=null,leaseUpdate=null,organizationSetting=null,queryRename=null,queryCreate=null,dashboardCreate=null,dashboardMove=null,dashboardRename=null,chartCreate=null,counterRender=null,viewClone=null,athCreate=null,sensorAssignment=null,sensorProfileCreate=null,watchlist=null,watchlistUpdate=null,receiverCreate=null,receiverEndpoint=null,assetTags=null,tipFeed=null,logSource=null,logSourceParser=null,logSourceMetadata=null,notificationUpdate=null,enrichmentAdd=null,customGeo=null,expectedGeo=null,connectorAction=null,connectorFilters=null,adInterval=null,caseRename=null,caseStatus=null,caseComment=null,caseCreate=null,alertRef=null,rbacTenant=null,reportSchedule=null,reportReschedule=null,reportDay=null,sensorIdsNetworks=null,sensorLogForwarder=null,sensorNetworkTuning=null,sensorTrafficFilter=null,sensorForwarding=null,sensorBuffers=null,sensorLogFilters=null,logFilter=null,logFilterRename=null,clusterHealthRule=null,systemRuleDescription=null,triageRename=null,detectionProfile=null,alertSuppression=null,savedQueryTest=null,athRunHistory=null,athManual=null,syslogVerification=null,builtinParserActivation=null,parserDraft=null,approvedParserActivation=null,trafficApplication=null,trafficApplicationUpdate=null,trafficGroup=null,trafficInventory=null,emailRecipient=null,recipientTimezone=null;
       const validRecipientZone=value=>{
         if(value===null)return true;
@@ -1832,11 +1833,21 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           return {status:"INVALID_INPUT"};
         leaseUpdate={expected:p.expected,value:p.value};
       }else if((op.id==="tenant.list"||["query.saved.list","alert.watcher.list"].includes(op.id)&&strictAthInventory||op.id==="case.list"&&strictSocInventory)&&parameters!==null){
-        if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).length!==1||
+        const allowed=op.id==="case.list"?["selected_tenant_id","from_created_at","to_created_at","offset"]:["selected_tenant_id"];
+        if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).some(k=>!allowed.includes(k))||
            !Object.hasOwn(parameters,"selected_tenant_id")||typeof parameters.selected_tenant_id!=="string"||
            !/^[A-Za-z0-9_-]{1,128}$/.test(parameters.selected_tenant_id)||
            ["all","all-tenants","all_tenants","root","root_tenant"].includes(parameters.selected_tenant_id.toLowerCase()))
           return {status:"INVALID_INPUT"};
+        if(op.id==="case.list"){
+          const now=Date.now(),defaulted=!Object.hasOwn(parameters,"from_created_at");
+          const from=defaulted?now-86400000:parameters.from_created_at,to=defaulted?now:parameters.to_created_at;
+          caseOffset=Object.hasOwn(parameters,"offset")?parameters.offset:0;
+          if(defaulted===Object.hasOwn(parameters,"to_created_at")||!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||
+             from<0||from>to||to-from>31*86400000||to>now+60000||
+             !Number.isSafeInteger(caseOffset)||caseOffset<0||caseOffset>100000)return {status:"INVALID_INPUT"};
+          caseWindow={from_created_at:from,to_created_at:to,defaulted};
+        }
       }else if(op.id!=="data.enrichment"&&parameters!==null)return {status:"INVALID_INPUT"};
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       const read=async(path,max,body=null,probe=false)=>{
@@ -6487,7 +6498,9 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
         if(tenantScopedRead&&nativeRole==="tenant"&&!requestTenant)return {status:"FORBIDDEN"};
         if(["query.saved.detail","storage.external.list","sensor.profile.assigned"].includes(op.id)&&nativeRole==="tenant"&&!scopedTenant)return {status:"FORBIDDEN"};
         const requestPath=detailId?path+"/"+encodeURIComponent(detailId):path;
-        const scopedPath=requestTenant?requestPath+"?cust_id="+encodeURIComponent(requestTenant):requestPath;
+        const scopedPath=caseWindow?requestPath+"&cust_id="+encodeURIComponent(selected)+
+          "&FROM~created_at="+caseWindow.from_created_at+"&TO~created_at="+caseWindow.to_created_at+
+          "&skip="+caseOffset+"&sort=created_at&order=desc":requestTenant?requestPath+"?cust_id="+encodeURIComponent(requestTenant):requestPath;
         // A selected detail must have been observed in the same scoped list;
         // never treat an arbitrary shared object ID as a selected resource.
         let selectedListing=null;
@@ -6888,6 +6901,10 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(membership.status!=="OK")return membership;
           }
           if(r.status!==200||!Array.isArray(rows)||!Number.isSafeInteger(total)||total<rows.length)return {status:"UPSTREAM_ERROR"};
+          // Nonempty filtered rows, total across pages and past-end behavior are unwitnessed.
+          // An empty page cannot prove absence when the reported total is positive.
+          if(selectedCase&&(rows.length>50||total<caseOffset+rows.length||(!rows.length&&total!==0)))
+            return {status:"UPSTREAM_ERROR"};
           if(rows.length>(isCase?50:100))return {status:"LIMIT_EXCEEDED"};
           const text=v=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
           const ident=v=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(v);
@@ -6895,14 +6912,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           for(const row of rows){
             if(!row||typeof row!=="object"||Array.isArray(row)||!text(row.name))return {status:"UPSTREAM_ERROR"};
             if(isCase){
-              if(selectedCase){
-                // The empty root sentinel is never a selectable tenant.
-                if(row.cust_id==="")continue;
-                if(!ident(row.cust_id))return {status:"UPSTREAM_ERROR"};
-                // The witnessed endpoint is a root-wide first page, not a
-                // server-side selected inventory. Never project other rows.
-                if(row.cust_id!==selected)continue;
-              }
+              // With cust_id on the request, even the root sentinel violates scope.
+              if(selectedCase&&row.cust_id!==selected)return {status:"UPSTREAM_ERROR",reason:"tenant_mismatch"};
               if(strictSocInventory&&(row.cust_id!==(selectedCase?selected:scopedTenant)||(row.org_id!==undefined&&row.org_id!==scopedOrganization)))
                 return {status:"FORBIDDEN"};
               if(!ident(row._id)||seen.has(row._id)||!["Escalated","New","In Progress","Resolved","Cancelled"].includes(row.status)||
@@ -6922,9 +6933,12 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
               items.push(out);
             }
           }
-          // Root-wide total is never exposed for selected queries.
-          if(selectedCase)return {status:"OK",data:{selected_tenant_id:selected,items,observed_count:items.length,
-            coverage:"root_page_projection",completeness:"unverified",execution_authority:"unverified"}};
+          if(selectedCase){
+            const next=caseOffset+items.length,has_more=next<total;
+            return {status:"OK",data:{selected_tenant_id:selected,items,observed_count:items.length,total,offset:caseOffset,
+              has_more,...(has_more?{next_offset:next}:{}),window:caseWindow,coverage:"tenant_filtered_window",
+              completeness:has_more?"partial":"complete_for_window",execution_authority:"unverified"}};
+          }
           // Total is the upstream-reported count, not proof of a full inventory.
           return {status:"OK",data:{items,reported_total:total,completeness:"unverified"}};
         }
