@@ -655,7 +655,9 @@ test("private work tenant proof uses explicit roster only and rejects invalid se
  assert.equal(calls.length,1);
 });
 
-test("AIO work.tenant.verify reads the bound native roster",async()=>{
+for(const [label,origin,build] of [["AIO","https://aio.isoc.ooo","1d34e22e"],
+ ["APAC","https://poc-apac.stellarcyber.cloud","72c8920"]])
+test(label+" work.tenant.verify reads the bound native roster",async()=>{
  let phase="VERIFYING";
  const page={url:()=>origin,evaluate:(fn,args)=>fn(args)};
  const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page});
@@ -663,7 +665,7 @@ test("AIO work.tenant.verify reads the bound native roster",async()=>{
  globalThis.location={origin};
  globalThis.fetch=async(url,options)=>{
   assert.equal(options.method,"GET");
-  if(url==="/auth/build_hash")return Response.json({data:"1d34e22e"});
+  if(url==="/auth/build_hash")return Response.json({data:build});
   if(url==="/auth/is_authenticated")return Response.json({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return Response.json({data:{name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"}});
   assert.equal(url,"/api/tenants?fields=cust_name,cust_id");
@@ -676,6 +678,9 @@ test("AIO work.tenant.verify reads the bound native roster",async()=>{
   const selected_tenant_id=aioRoster.data[4].cust_id;
   assert.deepEqual(await run(selected_tenant_id),{status:"OK",data:{selected_tenant_id,role:"root",source:"native_roster",authorization:"unverified"}});
   assert.equal((await run("missing")).status,"NOT_OBSERVED");
+  const admission=await carrier.execute(page,{operation:"internal.soc.admission.verify",parameters:{selected_tenant_id}});
+  assert.equal(admission.status,label==="AIO"?"OK":"UNSUPPORTED_BUILD");
+  assert.equal((await run(selected_tenant_id)).status,"OK");
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 
@@ -685,12 +690,12 @@ test("unsupported build stays local to a live hand-back and never discloses proo
  globalThis.location={origin};
  t.after(()=>{globalThis.location=previous;});
  t.mock.method(globalThis,"fetch",async path=>Response.json({
-  "/auth/build_hash":{data:build,private:"upstream-marker"},
+  "/auth/build_hash":{data:supported?"1d34e22e":build,private:"upstream-marker"},
   "/auth/is_authenticated":{isAuthenticated:true},
   "/auth/getcurrentuser":{data:{name:"fixture",user_id:"fixture-id",user_role:"root"}}
  }[path]));
  let phase="VERIFYING",epoch=1,supported=false;
- const page={url:()=>origin,evaluate:(fn,args)=>fn(supported?{...args,buildDigest:digest}:args)};
+ const page={url:()=>origin,evaluate:(fn,args)=>fn(args)};
  const site=()=>createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>epoch,
   isPage:p=>p===page,makeDispatcher:()=>async()=>({status:"OK"})});
  const first=site(),second=site(),run=()=>first.execute(page,input);

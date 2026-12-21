@@ -1,7 +1,7 @@
 // Optional native carrier in the existing registered browser. Public reads remain read-only.
 import {createHash,randomUUID} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
-import {browserRead,buildDigest,createReadProof,countryCodes} from "./read_catalog.mjs";
+import {browserRead,approvedBuilds,buildDigest,createReadProof,countryCodes} from "./read_catalog.mjs";
 import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {createPublicNativeDispatcher,nativeOperationRegistry} from "../mcp/public_native_operations.mjs";
 import Ajv from "ajv";
@@ -525,6 +525,8 @@ const fingerprint=v=>v?.authenticated===true&&v.identity_match===true&&v.current
 export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
  makeProof=createReadProof,bindIdentity=bindNativeIdentity,makeDispatcher=createPublicNativeDispatcher,approvedPacketReceivers=[]}){
  // Only trusted construction-time approvals, never arguments supplied by a native invocation.
+ const unsupportedBuild=error=>typeof error?.message==="string"&&
+  /^(?:page\.evaluate: )?(?:Error: )?Unsupported product build(?:\n|$)/.test(error.message);
  const receiverKeys=["id","ip","port","engine_id","vxlan1_id"];
  if(!Array.isArray(approvedPacketReceivers)||approvedPacketReceivers.some(v=>!plain(v)||Reflect.ownKeys(v).length!==5||
    !receiverKeys.every(k=>Object.hasOwn(v,k))||!identifier(v.id)||!identifier(v.engine_id)||!receiverAddress(v.ip)||
@@ -562,12 +564,14 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
        (args.nativeCreationInspection!==true||args.nativePlan!==true||args.nativeEffect||phase()!=="AI"))
      throw Error("Native creation unavailable");
     let result;
-    try{result=await page.evaluate(fn,args);}
+    const request=current?.live===live?current.request:null;
+    try{result=await page.evaluate(fn,request?.requiresAllEffects?{...args,requiresAllEffects:true}:args);}
     catch(error){
      // Playwright prefixes evaluator errors with the API name and Error type.
-     if(phase()==="VERIFYING"&&args.op.id==="user.current"&&typeof error?.message==="string"&&
-        /^(?:page\.evaluate: )?(?:Error: )?Unsupported product build(?:\n|$)/.test(error.message))
-      reason="unsupported_build";
+     if(unsupportedBuild(error)){
+      if(phase()==="VERIFYING"&&args.op.id==="user.current")reason="unsupported_build";
+      if(request)request.denied=true;
+     }
      throw error;
     }
     if(!live()||!["VERIFYING","AI"].includes(phase()))throw Error("Native page unavailable");
@@ -990,7 +994,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
      ![wp.desired_revision,wp.identity_binding,wp.registry_revision].every(hex)||!nativeScope(wp)))return fail("INVALID_INPUT");
   }
   const internal=input.operation===planOperation||input.operation===recoveryOperation;
-  const workTenant=input.operation==="internal.work.tenant.verify";
+  const admission=input.operation==="internal.soc.admission.verify";
+  const workTenant=admission||input.operation==="internal.work.tenant.verify";
   if(workTenant&&(!plain(input.parameters)||Reflect.ownKeys(input.parameters).length!==1||
     !identifier(input.parameters.selected_tenant_id)||["all","all-tenants","all_tenants","root","root_tenant"].includes(input.parameters.selected_tenant_id.toLowerCase())))return fail("INVALID_INPUT");
   const athRead=athReadRegistry.operation(input.operation,athReadRegistry.revision)!==undefined;
@@ -1029,6 +1034,11 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   if(!active||active.page!==page||!active.live()||phase()!=="AI")return bindingFailure(page);
   if(busy)return fail("BROWSER_BUSY");
   busy=true;
+  // Outer plans and lifecycle inspections may start with ordinary GET leaves.
+  // Preserve the build rejection even when a nested engine redacts exceptions.
+  const request=active.request={denied:false,requiresAllEffects:admission||
+    !(workTenant||athRead||socRead||input.operation===profileInspect)||
+    ["internal.ath.lifecycle","internal.ath.selected_lifecycle"].includes(input.operation)};
   if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan||input.operation===logSourcePlan||input.operation===profilePlan||input.operation===connectorPlan||input.operation===receiverPlan||input.operation===detectionPlan||input.operation===enrichmentPlan||input.operation===trafficPlan)active.plan=null;
   try{
    let result;
@@ -1040,7 +1050,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const scope=sensorRecovery?Object.fromEntries(Object.entries(ss).filter(([k])=>!["identity_binding","registry_revision"].includes(k))):{};
     const value=await page.evaluate(browserRead,{origin,op:{id:sensorOperation,path:"/api/devices/_assign_policy_to_engine",method:"PUT"},
-      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters:sp,
+      field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,parameters:sp,
       nativeSensorAssignment:{mode:sensorRecovery?"reconcile":"plan",...scope}});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(sensorRecovery){
@@ -1058,7 +1068,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const recovery=input.operation===trafficReconcile,plan=input.operation===trafficPlan;
     if(recovery&&(tp.identity_binding!==active.pin||tp.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
-    const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
+    const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,
       ...trafficEvaluator(plan?tp:{id:tp.id,kind:tp.kind,cust_id:recovery?tp.tenant_id:tp.cust_id},plan?"plan":"inspect")});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const d=value?.data;
@@ -1082,7 +1092,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const recovery=input.operation===receiverReconcile,plan=input.operation===receiverPlan;
     if(recovery&&(rp.identity_binding!==active.pin||rp.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
-    const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
+    const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,
       ...receiverEvaluator(plan?rp:{id:rp.id,selected_tenant_id:recovery?rp.tenant_id:rp.selected_tenant_id},plan?"plan":"inspect")});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const d=value?.data;
@@ -1105,7 +1115,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const recovery=input.operation===detectionReconcile,plan=input.operation===detectionPlan;
     if(recovery&&(dp.identity_binding!==active.pin||dp.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
-    const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
+    const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,
       ...detectionEvaluator(plan?dp:{id:dp.id,kind:dp.kind},plan?"plan":"inspect")});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const d=value?.data;
@@ -1129,7 +1139,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const recovery=input.operation===enrichmentReconcile,plan=input.operation===enrichmentPlan;
     if(recovery&&(ep.identity_binding!==active.pin||ep.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
-    const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
+    const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,
       ...enrichmentEvaluator(plan?ep:{id:ep.id,...(ep.id==="custom-geo"?{ip:ep.ip}:{})},plan?"plan":"inspect")});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const d=value?.data;
@@ -1155,7 +1165,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const leaf=async(id,path,method,parameters)=>{
      if(!active.live()||phase()!=="AI"||(await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
      const v=await page.evaluate(browserRead,{origin,op:{id,path,method},field:"trusted_binding",expected:account,
-       denial:false,buildDigest,binding:active.pin,parameters,nativeIngestionScope:scope});
+       denial:false,approvedBuilds,binding:active.pin,parameters,nativeIngestionScope:scope});
      if(!active.live()||phase()!=="AI"||(await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
      if(v?.status!=="OK")return readFailure(v);
      if(!plain(v.data)||Object.keys(scope).some(k=>v.data[k]!==scope[k]))return fail("FORBIDDEN");
@@ -1189,7 +1199,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const recovery=input.operation===connectorReconcile,plan=input.operation===connectorPlan;
     if(recovery&&(cp.identity_binding!==active.pin||cp.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
-    const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
+    const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,
       ...connectorEvaluator(plan?cp:{id:cp.id},plan?"plan":"inspect")});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const d=value?.data;
@@ -1212,7 +1222,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const recovery=input.operation===profileReconcile,plan=input.operation===profilePlan;
     if(recovery&&(pp.identity_binding!==active.pin||pp.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
-    const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
+    const value=await page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,
       ...profileEvaluator(plan?pp:{id:pp.id},plan?"plan":"inspect"),packetReceivers});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const d=value?.data;
@@ -1236,7 +1246,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(recovery&&(lp.identity_binding!==active.pin||lp.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await page.evaluate(browserRead,{origin,op:{id:"log_source.parser.update",path:"/api/logfwd_ingestion_ports",method:"PUT"},
-      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
+      field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,
       parameters:plan?lp:{id:lp.id},nativeLogSourcePlan:{mode:plan?"plan":"inspect"}});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const d=value?.data;
@@ -1260,7 +1270,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(recovery&&(wp.identity_binding!==active.pin||wp.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await page.evaluate(browserRead,{origin,op:{id:"watchlist.rename",path:"/api/lookups",method:"PUT"},
-      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
+      field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,
       parameters:plan?wp:{id:wp.id},nativeWatchlistPlan:{mode:plan?"plan":"inspect"}});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const d=value?.data;
@@ -1284,7 +1294,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(d.identity_binding!==active.pin||d.registry_revision!==nativeOperationRegistry.revision)return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await page.evaluate(browserRead,{origin,op:{id:commentOperation,path:"/api/cases",method:"POST"},
-      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters:{id:p.id,comment:p.comment},
+      field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,parameters:{id:p.id,comment:p.comment},
       nativeCaseCommentPlan:commentScope(p,d,"reconcile",d.assigned_id)});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(value?.status!=="OK")return readFailure(value);
@@ -1303,7 +1313,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(first.data.relation_revision!==p.relation_revision||inventoryDigest(first)!==p.inventory_sha256)return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await page.evaluate(browserRead,{origin,op:{id:"case.comment.create",path:"/api/cases",method:"POST"},
-      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
+      field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,
       parameters:{id:p.id,comment:p.comment},nativeCaseCommentPlan:{tenant_id:p.selected_tenant_id,analysis_sha256:p.analysis_sha256,relation_revision:p.relation_revision}});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(value?.status!=="NATIVE_PLAN")return readFailure(value);
@@ -1354,7 +1364,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await page.evaluate(browserRead,{origin,op:{id:reconcile,path:creationPath(reconcile),method:"POST"},
-      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,
+      field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,parameters,
       ...(reconcile==="detection.profile.create"?{nativeDetectionCreate:detectionCreationScope(scope,"reconcile",assigned_id)}:
         {nativeAthQueryRevision:scope.query_revision??null,nativeCreation:creationScope(reconcile,scope,"reconcile",assigned_id),
          nativeCompiledQuery:compileCreationQuery(parameters,buildDigest)})});
@@ -1373,7 +1383,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const compiled=compileCreationQuery(creationParameters,buildDigest);
     const value=creation==="detection.profile.create"?await page.evaluate(browserRead,{origin,op:{id:creation,path:creationPath(creation),method:"POST"},
-      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters:creationParameters,nativeDetectionCreate:{mode:"plan"}}):
+      field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,parameters:creationParameters,nativeDetectionCreate:{mode:"plan"}}):
       await active.raw.planCreation(creation,account,active.pin,creationParameters,compiled);
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(value?.status!=="NATIVE_PLAN")return readFailure(value);
@@ -1427,6 +1437,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     }else result=readFailure(value);
    }
    if(current!==active||!active.live()||phase()!=="AI")return fail("AUTH_REQUIRED");
+   if(request.denied)return fail("UNSUPPORTED_BUILD");
    if(input.operation===planOperation&&result.status==="NATIVE_PLAN"){
     // The original plan belongs to this page/epoch. A later planning call
     // supersedes it; recovery and public previews never create a grant.
@@ -1447,8 +1458,10 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    if(creation&&result.status==="NATIVE_PLAN")
     active.plan={operation:creation,parameters:structuredClone(creationParameters),data:structuredClone(result.data)};
    return result;
-  }catch{return fail("UPSTREAM_ERROR");}
-  finally{busy=false;}
+  }catch(error){
+   return fail(current===active&&active.live()&&phase()==="AI"&&(request.denied||unsupportedBuild(error))?
+    "UNSUPPORTED_BUILD":"UPSTREAM_ERROR");
+  }finally{active.request=null;busy=false;}
  }
  // Private Core IPC only; never reachable from execute()/native_read.
  async function executeEffect(page,input,signal){
@@ -1486,58 +1499,58 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const scope={definition_revision,desired_revision,build_revision,tenant_id,organization_id};
     const evaluator=trafficEvaluator(parameters,"effect",scope);
     return await runExactEffect(page,{url:origin+evaluator.op.path+"/"+encodeURIComponent(parameters.id)+"?cust_id="+encodeURIComponent(parameters.cust_id),bodyJson:data.body_json,live,signal,
-      run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,nativeEffect:marker,...evaluator})});
+      run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,nativeEffect:marker,...evaluator})});
    }
    if(enrichment){
     const {definition_revision,desired_revision,build_revision,tenant_id,organization_id}=data;
     const scope={definition_revision,desired_revision,build_revision,tenant_id,organization_id};
     return await runExactEffect(page,{url:origin+enrichmentEvaluator(parameters,"effect",scope).op.path,bodyJson:data.body_json,live,signal,
-      run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,nativeEffect:marker,
+      run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,nativeEffect:marker,
         ...enrichmentEvaluator(parameters,"effect",scope)})});
    }
    if(detection){
     const {definition_revision,desired_revision,build_revision,organization_id}=data;
     return await runExactEffect(page,{url:origin+(parameters.kind==="assign"?"/api/dms/profile":"/api/dms/profile_settings"),bodyJson:data.body_json,live,signal,
-      run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,nativeEffect:marker,
+      run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,nativeEffect:marker,
         ...detectionEvaluator(parameters,"effect",{definition_revision,desired_revision,build_revision,organization_id})})});
    }
    if(receiver){
     const {definition_revision,desired_revision,build_revision,tenant_id,organization_id}=data;
     return await runExactEffect(page,{url:origin+"/api/receivers/"+encodeURIComponent(parameters.id),bodyJson:data.body_json,live,signal,
-      run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,nativeEffect:marker,
+      run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,nativeEffect:marker,
         ...receiverEvaluator(parameters,"effect",{definition_revision,desired_revision,build_revision,tenant_id,organization_id})})});
    }
    if(connector){
     const {definition_revision,desired_revision,build_revision,tenant_id,organization_id}=data;
     return await runExactEffect(page,{url:origin+"/api/connectors",bodyJson:data.body_json,live,signal,
-      run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,nativeEffect:marker,
+      run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,nativeEffect:marker,
         ...connectorEvaluator(parameters,"effect",{definition_revision,desired_revision,build_revision,tenant_id,organization_id})})});
    }
    if(profile){
     const {definition_revision,desired_revision,build_revision,tenant_id,organization_id}=data;
     return await runExactEffect(page,{url:origin+"/api/sifter_policies/"+encodeURIComponent(parameters.id),bodyJson:data.body_json,live,signal,
-      run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,nativeEffect:marker,
+      run:marker=>page.evaluate(browserRead,{origin,field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,nativeEffect:marker,
         ...profileEvaluator(parameters,"effect",{definition_revision,desired_revision,build_revision,tenant_id,organization_id}),packetReceivers})});
    }
    if(logSource){
     const {desired_revision,build_revision,tenant_id,organization_id}=data;
     return await runExactEffect(page,{url:origin+"/api/logfwd_ingestion_ports",bodyJson:data.body_json,live,signal,
       run:marker=>page.evaluate(browserRead,{origin,op:{id:"log_source.parser.update",path:"/api/logfwd_ingestion_ports",method:"PUT"},
-        field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,nativeEffect:marker,
+        field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,parameters,nativeEffect:marker,
         nativeLogSourcePlan:{mode:"effect",desired_revision,build_revision,tenant_id,organization_id}})});
    }
    if(sensor){
     const {build_revision,tenant_id,organization_id,definition_revision,desired_revision,profile_revision}=data;
     return await runExactEffect(page,{url:origin+"/api/devices/_assign_policy_to_engine",bodyJson:data.body_json,live,signal,
       run:marker=>page.evaluate(browserRead,{origin,op:{id:sensorOperation,path:"/api/devices/_assign_policy_to_engine",method:"PUT"},
-        field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,nativeEffect:marker,
+        field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,parameters,nativeEffect:marker,
         nativeSensorAssignment:{mode:"effect",build_revision,tenant_id,organization_id,definition_revision,desired_revision,profile_revision}})});
    }
    if(watchlist){
     const {desired_revision,build_revision,tenant_id,organization_id}=data;
     return await runExactEffect(page,{url:origin+"/api/lookups/"+encodeURIComponent(parameters.id),bodyJson:data.body_json,live,signal,
       run:marker=>page.evaluate(browserRead,{origin,op:{id:"watchlist.rename",path:"/api/lookups",method:"PUT"},
-        field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,nativeEffect:marker,
+        field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,parameters,nativeEffect:marker,
         nativeWatchlistPlan:{mode:"effect",desired_revision,build_revision,tenant_id,organization_id}})});
    }
    if(comment){
@@ -1549,7 +1562,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     return await runExactEffect(page,{
       url:origin+"/api/cases/"+encodeURIComponent(parameters.id)+"/comments",method:"POST",bodyJson:data.body_json,live,signal,
       run:marker=>page.evaluate(browserRead,{origin,op:{id:commentOperation,path:"/api/cases",method:"POST"},
-        field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,
+        field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,
         parameters:{id:parameters.id,comment:parameters.comment},nativeEffect:marker,
         nativeCaseCommentPlan:commentScope(parameters,data,"effect")})
     });
@@ -1559,7 +1572,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     return await runExactEffect(page,{
       url:origin+"/api/queries/"+encodeURIComponent(parameters.id),bodyJson:data.body_json,live,signal,
       run:marker=>page.evaluate(browserRead,{origin,op:{id:renameOperation,path:"/api/queries",method:"PUT"},
-        field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,nativeEffect:marker,
+        field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,parameters,nativeEffect:marker,
         nativeQueryRename:{mode:"effect",desired_revision,build_revision,tenant_id,organization_id}})
     });
    }
@@ -1568,14 +1581,14 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     return await runExactEffect(page,{
       url:origin+"/api/alert_watchers/run_playbook/"+encodeURIComponent(parameters.id),method:"POST",bodyJson:data.body_json,live,signal,
       run:marker=>page.evaluate(browserRead,{origin,op:{id:manualOperation,path:"/api/alert_watchers/run_playbook",method:"POST"},
-        field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,nativeEffect:marker,
+        field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,parameters,nativeEffect:marker,
         nativeManualEffect:{definition_revision,query_revision,build_revision,tenant_id,organization_id,previous_start}})
     });
    }
    if(creation)return await runExactEffect(page,{
     url:origin+creation,method:"POST",bodyJson:data.body_json,live,signal,
     run:marker=>page.evaluate(browserRead,{origin,op:{id:planned.operation,path:creation,method:"POST"},
-      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,
+      field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,parameters,
       nativeEffect:marker,...(planned.operation==="detection.profile.create"?{nativeDetectionCreate:detectionCreationScope(data,"effect")}:
       {nativeAthQueryRevision:data.query_revision??null,nativeCreation:creationScope(planned.operation,data,"effect"),nativeCompiledQuery:compileCreationQuery(parameters,buildDigest)})}),
    });
@@ -1583,7 +1596,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     url:origin+"/api/alert_watchers/"+encodeURIComponent(parameters.id),
     bodyJson:data.body_json,live,signal,
     run:marker=>page.evaluate(browserRead,{origin,op:{id:scheduleOperation,path:"/api/alert_watchers",method:"PUT"},
-      field:"trusted_binding",expected:account,denial:false,buildDigest,binding:active.pin,parameters,
+      field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,parameters,
       nativeEffect:marker,nativeAthQueryRevision:data.query_revision,nativeAthEdit:Boolean(parameters.expected_definition)}),
    });
   }catch{return fail("OUTCOME_UNKNOWN");}

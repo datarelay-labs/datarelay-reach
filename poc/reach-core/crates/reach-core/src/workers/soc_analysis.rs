@@ -45,6 +45,26 @@ pub(super) fn allocation_digest(
 }
 
 impl Workers {
+    // Local receipt admission and comment planning can precede any DP call.
+    // Require a fresh unrestricted build on the same already-bound tenant.
+    async fn verify_soc_admission(
+        transport: &PinnedNative<'_>,
+        page: &str,
+        tenant: &str,
+        bounds: &crate::pages::Bounds,
+    ) -> Result<(), &'static str> {
+        Self::read_pinned_native_observation(
+            transport,
+            page,
+            Some(tenant),
+            json!({"operation":"internal.soc.admission.verify",
+                   "parameters":{"selected_tenant_id":tenant}}),
+            bounds,
+        )
+        .await
+        .map(|_| ())
+    }
+
     // Reuse the same pinned read transport, deadline and independent Core
     // validator. A source mismatch is not authority to replace the evidence.
     async fn recheck_soc_sources(
@@ -210,6 +230,9 @@ impl Workers {
         let site = transport.site;
         if !transport.tenant_current(page, tenant) {
             return crate::tools::status("FORBIDDEN");
+        }
+        if let Err(code) = Self::verify_soc_admission(transport, page, tenant, &bounds).await {
+            return crate::tools::status(code);
         }
         let check = || {
             if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
@@ -1188,6 +1211,9 @@ impl Workers {
         };
         if !transport.tenant_current(page, tenant) {
             return crate::tools::status("FORBIDDEN");
+        }
+        if let Err(code) = Self::verify_soc_admission(&transport, page, tenant, &bounds).await {
+            return crate::tools::status(code);
         }
         let Some(artifacts) = transport.artifacts().await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");

@@ -7,7 +7,7 @@ import {ownerMarker,processStart} from "./browser_runtime_cleanup.mjs";
 import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 import {createHash,X509Certificate} from "node:crypto";
-import {browserRead,buildDigest} from "./read_catalog.mjs";
+import {browserRead} from "./read_catalog.mjs";
 import {allowPlaywrightRequest} from "./playwright_policy.mjs";
 
 test("direct Playwright opens one pinned private page for the trusted login channel",{timeout:30000},async()=>{
@@ -80,7 +80,7 @@ test("direct Playwright opens one pinned private page for the trusted login chan
 
 test("G04 real Chromium Native API carrier refuses requests outside its API contract before and after AI hand-back",{timeout:30000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
- const build="synthetic-carrier-build",digest=createHash("sha256").update(build).digest("hex");
+ const build="1d34e22e",digest=createHash("sha256").update(build).digest("hex");
  let loggedIn=false,identityAvailable=false,logins=0,mutations=0,pages=0,revoked=false;
  const server=https.createServer({key,cert},(req,res)=>{
    const json=data=>res.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify(data));
@@ -107,9 +107,6 @@ test("G04 real Chromium Native API carrier refuses requests outside its API cont
      allowRequest:allowPlaywrightRequest,onDiagnostic:e=>events.push(e),
      attachHuman:async info=>{
        human=info;page=info.page;
-       // Test-only synthetic build substitution, as in the service fixture.
-       const evaluate=page.evaluate.bind(page);
-       page.evaluate=(fn,input)=>evaluate(fn,fn===browserRead?{...input,buildDigest:digest}:input);
        return {revoke:async()=>{revoked=true;return true;},close:async()=>{}};
      }});
    assert.equal(await page.evaluate(()=>fetch("/local/login/callback",{method:"POST"}).then(r=>r.status)),204);
@@ -308,7 +305,7 @@ test("D2 universal binding disposal after Chromium SIGKILL is clean and idempote
 
 test("G04 registered Browser and Native preview share one real Chromium sign-in",{timeout:45000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
- const build="synthetic-registered-carrier-build",digest=createHash("sha256").update(build).digest("hex");
+ const build="1d34e22e",digest=createHash("sha256").update(build).digest("hex");
  const end=Math.floor(Date.now()/1000)*1000,start=end-60000;
  const identity={name:"fixture",user_id:"fixture-user",user_role:"tenant",cust_id:"tenant-fixture",org_id:"org-fixture"};
  const conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
@@ -395,10 +392,6 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
      createRegisteredReads:createRegisteredNativeReads,loginTtlMs:30000,sessionTtlMs:30000,
      attachHuman:async info=>{
        human=info;
-       // Synthetic build substitution only at this fixture's Playwright call.
-       // Production registry, carrier and proof never accept a caller build.
-       const evaluate=info.page.evaluate.bind(info.page);
-       info.page.evaluate=(fn,input)=>evaluate(fn,fn===browserRead?{...input,buildDigest:digest}:input);
        await info.page.waitForLoadState("domcontentloaded");
        return {revoke:async()=>true,close:async()=>{}};
      }});

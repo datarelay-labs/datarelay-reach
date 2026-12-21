@@ -3,6 +3,10 @@
   "version": "7.0.0",
   "ui_build": "7.0.0.91009-1d34e22e7",
   "build_sha256": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
+  "approved_builds": [
+    {"build_sha256":"13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72","label":"AIO 1d34e22e","origins":[],"effects":"all"},
+    {"build_sha256":"0bd0de6307f4144c20579350d78f8d0b3bf2f3da13858aefca7cf8a21bd7bdfc","label":"PoC APAC 72c8920","origins":["https://poc-apac.stellarcyber.cloud"],"effects":["read"]}
+  ],
   "status": "poc-only",
   "operations": [
     {"id":"auth.status","method":"GET","path":"/auth/is_authenticated","effect":"read","native_auth_required":false,"evidence":"actual anonymous and owner authenticated status"},

@@ -27,6 +27,11 @@ test("catalog tampering cannot promote a discovered route or change verified pat
   (r,d)=>{d.entries[0].route=d.entries[1].route;},
   (r,d)=>{r.operations[0].path="/system_info";},
   (r,d)=>{r.operations.push({...r.operations[0],id:"system.info"});},
+  r=>{r.approved_builds.push({...r.approved_builds[0]});},
+  r=>{r.approved_builds[1].effects="all";},
+  r=>{r.approved_builds[1].origins.push("https://aio.isoc.ooo");},
+  r=>{r.approved_builds[1].build_sha256=r.approved_builds[1].build_sha256.toUpperCase();},
+  r=>{r.approved_builds[1].build_sha256+=" ";},
   (r,d)=>{d.build_sha256="a".repeat(64);},
   (r,d)=>{d.entries=d.entries.filter(e=>e.area!=="ids");}
  ]){

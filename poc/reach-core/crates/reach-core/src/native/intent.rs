@@ -4214,6 +4214,7 @@ pub(crate) fn validate_inspection(
         operation,
         Some(
             "internal.work.tenant.verify"
+                | "internal.soc.admission.verify"
                 | "internal.ath.selected_inventory"
                 | "internal.ath.selected_detail"
                 | "internal.soc.selected_cases"
@@ -4302,7 +4303,7 @@ pub(crate) fn validate_inspection(
         return PageOutcome::Bare(tools::status(code));
     }
     let valid = match (operation, body["status"].as_str()) {
-        (Some("internal.work.tenant.verify"), Some("OK")) => {
+        (Some("internal.work.tenant.verify" | "internal.soc.admission.verify"), Some("OK")) => {
             let p = &input["parameters"];
             let d = &body["data"];
             exact_page()
@@ -4316,7 +4317,10 @@ pub(crate) fn validate_inspection(
                     == json!({"status":"OK","data":{"selected_tenant_id":p["selected_tenant_id"],
                     "role":d["role"],"source":"native_roster","authorization":"unverified"}})
         }
-        (Some("internal.work.tenant.verify"), Some("UNCHANGED" | "NATIVE_PLAN")) => false,
+        (
+            Some("internal.work.tenant.verify" | "internal.soc.admission.verify"),
+            Some("UNCHANGED" | "NATIVE_PLAN"),
+        ) => false,
         (Some(PLAN), Some("NATIVE_PLAN")) => {
             exact_page() && AthPlan::parse(site, &input["parameters"], body).is_ok()
         }
@@ -4855,34 +4859,40 @@ mod tests {
             Kind::Dp,
             Some("fixture"),
         );
-        let input = json!({"operation":"internal.work.tenant.verify","parameters":{"selected_tenant_id":"tenant-a"}});
-        let body = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","role":"root","source":"native_roster","authorization":"unverified"}});
-        let check = |body: Value, page: &str| {
-            validate_inspection(
-                &site,
-                "page",
-                &input,
-                PageOutcome::Done {
-                    body,
-                    pages: vec![page.into()],
-                },
-            )
-        };
-        assert!(matches!(
-            check(body.clone(), "page"),
-            PageOutcome::Done { .. }
-        ));
-        for (key, value) in [
-            ("selected_tenant_id", json!("tenant-b")),
-            ("source", json!("ui")),
-            ("authorization", json!("granted")),
-            ("role", json!("unknown")),
+        for operation in [
+            "internal.work.tenant.verify",
+            "internal.soc.admission.verify",
         ] {
-            let mut bad = body.clone();
-            bad["data"][key] = value;
-            assert!(matches!(check(bad, "page"), PageOutcome::Bare(_)));
+            let input =
+                json!({"operation":operation,"parameters":{"selected_tenant_id":"tenant-a"}});
+            let body = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","role":"root","source":"native_roster","authorization":"unverified"}});
+            let check = |body: Value, page: &str| {
+                validate_inspection(
+                    &site,
+                    "page",
+                    &input,
+                    PageOutcome::Done {
+                        body,
+                        pages: vec![page.into()],
+                    },
+                )
+            };
+            assert!(matches!(
+                check(body.clone(), "page"),
+                PageOutcome::Done { .. }
+            ));
+            for (key, value) in [
+                ("selected_tenant_id", json!("tenant-b")),
+                ("source", json!("ui")),
+                ("authorization", json!("granted")),
+                ("role", json!("unknown")),
+            ] {
+                let mut bad = body.clone();
+                bad["data"][key] = value;
+                assert!(matches!(check(bad, "page"), PageOutcome::Bare(_)));
+            }
+            assert!(matches!(check(body, "foreign-page"), PageOutcome::Bare(_)));
         }
-        assert!(matches!(check(body, "foreign-page"), PageOutcome::Bare(_)));
     }
 
     #[test]
