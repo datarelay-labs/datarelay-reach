@@ -339,6 +339,12 @@ fn run(scenario: &str, config: serde_json::Value, more: &[(&str, String)]) {
 
 #[test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn viewer_isolation_across_two_chats() {
+    run("viewer_isolation", json!({}), &[]);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
 fn independent_work_sessions_share_nothing_but_the_saved_sign_in() {
     run("isolation", json!({}), &[]);
 }

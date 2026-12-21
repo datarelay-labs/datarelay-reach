@@ -92,7 +92,7 @@ export const loginCss=`
 [hidden] { display: none !important; }
 html, body { height: 100%; }
 body { margin: 0; display: flex; flex-direction: column; }
-#bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; padding: .35rem .75rem; border-bottom: 1px solid #8886; }
+#bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .75rem; padding: .35rem .75rem; border-bottom: 1px solid #8886; }
 #brand { display: inline-flex; align-items: center; gap: .4rem; font-weight: 700; font-size: .95rem; white-space: nowrap; padding-right: .75rem; border-right: 1px solid #8886; }
 #brand svg { width: 26px; height: auto; flex: none; display: block; }
 @media (prefers-color-scheme: dark) { .reach-mark { stroke: #2dd4bf; } }
@@ -111,8 +111,10 @@ body { margin: 0; display: flex; flex-direction: column; }
 #address-toggle { flex: none; font-size: .8rem; padding: .3rem; }
 #tab-choices, #tabs { min-width: 0; max-width: 100%; font-size: .85rem; }
 #tab-choices { max-width: min(100%, 18rem); overflow-wrap: anywhere; }
-#state { flex: 1 1 12rem; min-width: 0; display: flex; gap: .75rem; font-size: .85rem; }
-#state > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The stage also sets the remote browser viewport. Reserve both live regions
+   even between frames, so line wrapping never feeds back into the stream. */
+#state { flex: 1 1 12rem; min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; font-size: .85rem; line-height: 1.25; }
+#state > * { block-size: 2lh; overflow: auto; overflow-wrap: anywhere; }
 #work { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #stage { position: relative; flex: 1; min-height: 0; overflow: hidden; display: flex; justify-content: center; align-items: flex-start; }
 #screen { display: block; flex: none; width: 100%; height: auto; background: #eee; cursor: default; box-shadow: 0 0 0 1px #888; }
@@ -149,8 +151,7 @@ button, input { font: inherit; padding: .35rem .65rem; }
     flex: 1; min-width: 0; max-width: none; white-space: normal; overflow-wrap: anywhere;
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   }
-  #state { order: 2; flex: 0 0 100%; flex-direction: column; gap: .2rem; }
-  #state > * { white-space: normal; overflow-wrap: anywhere; }
+  #state { order: 2; flex: 0 0 100%; grid-template-columns: minmax(0, 1fr); gap: .2rem; }
   #tab-choices { order: 3; max-width: 100%; }
 }
 `;

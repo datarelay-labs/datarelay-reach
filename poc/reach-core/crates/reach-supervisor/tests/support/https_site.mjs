@@ -31,6 +31,14 @@ const server=https.createServer({key,cert},(request,response)=>{
       "<script>localStorage.setItem('tenant','"+picked[1]+"')</script>");
     return;
   }
+  if(request.url==="/tabs"){
+    response.end('<!doctype html><title>Tabs</title><a href="/child" target="_blank">Open child</a>');
+    return;
+  }
+  if(request.url==="/child"){
+    response.end('<!doctype html><title>Child</title><button onclick="window.close()">Close child</button>');
+    return;
+  }
   if(request.url==="/who"){
     const held=/(?:^|; )tenant=([a-z0-9-]+)/.exec(request.headers.cookie??"");
     response.end("<!doctype html><title>Who</title><h1>Cookie tenant "+(held?held[1]:"none")+"</h1>"+
