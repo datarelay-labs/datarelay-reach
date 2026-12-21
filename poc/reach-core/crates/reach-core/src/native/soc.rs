@@ -228,10 +228,64 @@ fn page(p: &Value) -> bool {
         .zip(p["offset"].as_u64())
         .is_some_and(|(l, o)| (1..=50).contains(&l) && o <= 499 && o + l <= 500)
 }
+pub(super) fn selected_cases_input(p: &Value) -> Option<Value> {
+    let op = "internal.soc.selected_cases";
+    input_ok(op, p).then(|| json!({"operation":op,"parameters":p}))
+}
+fn case_bounds(p: &Value) -> bool {
+    let (Some(from), Some(to)) = (p["from_created_at"].as_u64(), p["to_created_at"].as_u64())
+    else {
+        return false;
+    };
+    from <= to && to - from <= 31 * 86400000 && to <= MAX_SAFE && to <= crate::now() + 60000
+}
+fn case_page(p: &Value, d: &Value) -> bool {
+    let w = &d["window"];
+    let (Some(rows), Some(offset), Some(total)) = (
+        d["items"].as_array(),
+        d["offset"].as_u64(),
+        d["total"].as_u64(),
+    ) else {
+        return false;
+    };
+    if offset != p["offset"].as_u64().unwrap_or(0)
+        || total > MAX_SAFE
+        || rows.is_empty() && total != 0
+        || !fields(w, &["from_created_at", "to_created_at", "defaulted"], &[])
+        || !case_bounds(w)
+    {
+        return false;
+    }
+    let defaulted = p.get("from_created_at").is_none();
+    let next = offset + rows.len() as u64;
+    let more = next < total;
+    w["defaulted"] == defaulted
+        && (if defaulted {
+            w["to_created_at"].as_u64().unwrap() - w["from_created_at"].as_u64().unwrap()
+                == 86400000
+        } else {
+            w["from_created_at"] == p["from_created_at"] && w["to_created_at"] == p["to_created_at"]
+        })
+        && total >= next
+        && d["has_more"] == more
+        && (if more {
+            d["next_offset"] == next && d["completeness"] == "partial"
+        } else {
+            d.get("next_offset").is_none() && d["completeness"] == "complete_for_window"
+        })
+}
 fn input_ok(op: &str, p: &Value) -> bool {
     match op {
         "internal.soc.selected_cases" => {
-            fields(p, &["selected_tenant_id"], &[])
+            fields(
+                p,
+                &["selected_tenant_id"],
+                &["from_created_at", "to_created_at", "offset"],
+            ) && p
+                .get("offset")
+                .is_none_or(|n| n.as_u64().is_some_and(|v| v <= 100000))
+                && ((p.get("from_created_at").is_none() && p.get("to_created_at").is_none())
+                    || case_bounds(p))
                 && p["selected_tenant_id"]
                     .as_str()
                     .is_some_and(valid_selected_tenant)
@@ -959,11 +1013,15 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                     "coverage",
                     "completeness",
                     "execution_authority",
+                    "total",
+                    "offset",
+                    "window",
+                    "has_more",
                 ],
-                &[],
+                &["next_offset"],
             ) && d["selected_tenant_id"] == p["selected_tenant_id"]
-                && d["coverage"] == "root_page_projection"
-                && d["completeness"] == "unverified"
+                && d["coverage"] == "tenant_filtered_window"
+                && case_page(p, d)
                 && d["execution_authority"] == "unverified"
                 && d["items"].as_array().is_some_and(|rows| {
                     rows.len() <= 50
@@ -1711,7 +1769,8 @@ mod tests {
         let p = &input["parameters"];
         let mut body = json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","items":[{"_id":"case-1","name":"Case","status":"New","severity":"Low",
             "score":30,"created_at":1000,"cust_id":"tenant-a","organization_evidence":"not_returned"}],"observed_count":1,
-            "coverage":"root_page_projection","completeness":"unverified","execution_authority":"unverified"}});
+            "total":1,"offset":0,"has_more":false,"window":{"from_created_at":0,"to_created_at":86400000,"defaulted":true},
+            "coverage":"tenant_filtered_window","completeness":"complete_for_window","execution_authority":"unverified"}});
         assert!(valid_result("internal.soc.selected_cases", p, &body));
         body["data"]["reported_total"] = json!(500);
         assert!(!valid_result("internal.soc.selected_cases", p, &body));
