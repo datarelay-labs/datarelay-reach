@@ -48,10 +48,13 @@ pub(super) const NAV: [(&str, &str, &str, &str); 7] = [
     ("clients", "AI clients", "WORKSPACE", "key"),
     ("sessions", "Sessions", "WORKSPACE", "activity"),
     ("files", "Evidence", "WORKSPACE", "download"),
-    ("administration", "Administration", "SYSTEM", "audit"),
+    ("administration", "Workspace status", "SYSTEM", "audit"),
     ("target", "Target login", "SCREENS", "info"),
 ];
 pub(super) fn path(id: &str) -> String {
+    if id == "administration" {
+        return format!("{PREFIX}/portal/workspace-status");
+    }
     if id == "applications" {
         format!("{PREFIX}/")
     } else {
@@ -83,11 +86,17 @@ impl Post {
             confirm: None,
         }
     }
-    fn field(mut self, name: &str, value: &str) -> Self {
+    pub(super) fn field(mut self, name: &str, value: &str) -> Self {
         self.fields.push(json!({ "name":name,"value":value}));
         self
     }
-    fn input(mut self, name: &str, label: &str, value: Option<&str>, required: bool) -> Self {
+    pub(super) fn input(
+        mut self,
+        name: &str,
+        label: &str,
+        value: Option<&str>,
+        required: bool,
+    ) -> Self {
         let mut x = json!({"name":name,"label":label,"required":required});
         if let Some(v) = value {
             x["value"] = json!(v)
@@ -1200,5 +1209,36 @@ fn desktop_registration_binds_logins_to_current_member_works() {
                 {"name":"action","value":"login"}, {"name":"surface","value":"desktop"}
             ])
         );
+    }
+}
+
+impl Model {
+    pub(super) fn team_menu(&mut self, current: bool) {
+        if current {
+            self.title = "Team administration".into();
+            for n in &mut self.nav {
+                n["current"] = json!(false)
+            }
+        }
+        self.nav.push(json!({"id":"team","label":"Team administration","group":"SYSTEM","icon":"audit","path":path("team"),"current":current}));
+    }
+}
+impl Post {
+    pub(super) fn team_html(&self) -> String {
+        let mut s = format!(r#"<form method="post" action="{}">"#, escape(&self.action));
+        for f in &self.fields {
+            s.push_str(&format!(
+                r#"<input type="hidden" name="{}" value="{}">"#,
+                escape(f["name"].as_str().unwrap()),
+                escape(f["value"].as_str().unwrap())
+            ))
+        }
+        if !self.inputs.is_empty() {
+            s.push_str(r#"<label>Member ID <input required name="member"></label>"#)
+        }
+        format!(
+            "{s}<button>{}</button></form>",
+            escape(self.submit["label"].as_str().unwrap())
+        )
     }
 }

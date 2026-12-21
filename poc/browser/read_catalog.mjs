@@ -1875,7 +1875,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         try{return exact(JSON.parse(options.body),expected);}catch{return false;}
       };
       const fetch=(url,options,ref)=>{
-        if(restrictedBuild&&options.method!=="GET"&&!scopedPost(url,options,ref))throw Error("Unsupported product build");
+        if(restrictedBuild&&options.method!=="GET"&&!scopedPost(url,options,ref))throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
         return globalThis.fetch(url,options);
       };
       const read=async(path,max,body=null,probe=false,ref=null)=>{
@@ -1959,13 +1959,15 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           (["soc.case.inventory","soc.case.evidence"].includes(scopedAlertRead)&&op.id==="case.detail"&&
            op.method==="GET"&&parameters.include_alerts===true&&
            (scopedAlertRead==="soc.case.evidence"||parameters.include_source!==true)));
-      const readOnly=hash==="0bd0de6307f4144c20579350d78f8d0b3bf2f3da13858aefca7cf8a21bd7bdfc"&&
+      const approvedReadBuild=hash==="0bd0de6307f4144c20579350d78f8d0b3bf2f3da13858aefca7cf8a21bd7bdfc"&&
         apac?.build_sha256===hash&&origin==="https://poc-apac.stellarcyber.cloud"&&
-        apac.origins.includes(location.origin)&&apac.effects.includes("read")&&
+        apac.origins.includes(location.origin)&&apac.effects.includes("read");
+      const readOnly=approvedReadBuild&&
         !requiresAllEffects&&(op.method==="GET"||allowScopedAlert)&&op.id!=="connector.ad.test"&&
         !Object.hasOwn(parameters??{},"desired_active")&&!nativePlan&&!nativeEffect&&!nativeCreationInspection&&
         !nativeManualInspection&&!nativeManualEffect&&!nativeCaseCommentPlan&&!nativeAthReconcile;
-      if(!unrestricted&&!readOnly)throw new Error("Unsupported product build");
+      if(!unrestricted&&!approvedReadBuild)throw new Error("Unsupported product build");
+      if(approvedReadBuild&&!readOnly)throw new Error("OPERATION_UNAVAILABLE_ON_BUILD");
       restrictedBuild=readOnly;
       const auth=await read("/auth/is_authenticated",65536,null,identityProbe);
       if(auth.status>=500) throw new Error("Native upstream unavailable");

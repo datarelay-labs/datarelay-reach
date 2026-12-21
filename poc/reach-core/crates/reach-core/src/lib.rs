@@ -12,6 +12,8 @@ mod owner_projection;
 mod pages;
 mod publicweb;
 mod runtime;
+#[cfg(test)]
+mod team_tests;
 mod tools;
 mod work;
 mod workers;
@@ -84,7 +86,11 @@ struct MemberViewer(MemberAuth);
 
 impl AuthorizeOwner for MemberViewer {
     fn authorize_owner<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<String>> {
-        Box::pin(async { self.0.identify(&request.headers) })
+        Box::pin(async {
+            self.0
+                .identify(&request.headers)
+                .filter(|m| self.0.allows(m, member::team::Engine::Browser))
+        })
     }
 
     fn authorize_with_cookie<'a>(
@@ -94,6 +100,7 @@ impl AuthorizeOwner for MemberViewer {
         Box::pin(async {
             self.0
                 .renew(&request.headers)
+                .filter(|(m, _)| self.0.allows(m, member::team::Engine::Browser))
                 .map(|(member, cookie)| (member, Some(cookie)))
         })
     }
@@ -283,6 +290,7 @@ fn assemble_with(
         private_dir(&metadata_dir)?;
     }
     let store = instance.open_metadata(!initialized)?;
+    auth.attach(store.clone())?;
     // Initialized Native serving must authenticate existing history before
     // artifact sweeping, lease recovery, worker allocation or readiness.
     {
@@ -500,11 +508,14 @@ fn assemble_with(
         enrollment = enrollment.with_client_metadata(resolver);
     }
     runtime.serve(&enrollment);
-    let console = console.with_portal(Arc::new(runtime::portal::MemberPortal {
-        runtime: runtime.clone(),
-        workers: workers.clone(),
-        enrollment: enrollment.clone(),
-    }));
+    let console =
+        console
+            .with_mcp(mcp.clone())
+            .with_portal(Arc::new(runtime::portal::MemberPortal {
+                runtime: runtime.clone(),
+                workers: workers.clone(),
+                enrollment: enrollment.clone(),
+            }));
     let health_workers = workers.clone();
     let health_desktops = desktop_manager.clone();
     let mut authorization = Router::new().route(
@@ -851,6 +862,27 @@ async fn shutdown_in_order<
     leases.and(workers).and(state)
 }
 
+pub fn team_command(config: &Config, bootstrap: Option<(&str, &str, bool)>) -> io::Result<()> {
+    use member::team::Directory;
+    let store = config::lock_state(&config.state_dir)?.open_metadata(false)?;
+    let roster = config.roster()?;
+    MemberAuth::new(member::Config::new(config.origin.clone()), &roster.members)
+        .map_err(invalid)?;
+    if let Some((team, id, add)) = bootstrap {
+        Directory::bootstrap(&store, &roster.members, team, id, add)?
+            .map_err(|e| io::Error::other(format!("bootstrap refused: {e:?}")))?;
+    } else {
+        for x in Directory::load(&store)?
+            .memberships
+            .into_iter()
+            .filter(|x| x.removed.is_none())
+        {
+            println!("{} {} {:?}", x.team, x.member, x.role)
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1161,6 +1193,13 @@ mod tests {
     /// member's tools are listed. Nothing else gets in: no token, a revoked grant or a removed member is refused.
     #[tokio::test]
     async fn a_connector_authorizes_through_the_member_and_lists_that_members_tools() {
+        connector_flow(false).await;
+    }
+    #[tokio::test]
+    async fn team_http_mcp_revocation_and_restart() {
+        connector_flow(true).await
+    }
+    async fn connector_flow(team: bool) {
         use axum::{
             body::{to_bytes, Body},
             http::StatusCode,
@@ -1189,9 +1228,16 @@ mod tests {
         let key = file("key", &[0; 32]);
         let members = file(
             "members",
-            json!([{"id":"alice","code_hash":member::hash_invitation(INVITATION).unwrap()}])
-                .to_string()
-                .as_bytes(),
+            if team {
+                json!([
+                    {"id":"admin","code_hash":member::hash_invitation(INVITATION).unwrap()},
+                    {"id":"other","code_hash":member::hash_invitation(&"other".repeat(10)).unwrap()}
+                ])
+            } else {
+                json!([{"id":"alice","code_hash":member::hash_invitation(INVITATION).unwrap()}])
+            }
+            .to_string()
+            .as_bytes(),
         );
         let config = root.path().join("core.json");
         fs::write(&config, json!({
@@ -1205,6 +1251,15 @@ mod tests {
             "127.0.0.1:4000".parse().unwrap(),
         )
         .unwrap();
+        let application = if team {
+            drop(application);
+            let cfg = Config::load(&config).unwrap();
+            team_command(&cfg, Some(("red", "admin", false))).unwrap();
+            team_command(&cfg, Some(("blue", "other", false))).unwrap();
+            assemble(cfg, "127.0.0.1:4000".parse().unwrap()).unwrap()
+        } else {
+            application
+        };
         let app = application.router.clone();
         struct Reply {
             status: StatusCode,
@@ -1292,14 +1347,148 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         // The member signs in with the invitation, and a client registers.
+        let login = |id: &str, code: &str| {
+            send(
+                "POST",
+                "/native-login/member/session".into(),
+                form_headers(""),
+                form(&[("member", id), ("code", code)]),
+            )
+        };
+        let admin_page = |cookie: &str| {
+            send(
+                "GET",
+                "/native-login/member/portal/team".into(),
+                form_headers(cookie),
+                String::new(),
+            )
+        };
+        let manage = |cookie: &str, op: &str, id: &str| {
+            send(
+                "POST",
+                "/native-login/member/portal".into(),
+                form_headers(cookie),
+                form(&[
+                    ("action", op),
+                    ("surface", "red"),
+                    ("site", "alice"),
+                    ("id", id),
+                ]),
+            )
+        };
+        let mut admin = String::new();
+        let code = if team {
+            admin = login("admin", INVITATION)
+                .await
+                .cookie("__Host-isoc_member=");
+            let other = login("other", &"other".repeat(10))
+                .await
+                .cookie("__Host-isoc_member=");
+            assert_eq!(admin_page(&admin).await.status, StatusCode::OK);
+            assert!(!admin_page(&other).await.text().contains("red ·"));
+            assert_eq!(
+                send(
+                    "GET",
+                    "/native-login/member/portal/team?team=red".into(),
+                    form_headers(&other),
+                    String::new()
+                )
+                .await
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                manage(&other, "team_invite", "").await.status,
+                StatusCode::FORBIDDEN
+            );
+            let mut bad = form_headers(&admin);
+            bad.retain(|(k, _)| *k != "origin");
+            assert_eq!(
+                send(
+                    "POST",
+                    "/native-login/member/portal".into(),
+                    bad,
+                    "action=team_invite&site=alice&surface=red".into()
+                )
+                .await
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            let invited = manage(&admin, "team_invite", "").await;
+            assert_eq!(invited.status, StatusCode::OK);
+            let secret = |r: &Reply| {
+                r.text()
+                    .split_once("<code>")
+                    .unwrap()
+                    .1
+                    .split_once("</code>")
+                    .unwrap()
+                    .0
+                    .to_owned()
+            };
+            let enrollment = secret(&invited);
+            let redeem = || {
+                send(
+                    "POST",
+                    "/native-login/member/join".into(),
+                    form_headers(""),
+                    form(&[("team", "red"), ("member", "alice"), ("code", &enrollment)]),
+                )
+            };
+            let joined = redeem().await;
+            assert_eq!(joined.status, StatusCode::OK);
+            assert_eq!(redeem().await.status, StatusCode::FORBIDDEN);
+            let s = secret(&joined);
+            let page = admin_page(&admin).await.text();
+            assert!(!page.contains(&s) && !page.contains(&enrollment));
+            s
+        } else {
+            INVITATION.to_owned()
+        };
         let signed = send(
             "POST",
             "/native-login/member/session".into(),
             form_headers(""),
-            form(&[("member", "alice"), ("code", INVITATION)]),
+            form(&[("member", "alice"), ("code", &code)]),
         )
         .await;
         let alice = signed.cookie("__Host-isoc_member=");
+        let scoped_alice = application
+            .auth
+            .identify(&{
+                let mut h = HeaderMap::new();
+                h.insert(axum::http::header::COOKIE, alice.parse().unwrap());
+                h
+            })
+            .unwrap();
+        if team {
+            assert_eq!(admin_page(&alice).await.status, StatusCode::FORBIDDEN);
+            assert_eq!(
+                manage(&alice, "team_promote", "").await.status,
+                StatusCode::FORBIDDEN
+            );
+            for (cookie, visible) in [(&admin, true), (&alice, false)] {
+                let menu = send(
+                    "GET",
+                    "/native-login/member/portal/overview".into(),
+                    form_headers(cookie),
+                    String::new(),
+                )
+                .await;
+                assert_eq!(menu.status, StatusCode::OK);
+                assert_eq!(menu.text().contains("Team administration"), visible);
+                assert!(menu.text().contains("Workspace status"));
+            }
+            assert!(manage(&admin, "team_promote", "")
+                .await
+                .status
+                .is_redirection());
+            assert_eq!(admin_page(&alice).await.status, StatusCode::OK);
+            assert!(manage(&admin, "team_demote", "")
+                .await
+                .status
+                .is_redirection());
+        }
         let registered = send(
             "POST",
             "/register".into(),
@@ -1497,6 +1686,64 @@ mod tests {
 
         // The Core restarts on the same state: the client's refresh token still works and nobody is asked again.
         let refresh = tokens.json()["refresh_token"].as_str().unwrap().to_owned();
+        if team {
+            // A team role grants no administrative MCP authority. Exercise
+            // both the member and promoted administrator on this live grant.
+            for role in ["team_promote", "team_demote"] {
+                assert!(manage(&admin, role, "").await.status.is_redirection());
+                for target in ["red", "blue"] {
+                    let denied = tool("team_remove", json!({"team":target,"member":"other"}))
+                        .0
+                        .await;
+                    assert_eq!(denied.json()["error"]["code"], -32602);
+                }
+            }
+            let opened = tool("work_open", json!({"label":"session"})).0.await;
+            assert_eq!(opened.json()["result"]["isError"], false);
+            assert!(admin_page(&admin).await.text().contains("Open Work"));
+            assert!(!application
+                .workers
+                .settings
+                .works
+                .open_of(&scoped_alice)
+                .unwrap()
+                .is_empty());
+            assert!(manage(&admin, "team_disable", "Browser")
+                .await
+                .status
+                .is_redirection());
+            let restricted = mcp(
+                Some(&access),
+                Some(&session),
+                json!({"jsonrpc":"2.0","id":90,"method":"tools/list","params":{}}),
+            )
+            .await;
+            assert!(restricted.json()["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v["name"] != "browser_navigate"));
+            assert_eq!(
+                tool("browser_navigate", json!({})).0.await.json()["error"]["code"],
+                -32602
+            );
+            assert!(manage(&admin, "team_remove", "")
+                .await
+                .status
+                .is_redirection());
+            assert!(application
+                .workers
+                .settings
+                .works
+                .open_of(&scoped_alice)
+                .unwrap()
+                .is_empty());
+            assert_eq!(admin_page(&alice).await.status, StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                mcp(Some(&access), None, initialize.clone()).await.status,
+                StatusCode::UNAUTHORIZED
+            );
+        }
         drop(application);
         // A retained router can still serve the old runtime. It must keep
         // admission fenced even after the top-level Application is dropped.
@@ -1548,6 +1795,35 @@ mod tests {
             ]),
         )
         .await;
+        if team {
+            assert_eq!(refreshed.0, StatusCode::BAD_REQUEST);
+            assert!(restarted.auth.scope_access(&scoped_alice).is_none());
+            assert!(restarted
+                .workers
+                .settings
+                .works
+                .open_of(&scoped_alice)
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                again(
+                    "POST",
+                    "/mcp",
+                    vec![
+                        ("host", "127.0.0.1:4000".into()),
+                        ("origin", ORIGIN.into()),
+                        ("accept", "application/json, text/event-stream".into()),
+                        ("content-type", "application/json".into()),
+                        ("authorization", format!("Bearer {access}"))
+                    ],
+                    initialize.to_string()
+                )
+                .await
+                .0,
+                StatusCode::UNAUTHORIZED
+            );
+            return;
+        }
         assert_eq!(refreshed.0, StatusCode::OK, "{}", refreshed.1);
         let renewed: Value = serde_json::from_str(&refreshed.1).unwrap();
         let access = renewed["access_token"].as_str().unwrap().to_owned();

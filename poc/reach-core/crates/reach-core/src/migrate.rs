@@ -120,6 +120,7 @@ pub(crate) fn verify_startup_history(
     key: &NativeIntentKey,
     txn: &reach_state::Txn,
 ) -> io::Result<()> {
+    reach_gateway::member::team::Directory::verify(txn)?;
     if *mode == StateStartup::ExistingNative {
         key.verify(txn)
     } else {
