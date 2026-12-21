@@ -387,7 +387,7 @@ fn operation_input(args: &Value) -> Option<Value> {
             }
             .input()
         }
-        ("soc.case.list", 1) => SocRead::SelectedCases(tenant).input(),
+        ("soc.case.list", _) => soc::selected_cases_input(p),
         ("soc.case.inventory", 2) => SocRead::SelectedCaseInventory {
             tenant,
             id: p["id"].as_str()?,
@@ -909,6 +909,33 @@ mod tests {
 
 #[test]
 fn public_soc_allowlist() {
+    let mut list = json!({"site_id":"s","page_id":"p","operation_id":"soc.case.list",
+        "parameters":{"selected_tenant_id":"tenant-a","from_created_at":0,"to_created_at":1000,"offset":50}});
+    assert_eq!(
+        operation_input(&list).unwrap()["parameters"],
+        list["parameters"]
+    );
+    for (key, bad) in [
+        ("offset", json!(100001)),
+        ("offset", json!(-1)),
+        ("from_created_at", json!(1001)),
+        ("to_created_at", json!(31_u64 * 86400000 + 1)),
+        ("offset", json!(0.5)),
+        ("to_created_at", json!(crate::now() + 120000)),
+    ] {
+        let mut invalid = list.clone();
+        invalid["parameters"][key] = bad;
+        assert!(operation_input(&invalid).is_none());
+    }
+    list["parameters"]
+        .as_object_mut()
+        .unwrap()
+        .remove("to_created_at");
+    assert!(operation_input(&list).is_none());
+    list["parameters"] = json!({"selected_tenant_id":"tenant-a","offset":50});
+    assert!(operation_input(&list).is_none());
+    list["parameters"]["offset"] = json!(0);
+    assert!(operation_input(&list).is_some());
     let foreign = json!({"site_id":"s","page_id":"p","operation_id":"soc.alert.detail","parameters":{
         "selected_tenant_id":"1".repeat(32),"id":"a","index":format!("aella-ser-2026.12.17-{}","2".repeat(32))}});
     assert!(operation_input(&foreign).is_none());

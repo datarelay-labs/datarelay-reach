@@ -6517,7 +6517,7 @@ test("root selected SOC list and event pages require exact organization ownershi
  const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const tenant="tenant-a";let mode="ok",owners=0,reads=0;
  const own={_id:"case-1",name:"Lab Case",cust_id:tenant,status:"New",severity:"Low",score:10,created_at:1000};
- let cases=[own];
+ let page={cases:[own],total:1},http=200,lastPath;
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;globalThis.location={origin};
  globalThis.fetch=async(url,opts)=>{
   if(url==="/auth/build_hash")return reply({data:"fixture-build"});
@@ -6531,9 +6531,10 @@ test("root selected SOC list and event pages require exact organization ownershi
    return reply({data:{cust_id:mode==="wrong-id"?"other":tenant,org_id:mode==="wrong-org"||mode==="late-org"&&owners>1?"org-b":"org-a"}});
   }
   reads++;
-  if(url==="/api/cases?limit=50&include_details=false"){
+  if(url.startsWith("/api/cases?")){
+   lastPath=url;
    assert.equal(opts.method,"GET");
-   return reply({data:{cases,total:cases.length}});
+   return reply({data:page},http);
   }
   assert.equal(url,"/api/asset_events");assert.equal(opts.method,"POST");
   assert.ok(JSON.parse(opts.body).query.query.constant_score.filter.bool.must.some(m=>m.term?.["tenantid.keyword"]===tenant));
@@ -6554,28 +6555,124 @@ test("root selected SOC list and event pages require exact organization ownershi
     if(m==="ok")assert.equal(owners,2);
    }
   }
-  const list=rows=>{
-   mode="ok";cases=rows;
-   return browserRead({...base,op:{id:"case.list",path:"/api/cases?limit=50&include_details=false",method:"GET"},
-    parameters:{selected_tenant_id:tenant}});
+  const path="/api/cases?limit=50&include_details=false";
+  const list=(data,params={},status=200)=>{
+   mode="ok";page=data;http=status;
+   return browserRead({...base,op:{id:"case.list",path,method:"GET"},parameters:{selected_tenant_id:tenant,...params}});
   };
-  const root={...own,cust_id:"",_id:"root-id",name:"Root Case",tenant_name:"Root Tenant"};
-  const other={...own,cust_id:"tenant-b",_id:"other-id",name:"Other Case"};
-  const expected=items=>({status:"OK",data:{selected_tenant_id:tenant,items,observed_count:items.length,
-   coverage:"root_page_projection",completeness:"unverified",execution_authority:"unverified"}});
-  await t.test("root-only case page with total one projects no items",async()=>{
-   assert.deepEqual(await list([root]),expected([]));
+  const bounds={from_created_at:0,to_created_at:172800000};
+  const expectedPath=(w,offset)=>path+"&cust_id=tenant-a&FROM~created_at="+w.from_created_at+
+   "&TO~created_at="+w.to_created_at+"&skip="+offset+"&sort=created_at&order=desc";
+  await t.test("only a confirmed zero is empty and the default window is explicit",async()=>{
+   const start=Date.now(),result=await list({cases:[],total:0}),end=Date.now();
+   const w=result.data.window;
+   assert.ok(w.to_created_at>=start&&w.to_created_at<=end);
+   assert.deepEqual(w,{from_created_at:w.to_created_at-86400000,to_created_at:w.to_created_at,defaulted:true});
+   assert.equal(lastPath,expectedPath(w,0));
+   assert.deepEqual(result,{status:"OK",data:{selected_tenant_id:tenant,items:[],observed_count:0,total:0,
+    offset:0,has_more:false,window:w,coverage:"tenant_filtered_window",completeness:"unverified",pagination:"unstable_snapshot",snapshot:"non_atomic",execution_authority:"unverified"}});
   });
-  await t.test("mixed case page exposes only the selected tenant",async()=>{
-   const result=await list([root,own,other]);
-   assert.deepEqual(result,expected([{...own,organization_evidence:"not_returned"}]));
-   assert.doesNotMatch(JSON.stringify(result),/root-id|Root Case|Root Tenant|tenant-b|other-id|Other Case/);
+  await t.test("continuation pins the first window even five hours later",async t=>{
+   const t0=1700000000000;
+   let now=t0;
+   t.mock.method(Date,"now",()=>now);
+   const rows=Array.from({length:50},(_,i)=>({...own,_id:"id-"+i,created_at:t0-i}));
+   const first=await list({cases:rows,total:51});
+   const {window:w,next_offset:offset,has_more}=first.data;
+   assert.deepEqual(w,{from_created_at:t0-86400000,to_created_at:t0,defaulted:true});
+   assert.equal(has_more,true);
+   assert.equal(offset,50);
+   assert.equal(lastPath,expectedPath(w,0));
+   now+=5*3600000;
+   const {from_created_at,to_created_at}=w;
+   const data={cases:[{...own,created_at:t0-50}],total:51};
+   const last=await list(data,{from_created_at,to_created_at,offset});
+   assert.equal(lastPath,expectedPath(w,offset));
+   assert.deepEqual(last.data.window,{from_created_at,to_created_at,defaulted:false});
+   assert.equal(last.data.offset,offset);
+   const before=reads;
+   for(const params of [{offset},{offset,from_created_at},{offset,to_created_at},{offset:1}])
+    assert.deepEqual(await list(data,params),{status:"INVALID_INPUT"});
+   assert.equal(reads,before);
   });
-  await t.test("invalid case rows still fail closed",async()=>{
-   for(const cust_id of [undefined,null,1," ","a".repeat(129),"a/b","a\u0000b"])
-    assert.deepEqual(await list([{...own,cust_id}]),{status:"UPSTREAM_ERROR"});
-   for(const row of [null,1,[],{...root,name:""},{...own,name:""},{...own,status:"unknown"}])
-    assert.deepEqual(await list([row]),{status:"UPSTREAM_ERROR"});
+  await t.test("explicit historical window and skip page through older cases",async()=>{
+   const rows=Array.from({length:50},(_,i)=>({...own,_id:"id-"+i,created_at:2000-i}));
+   const first=await list({cases:rows,total:51},bounds);
+   assert.equal(lastPath,expectedPath(bounds,0));
+   assert.deepEqual(first,{status:"OK",data:{selected_tenant_id:tenant,items:rows.map(row=>({...row,organization_evidence:"not_returned"})),
+    observed_count:50,total:51,offset:0,has_more:true,next_offset:50,window:{...bounds,defaulted:false},
+    coverage:"tenant_filtered_window",completeness:"unverified",pagination:"unstable_snapshot",snapshot:"non_atomic",execution_authority:"unverified"}});
+   const last=await list({cases:[own],total:51},{...bounds,offset:first.data.next_offset});
+   assert.equal(lastPath,expectedPath(bounds,50));
+   assert.deepEqual(last,{status:"OK",data:{selected_tenant_id:tenant,items:[{...own,organization_evidence:"not_returned"}],
+    observed_count:1,total:51,offset:50,has_more:false,window:{...bounds,defaulted:false},
+    coverage:"tenant_filtered_window",completeness:"unverified",pagination:"unstable_snapshot",snapshot:"non_atomic",execution_authority:"unverified"}});
+  });
+  await t.test("equal created_at across pages can hide an omission even with pinned bounds",async()=>{
+   const reference=Array.from({length:52},(_,i)=>({...own,_id:"id-"+i,created_at:2000-(i>=48&&i<=50?48:i)}));
+   function compare(pages){
+    const seen=new Set(),duplicates=[];
+    for(const {_id} of pages.flatMap(p=>p.items)){
+     if(seen.has(_id))duplicates.push(_id);
+     seen.add(_id);
+    }
+    return {duplicates,omissions:reference.map(r=>r._id).filter(id=>!seen.has(id))};
+   }
+   for(const unstable of [false,true]){
+    const order=reference.slice();
+    const read=params=>list({cases:order.slice(params.offset,params.offset+50),total:order.length},params);
+    const first=(await read({...bounds,offset:0})).data;
+    if(unstable)[order[49],order[50]]=[order[50],order[49]];
+    const {from_created_at,to_created_at}=first.window;
+    const last=(await read({from_created_at,to_created_at,offset:first.next_offset})).data;
+    assert.equal(lastPath,expectedPath(bounds,50));
+    assert.equal(last.has_more,false);
+    assert.deepEqual(compare([first,last]),unstable?
+     {duplicates:["id-49"],omissions:["id-50"]}:{duplicates:[],omissions:[]});
+    for(const page of [first,last]){
+     assert.equal(page.completeness,"unverified");
+     assert.equal(page.pagination,"unstable_snapshot");
+     assert.equal(page.snapshot,"non_atomic");
+    }
+   }
+  });
+  await t.test("duplicate or unusable Case IDs reject the whole page without rows",async()=>{
+   const {_id,...missing}=own;
+   for(const row of [missing,{...own,name:"Different name"},...[""," ",null,42,"a/b"].map(_id=>({...own,_id}))])
+    assert.deepEqual(await list({cases:[own,row],total:2}),{status:"UPSTREAM_ERROR"});
+  });
+  await t.test("root-only, foreign and mixed pages reject the entire response",async()=>{
+   const root={...own,cust_id:"",_id:"root-id",name:"Root Case",tenant_name:"Root Tenant"};
+   const other={...own,cust_id:"tenant-b",_id:"other-id",name:"Other Case"};
+   for(const cases of [[root],[other],[own,other],[root,own,other]]){
+    const result=await list({cases,total:cases.length});
+    assert.deepEqual(result,{status:"UPSTREAM_ERROR",reason:"tenant_mismatch"});
+    assert.doesNotMatch(JSON.stringify(result),/root-id|Root Case|Root Tenant|tenant-b|other-id|Other Case|case-1|Lab Case/);
+   }
+  });
+  await t.test("invalid rows, totals, pages and HTTP status cannot become empty success",async()=>{
+   for(const row of [null,1,[],{...own,name:""},{...own,status:"unknown"},
+     ...[undefined,null,1," ","a".repeat(129),"a/b","a\u0000b"].map(cust_id=>({...own,cust_id}))])
+    assert.equal((await list({cases:[row],total:1})).status,"UPSTREAM_ERROR");
+   for(const total of [undefined,-1,1.5,"1",0,Number.MAX_SAFE_INTEGER+1])
+    assert.deepEqual(await list({cases:[own],total}),{status:"UPSTREAM_ERROR"});
+   for(const data of [{cases:{},total:0},{cases:[],total:1},{cases:[own,own],total:2},
+    {cases:Array.from({length:51},(_,i)=>({...own,_id:"id-"+i})),total:51}])
+    assert.deepEqual(await list(data),{status:"UPSTREAM_ERROR"});
+   assert.deepEqual(await list({cases:[own],total:50},{...bounds,offset:50}),{status:"UPSTREAM_ERROR"});
+   assert.deepEqual(await list({cases:[],total:50},{...bounds,offset:50}),{status:"UPSTREAM_ERROR"});
+   assert.deepEqual(await list({cases:[{...own,org_id:"org-b"}],total:1}),{status:"FORBIDDEN"});
+   for(const [code,status] of [[401,"AUTH_REQUIRED"],[403,"FORBIDDEN"],[404,"UPSTREAM_ERROR"],[422,"UPSTREAM_ERROR"],[500,"UPSTREAM_ERROR"]])
+    assert.deepEqual(await list({cases:[],total:0},{},code),{status});
+  });
+  await t.test("invalid parameters fail before dispatch",async()=>{
+   const before=reads;
+   for(const params of [{from_created_at:0},{to_created_at:1},{...bounds,from_created_at:-1},
+    {...bounds,from_created_at:0.1},{...bounds,to_created_at:"123"},{from_created_at:2,to_created_at:1},
+    {...bounds,to_created_at:31*86400000+1},{from_created_at:Date.now(),to_created_at:Date.now()+120000},
+    {offset:-1},{offset:100001},{offset:0.5},{offset:null},{offset:"0"},{skip:1}])
+    assert.deepEqual(await list({},params),{status:"INVALID_INPUT"});
+   assert.equal(reads,before);
   });
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });

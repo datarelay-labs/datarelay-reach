@@ -5215,7 +5215,11 @@ async fn run_fixture(mode: Fault) {
                 let result = cases(tenant).await;
                 assert_eq!(result["status"], "OK", "{result}");
                 assert_eq!(result["data"]["observed_count"], 1);
-                assert_eq!(result["data"]["coverage"], "root_page_projection");
+                assert_eq!(result["data"]["coverage"], "tenant_filtered_window");
+                assert_eq!(result["data"]["total"], 1);
+                assert_eq!(result["data"]["completeness"], "unverified");
+                assert_eq!(result["data"]["pagination"], "unstable_snapshot");
+                assert_eq!(result["data"]["snapshot"], "non_atomic");
                 assert_eq!(result["data"]["items"][0]["cust_id"], tenant);
                 assert_eq!(result["data"]["items"][0]["organization_evidence"], org);
                 assert!(result["data"].get("reported_total").is_none());

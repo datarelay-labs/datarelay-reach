@@ -334,9 +334,13 @@ const server=https.createServer({key,cert},async(req,res)=>{
    }
    const caseRow=tenant=>({_id:"case-"+tenant,name:"Fixture case",status:"New",severity:"Low",score:30,created_at:1000,
      size:caseEvidenceMode?(caseEvidenceFault==="partial"?7:caseEvidenceFault==="missing"?2:evidenceRefs(tenant).length):1,cust_id:tenant});
-   if(req.url==="/api/cases?limit=50&include_details=false"){
+   const filtered=/^\/api\/cases\?limit=50&include_details=false&cust_id=(tenant-[ab])&FROM~created_at=(\d+)&TO~created_at=(\d+)&skip=0&sort=created_at&order=desc$/.exec(req.url);
+   if(filtered&&req.method==="GET"){
      selectedCaseReads++;
-     return json({data:{cases:[caseRow("tenant-a"),{...caseRow("tenant-b"),org_id:selectedForeign?"foreign-org":identity.org_id}],total:123}});
+     const row=caseRow(filtered[1]);
+     row.created_at=Number(filtered[3]);
+     if(filtered[1]==="tenant-b")row.org_id=selectedForeign?"foreign-org":identity.org_id;
+     return json({data:{cases:[row],total:1}});
    }
    if(req.url==="/api/cases/case-tenant-a"||req.url==="/api/cases/case-tenant-b"){
      selectedCaseReads++;
