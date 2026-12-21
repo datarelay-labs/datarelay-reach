@@ -68,6 +68,7 @@ pub(super) struct PinnedNative<'a> {
     pub(super) record: Site,
     pub(super) generation: u64,
     pub(super) control_epoch: u64,
+    pub(super) scoped_alert_read: Option<&'static str>,
     _operation: Operation,
 }
 
@@ -297,6 +298,7 @@ impl Workers {
         let control_epoch = control.native_epoch.load(Ordering::Acquire);
         let operation = Operation::begin(&control);
         Some(PinnedNative {
+            scoped_alert_read: None,
             _operation: operation,
             workers: self,
             scope,
@@ -487,6 +489,7 @@ impl Workers {
                     Some("FORBIDDEN") => "FORBIDDEN",
                     Some("AUTH_REQUIRED") => "AUTH_REQUIRED",
                     Some("UNSUPPORTED_BUILD") => "UNSUPPORTED_BUILD",
+                    Some("OPERATION_UNAVAILABLE_ON_BUILD") => "OPERATION_UNAVAILABLE_ON_BUILD",
                     Some("DEADLINE_REACHED") => "DEADLINE_REACHED",
                     Some("BROWSER_BUSY") => "BROWSER_BUSY",
                     Some("ROUTE_UNAVAILABLE") => "ROUTE_UNAVAILABLE",
@@ -1530,9 +1533,10 @@ impl Workers {
         else {
             return crate::tools::status("INVALID_INPUT");
         };
-        let Some(transport) = self.pin_native(scope, site).await else {
+        let Some(mut transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
+        transport.scoped_alert_read = Some("soc.case.evidence");
         if !transport.tenant_current(page, tenant) {
             return crate::tools::status("FORBIDDEN");
         }
@@ -1635,9 +1639,10 @@ impl Workers {
         previous: &crate::native::AnalysisSource<'_>,
         bounds: crate::pages::Bounds,
     ) -> Value {
-        let Some(transport) = self.pin_native(scope, site).await else {
+        let Some(mut transport) = self.pin_native(scope, site).await else {
             return crate::tools::status("ROUTE_UNAVAILABLE");
         };
+        transport.scoped_alert_read = Some("soc.case.evidence");
         if !transport.tenant_current(page, tenant) {
             return crate::tools::status("FORBIDDEN");
         }
@@ -1935,12 +1940,20 @@ impl Workers {
             {
                 break;
             }
+            // Private IPC provenance only. Keep the original SocRead for result
+            // validation, continuation and persisted evidence.
+            let mut wire = next.clone();
+            if record.origin == "https://poc-apac.stellarcyber.cloud" {
+                if let Some(operation) = transport.scoped_alert_read {
+                    wire["scoped_alert_read"] = json!(operation);
+                }
+            }
             let page_started = Instant::now();
             let outcome = transport
                 .call(PageCall {
                     operation: "native_read".into(),
                     page: page.into(),
-                    input: next.clone(),
+                    input: wire,
                     deadline_ms: remaining - 1100,
                     cancellation: bounds.cancellation.clone(),
                 })

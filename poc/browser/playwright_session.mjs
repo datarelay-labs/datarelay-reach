@@ -337,7 +337,8 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   // navigation failure are recognised; the message itself is never kept, and anything else stays proof_error.
   function proofFailureWord(error){
     const text=typeof error?.message==="string"?error.message:"";
-    return /Invalid response type/u.test(text)?"proof_response_type":
+    return /^(?:page\.evaluate: )?(?:Error: )?OPERATION_UNAVAILABLE_ON_BUILD(?:\n|$)/u.test(text)?"proof_operation_unavailable":
+      /Invalid response type/u.test(text)?"proof_response_type":
       /Invalid native auth state/u.test(text)?"proof_auth_state":/Native upstream unavailable/u.test(text)?"proof_upstream":
       /Build unavailable|Unsupported product build/u.test(text)?"proof_build":
       /Execution context was destroyed/u.test(text)?"proof_navigated":/not valid JSON|Unexpected (token|end of JSON)|Response too large/u.test(text)?"proof_parse":"proof_error";

@@ -106,3 +106,10 @@ test("a timed-out browser action requires observation even without effect data i
  assert.equal(result.isError,true);
  assert.deepEqual(body,{status:"OPERATION_TIMEOUT",error:errorContract("OPERATION_TIMEOUT",{effect:"unknown"})});
 });
+
+test("an unavailable operation leaves approved reads available without retry or login",()=>{
+ assert.deepEqual(errorContract("OPERATION_UNAVAILABLE_ON_BUILD"),{
+  class:"operation_unavailable_on_build",retry:"never",
+  next:"This operation is not available on this product build. Other approved read operations remain available."
+ });
+});

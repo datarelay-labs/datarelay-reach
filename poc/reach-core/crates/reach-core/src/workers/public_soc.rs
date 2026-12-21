@@ -38,8 +38,13 @@ impl Workers {
         if write && !enabled {
             return status("WRITE_NOT_ENABLED");
         }
-        let Some(pin) = self.pin_native(scope, site).await else {
+        let Some(mut pin) = self.pin_native(scope, site).await else {
             return self.finish_native_scope(scope, status("ROUTE_UNAVAILABLE"));
+        };
+        pin.scoped_alert_read = match op {
+            "soc.alert.detail" => Some("soc.alert.detail"),
+            "soc.case.inventory" => Some("soc.case.inventory"),
+            _ => None,
         };
         let current = || pin.tenant_current(page, tenant);
         if !current() {

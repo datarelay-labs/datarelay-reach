@@ -5,6 +5,7 @@ import * as catalog from "./read_catalog.mjs";
 
 const apac="https://poc-apac.stellarcyber.cloud",aio="https://aio.isoc.ooo";
 const sha=value=>createHash("sha256").update(value).digest("hex");
+const unavailable={message:"OPERATION_UNAVAILABLE_ON_BUILD"};
 const unsupported={message:"Unsupported product build"};
 test("closed build policy gates the serialized dispatcher before authentication",async t=>{
  const previous=globalThis.location,paths=[];
@@ -20,7 +21,7 @@ test("closed build policy gates the serialized dispatcher before authentication"
    approvedBuilds:catalog.approvedBuilds,...extra});
  };
  const deny=async(...args)=>{
-  await assert.rejects(run(...args),unsupported);
+  await assert.rejects(run(...args),args[0]==="72c8920"&&args[1]===apac?unavailable:unsupported);
   assert.deepEqual(paths,["/auth/build_hash"]);
  };
  for(const [value,origin] of [["1d34e22e",aio],["1d34e22e",apac],["72c8920",apac]]){
@@ -103,9 +104,170 @@ test("APAC selected case inventory refuses nested SER POST and keeps the next GE
  assert.equal(await carrier.attach(page),true);
  phase="AI";
  const run=()=>carrier.execute(page,{operation:"internal.soc.selected_case_inventory",parameters});
- assert.deepEqual(await run(),{status:"UNSUPPORTED_BUILD"});
+ assert.deepEqual(await run(),{status:"OPERATION_UNAVAILABLE_ON_BUILD"});
  assert.ok(requests.some(([,path])=>path==="/api/cases/case-1/alerts"));
  size=0;
  assert.equal((await run()).status,"OK");
  assert.ok(requests.every(([method])=>method==="GET"));
+});
+
+test("APAC public SOC provenance permits only selected single-alert searches",async t=>{
+ const {createRegisteredNativeReads}=await import("./registered_native_reads.mjs");
+ const previous=globalThis.location,posts=[];
+ globalThis.location={origin:apac};
+ t.after(()=>{globalThis.location=previous;});
+ const tenant="tenant-a",id="case-1",index="aella-ser-fixture",alert={id:"a",index};
+ let phase="VERIFYING",build="72c8920",mutate=null,wireBody;
+ const bodies={
+  "/auth/is_authenticated":{isAuthenticated:true},
+  "/auth/getcurrentuser":{data:{name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"}},
+  "/api/tenants?fields=cust_name,cust_id":{data:[{cust_id:tenant,cust_name:"Lab"}]},
+  "/api/tenants/tenant-a":{data:{cust_id:tenant,org_id:"org-a"}},
+  "/api/cases/case-1":{data:{_id:id,cust_id:tenant,org_id:"org-a",status:"New",severity:"Low",size:1}},
+  "/api/cases/case-1/alerts":{data:[{_id:"a",_index:index}]}
+ };
+ t.mock.method(globalThis,"fetch",async(path,options)=>{
+  if(options.method!=="GET"){
+   wireBody=options.body;
+   posts.push([options.method,path,JSON.parse(options.body)]);
+   return Response.json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[
+    {_id:"a",_index:index,_source:{tenantid:tenant,timestamp:1000}}
+   ]}}});
+  }
+  if(path==="/auth/build_hash")return Response.json({data:build});
+  assert.ok(Object.hasOwn(bodies,path),path);
+  return Response.json(bodies[path]);
+ });
+ // Inject faults immediately before the serialized evaluator's final fetch guard.
+ const page={url:()=>apac,evaluate:(fn,input)=>{
+  if(!mutate||fn!==catalog.browserRead)return fn(structuredClone(input));
+  const code=fn.toString().replace("if(restrictedBuild&&options.method",
+   "if(ref){[url,options]=mutate(url,options);} if(restrictedBuild&&options.method");
+  return Function("mutate","return ("+code+")")(mutate)(structuredClone(input));
+ }};
+ const carrier=createRegisteredNativeReads({origin:apac,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page});
+ assert.equal(await carrier.attach(page),true);
+ phase="AI";
+ const run=(scoped_alert_read="soc.alert.detail",operation="internal.soc.selected_alert",p=alert)=>
+  carrier.execute(page,{operation,scoped_alert_read,parameters:{selected_tenant_id:tenant,...p}});
+ const policy=catalog.approvedBuilds[1].scoped_alert_post;
+ assert.ok(Object.isFrozen(policy)&&Object.isFrozen(policy.operations));
+ for(const args of [[],["soc.alert.detail",undefined,{...alert,include_source:true}],
+  ["soc.case.inventory","internal.soc.selected_case_inventory",{id}],
+  ["soc.case.evidence","internal.soc.selected_case_inventory",{id}]]){
+  const result=await run(...args);
+  assert.equal(result.status,"OK",JSON.stringify(result));
+  assert.equal(posts.length,1);
+  const [method,path,{query}]=posts.pop();
+  assert.deepEqual([method,path],["POST","/api/asset_events"]);
+  assert.deepEqual(query._source,args[2]?.include_source?true:["tenantid","timestamp","score","severity"]);
+  assert.deepEqual(query.query.constant_score.filter.bool.must,[
+   {term:{"tenantid.keyword":tenant}},{term:{_index:index}},{ids:{values:["a"]}}]);
+  if(args[0]==="soc.case.evidence"){
+   const source=await run(args[0],"internal.soc.selected_case_alerts",
+    {id,include_source:true,offset:0,expected_revision:result.data.relation_revision});
+   assert.equal(source.status,"OK",JSON.stringify(source));
+   assert.equal(posts.pop()[2].query._source,true);
+  }
+ }
+ const apacWire=(await run()).status==="OK"?wireBody:null;
+ assert.ok(apacWire);
+ posts.pop();
+ build="1d34e22e";
+ assert.equal((await carrier.execute(page,{operation:"internal.soc.selected_alert",
+  parameters:{selected_tenant_id:tenant,...alert}})).status,"OK");
+ assert.equal(wireBody,apacWire);
+ assert.equal(posts.length,1);
+ posts.pop();
+ build="72c8920";
+ for(const op of ["soc.case.list","soc.case.comment.write","unknown","soc.case.inventory"])
+  assert.equal((await run(op)).status,"INVALID_INPUT");
+ build="72c8921";
+ assert.equal((await run()).status,"UNSUPPORTED_BUILD");
+ build="72c8920";
+ const deny=async change=>{
+  mutate=change;
+  assert.equal((await run()).status,"OPERATION_UNAVAILABLE_ON_BUILD");
+  assert.deepEqual(posts,[]);
+ };
+ for(const path of ["/api/asset_events/x","/api/asset_events?x=1","/api/cases","/api/Asset_events",
+  "/api/other/../asset_events","/api/%61sset_events"])await deny((_,o)=>[path,o]);
+ for(const method of ["PUT","DELETE","post"])await deny((url,o)=>[url,{...o,method}]);
+ for(const change of [
+  b=>b.extra=true,(_,q)=>q.size=2,(_,q)=>q.aggs={},(_,q)=>q.script="x",(_,q)=>q.from=0,
+  (_,q)=>q.sort=[],(_,q)=>q.timeout="3s",(_,q)=>q.track_total_hits=true,(_,q)=>q._source=true,
+  (_,q)=>q._source.push("other"),(_,q,b)=>b.should=[],(_,q,b)=>b.must_not=[],
+  (_,q,b)=>b.must.push({}),(_,q,b)=>b.must[0].term["tenantid.keyword"]="foreign",
+  (_,q,b)=>b.must[1].term._index="aella-ser-other",(_,q,b)=>b.must[2].ids.values.push("b")
+ ])await deny((url,o)=>{
+  const body=JSON.parse(o.body);
+  change(body,body.query,body.query.query.constant_score.filter.bool);
+  return [url,{...o,body:JSON.stringify(body)}];
+ });
+});
+
+test("APAC scoped POST approval cannot be extended by catalog data",async()=>{
+ const {validateBuilds}=await import("./build_policy.mjs");
+ for(const change of [p=>p.operations.push("soc.case.list"),p=>p.path="/api/cases",p=>p.extra=true]){
+  const approved_builds=structuredClone(catalog.approvedBuilds);
+  change(approved_builds[1].scoped_alert_post);
+  assert.throws(()=>validateBuilds({approved_builds,build_sha256:catalog.buildDigest}),/Invalid read catalog/);
+ }
+});
+
+test("scoped Alert provenance cannot override origin or effect restrictions",async t=>{
+ const previous=globalThis.location;
+ t.after(()=>{globalThis.location=previous;});
+ const paths=[];
+ t.mock.method(globalThis,"fetch",async path=>{
+  paths.push(path);
+  return Response.json({data:"72c8920"});
+ });
+ for(const extra of [{origin:aio},{origin:apac+".invalid"},{nativePlan:true},{nativeEffect:"fixture"},
+  {requiresAllEffects:true},{scopedAlertRead:"soc.case.list"},{scopedAlertRead:"unknown"}]){
+  const origin=extra.origin??apac;
+  globalThis.location={origin};
+  paths.length=0;
+  await assert.rejects(catalog.browserRead({origin,approvedBuilds:catalog.approvedBuilds,
+   op:{id:"alert.detail",method:"POST",path:"/api/asset_events"},field:"trusted_binding",
+   expected:"fixture",binding:"a".repeat(64),strictSocInventory:true,scopedAlertRead:"soc.alert.detail",
+   parameters:{selected_tenant_id:"tenant-a",id:"a",index:"aella-ser-fixture"},...extra}),origin===apac?unavailable:unsupported);
+  assert.deepEqual(paths,["/auth/build_hash"]);
+ }
+});
+
+test("mixed chart proof distinguishes approved read-only builds before authentication",async t=>{
+ const {browserChart}=await import("./native_chart_proof.mjs");
+ const previous=globalThis.location,paths=[];
+ t.after(()=>{globalThis.location=previous;});
+ t.mock.method(globalThis,"fetch",async path=>{
+  paths.push(path);
+  return Response.json({data:"72c8920"});
+ });
+ for(const origin of [apac,aio]){
+  globalThis.location={origin};
+  paths.length=0;
+  await assert.rejects(browserChart({origin,approvedBuilds:catalog.approvedBuilds,
+   role:"admin",action:"discover",custId:"fixture"}),origin===apac?unavailable:unsupported);
+  assert.deepEqual(paths,["/auth/build_hash"]);
+ }
+});
+
+test("an unreadable build reply is not reported as a build verdict",async t=>{
+ const previous=globalThis.location;
+ globalThis.location={origin:apac};
+ t.after(()=>{globalThis.location=previous;});
+ let response;
+ const paths=[];
+ t.mock.method(globalThis,"fetch",async path=>{paths.push(path);return response();});
+ const run=()=>catalog.browserRead({origin:apac,op:catalog.operation("auth.status"),
+  approvedBuilds:catalog.approvedBuilds});
+ // An expired sign-in or an unusable reply must stay distinct from both verdicts.
+ for(const reply of [()=>new Response(null,{status:401}),()=>new Response(null,{status:403}),
+  ()=>Response.json({data:null}),()=>Response.json({data:""}),()=>Response.json({data:"x".repeat(4097)})]){
+  paths.length=0;
+  response=reply;
+  await assert.rejects(run(),{message:"Build unavailable"});
+  assert.deepEqual(paths,["/auth/build_hash"]);
+ }
 });

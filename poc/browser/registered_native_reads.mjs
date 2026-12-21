@@ -423,7 +423,7 @@ function renameInput(p){
 function manualInput(m){
  return plain(m)&&Reflect.ownKeys(m).length===3&&identifier(m.id)&&hex(m.definition_revision)&&typeof m.expected_name==="string"&&m.expected_name.trim()&&m.expected_name===m.expected_name.trim()&&Buffer.byteLength(m.expected_name)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(m.expected_name)?Object.freeze(structuredClone(m)):null;
 }
-const failure=new Set(["AUTH_REQUIRED","FORBIDDEN","CONFLICT","NOT_OBSERVED","REVISION_CHANGED","INVALID_INPUT","UPSTREAM_ERROR"]);
+const failure=new Set(["AUTH_REQUIRED","UNSUPPORTED_BUILD","OPERATION_UNAVAILABLE_ON_BUILD","FORBIDDEN","CONFLICT","NOT_OBSERVED","REVISION_CHANGED","INVALID_INPUT","UPSTREAM_ERROR"]);
 function scheduleInput(value,recovery){
  const edit=plain(value)&&Object.hasOwn(value,"expected_definition");
  const keys=["id","name","query_id","interval_minutes","minimum_hits","expected_minutes",...(edit?["expected_definition"]:[]),...(recovery?["query_revision"]:[])];
@@ -452,6 +452,13 @@ function readFailure(value){return fail(failure.has(value?.status)?value.status:
 const fail=status=>({status});
 const markerHeader="x-isoc-native-effect";
 const scheduleOperation="ath.definition.schedule";
+
+// Playwright serializes evaluator errors. Accept only the fixed first line.
+function buildDenial(error){
+ if(typeof error?.message!=="string")return null;
+ const match=/^(?:page\.evaluate: )?(?:Error: )?(Unsupported product build|OPERATION_UNAVAILABLE_ON_BUILD)(?:\n|$)/.exec(error.message);
+ return match?.[1]==="Unsupported product build"?"UNSUPPORTED_BUILD":match?.[1]??null;
+}
 
 // Only a private, already validated plan may create this one-shot grant.
 // Keep normal browser traffic on its original route. The marker is never
@@ -491,11 +498,11 @@ async function runExactEffect(page,{url,method="PUT",bodyJson,live,signal,run}){
   pending.add(task);void task.finally(()=>pending.delete(task));
   return task;
  };
- let outcome;
+ let outcome,denial;
  try{
   await page.route("**/*",handler);installed=true;
   if(!live()||signal?.aborted)throw Error("Native effect unavailable");
-  outcome=await run(marker);
+  try{outcome=await run(marker);}catch(error){denial=buildDenial(error);if(!denial)failed=true;}
  }catch{failed=true;}
  finally{
   armed=false;
@@ -503,6 +510,7 @@ async function runExactEffect(page,{url,method="PUT",bodyJson,live,signal,run}){
   await Promise.allSettled([...pending]);
  }
  if(failed||signal?.aborted||!live())return fail("OUTCOME_UNKNOWN");
+ if(denial)return fail(admitted?"OUTCOME_UNKNOWN":denial);
  const status=outcome?.status;
  if(method==="POST"&&admitted&&forwarded&&status==="NATIVE_CREATION_RECEIPT"&&plain(outcome)&&
     Reflect.ownKeys(outcome).length===2&&plain(outcome.data)&&Reflect.ownKeys(outcome.data).length===1&&identifier(outcome.data.id))
@@ -525,8 +533,6 @@ const fingerprint=v=>v?.authenticated===true&&v.identity_match===true&&v.current
 export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
  makeProof=createReadProof,bindIdentity=bindNativeIdentity,makeDispatcher=createPublicNativeDispatcher,approvedPacketReceivers=[]}){
  // Only trusted construction-time approvals, never arguments supplied by a native invocation.
- const unsupportedBuild=error=>typeof error?.message==="string"&&
-  /^(?:page\.evaluate: )?(?:Error: )?Unsupported product build(?:\n|$)/.test(error.message);
  const receiverKeys=["id","ip","port","engine_id","vxlan1_id"];
  if(!Array.isArray(approvedPacketReceivers)||approvedPacketReceivers.some(v=>!plain(v)||Reflect.ownKeys(v).length!==5||
    !receiverKeys.every(k=>Object.hasOwn(v,k))||!identifier(v.id)||!identifier(v.engine_id)||!receiverAddress(v.ip)||
@@ -537,8 +543,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
  function clear(){serial++;current=null;diagnostic=null;}
  // Only describe an already denied request on this exact hand-back.
  function bindingFailure(page){
-  return fail(diagnostic?.reason==="unsupported_build"&&diagnostic.page===page&&
-   diagnostic.live()&&phase()==="AI"?"UNSUPPORTED_BUILD":"AUTH_REQUIRED");
+  return fail(diagnostic?.reason&&diagnostic.page===page&&
+   diagnostic.live()&&phase()==="AI"?diagnostic.reason:"AUTH_REQUIRED");
  }
  function exactPage(page){
   try{return isPage(page)&&!page.isClosed?.()&&new URL(page.url()).origin===origin;}catch{return false;}
@@ -546,7 +552,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
  async function attach(page){
   clear();
   const ticket=serial,generation=epoch();
-  let reason="native_unavailable";
+  let reason=null;
   const live=()=>serial===ticket&&epoch()===generation&&exactPage(page);
   if(phase()!=="VERIFYING"||!live())return false;
   const fixedPage={
@@ -565,12 +571,14 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
      throw Error("Native creation unavailable");
     let result;
     const request=current?.live===live?current.request:null;
-    try{result=await page.evaluate(fn,request?.requiresAllEffects?{...args,requiresAllEffects:true}:args);}
+    try{result=await page.evaluate(fn,request?.requiresAllEffects?{...args,requiresAllEffects:true}:
+      request?.scopedAlertRead?{...args,scopedAlertRead:request.scopedAlertRead}:args);}
     catch(error){
      // Playwright prefixes evaluator errors with the API name and Error type.
-     if(unsupportedBuild(error)){
-      if(phase()==="VERIFYING"&&args.op.id==="user.current")reason="unsupported_build";
-      if(request)request.denied=true;
+     const denial=buildDenial(error);
+     if(denial){
+      if(phase()==="VERIFYING"&&args.op.id==="user.current")reason=denial;
+      if(request)request.denied??=denial;
      }
      throw error;
     }
@@ -583,7 +591,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    const raw=makeProof(fixedPage,origin,{allowAthInspection:true,allowCreationInspection:true,strictAthInventory:true,strictSocInventory:true});
    const pin=fingerprint(await raw.identityBinding(account,null));
    if(!live()||phase()!=="VERIFYING")return false;
-   if(!pin){diagnostic={page,live,reason:"native_unavailable"};return false;}
+   if(!pin){diagnostic={page,live,reason:null};return false;}
    const bound=bindIdentity({...raw,identityBinding:async(expected,prior)=>{
     if(expected!==account||(prior!==null&&prior!==pin)||!live()||phase()!=="AI")
      return {authenticated:false};
@@ -875,7 +883,15 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   }
  }
  async function execute(page,input){
-  if(!input||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).length!==2||
+  // Core supplies provenance on the private worker envelope, never in tool parameters.
+  const tagged=Object.hasOwn(input??{},"scoped_alert_read");
+  const scopedAlertRead=tagged?input.scoped_alert_read:null;
+  if(tagged&&!(origin==="https://poc-apac.stellarcyber.cloud"&&(
+     (scopedAlertRead==="soc.alert.detail"&&input.operation==="internal.soc.selected_alert")||
+     (["soc.case.inventory","soc.case.evidence"].includes(scopedAlertRead)&&input.operation==="internal.soc.selected_case_inventory")||
+     (scopedAlertRead==="soc.case.evidence"&&input.operation==="internal.soc.selected_case_alerts"&&input.parameters?.include_source===true)
+  )))return fail("INVALID_INPUT");
+  if(!input||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).length!==(tagged?3:2)||
      !Object.hasOwn(input,"operation")||!Object.hasOwn(input,"parameters"))return fail("INVALID_INPUT");
   const creation=Object.hasOwn(creationOperations,input.operation)?creationOperations[input.operation]:null;
   const reconcile=Object.hasOwn(creationReconciliations,input.operation)?creationReconciliations[input.operation]:null;
@@ -1036,7 +1052,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   busy=true;
   // Outer plans and lifecycle inspections may start with ordinary GET leaves.
   // Preserve the build rejection even when a nested engine redacts exceptions.
-  const request=active.request={denied:false,requiresAllEffects:admission||
+  const request=active.request={denied:null,scopedAlertRead,requiresAllEffects:admission||
     !(workTenant||athRead||socRead||input.operation===profileInspect)||
     ["internal.ath.lifecycle","internal.ath.selected_lifecycle"].includes(input.operation)};
   if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan||input.operation===logSourcePlan||input.operation===profilePlan||input.operation===connectorPlan||input.operation===receiverPlan||input.operation===detectionPlan||input.operation===enrichmentPlan||input.operation===trafficPlan)active.plan=null;
@@ -1437,7 +1453,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     }else result=readFailure(value);
    }
    if(current!==active||!active.live()||phase()!=="AI")return fail("AUTH_REQUIRED");
-   if(request.denied)return fail("UNSUPPORTED_BUILD");
+   if(request.denied)return fail(request.denied);
    if(input.operation===planOperation&&result.status==="NATIVE_PLAN"){
     // The original plan belongs to this page/epoch. A later planning call
     // supersedes it; recovery and public previews never create a grant.
@@ -1459,8 +1475,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     active.plan={operation:creation,parameters:structuredClone(creationParameters),data:structuredClone(result.data)};
    return result;
   }catch(error){
-   return fail(current===active&&active.live()&&phase()==="AI"&&(request.denied||unsupportedBuild(error))?
-    "UNSUPPORTED_BUILD":"UPSTREAM_ERROR");
+   return fail(current===active&&active.live()&&phase()==="AI"?
+    request.denied??buildDenial(error)??"UPSTREAM_ERROR":"UPSTREAM_ERROR");
   }finally{active.request=null;busy=false;}
  }
  // Private Core IPC only; never reachable from execute()/native_read.
@@ -1599,7 +1615,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,parameters,
       nativeEffect:marker,nativeAthQueryRevision:data.query_revision,nativeAthEdit:Boolean(parameters.expected_definition)}),
    });
-  }catch{return fail("OUTCOME_UNKNOWN");}
+  }catch(error){return fail(live()&&!signal?.aborted?buildDenial(error)??"OUTCOME_UNKNOWN":"OUTCOME_UNKNOWN");}
   finally{busy=false;}
  }
  return Object.freeze({attach,execute,executeEffect,clear});

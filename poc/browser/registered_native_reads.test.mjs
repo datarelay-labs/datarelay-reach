@@ -553,6 +553,7 @@ test("SOC comment plan binds inventory and rejects an unbound effect",async()=>{
  const p={id,comment,selected_tenant_id:tenant,relation_revision:pin,analysis_sha256:artifact,inventory_sha256:"c".repeat(64)};
  let phase="VERIFYING",mode="ok",reads=0,plans=0;
  const page={url:()=>origin,evaluate:async(_fn,args)=>{
+   if(mode==="restricted")throw Error("page.evaluate: Error: OPERATION_UNAVAILABLE_ON_BUILD\n    at browserRead");
    plans++;assert.equal(args.op.id,"case.comment.create");
    assert.deepEqual(args.nativeCaseCommentPlan,{tenant_id:tenant,analysis_sha256:artifact,relation_revision:pin});
    assert.deepEqual(args.parameters,{id,comment});assert.equal(args.nativeEffect,undefined);
@@ -581,6 +582,12 @@ test("SOC comment plan binds inventory and rejects an unbound effect",async()=>{
  assert.equal(good.data.inventory_sha256,p.inventory_sha256);assert.equal(reads,2);assert.equal(plans,1);
  assert.equal((await carrier.executeEffect(page,{operation:"case.comment.create",parameters:p,plan:{...good.data,comments_revision:"f".repeat(64)}})).status,"CONFLICT");
  assert.equal((await carrier.execute(page,{operation:"case.comment.create",parameters:p})).status,"UNVERIFIED_OPERATION");
+ mode="restricted";
+ page.route=async()=>{};page.unroute=async()=>{};
+ const effect={operation:"case.comment.create",parameters:p,plan:good.data};
+ assert.deepEqual(await carrier.executeEffect(page,effect),{status:"OPERATION_UNAVAILABLE_ON_BUILD"});
+ assert.deepEqual(await carrier.executeEffect(page,effect),{status:"CONFLICT"});
+ assert.deepEqual(await run(),{status:"OPERATION_UNAVAILABLE_ON_BUILD"});
  for(const [m,status] of [["drift","REVISION_CHANGED"],["foreign","UPSTREAM_ERROR"]]){
    mode=m;reads=0;assert.equal((await run()).status,status,m);
  }
@@ -679,7 +686,7 @@ test(label+" work.tenant.verify reads the bound native roster",async()=>{
   assert.deepEqual(await run(selected_tenant_id),{status:"OK",data:{selected_tenant_id,role:"root",source:"native_roster",authorization:"unverified"}});
   assert.equal((await run("missing")).status,"NOT_OBSERVED");
   const admission=await carrier.execute(page,{operation:"internal.soc.admission.verify",parameters:{selected_tenant_id}});
-  assert.equal(admission.status,label==="AIO"?"OK":"UNSUPPORTED_BUILD");
+  assert.equal(admission.status,label==="AIO"?"OK":"OPERATION_UNAVAILABLE_ON_BUILD");
   assert.equal((await run(selected_tenant_id)).status,"OK");
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
@@ -723,6 +730,8 @@ test("other evaluator failures cannot impersonate the build rejection or retain 
  const page={url:()=>origin,evaluate:async()=>{throw Error(message);}};
  const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page});
  for(const [text,status] of [["Unsupported product build","UNSUPPORTED_BUILD"],["Build unavailable","AUTH_REQUIRED"],
+  ["page.evaluate: Error: OPERATION_UNAVAILABLE_ON_BUILD","OPERATION_UNAVAILABLE_ON_BUILD"],
+  ["upstream: OPERATION_UNAVAILABLE_ON_BUILD","AUTH_REQUIRED"],
   ["upstream: Unsupported product build","AUTH_REQUIRED"],["Unsupported product build (other)","AUTH_REQUIRED"]]){
   phase="VERIFYING";message=text;
   assert.equal(await carrier.attach(page),false);phase="AI";
