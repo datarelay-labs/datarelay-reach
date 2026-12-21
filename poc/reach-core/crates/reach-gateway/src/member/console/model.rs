@@ -662,7 +662,7 @@ impl Model {
             stat(
                 "Connected AI clients",
                 grants,
-                labels(data.grants.iter().map(|g| client_label(&g.3))),
+                labels(data.grants.iter().map(|g| client_label(&g.host))),
             ),
             stat("Open Work sessions", works, String::new()),
         ]);
@@ -746,8 +746,12 @@ fn overview_member_details_and_attention() {
         assert_eq!(stat["value"], "0");
         assert!(stat.get("detail").is_none());
     }
-    data.grants
-        .push(("secret-id".into(), "private".into(), 0, "claude.ai".into()));
+    data.grants.push(crate::oauth::PortalGrant {
+        id: "secret-id".into(),
+        client: "private".into(),
+        host: "claude.ai".into(),
+        ..Default::default()
+    });
     data.works.push(portal::Work {
         id: "private".into(),
         label: "Report".into(),

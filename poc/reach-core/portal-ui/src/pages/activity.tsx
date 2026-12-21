@@ -87,6 +87,8 @@ function Facts({block: b, title}: {block: Block; title: string}) {
   if (grant) return <KeyValueList rows={[
     ["Access", `Grant active until ${grant.expires}`], ["Live status", "Reach cannot see whether the client is connected right now."],
     ["Client ID digest", grant.client], ["Scope", grant.scope], ["Expires", grant.expires],
+    ...(grant.created ? [["Connected", grant.created] as [string, string]] : []),
+    ...(grant.last_used ? [["Last used", grant.last_used] as [string, string]] : []),
     ["Grant", grant.id], ["Callback host", grant.callback],
   ]} />;
   if (evidence) return (

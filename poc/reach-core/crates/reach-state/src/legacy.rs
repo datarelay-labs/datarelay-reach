@@ -186,6 +186,10 @@ fn grant_snapshot(snapshot: &Value) -> bool {
 fn validate_plaintext(aad: &[u8], value: &Value) -> io::Result<()> {
     let valid = if aad == OAUTH_AAD {
         grant_snapshot(value)
+    } else if aad.starts_with(b"reach-grant-display-v1\0") {
+        exact(value, &["host", "created"], &[])
+            && value["created"].is_u64()
+            && value["host"].is_string()
     } else if aad.starts_with(b"isoc-session-state-v1\0") {
         value["savedAt"].is_number() && value["state"].is_object()
     } else {

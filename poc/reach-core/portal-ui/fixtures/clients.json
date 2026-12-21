@@ -121,8 +121,10 @@
             "client": "abcde1234560",
             "id": "grant-111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
             "scope": "mcp:tools",
-            "callback": "example.invalid",
-            "expires": "2027-01-01"
+            "callback": "chatgpt.com",
+            "expires": "2027-01-01T12:34:56.000Z",
+            "created": "2026-12-19T12:34:56.000Z",
+            "last_used": "2026-12-20T12:34:56.000Z"
           }
         }
       ]
@@ -174,14 +176,15 @@
             "client": "abcde1234561",
             "id": "grant-222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222",
             "scope": "mcp:tools",
-            "callback": "example.invalid",
-            "expires": "2027-01-01"
+            "callback": "claude.ai",
+            "expires": "2027-01-01T12:34:56.000Z",
+            "created": "2026-12-19T12:34:56.000Z"
           }
         }
       ]
     },
     {
-      "title": "Other client",
+      "title": "Unrecognized client",
       "sections": [
         {
           "title": "Grant",
@@ -227,8 +230,8 @@
             "client": "abcde1234562",
             "id": "grant-333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333",
             "scope": "mcp:tools",
-            "callback": "example.invalid",
-            "expires": "2027-01-01"
+            "callback": "Unavailable",
+            "expires": "2027-01-01T12:34:56.000Z"
           }
         }
       ]

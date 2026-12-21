@@ -64,6 +64,8 @@ export type Block = {
     client: string;
     id: string;
     callback: string;
+    created?: string;
+    last_used?: string;
     scope: string;
     expires: string;
   };

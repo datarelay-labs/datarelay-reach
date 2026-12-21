@@ -105,6 +105,8 @@ for (const page of ["clients","files"]) {
     if (page === "clients") {
       assert.equal(row.grant.id,fields.id);
       assert.equal(row.grant.scope,"mcp:tools");
+      assert.equal(row.grant.created,"2023-11-14T22:13:20.000Z");
+      assert.equal(row.grant.last_used,row.grant.id === "grant-0" ? "2023-11-15T22:13:20.000Z" : undefined);
       assert.ok(row.lines.includes("Client "+row.grant.client));
     } else {
       assert.equal(row.evidence.filename,"reach-capture-"+row.evidence.sha.slice(0,12)+".png");

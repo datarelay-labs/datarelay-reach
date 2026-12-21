@@ -137,12 +137,16 @@ fn authorize_grant(
     if !opaque(token) {
         return None;
     }
-    let state = state.lock().unwrap();
+    let mut state = state.lock().unwrap();
     let access = state.access.get(&digest(token))?;
     let grant = state.grants.get(&access.owner)?;
     let now = clock() / 1000;
-    (access.expires > now && grant.record.expires > now)
-        .then(|| (access.owner.clone(), grant.record.extra.clone()))
+    if access.expires <= now || grant.record.expires <= now {
+        return None;
+    }
+    let result = (access.owner.clone(), grant.record.extra.clone());
+    state.last_used.insert(result.0.clone(), now);
+    Some(result)
 }
 
 #[derive(Default)]
@@ -152,6 +156,8 @@ struct ProviderState {
     approvals: HashMap<Uuid, Flight>,
     exchanges: HashMap<Uuid, Flight>,
     grants: HashMap<String, Grant>,
+    last_used: HashMap<String, u64>,
+    transient_display: HashMap<String, (String, u64)>,
     access: HashMap<Hash, RefreshDigest>,
     refresh: HashMap<Hash, RefreshDigest>,
     spent: HashMap<Hash, Spent>,
@@ -333,33 +339,41 @@ impl Enrollment {
         }
     }
 
-    /// Returns opaque grant ID, short client digest, expiry in milliseconds and allowed registered hosts.
-    /// StoredGrant has no approval timestamp or selected redirect. The predicate checks the
-    /// member and invitation fingerprint captured before acquiring this lock.
-    pub fn portal_grants(&self, owns: impl Fn(&str) -> bool) -> Vec<(String, String, u64, String)> {
+    /// Select by member and invitation before decorating the presentation.
+    pub fn portal_grants(&self, owns: impl Fn(&str) -> bool) -> Vec<PortalGrant> {
         let state = self.state.lock().unwrap();
         let now = self.now();
-        state
+        let mut rows: Vec<_> = state
             .grants
             .values()
             .filter_map(|g| {
                 let r = &g.record;
-                (r.expires > now && owns(r.extra.as_deref()?)).then(|| {
-                    (
-                        r.id.clone(),
-                        digest(&r.client)[..12].to_owned(),
-                        r.expires.saturating_mul(1000),
-                        callback_hosts(
-                            &self.config.callbacks,
-                            state
-                                .clients
-                                .get(&r.client)
-                                .map_or(&[], |c| c.metadata.redirect_uris.as_slice()),
-                        ),
-                    )
+                if r.expires <= now || !owns(r.extra.as_deref()?) {
+                    return None;
+                }
+                let display = state.transient_display.get(&r.id);
+                Some(PortalGrant {
+                    id: r.id.clone(),
+                    client: digest(&r.client)[..12].to_owned(),
+                    expires: r.expires.saturating_mul(1000),
+                    host: display.map(|d| d.0.clone()).unwrap_or_default(),
+                    created: display.map(|d| d.1),
+                    last_used: state.last_used.get(&r.id).copied(),
                 })
             })
-            .collect()
+            .collect();
+        drop(state);
+        if let Some(store) = &self.store {
+            if !rows.is_empty() {
+                let _ = store.displays(&mut rows);
+            }
+        }
+        for row in &mut rows {
+            if row.created.is_none() {
+                row.last_used = None;
+            }
+        }
+        rows
     }
 
     pub async fn portal_revoke(
@@ -509,11 +523,19 @@ impl Enrollment {
     }
 
     fn persist(&self, state: &mut ProviderState) -> bool {
+        self.persist_with_display(state, None)
+    }
+
+    fn persist_with_display(
+        &self,
+        state: &mut ProviderState,
+        display: Option<(&str, &str, u64)>,
+    ) -> bool {
         let Some(store) = &self.store else {
             return true;
         };
         let snapshot = state.snapshot((self.config.clock)());
-        if store.save(snapshot).is_ok() {
+        if store.save(snapshot, display).is_ok() {
             state.storage_failed = false;
             return true;
         }
@@ -776,8 +798,15 @@ impl Enrollment {
                 refreshing: None,
             },
         );
-        if !self.persist(&mut state) {
-            state.remove(&code.owner.to_string());
+        let id = code.owner.to_string();
+        let host = callback_host(&self.config.callbacks, &code.redirect);
+        if self.store.is_none() || !state.grants[&id].persist {
+            state
+                .transient_display
+                .insert(id.clone(), (host.clone(), now));
+        }
+        if !self.persist_with_display(&mut state, Some((&id, &host, now))) {
+            state.remove(&id);
             return Err(PROOF);
         }
         state.exchanges.remove(&code.owner);
@@ -937,6 +966,7 @@ impl Enrollment {
                     grant.refreshing = None;
                     // Publish before snapshotting, under the same lock: the spent key is now durable.
                     if self.persist(&mut state) {
+                        state.last_used.insert(record.id.clone(), self.now());
                         result.send_replace(RefreshResult::Issued(tokens));
                         return;
                     }
@@ -1030,6 +1060,8 @@ impl ProviderState {
 
     fn remove(&mut self, owner: &str) -> Option<StoredGrant> {
         let grant = self.grants.remove(owner)?;
+        self.last_used.remove(owner);
+        self.transient_display.remove(owner);
         if let Some(token) = grant.refreshing {
             token.cancel();
         }
@@ -1425,29 +1457,37 @@ impl Enrollment {
     }
 }
 
-fn callback_hosts(policy: &CallbackPolicy, redirects: &[String]) -> String {
-    let mut hosts: Vec<_> = redirects
-        .iter()
-        .filter(|uri| policy.allowed(uri))
-        .filter_map(|uri| Url::parse(uri).ok()?.host_str().map(str::to_owned))
-        .collect();
-    hosts.sort();
-    hosts.dedup();
-    hosts.join(", ")
+/// Presentation only. Expiry is in milliseconds, observations in provider seconds.
+#[derive(Default)]
+pub struct PortalGrant {
+    pub id: String,
+    pub client: String,
+    pub expires: u64,
+    pub host: String,
+    pub created: Option<u64>,
+    pub last_used: Option<u64>,
+}
+
+fn callback_host(policy: &CallbackPolicy, redirect: &str) -> String {
+    if !policy.allowed(redirect) {
+        return String::new();
+    }
+    Url::parse(redirect)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 #[test]
 fn portal_metadata_only_includes_allowed_hosts() {
     let policy = CallbackPolicy::new(&[]).unwrap();
     assert_eq!(
-        callback_hosts(
-            &policy,
-            &[
-                "https://claude.ai/api/mcp/auth_callback".into(),
-                "https://chatgpt.com/connector/oauth/private-id".into(),
-                "https://claude.ai.invalid/secret".into(),
-            ]
-        ),
-        "chatgpt.com, claude.ai"
+        callback_host(&policy, "https://claude.ai/api/mcp/auth_callback"),
+        "claude.ai"
     );
+    assert_eq!(
+        callback_host(&policy, "https://chatgpt.com/connector/oauth/private-id"),
+        "chatgpt.com"
+    );
+    assert!(callback_host(&policy, "https://claude.ai.invalid/secret").is_empty());
 }
