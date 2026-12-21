@@ -11,7 +11,7 @@ Conflicts=isoc-mcp-dev.service
 Type=simple
 User=aella
 Group=aella
-WorkingDirectory=/home/aella/o14-obs/poc/reach-core
+WorkingDirectory=/home/aella/reach-core-release
 Environment=PLAYWRIGHT_BROWSERS_PATH=/home/aella/.cache/ms-playwright
 ExecStart=/home/aella/reach-core-release/reach-core /etc/reach-core/core.json
 # SIGHUP re-reads the roster (added, removed and re-keyed members) without a restart.

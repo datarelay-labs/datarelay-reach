@@ -6,7 +6,7 @@
   "members_file": "/home/aella/isoc-mcp-dev/members.json",
   "node": "/usr/bin/node",
   "openssl": "/usr/bin/openssl",
-  "worker_script": "/home/aella/o14-obs/poc/worker-host/worker_main.mjs",
+  "worker_script": "/home/aella/reach-core-release/reach-worker.<sha>/worker-host/worker_main.mjs",
   "redirects": [
     "https://claude.ai/api/mcp/auth_callback",
     "https://claude.com/api/mcp/auth_callback",

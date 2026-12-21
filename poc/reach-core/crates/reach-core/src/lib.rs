@@ -214,6 +214,7 @@ fn assemble_with(
     addr: std::net::SocketAddr,
     outbound: Option<Outbound>,
 ) -> io::Result<Application> {
+    let browser_cwd = config.bundle_root();
     let metadata = client_metadata(&config, outbound)?;
     let members_file = config.members_file.clone();
     let roster = config.roster()?;
@@ -372,10 +373,10 @@ fn assemble_with(
         scheduler,
         SupervisorConfig {
             browser: Some(Launch {
+                cwd: browser_cwd,
                 program: config.node,
                 args: vec![config.worker_script.into_os_string()],
                 env: process_environment(),
-                cwd: None,
             }),
             policy: Some(Arc::new(CoreDecisions::new(
                 build_policy()?,
@@ -391,6 +392,7 @@ fn assemble_with(
         .iter()
         .map(|member| member.id.clone())
         .collect();
+    migrate::retire_registrations(&store)?;
     let _ = workers::sweep_saved_sign_ins(&store, &registry, &member_ids);
     let workers = Workers::new(
         Settings {

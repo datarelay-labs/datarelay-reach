@@ -39,19 +39,19 @@ The numbers come from dev (8 vCPU Xeon E5-2620); the speed of one EPYC core rela
 
 ## 3. Packaging
 
-A release is a git SHA. `deploy-core.sh SHA` builds it in a separate worktree and installs: the Core binary (`/home/aella/reach-core-release/reach-core`), the RDP worker binary named by SHA and pinned by its SHA-256 in `core.json` (`rdp.worker_sha256`; a replaced binary is refused before anything starts), and the Node worker script. The host also needs Node, OpenSSL, the Playwright browsers and `curl`. No other service or database is used.
+A release is a git SHA. `deploy.sh SHA` builds it in a separate worktree and installs: the Core binary (`/home/aella/reach-core-release/reach-core`), the RDP worker binary named by SHA and pinned by its SHA-256 in `core.json` (`rdp.worker_sha256`; a replaced binary is refused before anything starts), and the SHA-specific [browser worker bundle](../poc/reach-core/deploy/README.md) pinned by `worker_manifest_sha256`. The host also needs Node, OpenSSL, the Playwright browsers and `curl`. No other service or database is used.
 
 ## 4. Install and upgrade
 
 1. The development rules: no client connected on the Core port and no E2E marker; the script refuses otherwise (retry when a transient connection ends). A deploy ends every session; Browser sign-ins come back from the saved sign-in when the upstream application session is still valid, RDP desktops must be signed in again.
    During upgrades the script checks HTTP 200 and valid session counters before preparation and again before switching. Missing or contradictory counts, an open or opening desktop, a human holding a browser or an unsaved sign-in block a normal upgrade. Investigate failed probes. For delegated dev work also confirm no active user task or login, including saved sessions, and never set `ALLOW_SESSION_LOSS`.
-2. `deploy-core.sh SHA` as root: builds, writes the configuration, runs `check-config`, makes a verified backup of the Core state (the first run adopts the Node gateway's state by copy and never writes to it), switches the service, waits for readiness and a stability window. A failure after the switch restores the previous release.
+2. `deploy.sh SHA` as root: builds, writes the configuration, runs `check-config`, makes a verified backup of the Core state (the first run adopts the Node gateway's state by copy and never writes to it), switches the service, waits for readiness and a stability window. On failure the scripts verify the previous set against current state before restoring it. For a manual Core rollback use `rollback-core.sh --previous-release`.
 3. Check `systemctl is-active reach-core-dev`, `/health` and the journal line `reach-core <sha> is serving`; after a restart the journal says `evidence_restored kept=N discarded=M`.
 4. Production is a separate approval; no Production deploy script has been run.
 
 ## 5. Configuration and data migration
 
-`core.json` (mode 0600, service user): `listen`, `origin`, `state_dir`, `state_key_file`, `members_file`, `node`, `openssl`, `worker_script`, `redirects`, `client_metadata`, `max_workers`, `member_workers`, `member_sites`, `work_sessions`, `member_contexts`, `work_idle_ms`, `work_binding`, `work_audit`, `max_grants`, `idle_ms`, and `rdp` (worker path and SHA-256, desktop directory, capacity, member capacity). Each deploy keeps the previous file as `core.json.pre-<sha>`; these accumulate and may be pruned by the operator.
+`core.json` (mode 0600, service user): `listen`, `origin`, `state_dir`, `state_key_file`, `members_file`, `node`, `openssl`, `worker_script`, `worker_manifest_sha256`, `redirects`, `client_metadata`, `max_workers`, `member_workers`, `member_sites`, `work_sessions`, `member_contexts`, `work_idle_ms`, `work_binding`, `work_audit`, `max_grants`, `idle_ms`, and `rdp` (worker path and SHA-256, desktop directory, capacity, member capacity). Each deploy keeps the previous file as `core.json.pre-<sha>`; retain all files referenced by `previous.set`.
 
 **OAuth grants (`max_grants`).** A grant is one AI client connection (one ChatGPT, Claude or other connector a member approved);
 it is not a member, a browser or a work session. The Core serves at most `max_grants` of them at once, 1 to 20, and counts

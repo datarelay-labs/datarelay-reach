@@ -27,9 +27,31 @@ active() { [[ -e $S/active.$1 ]]; }
 inactive() { [[ ! -e $S/active.$1 ]]; }
 
 TEMPS=()
-trap 'rm -rf "${TEMPS[@]}"' EXIT
+trap 'chmod -R u+w "${TEMPS[@]}"; rm -rf "${TEMPS[@]}"' EXIT
 WORKER_FILE=""
 
+# Export only tracked sources. No local dependency directory is a fixture input.
+ORIGINAL=$HERE
+FIXTURE=$(mktemp -d)
+TEMPS+=("$FIXTURE")
+export FIXTURE
+(
+  set -eo pipefail
+  cd "$ORIGINAL/../../.."
+  git archive HEAD poc/{worker-host,browser,worker-protocol,mcp,native-api,cert-verify} | tar -x -C "$FIXTURE"
+  mkdir -p "$FIXTURE/poc/reach-core" "$FIXTURE/deps"
+  cp -r "$ORIGINAL" "$FIXTURE/poc/reach-core/deploy"
+  cp poc/browser/package{,-lock}.json "$FIXTURE/deps"
+  cd "$FIXTURE/deps"
+  npm ci --omit=dev --ignore-scripts --offline --no-audit --no-fund >/dev/null
+  rev=$(jq -er '.browsers[]|select(.name=="chromium")|.revision' node_modules/playwright-core/browsers.json)
+  mkdir -p "$FIXTURE/cache/chromium-$rev"
+  sed -i "s|^Environment=PLAYWRIGHT_BROWSERS_PATH=.*|Environment=PLAYWRIGHT_BROWSERS_PATH=$FIXTURE/cache|" "$FIXTURE/poc/reach-core/deploy/reach-core-dev.service.example"
+)
+[[ $? == 0 ]] || exit 1
+HERE=$FIXTURE/poc/reach-core/deploy
+export NPM_CI='cp -a "$FIXTURE/deps/node_modules" .'
+export RUN_AS=
 setup() {
   WORKER_FILE=""
   T=$(mktemp -d)
@@ -44,6 +66,17 @@ setup() {
   chmod 600 "$T/etc/core.json"
   touch "$S/active.isoc-mcp-dev.service"
 
+  mkdir -p "$T/proc/4242"
+  export PROC_ROOT=$T/proc
+  cat >"$T/bin/git" <<'EOF'
+#!/bin/bash
+case $3 in
+  rev-parse) echo "${FAKE_HEAD:-$REV}" ;;
+  archive) tar -C "$FIXTURE" -cf - poc/{worker-host,browser,worker-protocol,mcp,native-api,cert-verify} ;;
+  status) [[ ! -e $T/dirty ]] || echo ' M tracked'; exit 0 ;;
+  *) exit 2 ;;
+esac
+EOF
   cat >"$T/bin/systemctl" <<'EOF'
 #!/bin/bash
 S=$T/sys
@@ -54,6 +87,19 @@ case $cmd in
     [[ -e $S/start_fails.$1 ]] && exit 1
     touch "$S/active.$1"
     if [[ $1 == reach-core-dev.service ]]; then
+      bin=$(readlink -f "$RELEASE_DIR/reach-core")
+      ln -sfn "$bin" "$T/proc/4242/exe"
+      printf '%s\0' "$RELEASE_DIR/reach-core" "$CONFIG_DIR/core.json" >"$T/proc/4242/cmdline"
+      printf 'PLAYWRIGHT_BROWSERS_PATH=%s/cache\0' "$FIXTURE" >"$T/proc/4242/environ"
+      if [[ $bin == *.2222222222222222222222222222222222222222 ]]; then
+        [[ ! -e $T/fail_start ]] || { rm -f "$S/active.$1"; exit 1; }
+        [[ ! -e $T/partial ]] || ln -sfn "$T/release-good" "$T/proc/4242/exe"
+        [[ ! -e $T/reject_on_start ]] || touch "$T/reject_previous_history"
+        if [[ -e $T/strict_on_start ]]; then
+          jq '.state_startup="existing_native"' "$CONFIG_DIR/core.json" >"$T/strict.json"
+          cat "$T/strict.json" >"$CONFIG_DIR/core.json"
+        fi
+      fi
       rm -f "$S/active.isoc-mcp-dev.service"
       if grep -q BADRELEASE "$(readlink -f "$RELEASE_DIR/reach-core")"; then touch "$S/core_unhealthy"; else rm -f "$S/core_unhealthy"; fi
     else
@@ -145,7 +191,7 @@ run_deploy() { # SHA [binary]
     export PORT=18999 LEGACY=$T/legacy CORE_STATE=$T/core-state CONFIG_DIR=$T/etc RELEASE_DIR=$T/rel
     export BACKUPS=$T/bk E2E_MARKER=$T/e2e LOCK_FILE=$T/lock UNIT_DIR=$T/units INSTALL_OWNER= RUN_AS=
     export READY_TIMEOUT=3 STABLE_SECONDS=2 STOP_TIMEOUT=3 PREBUILT_BINARY=${2:-$T/release-good} PREBUILT_WORKER=$WORKER_FILE
-    export RELEASE_DIR
+    export RELEASE_DIR REV=$1
     bash "$HERE/deploy-core.sh" "$1"
   ) >"$T/out" 2>&1
   RC=$?
@@ -156,7 +202,7 @@ run_rollback() {
     export PORT=18999 LEGACY=$T/legacy CORE_STATE=$T/core-state CONFIG_DIR=$T/etc RELEASE_DIR=$T/rel
     export BACKUPS=$T/bk E2E_MARKER=$T/e2e LOCK_FILE=$T/lock UNIT_DIR=$T/units INSTALL_OWNER=
     export READY_TIMEOUT=3 STABLE_SECONDS=2 STOP_TIMEOUT=3
-    bash "$HERE/rollback-core.sh"
+    bash "$HERE/rollback-core.sh" "$@"
   ) >"$T/out" 2>&1
   RC=$?
 }
@@ -360,7 +406,7 @@ rm -f "$T/reject_history"
 run_deploy $SHA2 "$T/release-bad"
 ok "compatible previous release can recover failed upgrade" is "$RC" 4
 ok "Node remains stopped after compatible recovery" inactive isoc-mcp-dev.service
-touch "$T/reject_previous_history"
+touch "$T/reject_on_start"
 run_deploy $SHA2 "$T/release-bad"
 ok "incompatible previous Core cannot recover or fall back to Node" is "$RC" 6
 ok "Node remains stopped after incompatible recovery" inactive isoc-mcp-dev.service
@@ -383,9 +429,8 @@ ok "initialized mode requires history compatibility even when namespace is absen
 ok "strict preflight refusal keeps the previous Core" active reach-core-dev.service
 setup
 run_deploy $SHA1
-cp "$T/etc/core.json" "$T/etc/core.json.pre-$SHA2"
-jq '.state_startup="existing_native"' "$T/etc/core.json" > "$T/strict.json"
-cat "$T/strict.json" > "$T/etc/core.json"
+# The fence changes after snapshot, before fallback. A stale pre-file is never trusted.
+touch "$T/strict_on_start"
 run_deploy $SHA2 "$T/release-bad"
 ok "failed upgrade cannot select a previous configuration that drops the fence" is "$RC" 6
 ok "mode mismatch keeps Node stopped" inactive isoc-mcp-dev.service
@@ -406,6 +451,106 @@ cat "$T/strict.json" > "$T/etc/core.json"
 run_rollback
 ok "unknown startup mode is not permission for Node rollback" is "$RC" 6
 ok "unknown mode leaves the Core running" active reach-core-dev.service
+
+echo "== offline worker inventory"
+bundle_rejected() {
+  local dir=$FIXTURE/invalid-$1
+  if PLAYWRIGHT_BROWSERS_PATH="$FIXTURE/cache" node --experimental-vm-modules "$HERE/worker-bundle.mjs" build "$dir" "$SHA1" "$FIXTURE/poc" >"$FIXTURE/rejection" 2>&1; then
+    return 1
+  fi
+  grep -Fq "$2" "$FIXTURE/rejection"
+}
+entry=$FIXTURE/poc/worker-host/worker_main.mjs
+cp "$entry" "$FIXTURE/original.mjs"
+echo 'export {missing} from "./does-not-exist.mjs";' >>"$entry"
+ok "missing re-export refuses a bundle" bundle_rejected relative does-not-exist.mjs
+cp "$FIXTURE/original.mjs" "$entry"
+echo 'import "unlocked-package";' >>"$entry"
+ok "bare import outside the lock refuses a bundle" bundle_rejected bare "unlocked import"
+cp "$FIXTURE/original.mjs" "$entry"
+mv "$FIXTURE/cache" "$FIXTURE/cache.off"
+ok "missing Chromium revision refuses a bundle" bundle_rejected chromium chromium-
+mv "$FIXTURE/cache.off" "$FIXTURE/cache"
+echo "== verified release set"
+setup
+FAKE_HEAD=$SHA2 run_deploy "$SHA1"
+ok "mismatched checkout HEAD is refused" is "$RC" 2
+touch "$T/dirty"
+run_deploy "$SHA1"
+ok "tracked changes are refused" is "$RC" 2
+rm "$T/dirty" "$T/etc/core.json"
+run_deploy "$SHA1"
+pinned() {
+  local bundle=$T/rel/reach-worker.$1
+  [[ $(jq -r .worker_script "$T/etc/core.json") == "$bundle/worker-host/worker_main.mjs" &&
+     $(jq -r .worker_manifest_sha256 "$T/etc/core.json") == "$(sha256sum "$bundle/WORKER.json" | cut -d' ' -f1)" &&
+     $(cat "$T/rel/current-sha") == "$1" && -e $S/active.reach-core-dev.service ]]
+}
+ok "fresh install selects a pinned worker" pinned "$SHA1"
+restart_fixture() (
+  export RELEASE_DIR=$T/rel CONFIG_DIR=$T/etc SYSTEMCTL=$T/bin/systemctl INSTALL_OWNER=
+  source "$HERE/deploy-lib.sh"
+  "$SYSTEMCTL" stop "$CORE_UNIT" && "$SYSTEMCTL" start "$CORE_UNIT" &&
+    verify_loaded "$SHA1" "$(digest "$LIVE")" "$(jq -r .worker_manifest_sha256 "$LIVE")" >"$T/restart-log"
+)
+ok "restart locates the same worker and handshakes" restart_fixture
+printf ' ' >>"$T/etc/core.json"
+run_deploy "$SHA2"
+ok "manual configuration drift refused before switching" is "$RC" 6
+jq 'del(.worker_manifest_sha256)|.worker_script="/obsolete/shared/worker_main.mjs"' "$T/etc/core.json" >"$T/legacy-config"
+cat "$T/legacy-config" >"$T/etc/core.json"
+rm "$T/rel/config.$SHA1.sha256"
+mv "$T/rel/reach-worker.$SHA1" "$T/rel/not-installed"
+run_deploy "$SHA2"
+ok "unpinned shared worker upgraded to candidate" pinned "$SHA2"
+ok "legacy release rebuilt for safe fallback" test -f "$T/rel/reach-worker.$SHA1/WORKER.json"
+setup
+run_deploy "$SHA1"
+for fault in fail_start partial probe; do
+  touch "$T/$fault"
+  if [[ $fault == probe ]]; then
+    # Valid bundle and digest, but an actual negative handshake.
+    sed -i 's/payload.workerKind==="browser"/payload.workerKind==="invalid"/' "$FIXTURE/poc/worker-host/worker_main.mjs"
+    [[ ! -e $T/rel/reach-worker.$SHA2 ]] || mv "$T/rel/reach-worker.$SHA2" "$T/rel/before-probe"
+  fi
+  run_deploy "$SHA2"
+  ok "$fault fails the switch" is "$RC" 4
+  ok "$fault restores the previous verified set" pinned "$SHA1"
+  rm "$T/$fault"
+done
+sed -i 's/payload.workerKind==="invalid"/payload.workerKind==="browser"/' "$FIXTURE/poc/worker-host/worker_main.mjs"
+mv "$T/rel/reach-worker.$SHA2" "$T/rel/negative-handshake"
+mkdir "$T/rel/reach-worker.$SHA2"
+run_deploy "$SHA2"
+ok "partial bundle replaced on successful upgrade" pinned "$SHA2"
+echo current >"$T/core-state/marker"
+saved=$T/etc/core.json.pre-$SHA2
+cp "$saved" "$T/clean-config"
+printf ' ' >>"$saved"
+run_rollback --previous-release
+ok "rollback rejects changed saved config before stop" is "$RC" 6
+ok "refused rollback keeps the running set" pinned "$SHA2"
+cat "$T/clean-config" >"$saved"
+run_rollback --previous-release
+ok "explicit rollback verifies previous release" is "$RC" 0
+ok "rollback reselects the complete set" pinned "$SHA1"
+ok "rollback keeps current state" is "$(cat "$T/core-state/marker")" current
+bundle=$T/rel/reach-worker.$SHA1
+mv "$bundle" "$T/rel/missing"
+run_deploy "$SHA2"
+ok "missing previous bundle blocks switch" test "$RC" -ne 0
+mv "$T/rel/missing" "$bundle"
+for file in worker-host/worker_main.mjs WORKER.json; do
+  chmod u+w "$bundle/$file"
+  cp "$bundle/$file" "$T/original"
+  echo changed >>"$bundle/$file"
+  run_deploy "$SHA2"
+  ok "tamper detected in $file" test "$RC" -ne 0
+  cat "$T/original" >"$bundle/$file"
+done
+absent() { grep -rEq -- "$1" "${@:2}"; [[ $? == 1 ]]; }
+ok "no shared checkout in deploy" absent 'o14''-obs' "$ORIGINAL"
+ok "scripts never invoke state restoration" absent 'restore''-state' "$ORIGINAL"/{deploy,deploy-core,deploy-lib,rollback-core}.sh
 
 echo "== backup verification"
 setup

@@ -15,6 +15,19 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$HERE/deploy-lib.sh"
 
 take_lock
+if [[ ${1:-} == --previous-release ]]; then
+  [[ $(port_connections) -eq 0 && ! -e $E2E_MARKER ]] || die "busy; refusing rollback" 3
+  check_session_risk
+  previous_ready || die "previous set incompatible with current state; refusing rollback" 6
+  check_session_risk
+  [[ $(port_connections) -eq 0 && ! -e $E2E_MARKER ]] || die "busy after verification" 3
+  "$SYSTEMCTL" stop "$CORE_UNIT"
+  wait_stopped "$CORE_UNIT" || die "Core did not stop" 5
+  restore_previous
+  log "verified previous Core release restored"
+  exit 0
+fi
+[[ $# == 0 ]] || die "unknown rollback mode" 2
 # Never knowingly stop a healthy service to switch to a runtime which does
 # not share the durable intent history.
 if native_history_present; then
