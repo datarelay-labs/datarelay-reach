@@ -259,7 +259,8 @@ fn case_page(p: &Value, d: &Value) -> bool {
     let defaulted = p.get("from_created_at").is_none();
     let next = offset + rows.len() as u64;
     let more = next < total;
-    w["defaulted"] == defaulted
+    (!defaulted || offset == 0)
+        && w["defaulted"] == defaulted
         && (if defaulted {
             w["to_created_at"].as_u64().unwrap() - w["from_created_at"].as_u64().unwrap()
                 == 86400000
@@ -284,7 +285,9 @@ fn input_ok(op: &str, p: &Value) -> bool {
             ) && p
                 .get("offset")
                 .is_none_or(|n| n.as_u64().is_some_and(|v| v <= 100000))
-                && ((p.get("from_created_at").is_none() && p.get("to_created_at").is_none())
+                && ((p.get("from_created_at").is_none()
+                    && p.get("to_created_at").is_none()
+                    && p["offset"].as_u64().unwrap_or(0) == 0)
                     || case_bounds(p))
                 && p["selected_tenant_id"]
                     .as_str()
@@ -1772,6 +1775,21 @@ mod tests {
             "total":1,"offset":0,"has_more":false,"window":{"from_created_at":0,"to_created_at":86400000,"defaulted":true},
             "coverage":"tenant_filtered_window","completeness":"complete_for_window","execution_authority":"unverified"}});
         assert!(valid_result("internal.soc.selected_cases", p, &body));
+        let op = "internal.soc.selected_cases";
+        let mut page = json!({"selected_tenant_id":"tenant-a","offset":0});
+        assert!(input_ok(op, &page));
+        assert!(case_page(&page, &body["data"]));
+        page["offset"] = json!(1);
+        assert!(!input_ok(op, &page));
+        let mut later = body["data"].clone();
+        later["total"] = json!(2);
+        later["offset"] = json!(1);
+        assert!(!case_page(&page, &later));
+        for key in ["from_created_at", "to_created_at"] {
+            let mut partial = page.clone();
+            partial[key] = json!(1000);
+            assert!(!input_ok(op, &partial));
+        }
         body["data"]["reported_total"] = json!(500);
         assert!(!valid_result("internal.soc.selected_cases", p, &body));
         body["data"]

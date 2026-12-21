@@ -6572,6 +6572,29 @@ test("root selected SOC list and event pages require exact organization ownershi
    assert.deepEqual(result,{status:"OK",data:{selected_tenant_id:tenant,items:[],observed_count:0,total:0,
     offset:0,has_more:false,window:w,coverage:"tenant_filtered_window",completeness:"complete_for_window",execution_authority:"unverified"}});
   });
+  await t.test("continuation pins the first window even five hours later",async t=>{
+   const t0=1700000000000;
+   let now=t0;
+   t.mock.method(Date,"now",()=>now);
+   const rows=Array.from({length:50},(_,i)=>({...own,_id:"id-"+i,created_at:t0-i}));
+   const first=await list({cases:rows,total:51});
+   const {window:w,next_offset:offset,has_more}=first.data;
+   assert.deepEqual(w,{from_created_at:t0-86400000,to_created_at:t0,defaulted:true});
+   assert.equal(has_more,true);
+   assert.equal(offset,50);
+   assert.equal(lastPath,expectedPath(w,0));
+   now+=5*3600000;
+   const {from_created_at,to_created_at}=w;
+   const data={cases:[{...own,created_at:t0-50}],total:51};
+   const last=await list(data,{from_created_at,to_created_at,offset});
+   assert.equal(lastPath,expectedPath(w,offset));
+   assert.deepEqual(last.data.window,{from_created_at,to_created_at,defaulted:false});
+   assert.equal(last.data.offset,offset);
+   const before=reads;
+   for(const params of [{offset},{offset,from_created_at},{offset,to_created_at},{offset:1}])
+    assert.deepEqual(await list(data,params),{status:"INVALID_INPUT"});
+   assert.equal(reads,before);
+  });
   await t.test("explicit historical window and skip page through older cases",async()=>{
    const rows=Array.from({length:50},(_,i)=>({...own,_id:"id-"+i,created_at:2000-i}));
    const first=await list({cases:rows,total:51},bounds);
@@ -6603,8 +6626,8 @@ test("root selected SOC list and event pages require exact organization ownershi
    for(const data of [{cases:{},total:0},{cases:[],total:1},{cases:[own,own],total:2},
     {cases:Array.from({length:51},(_,i)=>({...own,_id:"id-"+i})),total:51}])
     assert.deepEqual(await list(data),{status:"UPSTREAM_ERROR"});
-   assert.deepEqual(await list({cases:[own],total:50},{offset:50}),{status:"UPSTREAM_ERROR"});
-   assert.deepEqual(await list({cases:[],total:50},{offset:50}),{status:"UPSTREAM_ERROR"});
+   assert.deepEqual(await list({cases:[own],total:50},{...bounds,offset:50}),{status:"UPSTREAM_ERROR"});
+   assert.deepEqual(await list({cases:[],total:50},{...bounds,offset:50}),{status:"UPSTREAM_ERROR"});
    assert.deepEqual(await list({cases:[{...own,org_id:"org-b"}],total:1}),{status:"FORBIDDEN"});
    for(const [code,status] of [[401,"AUTH_REQUIRED"],[403,"FORBIDDEN"],[404,"UPSTREAM_ERROR"],[422,"UPSTREAM_ERROR"],[500,"UPSTREAM_ERROR"]])
     assert.deepEqual(await list({cases:[],total:0},{},code),{status});

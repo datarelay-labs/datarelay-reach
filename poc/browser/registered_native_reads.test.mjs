@@ -1,3 +1,4 @@
+import {validCasePage,validCasePageInput} from "../native-api/soc_reads.mjs";
 import {aioRoster} from "./tenant_roster.fixture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -228,10 +229,12 @@ test("private selected query inventory pins per-call tenant and rejects substitu
 });
 
 test("selected case evidence rejects substituted tenant and completeness claims",async()=>{
+ let calls=0;
  const page={url:()=>origin};let phase="VERIFYING",mode="ok";
  const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,
   makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
   bindIdentity:()=>({inspectInventoryCandidate:async(op,args)=>{
+   calls++;
    assert.equal(op,"case.list");
    const tenant=args.selected_tenant_id;
    return {status:"OK",data:{selected_tenant_id:tenant,items:[{_id:"case",name:"Case",status:"New",severity:"Low",
@@ -240,6 +243,16 @@ test("selected case evidence rejects substituted tenant and completeness claims"
     coverage:"tenant_filtered_window",completeness:mode==="complete"?"complete":"complete_for_window",execution_authority:"unverified"}};
   }})});
  assert.equal(await carrier.attach(page),true);phase="AI";
+ for(const bounds of [{},{from_created_at:0},{to_created_at:2000}]){
+  const parameters={selected_tenant_id:"tenant-a",offset:1,...bounds};
+  assert.equal(validCasePageInput(parameters),false);
+  assert.equal((await carrier.execute(page,{operation:"internal.soc.selected_cases",parameters})).status,"INVALID_INPUT");
+ }
+ assert.equal(calls,0);
+ const data={items:[{}],offset:0,total:1,has_more:false,coverage:"tenant_filtered_window",
+  completeness:"complete_for_window",window:{from_created_at:0,to_created_at:86400000,defaulted:true}};
+ assert.equal(validCasePage({offset:0},data),true);
+ assert.equal(validCasePage({offset:1},{...data,offset:1,total:2}),false);
  const run=(extra={})=>carrier.execute(page,{operation:"internal.soc.selected_cases",parameters:{selected_tenant_id:"tenant-a",
   from_created_at:0,to_created_at:2000,offset:1,...extra}});
  assert.equal((await run()).status,"OK");

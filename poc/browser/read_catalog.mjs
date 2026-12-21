@@ -1843,7 +1843,7 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
           const now=Date.now(),defaulted=!Object.hasOwn(parameters,"from_created_at");
           const from=defaulted?now-86400000:parameters.from_created_at,to=defaulted?now:parameters.to_created_at;
           caseOffset=Object.hasOwn(parameters,"offset")?parameters.offset:0;
-          if(defaulted===Object.hasOwn(parameters,"to_created_at")||!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||
+          if((defaulted&&caseOffset!==0)||defaulted===Object.hasOwn(parameters,"to_created_at")||!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||
              from<0||from>to||to-from>31*86400000||to>now+60000||
              !Number.isSafeInteger(caseOffset)||caseOffset<0||caseOffset>100000)return {status:"INVALID_INPUT"};
           caseWindow={from_created_at:from,to_created_at:to,defaulted};
