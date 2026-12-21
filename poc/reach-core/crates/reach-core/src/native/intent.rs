@@ -1714,8 +1714,14 @@ impl ScheduleExecution<'_> {
         if body["status"] != "NATIVE_PLAN" {
             return match body["status"].as_str() {
                 Some(
-                    code @ ("AUTH_REQUIRED" | "UNSUPPORTED_BUILD" | "FORBIDDEN" | "CONFLICT"
-                    | "NOT_OBSERVED" | "REVISION_CHANGED" | "BROWSER_BUSY"
+                    code @ ("AUTH_REQUIRED"
+                    | "UNSUPPORTED_BUILD"
+                    | "OPERATION_UNAVAILABLE_ON_BUILD"
+                    | "FORBIDDEN"
+                    | "CONFLICT"
+                    | "NOT_OBSERVED"
+                    | "REVISION_CHANGED"
+                    | "BROWSER_BUSY"
                     | "INVALID_INPUT"),
                 ) => status(code),
                 _ => status("UPSTREAM_ERROR"),
@@ -4249,6 +4255,7 @@ pub(crate) fn validate_inspection(
                 *s,
                 "AUTH_REQUIRED"
                     | "UNSUPPORTED_BUILD"
+                    | "OPERATION_UNAVAILABLE_ON_BUILD"
                     | "FORBIDDEN"
                     | "CONFLICT"
                     | "NOT_OBSERVED"
@@ -4288,6 +4295,7 @@ pub(crate) fn validate_inspection(
                     *s,
                     "AUTH_REQUIRED"
                         | "UNSUPPORTED_BUILD"
+                        | "OPERATION_UNAVAILABLE_ON_BUILD"
                         | "FORBIDDEN"
                         | "NOT_OBSERVED"
                         | "REVISION_CHANGED"
@@ -4835,13 +4843,22 @@ mod tests {
             Kind::Dp,
             Some("fixture"),
         );
-        for (page, expected) in [("page", "UNSUPPORTED_BUILD"), ("other", "UPSTREAM_ERROR")] {
+        for (page, code, expected) in [
+            ("page", "UNSUPPORTED_BUILD", "UNSUPPORTED_BUILD"),
+            ("other", "UNSUPPORTED_BUILD", "UPSTREAM_ERROR"),
+            (
+                "page",
+                "OPERATION_UNAVAILABLE_ON_BUILD",
+                "OPERATION_UNAVAILABLE_ON_BUILD",
+            ),
+            ("other", "OPERATION_UNAVAILABLE_ON_BUILD", "UPSTREAM_ERROR"),
+        ] {
             let outcome = validate_inspection(
                 &site,
                 "page",
                 &json!({"operation":"query.saved.list"}),
                 PageOutcome::Done {
-                    body: json!({"status":"UNSUPPORTED_BUILD","data":"private"}),
+                    body: json!({"status":code,"data":"private"}),
                     pages: vec![page.into()],
                 },
             );

@@ -5,6 +5,7 @@ import * as catalog from "./read_catalog.mjs";
 
 const apac="https://poc-apac.stellarcyber.cloud",aio="https://aio.isoc.ooo";
 const sha=value=>createHash("sha256").update(value).digest("hex");
+const unavailable={message:"OPERATION_UNAVAILABLE_ON_BUILD"};
 const unsupported={message:"Unsupported product build"};
 test("closed build policy gates the serialized dispatcher before authentication",async t=>{
  const previous=globalThis.location,paths=[];
@@ -20,7 +21,7 @@ test("closed build policy gates the serialized dispatcher before authentication"
    approvedBuilds:catalog.approvedBuilds,...extra});
  };
  const deny=async(...args)=>{
-  await assert.rejects(run(...args),unsupported);
+  await assert.rejects(run(...args),args[0]==="72c8920"&&args[1]===apac?unavailable:unsupported);
   assert.deepEqual(paths,["/auth/build_hash"]);
  };
  for(const [value,origin] of [["1d34e22e",aio],["1d34e22e",apac],["72c8920",apac]]){
@@ -103,7 +104,7 @@ test("APAC selected case inventory refuses nested SER POST and keeps the next GE
  assert.equal(await carrier.attach(page),true);
  phase="AI";
  const run=()=>carrier.execute(page,{operation:"internal.soc.selected_case_inventory",parameters});
- assert.deepEqual(await run(),{status:"UNSUPPORTED_BUILD"});
+ assert.deepEqual(await run(),{status:"OPERATION_UNAVAILABLE_ON_BUILD"});
  assert.ok(requests.some(([,path])=>path==="/api/cases/case-1/alerts"));
  size=0;
  assert.equal((await run()).status,"OK");
@@ -186,7 +187,7 @@ test("APAC public SOC provenance permits only selected single-alert searches",as
  build="72c8920";
  const deny=async change=>{
   mutate=change;
-  assert.equal((await run()).status,"UNSUPPORTED_BUILD");
+  assert.equal((await run()).status,"OPERATION_UNAVAILABLE_ON_BUILD");
   assert.deepEqual(posts,[]);
  };
  for(const path of ["/api/asset_events/x","/api/asset_events?x=1","/api/cases","/api/Asset_events",
@@ -230,7 +231,43 @@ test("scoped Alert provenance cannot override origin or effect restrictions",asy
   await assert.rejects(catalog.browserRead({origin,approvedBuilds:catalog.approvedBuilds,
    op:{id:"alert.detail",method:"POST",path:"/api/asset_events"},field:"trusted_binding",
    expected:"fixture",binding:"a".repeat(64),strictSocInventory:true,scopedAlertRead:"soc.alert.detail",
-   parameters:{selected_tenant_id:"tenant-a",id:"a",index:"aella-ser-fixture"},...extra}),unsupported);
+   parameters:{selected_tenant_id:"tenant-a",id:"a",index:"aella-ser-fixture"},...extra}),origin===apac?unavailable:unsupported);
+  assert.deepEqual(paths,["/auth/build_hash"]);
+ }
+});
+
+test("mixed chart proof distinguishes approved read-only builds before authentication",async t=>{
+ const {browserChart}=await import("./native_chart_proof.mjs");
+ const previous=globalThis.location,paths=[];
+ t.after(()=>{globalThis.location=previous;});
+ t.mock.method(globalThis,"fetch",async path=>{
+  paths.push(path);
+  return Response.json({data:"72c8920"});
+ });
+ for(const origin of [apac,aio]){
+  globalThis.location={origin};
+  paths.length=0;
+  await assert.rejects(browserChart({origin,approvedBuilds:catalog.approvedBuilds,
+   role:"admin",action:"discover",custId:"fixture"}),origin===apac?unavailable:unsupported);
+  assert.deepEqual(paths,["/auth/build_hash"]);
+ }
+});
+
+test("an unreadable build reply is not reported as a build verdict",async t=>{
+ const previous=globalThis.location;
+ globalThis.location={origin:apac};
+ t.after(()=>{globalThis.location=previous;});
+ let response;
+ const paths=[];
+ t.mock.method(globalThis,"fetch",async path=>{paths.push(path);return response();});
+ const run=()=>catalog.browserRead({origin:apac,op:catalog.operation("auth.status"),
+  approvedBuilds:catalog.approvedBuilds});
+ // An expired sign-in or an unusable reply must stay distinct from both verdicts.
+ for(const reply of [()=>new Response(null,{status:401}),()=>new Response(null,{status:403}),
+  ()=>Response.json({data:null}),()=>Response.json({data:""}),()=>Response.json({data:"x".repeat(4097)})]){
+  paths.length=0;
+  response=reply;
+  await assert.rejects(run(),{message:"Build unavailable"});
   assert.deepEqual(paths,["/auth/build_hash"]);
  }
 });

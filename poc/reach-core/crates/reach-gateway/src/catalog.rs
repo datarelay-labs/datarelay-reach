@@ -622,6 +622,18 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_operation_has_no_login_action() {
+        let mut reply = json!({"status":"OPERATION_UNAVAILABLE_ON_BUILD"});
+        attach_error(&mut reply);
+        assert_eq!(
+            reply,
+            json!({"status":"OPERATION_UNAVAILABLE_ON_BUILD","error":{
+                "class":"operation_unavailable_on_build","retry":"never","next":"This operation is not available on this product build. Other approved read operations remain available."
+            }})
+        );
+    }
+
+    #[test]
     fn catalog_and_error_hashes_match_frozen_contract() {
         let frozen: Value = serde_json::from_str(include_str!(
             "../../../../mcp/contract/tool_catalog.snapshot.json"

@@ -616,6 +616,7 @@ pub(crate) async fn public_read(
                 Some(
                     "AUTH_REQUIRED"
                         | "UNSUPPORTED_BUILD"
+                        | "OPERATION_UNAVAILABLE_ON_BUILD"
                         | "FORBIDDEN"
                         | "CONFLICT"
                         | "NOT_OBSERVED"

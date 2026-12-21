@@ -463,6 +463,7 @@ test("a restore whose identity read threw names what kind of failure it was",asy
   ["page.evaluate: Error: Native upstream unavailable","proof_upstream"],
   ["page.evaluate: Error: Build unavailable","proof_build"],
   ["page.evaluate: Error: Unsupported product build","proof_build"],
+  ["page.evaluate: Error: OPERATION_UNAVAILABLE_ON_BUILD","proof_operation_unavailable"],
   ["page.evaluate: Execution context was destroyed, most likely because of a navigation","proof_navigated"],
   ["secret token abc","proof_error"]
  ];

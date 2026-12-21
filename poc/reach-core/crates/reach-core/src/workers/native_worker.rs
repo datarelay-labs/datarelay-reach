@@ -489,6 +489,7 @@ impl Workers {
                     Some("FORBIDDEN") => "FORBIDDEN",
                     Some("AUTH_REQUIRED") => "AUTH_REQUIRED",
                     Some("UNSUPPORTED_BUILD") => "UNSUPPORTED_BUILD",
+                    Some("OPERATION_UNAVAILABLE_ON_BUILD") => "OPERATION_UNAVAILABLE_ON_BUILD",
                     Some("DEADLINE_REACHED") => "DEADLINE_REACHED",
                     Some("BROWSER_BUSY") => "BROWSER_BUSY",
                     Some("ROUTE_UNAVAILABLE") => "ROUTE_UNAVAILABLE",
