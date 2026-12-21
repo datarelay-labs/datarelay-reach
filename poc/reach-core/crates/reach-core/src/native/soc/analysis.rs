@@ -884,12 +884,68 @@ pub(crate) fn original_evidence(p: &Value, body: &Value) -> Result<Value, &'stat
     )
 }
 
+// Enforce the public envelope before Worker dispatch. Evidence membership and
+// chronology still require the independently loaded receipts in package().
+fn public_reference(r: &EvidenceRef) -> bool {
+    bounded_text(&r.id, 256) && bounded_text(&r.index, 256)
+}
+
+fn public_assessment(a: &Assessment) -> bool {
+    let refs = |items: &[EvidenceRef]| items.len() <= 256 && items.iter().all(public_reference);
+    let strings =
+        |items: &[String], max| items.len() <= 256 && items.iter().all(|s| bounded_text(s, max));
+    bounded_text(&a.summary, 16384)
+        && a.confidence <= 100
+        && a.key_findings.len() <= 64
+        && a.key_findings
+            .iter()
+            .all(|f| bounded_text(&f.text, 4096) && refs(&f.evidence))
+        && refs(&a.supporting_evidence)
+        && strings(&a.mitre_attack, 256)
+        && bounded_text(&a.investigation_reasoning, 65536)
+        && bounded_text(&a.impact_assessment, 16384)
+        && a.timeline.len() <= 256
+        && a.timeline
+            .iter()
+            .all(|t| bounded_text(&t.description, 4096) && refs(&t.evidence))
+        && strings(&a.related_entities, 1024)
+        && strings(&a.recommended_actions, 4096)
+}
+
+// Serde also accepts positional arrays for structs. Analysis lists contain
+// only objects or strings, and named record fields must stay objects.
+fn named_records(v: &Value) -> bool {
+    match v {
+        Value::Object(fields) => fields.iter().all(|(key, value)| {
+            (!matches!(key.as_str(), "target" | "assessment" | "alert") || value.is_object())
+                && named_records(value)
+        }),
+        Value::Array(items) => items
+            .iter()
+            .all(|item| !item.is_array() && named_records(item)),
+        _ => true,
+    }
+}
+
 pub(crate) fn valid_public_analysis(v: &Value, tenant: &str) -> bool {
-    serde_json::from_value::<AgentAnalysis>(v.clone()).is_ok_and(|a| {
-        a.tenant_id == tenant
-            && a.proposed_tags.len() <= 32
-            && a.proposed_tags.iter().all(|t| bounded_text(t, 128))
-    })
+    v.is_object()
+        && named_records(v)
+        && AgentAnalysis::deserialize(v).is_ok_and(|a| {
+            a.tenant_id == tenant
+                && match &a.target {
+                    Target::Case { id } => super::valid_id(id),
+                    Target::Alert { alert } => public_reference(alert),
+                }
+                && bounded_text(&a.model, 256)
+                && bounded_text(&a.model_version, 256)
+                && public_assessment(&a.assessment)
+                && a.alerts.len() <= 256
+                && a.alerts.iter().all(|item| {
+                    public_reference(&item.alert) && public_assessment(&item.assessment)
+                })
+                && a.proposed_tags.len() <= 32
+                && a.proposed_tags.iter().all(|t| bounded_text(t, 128))
+        })
 }
 
 pub(crate) fn writeback_capabilities() -> Value {
@@ -3044,6 +3100,37 @@ mod tests {
             "alerts":[{"alert":reference("a"),"assessment":assessment("a")},{"alert":reference("b"),"assessment":assessment("b")}]});
         (p, result, analysis)
     }
+    #[test]
+    fn public_analysis_rejects_invalid_nested_parameters_before_dispatch() {
+        let (_, _, analysis) = fixture();
+        let receipt = json!({"id":"artifact","sha256":"a".repeat(64)});
+        let args = json!({"site_id":"s","page_id":"p","operation_id":"soc.analysis.admit",
+            "parameters":{"selected_tenant_id":"tenant-a","sources":[],"target":receipt,"analysis":analysis}});
+        let accepts = |a: &Value| crate::native::operation_input(a).is_some();
+        assert!(accepts(&args));
+        for key in args["parameters"].as_object().unwrap().keys() {
+            let mut missing = args.clone();
+            missing["parameters"].as_object_mut().unwrap().remove(key);
+            assert!(!accepts(&missing));
+        }
+        let mut extra = args.clone();
+        extra["parameters"]["extra"] = json!(true);
+        assert!(!accepts(&extra));
+        for (path, invalid) in [
+            ("/target/id", json!("bad/id")),
+            ("/alerts/0/alert", json!(["aella-ser-fixture", "a"])),
+            ("/model", json!("")),
+            ("/assessment/confidence", json!(101)),
+            ("/alerts/0/alert/id", json!("x".repeat(257))),
+            ("/alerts/0/assessment/summary", json!("")),
+            ("/alerts", json!(vec![analysis["alerts"][0].clone(); 257])),
+        ] {
+            let mut bad = args.clone();
+            *bad["parameters"]["analysis"].pointer_mut(path).unwrap() = invalid;
+            assert!(!accepts(&bad), "{path}");
+        }
+    }
+
     #[test]
     fn receipt_followup_derives_case_and_search_inputs_and_refuses_changed_rows() {
         let (p, r, _) = fixture();

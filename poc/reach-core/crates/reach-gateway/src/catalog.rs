@@ -493,6 +493,17 @@ mod tests {
     }
 
     #[test]
+    fn all_catalog_tools_have_object_inputs() {
+        for (profile, listed) in &CATALOG.profiles {
+            for tool in listed {
+                let name = tool["name"].as_str().unwrap();
+                let schema = &tool["inputSchema"];
+                assert_eq!(schema["type"], "object", "{profile}/{name}");
+            }
+        }
+    }
+
+    #[test]
     fn optional_preview_profiles_extend_only_the_reviewed_helper() {
         for (base, extended) in [
             (
@@ -504,6 +515,46 @@ mod tests {
             let ordinary = tools(base).unwrap();
             let native = tools(extended).unwrap();
             assert_eq!(native.len(), ordinary.len() + 2);
+            // CoreRuntime serves these two base/extended pairs. The frozen Node
+            // native profiles have a separate tool with the same name.
+            assert!(ordinary.iter().all(|t| t["name"] != "execute_operation"));
+            let operation = native
+                .iter()
+                .find(|t| t["name"] == "execute_operation")
+                .unwrap();
+            let schema = &operation["inputSchema"];
+            for key in ["oneOf", "anyOf", "allOf"] {
+                assert!(
+                    schema.get(key).is_none(),
+                    "{extended}/execute_operation/{key}"
+                );
+            }
+            assert_eq!(schema["additionalProperties"], false);
+            assert_eq!(
+                schema["required"],
+                json!(["site_id", "page_id", "operation_id", "parameters"])
+            );
+            assert_eq!(
+                schema["properties"]["parameters"],
+                json!({"type":"object","additionalProperties":true})
+            );
+            assert_eq!(
+                schema["properties"]["operation_id"]["enum"],
+                json!([
+                    "work.tenant.verify",
+                    "ath.inventory",
+                    "ath.detail",
+                    "ath.lifecycle",
+                    "soc.original_reference",
+                    "soc.case.list",
+                    "soc.case.inventory",
+                    "soc.alert.detail",
+                    "soc.case.evidence",
+                    "soc.analysis.admit",
+                    "soc.case.comment.plan",
+                    "soc.case.comment.write"
+                ])
+            );
             let preview = native
                 .iter()
                 .find(|t| t["name"] == "native_preview_query")

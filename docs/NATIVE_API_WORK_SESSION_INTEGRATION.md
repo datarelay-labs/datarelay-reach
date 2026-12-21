@@ -1,5 +1,7 @@
 # DataRelay Reach — Native API integration with work sessions (O-22, WS4)
 
+The Work tool `execute_operation` publishes a flat object schema because clients such as Claude may omit tools with conflicting top-level `oneOf` branches. Its description lists both evidence forms and the other operation parameters. Core validates each operation’s required fields, types and patterns and rejects unknown or extra inputs before Worker dispatch.
+
 ## O-23 future portal integration
 Native API-only and combined Browser/API capabilities use the existing compatible authenticated worker, never a second login/credential path by default. Preserve native account proof, tenant/revision/effect and O-22 fences; API-only need not expose Browser tools. Official API credentials are independent and future. See [O-23](PORTAL_AUTHENTICATION_CONTRACT.md). Active PR #98 is not modified by this documentation batch.
 

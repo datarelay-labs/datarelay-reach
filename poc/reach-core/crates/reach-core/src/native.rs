@@ -788,6 +788,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn public_operation_refusals_precede_page_and_soc_dispatch() {
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let fake = Fake::new(vec![dp.clone()])
+            .with_live(true, false, &dp)
+            .with_pages(&["p1"]);
+        let tenant = "a".repeat(32);
+        let watcher = "b".repeat(24);
+        let receipt = json!({"id":"artifact","sha256":"c".repeat(64)});
+        let mut rejected = Vec::new();
+        let args = |op: &str, mut p: Value| {
+            p["selected_tenant_id"] = json!(tenant);
+            json!({"site_id":dp.site_id,"page_id":"p1","operation_id":op,"parameters":p})
+        };
+        for (op, p) in [
+            ("work.tenant.verify", json!({})),
+            ("ath.inventory", json!({})),
+            ("ath.detail", json!({"id":watcher})),
+            ("ath.lifecycle", json!({"id":watcher,"desired_active":true})),
+            (
+                "soc.original_reference",
+                json!({"id":"a","index":format!("aella-ser-2026.12.17-{tenant}")}),
+            ),
+            ("soc.case.list", json!({})),
+            ("soc.case.inventory", json!({"id":"case"})),
+            (
+                "soc.alert.detail",
+                json!({"id":"a","index":"aella-ser-fixture"}),
+            ),
+            ("soc.case.evidence", json!({"id":"case"})),
+            (
+                "soc.case.evidence",
+                json!({"target":receipt,"sources":[receipt],"resume":true}),
+            ),
+            ("soc.case.comment.plan", json!({"analysis":receipt})),
+            ("soc.case.comment.write", json!({"plan":receipt})),
+        ] {
+            let mut valid = args(op, p);
+            assert!(operation_input(&valid).is_some(), "{op}");
+            for key in valid["parameters"].as_object().unwrap().keys() {
+                let mut missing = valid.clone();
+                missing["parameters"].as_object_mut().unwrap().remove(key);
+                rejected.push(missing);
+            }
+            valid["parameters"]["extra"] = json!(true);
+            rejected.push(valid);
+        }
+        rejected.extend([
+            args("unknown", json!({})),
+            args("internal.work.tenant.verify", json!({})),
+            args("ath.detail", json!({"id":"a".repeat(23)})),
+            args("ath.detail", json!({"id":"A".repeat(24)})),
+            args(
+                "ath.lifecycle",
+                json!({"id":watcher,"desired_active":true,"expected_revision":"g".repeat(64)}),
+            ),
+            args("soc.case.inventory", json!({"id":"bad/id"})),
+            args(
+                "soc.case.comment.write",
+                json!({"plan":receipt,"recover_only":1}),
+            ),
+            args(
+                "soc.case.comment.plan",
+                json!({"analysis":{"id":"a","sha256":"f".repeat(63)}}),
+            ),
+            args("soc.analysis.admit", json!({"target":receipt,"sources":[]})),
+        ]);
+        for bad in ["".into(), "bad/id".into(), "a".repeat(129), "root".into()] {
+            let mut a = args("work.tenant.verify", json!({}));
+            a["parameters"]["selected_tenant_id"] = json!(bad);
+            rejected.push(a);
+        }
+        for a in rejected {
+            assert!(operation_input(&a).is_none(), "{a}");
+            let reply = public_read("execute_operation", &fake, &test_scope(), a, bounds()).await;
+            // Fake's SOC entry returns ROUTE_UNAVAILABLE if reached.
+            assert_eq!(result(reply)["status"], "INVALID_INPUT");
+        }
+        assert!(fake.world.lock().unwrap().page_calls.is_empty());
+    }
+
+    #[tokio::test]
     async fn generic_public_unknown_page_and_unreviewed_input_never_dispatch() {
         let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
         let web = site("Web", "https://web.example", Kind::Generic, None);
