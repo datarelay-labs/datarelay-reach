@@ -1,3 +1,4 @@
+import {aioRoster,invalidRosters} from "../browser/tenant_roster.fixture.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {bindNativeIdentity} from "./bound_identity.mjs";
@@ -580,4 +581,17 @@ test("selected SOC bound proof preserves exact composite SER identity and explic
  mode="normal";
  assert.equal((await proof.inspectInventoryCandidate("case.detail",{...page,include_source:false})).status,"INVALID_INPUT");
  assert.equal((await proof.inspectInventoryCandidate("event.search",{selected_tenant_id:tenant,start:0,end:2000,limit:10,offset:0})).status,"OK");
+});
+
+test("AIO bound roster projects only ordinary tenants",async()=>{
+ let items=aioRoster.data;
+ const b=bindNativeIdentity({
+  status:async()=>({authenticated:true}),
+  identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:"a".repeat(64)}),
+  inspectTenants:async()=>({status:"OK",data:{items,completeness:"unverified"}})
+ },"fixture");
+ assert.deepEqual(await b.inspectTenantCandidate(),{status:"OK",data:{items:items.slice(1),completeness:"unverified"}});
+ for(items of invalidRosters)assert.deepEqual(await b.inspectTenantCandidate(),{status:"UPSTREAM_ERROR"});
+ for(const selected_tenant_id of ["","root","all","all-tenants","root_tenant"])
+  assert.deepEqual(await b.inspectTenantCandidate({selected_tenant_id}),{status:"INVALID_INPUT"});
 });

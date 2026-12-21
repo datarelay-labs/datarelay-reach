@@ -1,3 +1,4 @@
+import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
@@ -27,7 +28,24 @@ test("human frames and input are owner-scoped and the server revokes before hand
    const get=(route,owner)=>fetch(url+"/"+route,{headers:owner?{"x-fixture-owner":owner}:{}});
    const post=(route,owner,body,source=origin)=>fetch(url+"/"+route,{method:"POST",
      headers:{"x-fixture-owner":owner,origin:source,"content-type":"application/json"},body:JSON.stringify(body)});
-   assert.equal((await get("","owner-b")).status,404);
+   const unknown=url.replace(lease.id,"00000000-0000-4000-8000-000000000000");
+   for(const route of ["","favicon.svg"]){
+     const denied=await get(route,"owner-b");
+     const missing=await fetch(unknown+"/"+route,{headers:{"x-fixture-owner":"owner-a"}});
+     assert.equal(denied.status,404);
+     assert.equal(missing.status,404);
+     const text=await denied.text();
+     assert.equal(text,await missing.text());
+     if(!route){
+       assert.match(text,/이 로그인 링크는 만료되었거나 사용할 수 없습니다/);
+       assert.match(text,/DataRelay Reach 주소\(fixture\.invalid\)/);
+       assert.doesNotMatch(text,/<script/);
+     }
+   }
+   const icon=await get("favicon.svg","owner-a");
+   assert.equal(icon.status,200);
+   assert.match(icon.headers.get("content-type"),/^image\/svg\+xml/);
+   assert.deepEqual(Buffer.from(await icon.arrayBuffer()),readFileSync(new URL("../reach-core/portal-ui/assets/brand/reach-favicon.svg",import.meta.url)));
    const viewer=await get("","owner-a");
    assert.equal(viewer.status,200);
    assert.match(viewer.headers.get("content-security-policy"),/frame-ancestors 'none'/);

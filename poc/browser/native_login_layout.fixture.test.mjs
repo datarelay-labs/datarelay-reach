@@ -148,3 +148,18 @@ test("the disclosure follows actual clipping across the mobile breakpoint",async
  await toggle.waitFor();
  assert.equal(await toggle.getAttribute("aria-expanded"),"false");
 });
+
+for(const width of [360,1280]){
+ test(`Reach brand and cancellation notice at ${width}px`,async t=>{
+  const {view}=await viewerFixture(t,{width,height:850,generic:true,siteOrigin:longOrigin,isMobile:width===360});
+  await view.locator("#tabs").waitFor();
+  assert.ok(await view.locator("#brand svg").isVisible());
+  assert.ok(await view.locator("#bar").evaluate(bar=>bar.scrollWidth<=bar.clientWidth&&bar.getBoundingClientRect().right<=innerWidth));
+  await view.locator("#cancel").click();
+  await view.locator("#notice").waitFor();
+  assert.ok(await view.locator("#notice svg").isVisible());
+  const line=await view.locator("#address-warning").innerText();
+  assert.ok(line.includes(new URL(view.url()).host));
+  assert.match(line,/브라우저 주소창.*로고만으로는/);
+ });
+}

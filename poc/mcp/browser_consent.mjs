@@ -1,3 +1,4 @@
+import {brand} from "./native_login_view.mjs";
 // Browser-only connection approval. Never a DP login or authentication
 // substitute: the existing trusted controller and native proof remain mandatory.
 import express from "express";
@@ -154,7 +155,8 @@ export function createBrowserConsent({resource,lookupClient,callbackAllowed,regi
    try{link=returned?null:loginLink(member);}catch{link=null;}
    if(typeof link==="string"&&link.startsWith(origin+"/native-login/"))return res.status(302).set("Location",link).end();
    const head='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="1"><title>DataRelay Reach</title>';
-   return res.status(200).type("html").send(returned?head+"<h1>Sign-in complete</h1><p>Finishing the connection to your assistant. This page continues automatically; keep this tab open.</p>"
+   if(returned)res.set("Content-Security-Policy",res.get("Content-Security-Policy")+"; img-src 'self'");
+   return res.status(200).type("html").send(returned?head+brand+"<h1>Sign-in complete</h1><p>Finishing the connection to your assistant. This page continues automatically; keep this tab open.</p>"
      :head+"<h1>Preparing your DP sign-in</h1><p>This page continues automatically to your DP sign-in. Keep this tab open.</p>");
  }
  const router=express.Router();

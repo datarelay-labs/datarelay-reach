@@ -356,11 +356,11 @@
         "cache-control": "no-store",
         "referrer-policy": "same-origin",
         "x-content-type-options": "nosniff",
-        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; img-src 'self'",
         "content-type": "text/html; charset=utf-8"
       },
       "cookies": [],
-      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><meta http-equiv=\"refresh\" content=\"0;url=/native-login/site-add?request=22222222-3333-4444-5555-666666666666&amp;b=1\"><h1>Opening the sign-in</h1><p><a href=\"/native-login/site-add?request=22222222-3333-4444-5555-666666666666&amp;b=1\">Continue</a></p>"
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><link rel=\"icon\" type=\"image/svg+xml\" href=\"/native-login/member/assets/reach-favicon.svg\"><svg viewBox=\"0 0 48 42\" width=\"48\" height=\"42\" role=\"img\" aria-label=\"DataRelay Reach logo\">\n<title>DataRelay Reach</title>\n\n<g class=\"reach-mark\" stroke=\"#0d9488\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\"><rect x=\"2\" y=\"3\" width=\"44\" height=\"36\" rx=\"5\"/><path d=\"M2 13h44M10 8h2m4 0h2m4 0h2M12 24h14m-14 7h10\"/><path d=\"m30 20 10 8-5 1-2 5z\"/></g>\n</svg><meta http-equiv=\"refresh\" content=\"0;url=/native-login/site-add?request=22222222-3333-4444-5555-666666666666&amp;b=1\"><h1>Opening the sign-in</h1><p><a href=\"/native-login/site-add?request=22222222-3333-4444-5555-666666666666&amp;b=1\">Continue</a></p>"
     },
     "sign_in_form": {
       "status": 200,
@@ -368,11 +368,11 @@
         "cache-control": "no-store",
         "referrer-policy": "same-origin",
         "x-content-type-options": "nosniff",
-        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; img-src 'self'",
         "content-type": "text/html; charset=utf-8"
       },
       "cookies": [],
-      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><h1>Sign in to continue</h1><p>Sign in with your own member name and invitation code.</p><form method=\"post\" action=\"/native-login/member/session\"><input type=\"hidden\" name=\"next\" value=\"/native-login/site-add?request=22222222-3333-4444-5555-666666666666\"><label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter the target site's password on this page.</p>"
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><link rel=\"icon\" type=\"image/svg+xml\" href=\"/native-login/member/assets/reach-favicon.svg\"><svg viewBox=\"0 0 48 42\" width=\"48\" height=\"42\" role=\"img\" aria-label=\"DataRelay Reach logo\">\n<title>DataRelay Reach</title>\n\n<g class=\"reach-mark\" stroke=\"#0d9488\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\"><rect x=\"2\" y=\"3\" width=\"44\" height=\"36\" rx=\"5\"/><path d=\"M2 13h44M10 8h2m4 0h2m4 0h2M12 24h14m-14 7h10\"/><path d=\"m30 20 10 8-5 1-2 5z\"/></g>\n</svg><h1>Sign in to continue</h1><p>Sign in with your own member name and invitation code.</p><form method=\"post\" action=\"/native-login/member/session\"><input type=\"hidden\" name=\"next\" value=\"/native-login/site-add?request=22222222-3333-4444-5555-666666666666\"><label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter the target site's password on this page.</p>"
     },
     "foreign": {
       "status": 404,
@@ -400,14 +400,14 @@
         "cache-control": "no-store",
         "referrer-policy": "same-origin",
         "x-content-type-options": "nosniff",
-        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; img-src 'self'",
         "content-type": "text/html; charset=utf-8"
       },
       "cookies": [
         "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=60",
         "__Host-isoc_member=<opaque>; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=60"
       ],
-      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><h1>Site could not be opened</h1><p>The site did not answer in time. It may be slow or briefly down. Your saved sign-in is kept; try again shortly.</p><p><a href=\"/native-login/site-add?site_id=11111111-2222-3333-4444-555555555555&amp;workspace=22222222-3333-4444-5555-666666666666\">Try again</a></p>"
+      "body": "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title><link rel=\"icon\" type=\"image/svg+xml\" href=\"/native-login/member/assets/reach-favicon.svg\"><svg viewBox=\"0 0 48 42\" width=\"48\" height=\"42\" role=\"img\" aria-label=\"DataRelay Reach logo\">\n<title>DataRelay Reach</title>\n\n<g class=\"reach-mark\" stroke=\"#0d9488\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" fill=\"none\"><rect x=\"2\" y=\"3\" width=\"44\" height=\"36\" rx=\"5\"/><path d=\"M2 13h44M10 8h2m4 0h2m4 0h2M12 24h14m-14 7h10\"/><path d=\"m30 20 10 8-5 1-2 5z\"/></g>\n</svg><h1>Site could not be opened</h1><p>The site did not answer in time. It may be slow or briefly down. Your saved sign-in is kept. <a href=\"/native-login/site-add?site_id=11111111-2222-3333-4444-555555555555&amp;workspace=22222222-3333-4444-5555-666666666666\">Try again</a>.</p><p lang=\"ko\">이 화면의 주소가 DataRelay Reach 주소(gateway.example.test)인지 브라우저 주소창에서 직접 확인하세요. 로고만으로는 이 화면이 진짜인지 알 수 없습니다.</p>"
     },
     "opened": {
       "status": 303,

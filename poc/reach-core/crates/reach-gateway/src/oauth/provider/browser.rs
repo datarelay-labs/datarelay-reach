@@ -466,12 +466,24 @@ fn continue_flight(
     {
         return redirect(StatusCode::FOUND, &url, None);
     }
+    continuation_page(returned)
+}
+
+fn continuation_page(returned: bool) -> Response {
     let body = if returned {
         "<h1>Sign-in complete</h1><p>Finishing the connection to your assistant. This page continues automatically; keep this tab open.</p>"
     } else {
         "<h1>Preparing your DP sign-in</h1><p>This page continues automatically to your DP sign-in. Keep this tab open.</p>"
     };
-    html(StatusCode::OK, None, format!("{REFRESH_HEAD}{body}"))
+    if returned {
+        crate::viewer::allow_favicon(html(
+            StatusCode::OK,
+            None,
+            format!("{REFRESH_HEAD}{}{body}", crate::viewer::brand()),
+        ))
+    } else {
+        html(StatusCode::OK, None, format!("{REFRESH_HEAD}{body}"))
+    }
 }
 
 fn member_cookie(mut reply: Response, cookie: Option<HeaderValue>) -> Response {
@@ -560,4 +572,29 @@ fn redirect(status: StatusCode, location: &str, callback: Option<&str>) -> Respo
         (status, [(header::LOCATION, location)]).into_response(),
         callback,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn oauth_returned_page_keeps_refresh_and_finishing_text() {
+        let page = continuation_page(true);
+        assert!(page.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .ends_with("; img-src 'self'"));
+        let body = String::from_utf8(
+            axum::body::to_bytes(page.into_body(), 16384)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(body.starts_with(REFRESH_HEAD));
+        assert!(body.contains(crate::viewer::brand()));
+        assert!(body
+            .contains("<h1>Sign-in complete</h1><p>Finishing the connection to your assistant."));
+    }
 }

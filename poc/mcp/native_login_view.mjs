@@ -1,3 +1,33 @@
+import {readFileSync} from "node:fs";
+
+const brandAsset=name=>readFileSync(new URL("../reach-core/portal-ui/assets/brand/"+name,import.meta.url),"utf8");
+export const favicon=brandAsset("reach-favicon.svg");
+// Inline styles are blocked by the viewer CSP. Keep the geometry and use
+// presentation attributes for scriptless pages, plus view.css for dark mode.
+export const symbol=brandAsset("reach-symbol.svg").trim()
+  .replace(' xmlns="http://www.w3.org/2000/svg"',"")
+  .replace(/<style>.*?<\/style>/s,"")
+  .replace('aria-labelledby="t"','aria-label="DataRelay Reach logo"')
+  .replace(' id="t"',"")
+  .replace('class="m"','class="reach-mark" stroke="#0d9488"');
+export const brand='<link rel="icon" type="image/svg+xml" href="/native-login/member/assets/reach-favicon.svg">'+symbol;
+export const siteReasons={
+  AUTH_REQUIRED:"Sign-in is required.",
+  LIMIT_EXCEEDED:"The connection limit has been reached.",
+  OUTCOME_UNKNOWN:"Reach could not confirm the result of the last request.",
+  SITE_BUSY:"The site is busy.",
+  SITE_UNAVAILABLE:"The site is unavailable.",
+  VIEWER_UNAVAILABLE:"The sign-in viewer is unavailable.",
+  CONNECT_VIA_ASSISTANT:"This site requires a connection from your assistant."
+};
+export const addressWarning="이 화면의 주소가 DataRelay Reach 주소(REACH_HOST)인지 브라우저 주소창에서 직접 확인하세요. 로고만으로는 이 화면이 진짜인지 알 수 없습니다.";
+export const expiredHtml=`<!doctype html><html lang="ko"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DataRelay Reach · Browser sign-in</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+${symbol}<h1>이 로그인 링크는 만료되었거나 사용할 수 없습니다</h1>
+<p>AI 채팅에서 새 로그인 링크를 요청하세요</p><p>${addressWarning}</p></html>`;
+
 // Fixed viewer assets. The authenticated human sees the native sign-in page.
 // The script retains no frame, login input, or credential history.
 export const viewerHeartbeatMs=15000;
@@ -7,9 +37,10 @@ export const loginHtml=`<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DataRelay Reach \u2013 Stellar Cyber sign-in</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="stylesheet" href="view.css">
 <header id="bar">
-  <span id="brand"><svg role="img" aria-label="DataRelay Reach logo" viewBox="0 0 24 24" width="22" height="22" focusable="false"><path d="M12 2 4 5.5v6c0 5 3.4 8.6 8 10.5 4.6-1.9 8-5.5 8-10.5v-6z" fill="#1f6feb"/><path d="m8.2 12.4 2.7 2.7 5-5.6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="brand-name">DataRelay Reach</span></span>
+  <span id="brand">${symbol}<span id="brand-name">DataRelay Reach</span></span>
   <h1>Stellar Cyber sign-in</h1>
   <span id="address">
     <span id="target" hidden></span>
@@ -35,13 +66,19 @@ export const loginHtml=`<!doctype html>
   <p id="hint">This is the Stellar Cyber sign-in page. Only you can see and control it; your assistant never sees this screen.</p>
 </main>
 <section id="notice" hidden>
+  ${symbol}
   <h2 id="notice-title"></h2>
   <p id="notice-text"></p>
+  <p id="address-warning" lang="ko" hidden></p>
 </section>
 <script src="view.js"></script>
 </html>`;
 
 export const genericLoginHtml=loginHtml
+  .replace(/<title>.*?<\/title>/,"<title>DataRelay Reach · Browser sign-in</title>")
+  .replace("<h1>Stellar Cyber sign-in</h1>","<h1>DataRelay Reach · Browser sign-in</h1>")
+  .replace('<span id="brand-name">DataRelay Reach</span>',"")
+  .replace('<main id="work">','<main id="work"><p id="guidance" lang="ko">대상 사이트 화면에서 직접 로그인하세요. 비밀번호나 인증 코드는 AI 채팅에 입력하지 마세요. 로그인 후 Return control을 누르세요.</p>')
   .replaceAll("Stellar Cyber sign-in","Web application sign-in")
   .replace("This is the Web application sign-in page.","Check the sign-in tab\u2019s origin before entering credentials.")
   .replace("Waiting for Stellar Cyber to confirm sign-in.","Waiting for the approved page to load.")
@@ -55,11 +92,17 @@ export const loginCss=`
 [hidden] { display: none !important; }
 html, body { height: 100%; }
 body { margin: 0; display: flex; flex-direction: column; }
-#bar { flex: none; display: flex; align-items: center; gap: .75rem; padding: .35rem .75rem; border-bottom: 1px solid #8886; }
+#bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; padding: .35rem .75rem; border-bottom: 1px solid #8886; }
 #brand { display: inline-flex; align-items: center; gap: .4rem; font-weight: 700; font-size: .95rem; white-space: nowrap; padding-right: .75rem; border-right: 1px solid #8886; }
-#brand svg { flex: none; display: block; }
-/* Narrow windows keep the whole bar for the target address, the state and Return control. */
-@media (max-width: 760px) { #brand { display: none; } }
+#brand svg { width: 26px; height: auto; flex: none; display: block; }
+@media (prefers-color-scheme: dark) { .reach-mark { stroke: #2dd4bf; } }
+#guidance { flex: none; margin: .4rem .75rem; font-size: .85rem; line-height: 1.4; }
+#notice { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  #brand-name { display: none; }
+  #brand { padding: 0; border: none; }
+  #bar { flex-wrap: wrap; }
+}
 #bar h1 { margin: 0; font-size: .9rem; font-weight: 600; white-space: nowrap; }
 #target, #tab-origin { max-width: 40ch; padding: .1rem .5rem; border: 1px solid #8886; border-radius: 4px; font: .85rem ui-monospace,monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #address { display: flex; align-items: center; gap: .4rem; min-width: 0; }
@@ -68,7 +111,7 @@ body { margin: 0; display: flex; flex-direction: column; }
 #address-toggle { flex: none; font-size: .8rem; padding: .3rem; }
 #tab-choices, #tabs { min-width: 0; max-width: 100%; font-size: .85rem; }
 #tab-choices { max-width: min(100%, 18rem); overflow-wrap: anywhere; }
-#state { flex: 1; min-width: 0; display: flex; gap: .75rem; font-size: .85rem; }
+#state { flex: 1 1 12rem; min-width: 0; display: flex; gap: .75rem; font-size: .85rem; }
 #state > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #work { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #stage { position: relative; flex: 1; min-height: 0; overflow: hidden; display: flex; justify-content: center; align-items: flex-start; }
@@ -99,6 +142,7 @@ button, input { font: inherit; padding: .35rem .65rem; }
   #address-toggle { max-width: 6rem; }
   #bar #address-toggle { white-space: normal; }
   #bar h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #bar:has(#tab-origin) h1 { white-space: normal; }
   #return { flex: none; margin-left: auto; min-height: 44px; }
   #address { order: 1; flex: 0 0 100%; }
   #target, #tab-origin {
@@ -212,7 +256,11 @@ function scheduleViewport() {
 function resized() { fit(); scheduleViewport(); }
 window.addEventListener("resize",resized);
 if (typeof ResizeObserver !== "undefined") new ResizeObserver(resized).observe(stage);
-function notice(title,text) {
+function notice(title,text,returned=false) {
+  const warning = document.getElementById("address-warning");
+  warning.hidden = !GENERIC || returned;
+  if (!warning.hidden) warning.textContent = ${JSON.stringify(addressWarning)}.replace("REACH_HOST",location.host);
+  if (GENERIC && returned && !CONTINUE) document.getElementById("notice").lang = "ko";
   bar.hidden = true;
   document.getElementById("work").hidden = true;
   document.getElementById("notice-title").textContent = title;
@@ -327,7 +375,7 @@ async function connect() {
       const response = await fetch("stream",{cache:"no-store",signal:request.signal});
       if ((response.status === 404 || response.status === 403) && !returning) {
         stop("");
-        notice("This sign-in session has ended","Go back to your assistant and connect again to start a new sign-in.");
+        notice("This sign-in session has ended",GENERIC ? "AI 채팅에서 새 로그인 링크를 요청하세요" : "Go back to your assistant and connect again to start a new sign-in.");
         return;
       }
       if (response.ok && response.body) {
@@ -370,7 +418,7 @@ async function deliver(action) {
       const headers = {"Content-Type":"application/json"};
       if (viewerStream) headers["X-ISOC-Viewer-Stream"] = viewerStream;
       const response = await fetch("input",{method:"POST",headers,body:JSON.stringify(inputAction)});
-      if (response.status === 404) { stop(""); notice("This sign-in session has ended","Go back to your assistant and connect again to start a new sign-in."); return false; }
+      if (response.status === 404) { stop(""); notice("This sign-in session has ended",GENERIC ? "AI 채팅에서 새 로그인 링크를 요청하세요" : "Go back to your assistant and connect again to start a new sign-in."); return false; }
       if (response.ok) {
         if (action.kind === "compose") return true;
         if (action.kind === "move") {
@@ -662,7 +710,11 @@ submit.addEventListener("click",async()=>{
   stop("");
   if (returned) {
     status.textContent = "";
-    notice(GENERIC ? "Browser control returned" : "Sign-in complete",CONTINUE ? "Your connection is being finished. This tab continues to your assistant automatically; keep it open until then." : GENERIC ? "You can return to your assistant and close this tab." : "You are signed in. Go back to your assistant: you can close this tab.");
+    if (GENERIC && !CONTINUE) {
+      notice("브라우저 제어권이 반환됐습니다","이 탭을 닫고 AI 채팅으로 돌아가세요",true);
+    } else {
+      notice(GENERIC ? "Browser control returned" : "Sign-in complete",CONTINUE ? "Your connection is being finished. This tab continues to your assistant automatically; keep it open until then." : "You are signed in. Go back to your assistant: you can close this tab.",true);
+    }
     if (CONTINUE) location.assign(CONTINUE);
   } else {
     status.textContent = "";

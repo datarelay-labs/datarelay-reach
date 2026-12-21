@@ -12,6 +12,24 @@ for (const name of files) {
   assert.ok(validate(model), name + JSON.stringify(validate.errors));
   assert.doesNotMatch(JSON.stringify(model), /"(?:cookie|token|access_token|refresh_token|resume)"\s*:/i, name);
   if (model.page === "applications") {
+    for (const card of model.cards.filter(c => c.sections[0]?.kind === "Desktop target")) {
+      const {sessions = [], forms = []} = card.sections[1];
+      const waiting = sessions.filter(s => ["none","disconnected"].includes(s.state));
+      assert.equal(forms.length, waiting.length, name);
+      for (const session of waiting) {
+        assert.match(session.login_generation, /^[0-9]{1,20}$/);
+        const matches = forms.filter(f => f.fields.some(x => x.name === "work" && x.value === session.work_id));
+        assert.equal(matches.length, 1, name);
+        const [form] = matches;
+        assert.equal(form.method, "post");
+        assert.equal(form.action, "/native-login/member/portal");
+        assert.equal(form.fields.length, 6);
+        assert.deepEqual(Object.fromEntries(form.fields.map(f => [f.name, f.value])), {
+          id:card.id.slice(8), generation:session.login_generation, work:session.work_id,
+          site:"", action:"login", surface:"desktop",
+        });
+      }
+    }
     for (const card of model.cards.filter(c => c.id?.startsWith("site-"))) {
       const [registration, authentication] = card.sections;
       assert.ok(registration.kind && registration.engines && authentication.auth, name);
@@ -50,6 +68,7 @@ for (const name of files) {
         for (const session of block.sessions ?? []) {
           assert.ok(Number.isSafeInteger(session.created_ms));
           assert.ok(!block.lines.join(" ").includes(session.work_id));
+          if (model.page !== "applications") assert.equal(session.login_generation, undefined);
           if (model.page === "target") {
             for (const form of block.forms ?? [])
               assert.equal(form.fields.find(f=>f.name === "work").value,session.work_id);

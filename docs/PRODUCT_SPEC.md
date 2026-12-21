@@ -92,7 +92,7 @@ A: the three report workflows in TEST_PLAN: Docs search/read/source/illustration
 
 | ID | Requirement | Observable behavior |
 |---|---|---|
-| RDP-FR-01 | Native target access | Select an owner-defined Windows RDP endpoint using `desktop_list` and `desktop_login`; approved transport including DataRelay Link where applicable; no Chromium, Guacamole or guacd in RDP execution. |
+| RDP-FR-01 | Native target access | Select an owner-defined Windows RDP endpoint using `desktop_list` and `desktop_login`; approved transport including DataRelay Link where applicable; no Chromium or other RDP engine in RDP execution; IronRDP is the only supported Native RDP engine. |
 | RDP-FR-02 | Authentication | Human-only NLA/native credentials; Windows native permissions; no secret export to AI/logs. |
 | RDP-FR-03 | Control | Same-session explicit hand-back, human takeover and stop/revoke; exclusive input ownership; no local-device takeover. |
 | RDP-FR-04 | Interaction | Mouse/click/double-click/drag/scroll, keyboard/chords, Unicode and supported IME; truthful result, no uncertain-write replay. |
@@ -101,6 +101,6 @@ A: the three report workflows in TEST_PLAN: Docs search/read/source/illustration
 | RDP-FR-07 | Lifecycle | Member/target isolation, bounded resource cleanup, disconnect/reconnect, supported continuity; explicit AUTH_REQUIRED when needed, no password replay. |
 | RDP-FR-08 | Transport | Strict TLS/NLA and verified endpoint identity; untrusted/changed certificates rejected according to existing trust policy. |
 | RDP-FR-09 | Client and scale | Single MCP, shared identity and artifacts, and a separate desktop target catalog; actual ChatGPT and Claude, ten authenticated concurrent users. |
-| RDP-FR-10 | Replacement | No Guacamole-specific runtime, config, dependency, fallback or obsolete dedicated tests/docs in target. Preserve generic Web and historical evidence. |
+| RDP-FR-10 | Single engine | IronRDP is the only Native RDP engine: no other RDP engine runtime, provider switch, config, dependency, fallback or obsolete dedicated tests/docs in target. Preserve generic Web and historical evidence. |
 
 RDP is a native desktop/visual surface, not a DOM browser. No invented semantic controls or business readback; report frame changes or unknown. AI owns reasoning and report authoring.

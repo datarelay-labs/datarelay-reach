@@ -55,6 +55,8 @@ The native lane stays product-specific and the Universal Browser stays neutral: 
 | Core restart | Work sessions move to the next generation; a lane must not keep any operation state across it, and a call admitted before the restart answers `work_session_ended`. |
 | New OAuth connection | Cannot use the old connection's work sessions (`work_session_forbidden`); it opens its own. |
 
+On AIO 7.0.0 (build `1d34e22e`), the observed `GET /api/tenants?fields=cust_name,cust_id` response contained four ordinary tenants and one exact `{"cust_name":"root_tenant","cust_id":""}` row. The native roster excludes that DP root row from listing and selection. A duplicate or extended root row fails validation. Membership establishes neither roster completeness nor authorization.
+
 ## 5. Conditions for calling WS4 done
 
 All of these on the exact PR #98 candidate that adopts the interface, not on this repository alone:

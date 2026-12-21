@@ -25,6 +25,7 @@ export type Work = {
   client?: Client;
 };
 export type DesktopSession = {
+  login_generation?: string;
   created_ms: number;
   client?: Client;
   work_label: string;

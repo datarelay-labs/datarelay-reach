@@ -132,6 +132,42 @@ async fn node_route_vectors() {
         )
         .unwrap();
     let app = axum::Router::new().nest("/native-login", viewer.router());
+    let mut denied = Vec::new();
+    for (id, owner) in [
+        (lease.id, "owner-b"),
+        (uuid::Uuid::nil(), "owner-a"),
+        (lease.id, "owner-a"),
+    ] {
+        for action in ["", "favicon.svg"] {
+            let request = Request::builder()
+                .uri(format!("/native-login/{id}/{action}"))
+                .header("x-fixture-owner", owner)
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            let admitted = id == lease.id && owner == "owner-a";
+            assert_eq!(response.status(), if admitted { 200 } else { 404 });
+            let content_type = response.headers()["content-type"].clone();
+            let body = to_bytes(response.into_body(), 100_000).await.unwrap();
+            if !admitted {
+                if action.is_empty() {
+                    let html = std::str::from_utf8(&body).unwrap();
+                    assert!(html.contains("이 로그인 링크는 만료되었거나 사용할 수 없습니다"));
+                    assert!(html.contains("DataRelay Reach 주소(fixture.invalid)"));
+                    assert!(!html.contains("<script"));
+                }
+                denied.push(body);
+            } else if !action.is_empty() {
+                assert_eq!(content_type, "image/svg+xml; charset=utf-8");
+                assert_eq!(
+                    body.as_ref(),
+                    include_bytes!("../../../portal-ui/assets/brand/reach-favicon.svg")
+                );
+            }
+        }
+    }
+    assert_eq!(denied[..2], denied[2..]);
     let vectors: Vec<Value> =
         serde_json::from_str(include_str!("../../../contract/viewer_vectors.json")).unwrap();
     for (index, case) in vectors.into_iter().enumerate() {

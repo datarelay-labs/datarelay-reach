@@ -104,7 +104,7 @@ for (const change of [{account:""},{account:"x".repeat(257)},{sessions:[{}]},
   invalid.push({...overview,readiness:[{...overview.readiness[0],...change}]});
 test("schema", () => {
   const validate = new Ajv().compile(json("model.schema.json"));
-  assert.equal(fixtures.length, 32);
+  assert.equal(fixtures.length, 36);
   for (const [name, m] of fixtures)
     assert.ok(validate(m), name + JSON.stringify(validate.errors));
   for (const m of invalid) assert.equal(validate(m), false);
@@ -240,6 +240,11 @@ async function checkIdentities(p,items,page) {
       assert.equal(await row.getByText("Human control",{exact:true}).count(),0);
       const data = await row.locator("form").evaluate(f => Object.fromEntries(new FormData(f)));
       assert.deepEqual([data.work,data.id,data.generation],[id,c.title.endsWith("Office")?"office":"studio",id[3]]);
+    } else if (page === "sessions" && d && !b.work) {
+      assert.ok(visible.includes(d.work_label + ": Connected · Human has control"));
+      const diagnostics = row.locator("details:not(.reach-menu)");
+      assert.deepEqual(await diagnostics.locator("dt").allTextContents(), ["Started","State","Control"]);
+      assert.deepEqual((await diagnostics.locator("dd").allTextContents()).slice(1), [d.state,d.control]);
     } else if (b.work) {
       const human = id[3] === "1" || id[3] === "3";
       assert.equal(await row.getByText("Human control",{exact:true}).count(),Number(human));
@@ -277,6 +282,47 @@ async function checkAuthentication(detail) {
   return note;
 }
 
+async function checkDesktopDetail(detail, app) {
+  const {sessions, forms = []} = app.sections[1];
+  const panel = detail.locator(".reach-panel");
+  assert.equal(await panel.locator(":scope > *").count(), 2);
+  assert.equal(await panel.locator("header .reach-pill").count(), 1);
+  assert.equal(await panel.locator("details,h3").count(), 0);
+  assert.doesNotMatch(await panel.innerText(), /Work ID|State|Control: none|Alias|Registration|Authentication|Requested account|Engines|Origin|[a-f0-9]{32}/i);
+  const body = panel.locator("section");
+  const rows = body.locator(":scope > div");
+  assert.equal(await rows.count(), sessions.length);
+  if (!sessions.length) assert.equal(await body.innerText(), "연결된 세션 없음");
+  const names = new Set();
+  const expected = [];
+  for (const [i, session] of sessions.entries()) {
+    const row = rows.nth(i);
+    const name = await row.locator(":scope > span").first().innerText();
+    if (sessions.filter(x => x.work_label === session.work_label).length > 1) {
+      assert.ok(name.startsWith(session.work_label + " · started "));
+      const time = await row.evaluate((_, ms) => new Intl.DateTimeFormat("en-GB", {
+        hourCycle:"h23", timeStyle:"medium"
+      }).format(ms), session.created_ms);
+      assert.ok(name.includes(time));
+    } else assert.equal(name, session.work_label);
+    assert.ok(!names.has(name));
+    names.add(name);
+    const waiting = ["none","disconnected"].includes(session.state);
+    const holder = {human:"Human has control", ai:"AI has control"}[session.control];
+    const words = [name, waiting ? "Sign in" : holder].filter(Boolean);
+    assert.equal((await row.innerText()).replace(/\s+/g," "), words.join(" "));
+    assert.equal(await row.locator("form").count(), Number(waiting));
+    if (!waiting) continue;
+    assert.equal(await row.locator("button").innerText(), "Sign in");
+    const post = await row.locator("form").evaluate(f => Object.fromEntries(new FormData(f)));
+    assert.deepEqual(post, {id:app.id.slice(8), generation:session.login_generation,
+      work:session.work_id, site:"", action:"login", surface:"desktop"});
+    expected.push(forms.find(f => f.fields.some(x => x.name === "work" && x.value === session.work_id)));
+  }
+  assert.equal(expected.length, forms.length);
+  return expected;
+}
+
 async function checkApplications(p, m, width) {
   const apps = m.cards.filter(c => c.sections[0]?.title === "Registration");
   const list = p.locator(".reach-master"), detail = p.locator(".reach-detail");
@@ -291,6 +337,13 @@ async function checkApplications(p, m, width) {
     return checkForms(p,m,shared);
   }
   assert.equal(await detail.isVisible(), width >= 768);
+  if (apps.length === 1 && apps[0].sections[0].kind === "Desktop target") {
+    await links.first().click();
+    assert.equal(await detail.locator("h2").innerText(), "Office");
+    const posts = await checkDesktopDetail(detail, apps[0]);
+    await geometry(p);
+    return checkForms(p, m, [...shared, ...posts]);
+  }
   if (width >= 768) {
     assert.equal(await detail.locator("h2").innerText(), apps[1].title);
     const left = await list.boundingBox(), right = await detail.boundingBox();
@@ -305,11 +358,11 @@ async function checkApplications(p, m, width) {
     assert.equal(new URL(p.url()).searchParams.get("app"), id);
     assert.equal(await list.isVisible(), width >= 768);
     assert.equal(await detail.locator("h2").innerText(), app.title.replace(/^IronRDP · /,""));
-    assert.deepEqual(await detail.locator("h3").allTextContents(), app.sections.map(s => s.title));
+    assert.deepEqual(await detail.locator("h3").allTextContents(), app.sections[0].kind === "Desktop target" ? [] : app.sections.map(s => s.title));
     assert.equal(await detail.locator("input:visible,textarea:visible,.dr-button--danger:visible").count(), 0);
     const [r,a,w] = app.sections;
     assert.equal(await p.locator("h1").count(),1);
-    assert.equal(await detail.locator("form:has(input[name=action][value=login])").count(),r.kind === "Desktop target" ? 0 : 1);
+    assert.equal(await detail.locator("form:has(input[name=action][value=login])").count(),r.kind === "Desktop target" ? (a.forms ?? []).length : 1);
     const expected = [...shared];
     if (r.forms) {
       assert.equal(await p.locator("#"+app.id+" [data-auth]").getAttribute("data-auth"), a.auth);
@@ -344,10 +397,7 @@ async function checkApplications(p, m, width) {
       }
       assert.equal(await detail.locator(".reach-menu .dr-button--danger").count(), 3);
     }
-    if (a.sessions) {
-      await checkDesktop(detail.locator("section").filter({hasText:"Authentication"}),a.sessions[0],"authentication");
-      await checkDesktop(detail.locator("section").filter({has:p.locator("h3:text-is('Work')")}),a.sessions[0],"work");
-    }
+    if (r.kind === "Desktop target") expected.push(...await checkDesktopDetail(detail, app));
     await hygiene(p);
     await geometry(p);
     await checkForms(p,m,expected);
@@ -530,6 +580,37 @@ test("Chromium", async (t) => {
   const url = "http://127.0.0.1:" + server.address().port;
   for (const width of [360, 390, 430, 768, 1024, 1280, 2576]) {
     await p.setViewportSize({ width, height: 840 });
+    if ([360,1280].includes(width)) await t.test("Desktop login joins by Work and generation " + width, async () => {
+      model = json("fixtures/applications-desktop-waiting.json");
+      const block = model.cards[0].sections[1];
+      const first = block.sessions[0];
+      const second = {...first, work_id:"ws_" + "b".repeat(32), login_generation:"8"};
+      block.sessions.push(second);
+      const formFor = (work, generation) => {
+        const form = structuredClone(block.forms[0]);
+        form.fields.find(f => f.name === "work").value = work;
+        form.fields.find(f => f.name === "generation").value = generation;
+        return form;
+      };
+      const valid = formFor(second.work_id, "8");
+      block.forms = [valid, formFor(first.work_id,"6"), formFor("unrelated","7"), block.forms[0]];
+      await p.goto(url + "/?app=desktop-office");
+      const rows = p.locator(".reach-detail section > div");
+      await rows.first().waitFor();
+      assert.equal(await rows.count(), 2);
+      for (const [i, session] of block.sessions.entries()) {
+        const row = rows.nth(i);
+        assert.ok((await row.innerText()).includes(" · " + session.work_id.slice(-6)));
+        const fields = await row.locator("form").evaluate(f => Object.fromEntries(new FormData(f)));
+        assert.deepEqual([fields.work,fields.generation],[session.work_id,session.login_generation]);
+      }
+      block.forms.pop();
+      await p.reload();
+      await rows.first().waitFor();
+      assert.equal(await rows.first().locator("form").count(), 0);
+      assert.equal(await rows.last().locator("form").count(), 1);
+      await geometry(p);
+    });
     await t.test("Unknown application status " + width, async () => {
       model = structuredClone(applications);
       model.cards[0].sections[1].auth = "future";

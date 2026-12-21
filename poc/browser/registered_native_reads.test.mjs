@@ -1,3 +1,4 @@
+import {aioRoster} from "./tenant_roster.fixture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
@@ -628,10 +629,34 @@ test("private work tenant proof uses explicit roster only and rejects invalid se
  });
  const run=parameters=>carrier.execute(page,{operation:"internal.work.tenant.verify",parameters});
  assert.equal(await carrier.attach(page),true);phase="AI";
- for(const parameters of [{},{selected_tenant_id:"root"},{selected_tenant_id:"all-tenants"},{selected_tenant_id:"tenant-a",extra:true}])
+ for(const parameters of [{},...["","all","root_tenant"].map(selected_tenant_id=>({selected_tenant_id})),{selected_tenant_id:"root"},{selected_tenant_id:"all-tenants"},{selected_tenant_id:"tenant-a",extra:true}])
    assert.equal((await run(parameters)).status,"INVALID_INPUT");
  assert.equal(calls.length,0);
  assert.deepEqual((await run({selected_tenant_id:"tenant-a"})).data,{selected_tenant_id:"tenant-a",role:"root",source:"native_roster",authorization:"unverified"});
  phase="HUMAN";assert.equal((await run({selected_tenant_id:"tenant-a"})).status,"AUTH_REQUIRED");
  assert.equal(calls.length,1);
+});
+
+test("AIO work.tenant.verify reads the bound native roster",async()=>{
+ let phase="VERIFYING";
+ const page={url:()=>origin,evaluate:(fn,args)=>fn(args)};
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  assert.equal(options.method,"GET");
+  if(url==="/auth/build_hash")return Response.json({data:"1d34e22e"});
+  if(url==="/auth/is_authenticated")return Response.json({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return Response.json({data:{name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"}});
+  assert.equal(url,"/api/tenants?fields=cust_name,cust_id");
+  return Response.json(aioRoster);
+ };
+ try{
+  assert.equal(await carrier.attach(page),true);
+  phase="AI";
+  const run=selected_tenant_id=>carrier.execute(page,{operation:"internal.work.tenant.verify",parameters:{selected_tenant_id}});
+  const selected_tenant_id=aioRoster.data[4].cust_id;
+  assert.deepEqual(await run(selected_tenant_id),{status:"OK",data:{selected_tenant_id,role:"root",source:"native_roster",authorization:"unverified"}});
+  assert.equal((await run("missing")).status,"NOT_OBSERVED");
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });

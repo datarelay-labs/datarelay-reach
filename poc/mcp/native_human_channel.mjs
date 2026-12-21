@@ -4,7 +4,7 @@
 // half (screencast, input, tabs, viewport, readiness, return) is the viewer driver (browser/viewer_driver.mjs), which A1-2c runs
 // inside the Browser Worker.
 import express from "express";
-import {genericLoginHtml,loginCss,loginHtml,loginScriptFor,viewerHeartbeatMs} from "./native_login_view.mjs";
+import {favicon,expiredHtml,genericLoginHtml,loginCss,loginHtml,loginScriptFor,viewerHeartbeatMs} from "./native_login_view.mjs";
 import {createViewerDriverHost} from "../browser/viewer_driver.mjs";
 import {randomUUID} from "node:crypto";
 
@@ -121,17 +121,18 @@ export function createNativeHumanChannel({origin,authorizeOwner,continueUrl=null
      // Both causes answer the same 404; a bounded, identifier-free note tells them apart in the journal.
      // Only ids shaped like a lease count, so scanners and typos cannot use up the budget.
      if(leaseShape.test(req.params.id)&&missNotes<32){missNotes++;note(active.has(req.params.id)?"lease_not_admitted":"lease_unknown");}
-     return res.sendStatus(404);
+     return res.status(404).type("html").send(expiredHtml.replace("REACH_HOST",browserOrigin.host));
    }
    if(!req.path.endsWith("/"))return res.redirect(308,req.baseUrl+"/"+req.params.id+"/");
    res.set("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'; base-uri 'none'; "+
-     "connect-src 'self'; img-src blob:; script-src 'self'; style-src 'self'; form-action 'none'");
+     "connect-src 'self'; img-src 'self' blob:; script-src 'self'; style-src 'self'; form-action 'none'");
    return res.type("html").send(entry.generic?genericLoginHtml:loginHtml);
  });
  router.get("/:id/view.js",async(req,res)=>{
    const entry=await admitted(req);
    return entry?res.type("js").send(entry.secondary?secondaryLoginScript:entry.generic?genericLoginScript:loginScript):res.sendStatus(404);
  });
+ router.get("/:id/favicon.svg",async(req,res)=>await admitted(req)?res.type("image/svg+xml").send(favicon):res.sendStatus(404));
  router.get("/:id/view.css",async(req,res)=>await admitted(req)?res.type("css").send(loginCss):res.sendStatus(404));
  router.get("/:id/ready",async(req,res)=>{
    if(req.get("sec-fetch-site")&&req.get("sec-fetch-site")!=="same-origin")return res.sendStatus(403);

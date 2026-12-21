@@ -86,7 +86,7 @@ export async function viewerVectors() {
   }
 
   try {
-    for (const route of ["/", "/view.js", "/view.css", "/ready", "/tabs", "/stream"]) {
+    for (const route of ["/", "/view.js", "/view.css", "/favicon.svg", "/ready", "/tabs", "/stream"]) {
       await record("GET", route, {});
       await record("GET", route, {"x-fixture-owner": "owner-b"});
       await record("GET", route, {"x-fixture-owner": owner}, null, "unknown");
@@ -101,7 +101,7 @@ export async function viewerVectors() {
       await record("POST", route, {origin, "x-fixture-owner": owner, ...json}, JSON.stringify({fixture: "x".repeat(12288)}));
       await record("POST", route, {origin, "x-fixture-owner": owner, ...json}, "{}");
     }
-    for (const route of ["", "/", "/view.js", "/view.css", "/ready", "/tabs", "/stream"]) {
+    for (const route of ["", "/", "/view.js", "/view.css", "/favicon.svg", "/ready", "/tabs", "/stream"]) {
       await record("GET", route, {"x-fixture-owner": owner});
     }
     for (const route of ["/ready", "/tabs", "/stream"]) {

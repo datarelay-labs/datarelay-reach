@@ -202,7 +202,7 @@ Authority: the only execution order and exit conditions. Scope is PROJECT_CHARTE
 
 ## O-12 — Direct Native RDP replacement (owner decision 2026-12-12)
 
-Supersedes optional-provider evaluation and BR06 deferral. Directly replace the old RDP architecture; no interim Guacamole development, dual providers or fallback. The sole main implementer finishes the current coherent Web stability unit and continues existing Rev20 Web acceptance and this replacement in roadmap order. Independent RDP PoC is evidence only.
+Supersedes optional-provider evaluation and BR06 deferral. Directly replace the old RDP architecture; no interim engine, dual providers or fallback. The sole main implementer finishes the current coherent Web stability unit and continues existing Rev20 Web acceptance and this replacement in roadmap order. Independent RDP PoC is evidence only.
 
 | Unit | Work and exit |
 |---|---|

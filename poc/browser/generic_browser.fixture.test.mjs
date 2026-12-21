@@ -447,7 +447,7 @@ test("G05 generic binding hands back a live browser without DP identity endpoint
   await human.addCookies([{name:"owner",value:"owner-a",url:origin}]);
   const view=await human.newPage(),url=origin+"/native-login/"+lease.id+"/";
   await view.goto(url);
-  await view.getByRole("heading",{name:"Web application sign-in"}).waitFor();
+  await view.getByRole("heading",{name:"DataRelay Reach · Browser sign-in"}).waitFor();
   await view.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0);
   const returned=view.waitForResponse(response=>response.url()===url+"return");
   await view.getByRole("button",{name:"Return control"}).click();

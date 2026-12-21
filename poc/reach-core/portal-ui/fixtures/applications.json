@@ -1187,7 +1187,44 @@
               "work_label": "Report",
               "state": "none",
               "control": "none",
-              "created_ms": 1797580800000
+              "created_ms": 1797580800000,
+              "login_generation": "7"
+            }
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "studio"
+                },
+                {
+                  "name": "generation",
+                  "value": "7"
+                },
+                {
+                  "name": "work",
+                  "value": "abcd1234-1234-4321-9876-123456789abc"
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                },
+                {
+                  "name": "surface",
+                  "value": "desktop"
+                }
+              ],
+              "submit": {
+                "label": "Sign in",
+                "variant": "primary"
+              }
             }
           ]
         },
@@ -1223,7 +1260,44 @@
               "state": "disconnected",
               "control": "none",
               "login": "link_pending",
-              "created_ms": 1797580800000
+              "created_ms": 1797580800000,
+              "login_generation": "7"
+            }
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "office"
+                },
+                {
+                  "name": "generation",
+                  "value": "7"
+                },
+                {
+                  "name": "work",
+                  "value": "abcd1234-1234-4321-9876-123456789abc"
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                },
+                {
+                  "name": "surface",
+                  "value": "desktop"
+                }
+              ],
+              "submit": {
+                "label": "Sign in",
+                "variant": "primary"
+              }
             }
           ]
         },

@@ -1,3 +1,4 @@
+import {brand,addressWarning,siteReasons} from "./native_login_view.mjs";
 import express from "express";
 import {randomUUID} from "node:crypto";
 import {canonicalSiteOrigin} from "./dp_target.mjs";
@@ -18,12 +19,19 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
  };
  const unreachable=result=>result?.status==="SITE_UNAVAILABLE"&&OPEN_FAILURE_CAUSES.includes(result.cause);
  const retryLink=(siteId,scope)=>path+"?site_id="+siteId+(scope?"&workspace="+scope:"");
- const couldNotOpen=(res,cause,again)=>page(res,"<h1>Site could not be opened</h1><p>"+escape(openFailureMessage(cause))+"</p>"+
-  (again&&TRANSIENT_OPEN_FAILURES.includes(cause)?'<p><a href="'+escape(again)+'">Try again</a></p>':""),TRANSIENT_OPEN_FAILURES.includes(cause)?503:400);
+ const linkPage=(res,body,status=200)=>page(res,brand+body,status,false,true);
+ const warning=()=>'<p lang="ko">'+addressWarning.replace("REACH_HOST",escape(new URL(origin).host))+'</p>';
+ const couldNotOpen=(res,cause,again)=>{
+  const transient=TRANSIENT_OPEN_FAILURES.includes(cause);
+  let detail=escape(openFailureMessage(cause));
+  if(cause==="address_refused")detail+=" Check the registered address.";
+  if(again&&transient)detail=detail.replace(/(; try|\. Try) again shortly\.$/u,"")+'. <a href="'+escape(again)+'">Try again</a>.';
+  return linkPage(res,"<h1>Site could not be opened</h1><p>"+detail+"</p>"+warning(),transient?503:400);
+ };
  const drafts=new Map(),validating=new Set();
  function current(req,res){
   const member=session(req);
-  if(!member)page(res,'<h1>Member sign-in required</h1><p><a href="/native-login/member/">Sign in</a>, then reopen the site request.</p>',401);
+  if(!member)linkPage(res,'<h1>Member sign-in required</h1><p><a href="/native-login/member/">Sign in</a>, then reopen the site request.</p>'+warning(),401);
   return member;
  }
  // Registered sites: the link an assistant hands over opens the target site's sign-in itself. The member console
@@ -38,9 +46,9 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
   const owner=session(req);
   if(owner)return {owner,key,value:req.query[key],scope};
   const target=path+"?"+key+"="+req.query[key]+(scope?"&workspace="+scope:"");
-  if(req.query.b!=="1")page(res,'<meta http-equiv="refresh" content="0;url='+escape(target)+'&amp;b=1">'+
+  if(req.query.b!=="1")linkPage(res,'<meta http-equiv="refresh" content="0;url='+escape(target)+'&amp;b=1">'+
    '<h1>Opening the sign-in</h1><p><a href="'+escape(target)+'&amp;b=1">Continue</a></p>');
-  else page(res,'<h1>Sign in to continue</h1><p>Sign in with your own member name and invitation code.</p>'+
+  else linkPage(res,'<h1>Sign in to continue</h1><p>Sign in with your own member name and invitation code.</p>'+
    '<form method="post" action="/native-login/member/session">'+hidden("next",escape(target))+
    '<label>Member <input name="member" autocomplete="username" required></label> '+
    '<label>Invitation code <input name="code" type="password" autocomplete="off" required></label> <button>Sign in</button></form>'+
@@ -48,8 +56,8 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
   return null;
  }
  const refusalReasons=new Set(["AUTH_REQUIRED","LIMIT_EXCEEDED","OUTCOME_UNKNOWN","SITE_BUSY","SITE_UNAVAILABLE","VIEWER_UNAVAILABLE"]);
- const unavailable=(res,reason)=>page(res,"<h1>Site unavailable</h1><p>"+reason+"</p>",409);
- const ready=(res,site)=>page(res,"<h1>"+escape(site.alias)+" is already signed in</h1><p>"+escape(site.origin)+
+ const unavailable=(res,reason)=>linkPage(res,"<h1>Site unavailable</h1><p>"+siteReasons[reason]+" ("+reason+")</p><p lang=\"ko\">AI 채팅에서 새 로그인 링크를 요청하세요</p>"+warning(),409);
+ const ready=(res,site)=>linkPage(res,"<h1>"+escape(site.alias)+" is already signed in</h1><p>"+escape(site.origin)+
   "</p><p>Your assistant can continue now. You can close this tab.</p>");
  async function openTicket(req,res,owner,request,scope,directSite){
   const showCurrent=async id=>{

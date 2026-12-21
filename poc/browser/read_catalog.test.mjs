@@ -1,3 +1,4 @@
+import {aioRoster,invalidRosters} from "./tenant_roster.fixture.mjs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
@@ -58,6 +59,46 @@ test("native tenant candidate projects the actual fixed list contract, never arb
   const count=calls;
   await assert.rejects(browserRead({...args,op:{...args.op,path:"/api/tenants?cust_id=other"}}));
   assert.equal(calls,count);assert.throws(()=>operation("tenant.list"));
+ }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
+
+test("AIO roster",async t=>{
+ const origin="https://fixture.invalid",path="/api/tenants?fields=cust_name,cust_id";
+ const sha=v=>createHash("sha256").update(v).digest("hex");
+ let identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"},body=aioRoster;
+ const args=(id)=>({origin,op:{id:"tenant.list",path,method:"GET"},field:"trusted_binding",
+  expected:identity.name,denial:false,buildDigest:sha("fixture-build"),
+  binding:sha(JSON.stringify([identity.user_id,identity.name,identity.user_role,identity.org_id??null,identity.cust_id??null])),
+  parameters:{selected_tenant_id:id}});
+ const response=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+ const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
+ globalThis.location={origin};
+ globalThis.fetch=async(url,options)=>{
+  assert.equal(options.method,"GET");
+  if(url==="/auth/build_hash")return response({data:"fixture-build"});
+  if(url==="/auth/is_authenticated")return response({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser"){
+   return response({data:identity});
+  }
+  assert.equal(url,path);return response(body);
+ };
+ try{
+  const id=aioRoster.data[4].cust_id;
+  const list=()=>browserRead({...args(id),parameters:null});
+  await t.test("list",async()=>assert.deepEqual(await list(),{status:"OK",data:{items:aioRoster.data.slice(1),completeness:"unverified"}}));
+  await t.test("selection",async()=>assert.deepEqual(await browserRead(args(id)),{status:"OK",data:{selected_tenant_id:id,role:"root",source:"native_roster",authorization:"unverified"}}));
+  await t.test("absent",async()=>assert.deepEqual(await browserRead(args("missing")),{status:"NOT_OBSERVED"}));
+  await t.test("reserved",async()=>{
+   for(const value of ["","root","all","all-tenants","root_tenant"])
+    assert.deepEqual(await browserRead(args(value)),{status:"INVALID_INPUT"});
+  });
+  await t.test("malformed",async()=>{
+   for(const data of invalidRosters){
+    body={data};
+    assert.deepEqual(await list(),{status:"UPSTREAM_ERROR"});
+    assert.deepEqual(await browserRead(args(id)),{status:"UPSTREAM_ERROR"});
+   }
+  });
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 
@@ -6441,7 +6482,7 @@ test("root selected query inventory classifies shared and selected rows, refuses
 test("selected lab query preserves flat AND, multivalue and tenant detail ownership",async()=>{
  const origin="https://fixture.invalid",identity={name:"fixture",user_id:"fixture-id",user_role:"root",org_id:"org-a"};
  const sha=v=>createHash("sha256").update(v).digest("hex");
- const tenant="tenant-a",path="/api/queries",conditions={modifier:"and",conditions:[{caseSensitive:false,field:"event_type",op:"==",type:"string",value:["lab-a","lab-b"]}]};
+ const tenant=aioRoster.data[4].cust_id,path="/api/queries",conditions={modifier:"and",conditions:[{caseSensitive:false,field:"event_type",op:"==",type:"string",value:["lab-a","lab-b"]}]};
  const query={id:"q1",name:"Lab",cust_id:tenant,type:"query",conditions,data:{description:"Lab only"},
   metadata:{data_source:["aella-ser-*"],lookups:[],query:"fixture DSL"}};
  let mode="ok",ownerReads=0;
@@ -6453,7 +6494,7 @@ test("selected lab query preserves flat AND, multivalue and tenant detail owners
    if(url==="/auth/build_hash")return reply({data:"fixture-build"});
    if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
    if(url==="/auth/getcurrentuser")return reply({data:identity});
-   if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[{cust_id:tenant,cust_name:"Lab"}]});
+   if(url==="/api/tenants?fields=cust_name,cust_id")return reply(aioRoster);
    if(url==="/api/tenants/"+tenant){ownerReads++;return reply({data:{cust_id:tenant,org_id:mode==="foreign"||mode==="drift"&&ownerReads>1?"org-b":"org-a"}});}
    if(url===path+"?cust_id="+tenant)return reply({data:[query]});
    assert.equal(url,path+"/q1");return reply({data:mode==="unknown-data"?{...query,data:{description:"Lab only",other:true}}:query});
