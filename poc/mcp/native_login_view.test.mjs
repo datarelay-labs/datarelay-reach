@@ -1,17 +1,18 @@
+import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {runInNewContext} from "node:vm";
 import {loginHtml,genericLoginHtml,loginScript,loginScriptFor} from "./native_login_view.mjs";
 
-function viewer(inputStatus=503){
+function viewer(inputStatus=503,script=loginScript){
  const nodes=new Map(),requests=[];
  const element=id=>{
    if(!nodes.has(id))nodes.set(id,{dataset:{},events:{},value:"",removeAttribute(){},addEventListener(name,fn){this.events[name]=fn;}});
    return nodes.get(id);
  };
- const context={document:{getElementById:element},window:{addEventListener(){}},setTimeout,clearTimeout,AbortController,
+ const context={location:{host:"reach.example:8443"},document:{getElementById:element},window:{addEventListener(){}},setTimeout,clearTimeout,AbortController,
    fetch:async(path,options)=>{requests.push([path,options?.body]);return {ok:path!=="input",status:path==="input"?inputStatus:204};}};
- runInNewContext(loginScript.replace(/void connect\(\);\nvoid checkReadiness\(\);/u,""),context);
+ runInNewContext(script.replace(/void connect\(\);\nvoid checkReadiness\(\);/u,""),context);
  return {element,requests,returnControl:element("return").events.click};
 }
 
@@ -177,10 +178,32 @@ test("the Enter that ends an input-method composition is not also sent to the pr
 test("native and generic login viewers expose the Reach product brand",()=>{
  for(const html of [loginHtml,genericLoginHtml]){
   assert.match(html,/<title>DataRelay Reach/);
-  assert.match(html,/<span id="brand-name">DataRelay Reach<\/span>/);
+  const source=readFileSync(new URL("../reach-core/portal-ui/assets/brand/reach-symbol.svg",import.meta.url),"utf8");
+  const paths=value=>Array.from(value.matchAll(/<path d="([^"]+)"/gu),m=>m[1]);
+  assert.ok(paths(source).length);
+  for(const section of [html.split("</header>")[0],html.split('<section id="notice"')[1]])assert.deepEqual(paths(section),paths(source));
+  assert.ok(html.includes('<link rel="icon" type="image/svg+xml" href="favicon.svg">'));
   assert.match(html,/aria-label="DataRelay Reach logo"/);
   assert.doesNotMatch(html,/ISOC MCP/);
  }
  assert.match(loginHtml,/Stellar Cyber sign-in/);
- assert.match(genericLoginHtml,/Web application sign-in/);
+ assert.match(loginHtml,/<span id="brand-name">DataRelay Reach<\/span>/);
+ assert.ok(genericLoginHtml.includes("<title>DataRelay Reach · Browser sign-in</title>"));
+ assert.ok(genericLoginHtml.includes("<h1>DataRelay Reach · Browser sign-in</h1>"));
+ assert.ok(genericLoginHtml.includes('<p id="guidance" lang="ko">대상 사이트 화면에서 직접 로그인하세요. 비밀번호나 인증 코드는 AI 채팅에 입력하지 마세요. 로그인 후 Return control을 누르세요.</p>'));
+ assert.doesNotMatch(loginScriptFor(null,true),/innerHTML/);
+});
+
+test("generic hand-back only confirms return and cancellation identifies the Reach host",async()=>{
+ const script=loginScriptFor(null,true);
+ const {element,returnControl}=viewer(204,script);
+ await returnControl();
+ assert.equal(element("notice-title").textContent,"브라우저 제어권이 반환됐습니다");
+ assert.equal(element("notice-text").textContent,"이 탭을 닫고 AI 채팅으로 돌아가세요");
+ assert.doesNotMatch(element("notice-title").textContent+element("notice-text").textContent,/성공|signed in|success/i);
+ assert.equal(element("address-warning").hidden,true);
+ const cancelled=viewer(204,script).element;
+ await cancelled("cancel").events.click();
+ assert.equal(cancelled("address-warning").hidden,false);
+ assert.equal(cancelled("address-warning").textContent,"이 화면의 주소가 DataRelay Reach 주소(reach.example:8443)인지 브라우저 주소창에서 직접 확인하세요. 로고만으로는 이 화면이 진짜인지 알 수 없습니다.");
 });

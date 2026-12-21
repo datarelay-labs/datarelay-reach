@@ -5,7 +5,7 @@ use crate::{
         MemberAuth,
     },
     sites::{Registry, Site},
-    viewer::status,
+    viewer::{allow_favicon, brand, site_reason, status, warning},
 };
 use axum::{
     body::to_bytes,
@@ -42,7 +42,7 @@ impl Failure {
     fn message(self) -> (&'static str, bool) {
         match self {
             Self::AddressUnresolved => ("The site's address could not be found. Check that the address is spelled correctly.", false),
-            Self::AddressRefused => ("This address is not allowed for a registered site.", false),
+            Self::AddressRefused => ("This address is not allowed for a registered site. Check the registered address.", false),
             Self::TlsUnreachable => ("The server could not reach the site. It may be down or blocked from here; try again shortly.", true),
             Self::TlsUntrusted => ("The site's certificate is not trusted. Check the HTTPS origin and certificate.", false),
             Self::AllocatorConfig => ("The browser service is not set up correctly. This is a Reach problem, not the site's; please report it.", false),
@@ -204,6 +204,10 @@ fn query_selection(query: &HashMap<String, Option<String>>) -> Option<Selection>
     Some(Selection::Ticket(id("request")?))
 }
 
+fn link_page(code: StatusCode, body: String) -> Response {
+    allow_favicon(html(code, format!("{}{body}", brand()), false))
+}
+
 fn bounce(selection: Selection, bounced: bool) -> Response {
     let target = escape(&selection.path());
     let body = if bounced {
@@ -211,7 +215,7 @@ fn bounce(selection: Selection, bounced: bool) -> Response {
     } else {
         format!("<meta http-equiv=\"refresh\" content=\"0;url={target}&amp;b=1\"><h1>Opening the sign-in</h1><p><a href=\"{target}&amp;b=1\">Continue</a></p>")
     };
-    html(StatusCode::OK, body, false)
+    link_page(StatusCode::OK, body)
 }
 
 async fn handle(State(tickets): State<SiteTickets>, request: Request) -> Response {
@@ -251,7 +255,7 @@ async fn handle(State(tickets): State<SiteTickets>, request: Request) -> Respons
             HashMap::new()
         };
         let Some(session) = tickets.auth.browser_session(&parts.headers) else {
-            return html(StatusCode::UNAUTHORIZED, "<h1>Member sign-in required</h1><p><a href=\"/native-login/member/\">Sign in</a>, then reopen the site request.</p>".into(), false);
+            return link_page(StatusCode::UNAUTHORIZED, format!("<h1>Member sign-in required</h1><p><a href=\"/native-login/member/\">Sign in</a>, then reopen the site request.</p>{}", warning(tickets.auth.origin())));
         };
         let selection = match fields.get("action").and_then(Option::as_deref) {
             Some("activate") => fields
@@ -347,6 +351,7 @@ impl RequestOwner<'_> {
         request: Uuid,
         direct: Option<(Site, Option<Uuid>)>,
     ) -> Response {
+        let origin = self.tickets.auth.origin();
         let workspace = &self.tickets.workspace;
         let retry = direct
             .as_ref()
@@ -371,7 +376,7 @@ impl RequestOwner<'_> {
         };
         let prepared = workspace.prepare(self.member, &site, request).await;
         if let Err(cause) = prepared {
-            return failed(cause, retry);
+            return failed(origin, cause, retry);
         }
         if !self.current() {
             return status(401);
@@ -391,12 +396,12 @@ impl RequestOwner<'_> {
         let result = tokio::select! {
             biased;
             _ = session.cancelled() => return status(401),
-            _ = ticket.lifetime.cancelled() => return unavailable("VIEWER_UNAVAILABLE", "VIEWER_UNAVAILABLE"),
+            _ = ticket.lifetime.cancelled() => return unavailable(origin, "VIEWER_UNAVAILABLE", "VIEWER_UNAVAILABLE"),
             result = self.tickets.workspace.begin(self.member, &site, request, cancel) => result,
         };
         let launch = match result {
             Begun::Launch(launch) => launch,
-            Begun::Failed(cause) => return failed(cause, retry),
+            Begun::Failed(cause) => return failed(origin, cause, retry),
             Begun::Consumed => {
                 return self
                     .show_current(&site, direct.and_then(|(_, scope)| scope))
@@ -406,7 +411,7 @@ impl RequestOwner<'_> {
         let binding = tokio::select! {
             biased;
             _ = session.cancelled() => return status(401),
-            _ = ticket.lifetime.cancelled() => return unavailable("VIEWER_UNAVAILABLE", "VIEWER_UNAVAILABLE"),
+            _ = ticket.lifetime.cancelled() => return unavailable(origin, "VIEWER_UNAVAILABLE", "VIEWER_UNAVAILABLE"),
             binding = launch.binding => binding,
         };
         if !self.current() {
@@ -414,12 +419,12 @@ impl RequestOwner<'_> {
         }
         let bound = match binding {
             Ok(bound) => bound,
-            Err(cause) => return failed(cause, retry),
+            Err(cause) => return failed(origin, cause, retry),
         };
         let restoration = tokio::select! {
             biased;
             _ = session.cancelled() => return status(401),
-            _ = ticket.lifetime.cancelled() => return unavailable("VIEWER_UNAVAILABLE", "VIEWER_UNAVAILABLE"),
+            _ = ticket.lifetime.cancelled() => return unavailable(origin, "VIEWER_UNAVAILABLE", "VIEWER_UNAVAILABLE"),
             restoration = launch.restoration => restoration,
         };
         if !self.current() {
@@ -428,8 +433,8 @@ impl RequestOwner<'_> {
         let outcome = match restoration {
             Ok(Restoration::Ready) => Open::Ready,
             Ok(Restoration::Viewer(id)) if bound => Open::Viewer(id),
-            Err(cause) => return failed(cause, retry),
-            _ => return unavailable("VIEWER_UNAVAILABLE", "VIEWER_UNAVAILABLE"),
+            Err(cause) => return failed(origin, cause, retry),
+            _ => return unavailable(origin, "VIEWER_UNAVAILABLE", "VIEWER_UNAVAILABLE"),
         };
         guard.disarm();
         render(
@@ -465,36 +470,45 @@ impl RequestOwner<'_> {
     }
 }
 
-fn unavailable(reason: &str, fallback: &str) -> Response {
+fn unavailable(origin: &str, reason: &str, fallback: &str) -> Response {
     let reason = match reason {
         "AUTH_REQUIRED" | "LIMIT_EXCEEDED" | "OUTCOME_UNKNOWN" | "SITE_BUSY"
         | "SITE_UNAVAILABLE" | "VIEWER_UNAVAILABLE" => reason,
         _ => fallback,
     };
-    html(
+    link_page(
         StatusCode::CONFLICT,
-        format!("<h1>Site unavailable</h1><p>{reason}</p>"),
-        false,
+        format!(
+            r#"<h1>Site unavailable</h1><p>{} ({reason})</p><p lang="ko">AI 채팅에서 새 로그인 링크를 요청하세요</p>{}"#,
+            site_reason(reason),
+            warning(origin)
+        ),
     )
 }
 
-fn failed(cause: Failure, retry: Option<Selection>) -> Response {
+fn failed(origin: &str, cause: Failure, retry: Option<Selection>) -> Response {
     let (message, transient) = cause.message();
-    let retry = retry
-        .filter(|_| transient)
-        .map(|link| format!("<p><a href=\"{}\">Try again</a></p>", escape(&link.path())))
-        .unwrap_or_default();
-    html(
+    let mut detail = escape(message);
+    if let Some(link) = retry.filter(|_| transient) {
+        let reason = message
+            .trim_end_matches("; try again shortly.")
+            .trim_end_matches(". Try again shortly.");
+        detail = format!(
+            r#"{}. <a href="{}">Try again</a>."#,
+            escape(reason),
+            escape(&link.path())
+        );
+    }
+    link_page(
         if transient {
             StatusCode::SERVICE_UNAVAILABLE
         } else {
             StatusCode::BAD_REQUEST
         },
         format!(
-            "<h1>Site could not be opened</h1><p>{}</p>{retry}",
-            escape(message)
+            "<h1>Site could not be opened</h1><p>{detail}</p>{}",
+            warning(origin)
         ),
-        false,
     )
 }
 
@@ -508,9 +522,66 @@ fn render(
 ) -> Response {
     match outcome {
         Open::Viewer(id) => crate::browser_redirect::see_other(headers, &format!("{origin}/native-login/{id}/")),
-        Open::Ready => html(StatusCode::OK, format!("<h1>{} is already signed in</h1><p>{}</p><p>Your assistant can continue now. You can close this tab.</p>", escape(&site.alias), escape(&site.origin)), false),
-        Open::Failed(cause) => failed(cause, retry),
-        Open::Refused("OK") | Open::Ticket(_) => unavailable("VIEWER_UNAVAILABLE", fallback),
-        Open::Refused(reason) => unavailable(reason, fallback),
+        Open::Ready => link_page(StatusCode::OK, format!("<h1>{} is already signed in</h1><p>{}</p><p>Your assistant can continue now. You can close this tab.</p>", escape(&site.alias), escape(&site.origin))),
+        Open::Failed(cause) => failed(origin, cause, retry),
+        Open::Refused("OK") | Open::Ticket(_) => unavailable(origin, "VIEWER_UNAVAILABLE", fallback),
+        Open::Refused(reason) => unavailable(origin, reason, fallback),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn site_ticket_link_pages() {
+        let origin = "https://reach.example:8443";
+        for response in [
+            unavailable(origin, "SITE_BUSY", "SITE_UNAVAILABLE"),
+            failed(
+                origin,
+                Failure::NavigationTimeout,
+                Some(Selection::Ticket(Uuid::nil())),
+            ),
+            failed(origin, Failure::AddressRefused, None),
+        ] {
+            assert!(response.headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .ends_with("; img-src 'self'"));
+            let body = String::from_utf8(
+                to_bytes(response.into_body(), 16384)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
+            .unwrap();
+            assert!(body.contains(brand()));
+            assert!(body.contains("DataRelay Reach 주소(reach.example:8443)"));
+            assert!(body.contains("로고만으로는"));
+            assert!(!body.contains("try again shortly"));
+        }
+        let site = Site {
+            site_id: Uuid::nil(),
+            alias: "Example <app>".into(),
+            origin: "https://app.example".into(),
+            kind: crate::sites::Kind::Generic,
+            account: None,
+            created: String::new(),
+            updated: String::new(),
+        };
+        let ready = render(
+            &HeaderMap::new(),
+            origin,
+            Open::Ready,
+            &site,
+            None,
+            "SITE_UNAVAILABLE",
+        );
+        let body =
+            String::from_utf8(to_bytes(ready.into_body(), 16384).await.unwrap().to_vec()).unwrap();
+        assert!(body.contains(brand()));
+        assert!(body.contains("Example &lt;app&gt; is already signed in"));
+        assert!(warning("https://a<b").contains("a&lt;b"));
     }
 }

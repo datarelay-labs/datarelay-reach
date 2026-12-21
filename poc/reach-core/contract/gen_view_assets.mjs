@@ -1,8 +1,9 @@
 import {writeFileSync} from "node:fs";
-import {genericLoginHtml, loginHtml, loginCss, loginScriptFor, viewerHeartbeatMs} from "../../mcp/native_login_view.mjs";
+import {brand, siteReasons, addressWarning, expiredHtml, genericLoginHtml, loginHtml, loginCss, loginScriptFor, viewerHeartbeatMs} from "../../mcp/native_login_view.mjs";
 
 export async function viewerAssets() {
   const fixture = JSON.stringify({
+    brand, siteReasons, addressWarning, expiredHtml,
     html: loginHtml,
     genericHtml: genericLoginHtml,
     css: loginCss,

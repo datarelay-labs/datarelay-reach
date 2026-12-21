@@ -25,7 +25,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 const BASE_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
-const PAGE_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'; img-src blob:; script-src 'self'; style-src 'self'; form-action 'none'";
+const PAGE_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'; img-src 'self' blob:; script-src 'self'; style-src 'self'; form-action 'none'";
 const BODY_LIMIT: usize = 12 * 1024;
 
 pub trait AuthorizeOwner: Send + Sync {
@@ -145,6 +145,45 @@ pub struct Viewer {
     diagnostics: Option<Diagnostics>,
 }
 
+static ASSETS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../../contract/viewer_assets.json"))
+        .expect("generated viewer assets")
+});
+
+fn with_host(template: &str, origin: &str) -> String {
+    let host = origin.strip_prefix("https://").unwrap_or(origin);
+    template.replace("REACH_HOST", &crate::member::console::escape(host))
+}
+
+pub(crate) fn warning(origin: &str) -> String {
+    format!(
+        r#"<p lang="ko">{}</p>"#,
+        with_host(ASSETS["addressWarning"].as_str().unwrap(), origin)
+    )
+}
+
+pub(crate) fn site_reason(code: &str) -> &'static str {
+    ASSETS["siteReasons"][code]
+        .as_str()
+        .unwrap_or("The site is unavailable.")
+}
+
+pub(crate) fn brand() -> &'static str {
+    ASSETS["brand"].as_str().unwrap()
+}
+
+// Only the link and continuation pages load the portal favicon.
+pub(crate) fn allow_favicon(mut response: Response) -> Response {
+    let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    let value = HeaderValue::from_str(&format!("{csp}; img-src 'self'")).unwrap();
+    response
+        .headers_mut()
+        .insert(header::CONTENT_SECURITY_POLICY, value);
+    response
+}
+
 impl Viewer {
     pub fn new(
         origin: String,
@@ -166,9 +205,7 @@ impl Viewer {
         }) {
             return Err("Invalid continuation path");
         }
-        let mut assets: Value =
-            serde_json::from_str(include_str!("../../../../contract/viewer_assets.json"))
-                .expect("generated viewer assets");
+        let mut assets = ASSETS.clone();
         for name in ["script", "genericScript"] {
             assets[name] = json!(assets[name].as_str().unwrap().replacen(
                 "\"/REACH_VIEW_CONTINUATION\"",
@@ -410,7 +447,7 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
         }
         if !matches!(
             action.as_str(),
-            "" | "view.js" | "view.css" | "ready" | "tabs" | "stream"
+            "" | "view.js" | "view.css" | "favicon.svg" | "ready" | "tabs" | "stream"
         ) {
             return status(404);
         }
@@ -437,6 +474,13 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
                 drop(leases);
                 viewer.note(reason, &[]);
             }
+        }
+        if !post && action.is_empty() {
+            return reply(
+                404,
+                "text/html; charset=utf-8",
+                with_host(&asset(&viewer, "expiredHtml"), &viewer.origin),
+            );
         }
         return status(404);
     };
@@ -511,6 +555,11 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
             };
             reply(200, "text/javascript; charset=utf-8", asset(&viewer, name))
         }
+        "favicon.svg" => reply(
+            200,
+            "image/svg+xml; charset=utf-8",
+            include_str!("../../../../portal-ui/assets/brand/reach-favicon.svg"),
+        ),
         "view.css" => reply(200, "text/css; charset=utf-8", asset(&viewer, "css")),
         "ready" => {
             let ready = driver.call(DriverCall::Readiness).await == true;
@@ -820,6 +869,22 @@ async fn stream_response(viewer: Viewer, id: Uuid, entry: Arc<Entry>, parts: Par
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewer_brand_assets() {
+        assert!(PAGE_CSP.contains("img-src 'self' blob:;"));
+        for name in ["html", "genericHtml", "expiredHtml"] {
+            let html = ASSETS[name].as_str().unwrap();
+            assert!(html.contains(r#"<link rel="icon" type="image/svg+xml" href="favicon.svg">"#));
+            for path in include_str!("../../../../portal-ui/assets/brand/reach-symbol.svg")
+                .split("<path ")
+                .skip(1)
+            {
+                assert!(html.contains(path.split("/>").next().unwrap()));
+            }
+        }
+        assert!(!ASSETS["expiredHtml"].as_str().unwrap().contains("<script"));
+    }
 
     #[test]
     fn frame_and_heartbeat_wire() {

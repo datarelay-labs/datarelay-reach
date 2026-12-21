@@ -13,11 +13,11 @@
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
-      "content-type": "text/plain; charset=utf-8",
-      "content-length": "9",
-      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+      "content-type": "text/html; charset=utf-8",
+      "content-length": "968",
+      "etag": "W/\"3c8-p3PQmOH8qwRPVd1OkImRkHVmlVY\""
     },
-    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+    "bodySha256": "df86d08898caf8848efd351853c2db457579c078e5f18263ed0573d633088263"
   },
   {
     "method": "GET",
@@ -35,11 +35,11 @@
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
-      "content-type": "text/plain; charset=utf-8",
-      "content-length": "9",
-      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+      "content-type": "text/html; charset=utf-8",
+      "content-length": "968",
+      "etag": "W/\"3c8-p3PQmOH8qwRPVd1OkImRkHVmlVY\""
     },
-    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+    "bodySha256": "df86d08898caf8848efd351853c2db457579c078e5f18263ed0573d633088263"
   },
   {
     "method": "GET",
@@ -57,11 +57,11 @@
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
-      "content-type": "text/plain; charset=utf-8",
-      "content-length": "9",
-      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+      "content-type": "text/html; charset=utf-8",
+      "content-length": "968",
+      "etag": "W/\"3c8-p3PQmOH8qwRPVd1OkImRkHVmlVY\""
     },
-    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+    "bodySha256": "df86d08898caf8848efd351853c2db457579c078e5f18263ed0573d633088263"
   },
   {
     "method": "GET",
@@ -172,6 +172,70 @@
   {
     "method": "GET",
     "path": "/view.css",
+    "target": "unknown",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/favicon.svg",
+    "target": "own",
+    "headers": {},
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/favicon.svg",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-b"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 404,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "text/plain; charset=utf-8",
+      "content-length": "9",
+      "etag": "W/\"9-0gXL1ngzMqISxa6S1zx3F4wtLyg\""
+    },
+    "bodySha256": "0019dfc4b32d63c1392aa264aed2253c1e0c2fb09216f8e2cc269bbfb8bb49b5"
+  },
+  {
+    "method": "GET",
+    "path": "/favicon.svg",
     "target": "unknown",
     "headers": {
       "x-fixture-owner": "owner-a"
@@ -1434,12 +1498,12 @@
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
-      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'; img-src blob:; script-src 'self'; style-src 'self'; form-action 'none'",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'; img-src 'self' blob:; script-src 'self'; style-src 'self'; form-action 'none'",
       "content-type": "text/html; charset=utf-8",
-      "content-length": "2092",
-      "etag": "W/\"82c-Yj+fHaTGwGZ1sUWkEq+QomDy4v8\""
+      "content-length": "2659",
+      "etag": "W/\"a63-K4ZSKPBJggHDn7JNrq2hUXrK37g\""
     },
-    "bodySha256": "729b98e9f09b8408cbe782890b4c6d57a8558d7aa2acc75c73c8d32180066547"
+    "bodySha256": "23e68ff3231cefb0302048a890612a1b2b582216a031e36d203bd9969073e8af"
   },
   {
     "method": "GET",
@@ -1458,10 +1522,10 @@
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
       "content-type": "text/javascript; charset=utf-8",
-      "content-length": "27503",
-      "etag": "W/\"6b6f-ORzLNKYBfymDTZwOqgRsu9uQKnI\""
+      "content-length": "28228",
+      "etag": "W/\"6e44-acNYFQa5tFYve1zU60UghY2LWIQ\""
     },
-    "bodySha256": "9e0b20631ae6ab6ee5519a6ed640395038753223067e8379b5770eea7d8f0ad5"
+    "bodySha256": "fdb3f0f4136338ed429091565685af30bc3a14ffda468745e0c2ab3caef1e204"
   },
   {
     "method": "GET",
@@ -1480,10 +1544,32 @@
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
       "content-type": "text/css; charset=utf-8",
-      "content-length": "4175",
-      "etag": "W/\"104f-vtl9mEPz/yDrwNjYXACBO4hPumo\""
+      "content-length": "4429",
+      "etag": "W/\"114d-iHKTajWa29DCqYJFvwz/nu1wDDM\""
     },
-    "bodySha256": "be49d01e3f1e7e1b4d5bcda614a7657f57192820ca6f343f1e83ed5ce9aa37bd"
+    "bodySha256": "95f042e8949da71607d69ad6693af86b212b75b4f8c6a301a6a6ab0bda392ab7"
+  },
+  {
+    "method": "GET",
+    "path": "/favicon.svg",
+    "target": "own",
+    "headers": {
+      "x-fixture-owner": "owner-a"
+    },
+    "body": null,
+    "ready": false,
+    "issue": true,
+    "status": 200,
+    "responseHeaders": {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      "content-type": "image/svg+xml; charset=utf-8",
+      "content-length": "511",
+      "etag": "W/\"1ff-6nxcoc5q7u8KvCuTWx0/ejchFQU\""
+    },
+    "bodySha256": "c586486ca7000765a78a11a86dcd40a1c29486f3ba5a791f4dacc11f5592a4fe"
   },
   {
     "method": "GET",

@@ -1,3 +1,4 @@
+import {favicon} from "./native_login_view.mjs";
 import {isDesktopLoginPath} from "./desktop_login.mjs";
 // Service-type member channel for the central Gateway (D09).
 // Every team member holds an independent invitation code. On a Gateway page the
@@ -121,8 +122,9 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
    "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"+
     (poll?"; script-src 'self'; connect-src 'self'":"")});
  }
- function page(res,body,status=200,poll=false){
+ function page(res,body,status=200,poll=false,withFavicon=false){
   headers(res,poll);
+  if(withFavicon)res.set("Content-Security-Policy",res.get("Content-Security-Policy")+"; img-src 'self'");
   return res.status(status).type("html").send('<!doctype html><html lang="en"><meta charset="utf-8">'+
    '<meta name="viewport" content="width=device-width, initial-scale=1"><title>DataRelay Reach</title>'+body);
  }
@@ -137,6 +139,10 @@ export function createMemberChannel({origin,members,dpPolicy,loginTtlMs,sessionT
    .map((entry,index)=>'<li><a href="'+esc(entry.url)+'">Open trusted login '+(index+1)+"</a> (expires "+esc(new Date(entry.expires).toISOString())+")</li>").join("");
   return (links?"<ul>"+links+"</ul><p>If the sign-in page stays blank or shows a server error, it reloads itself up to three times. If it still does not appear, close it and use Start or redo sign-in for a new link.</p>":"<p>None. Approve a connection in your assistant, then this page lists the link.</p>");
  }
+ router.get("/assets/reach-favicon.svg",(_req,res)=>{
+  headers(res);
+  return res.type("image/svg+xml").send(favicon);
+ });
  router.get("/pending",(req,res)=>{
   headers(res);
   const current=session(req);
