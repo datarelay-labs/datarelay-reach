@@ -6896,6 +6896,8 @@ export async function browserRead({origin,op,field,expected,denial,buildDigest,b
             if(!row||typeof row!=="object"||Array.isArray(row)||!text(row.name))return {status:"UPSTREAM_ERROR"};
             if(isCase){
               if(selectedCase){
+                // The empty root sentinel is never a selectable tenant.
+                if(row.cust_id==="")continue;
                 if(!ident(row.cust_id))return {status:"UPSTREAM_ERROR"};
                 // The witnessed endpoint is a root-wide first page, not a
                 // server-side selected inventory. Never project other rows.
