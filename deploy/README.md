@@ -26,7 +26,7 @@ Health CLI verifies exact anonymous transport metadata and denial; exit 0 transp
 
 ## Native RDP configuration (O-12)
 
-C40 enables desktop listing, human NLA sign-in and session close in the central service. Build the IronRDP worker and compute the digest of the executable you install.
+Native RDP supports IronRDP only; there is no engine selector and no alternative or fallback RDP path. C40 enables desktop listing, human NLA sign-in and session close in the central service. Build the IronRDP worker and compute the digest of the executable you install.
 
 ```sh
 cd poc/rdp/worker
