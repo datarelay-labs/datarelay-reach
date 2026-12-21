@@ -41,6 +41,11 @@ export FIXTURE
   git archive HEAD poc/{worker-host,browser,worker-protocol,mcp,native-api,cert-verify} | tar -x -C "$FIXTURE"
   mkdir -p "$FIXTURE/poc/reach-core" "$FIXTURE/deps"
   cp -r "$ORIGINAL" "$FIXTURE/poc/reach-core/deploy"
+  # Even a broken setup must never resolve the example's production state paths.
+  example=$FIXTURE/poc/reach-core/deploy/core.dev.example.json
+  jq --arg root "$FIXTURE" '.state_dir=($root+"/unused/state") |
+    .state_key_file=($root+"/unused/key")' "$example" >"$example.tmp"
+  mv "$example.tmp" "$example"
   cp poc/browser/package{,-lock}.json "$FIXTURE/deps"
   cd "$FIXTURE/deps"
   npm ci --omit=dev --ignore-scripts --offline --no-audit --no-fund >/dev/null
@@ -57,12 +62,13 @@ setup() {
   T=$(mktemp -d)
   TEMPS+=("$T")
   S=$T/sys
+  mkdir -p "$T/core-state/state/metadata"
   mkdir -p "$S" "$T/bin" "$T/legacy/session-state" "$T/legacy/oauth" "$T/etc" "$T/units"
   head -c 32 /dev/zero >"$T/legacy/session-state/state.key"
   chmod 600 "$T/legacy/session-state/state.key"
   echo '{"grant":1}' >"$T/legacy/oauth/grants.json"
   echo 'export {}' >"$T/worker.mjs"
-  printf '{"node":"/bin/true","worker_script":"%s","state_dir":"%s"}' "$T/worker.mjs" "$T/core-state/state" >"$T/etc/core.json"
+  printf '{"node":"/bin/true","worker_script":"%s","state_dir":"%s","state_key_file":"%s"}' "$T/worker.mjs" "$T/core-state/state" "$T/etc/session-state.key" >"$T/etc/core.json"
   chmod 600 "$T/etc/core.json"
   touch "$S/active.isoc-mcp-dev.service"
 
@@ -94,6 +100,7 @@ case $cmd in
       if [[ $bin == *.2222222222222222222222222222222222222222 ]]; then
         [[ ! -e $T/fail_start ]] || { rm -f "$S/active.$1"; exit 1; }
         [[ ! -e $T/partial ]] || ln -sfn "$T/release-good" "$T/proc/4242/exe"
+        [[ ! -e $T/unknown_on_start ]] || rmdir "$CORE_STATE/state/metadata"
         [[ ! -e $T/reject_on_start ]] || touch "$T/reject_previous_history"
         if [[ -e $T/strict_on_start ]]; then
           jq '.state_startup="existing_native"' "$CONFIG_DIR/core.json" >"$T/strict.json"
@@ -105,7 +112,16 @@ case $cmd in
     else
       rm -f "$S/active.reach-core-dev.service"
     fi ;;
-  stop) rm -f "$S/active.$1" ;;
+  stop)
+    echo "$1" >>"$S/stops"
+    rm -f "$S/active.$1"
+    if [[ $1 == reach-core-dev.service ]]; then
+      [[ ! -e $T/unknown_on_stop ]] || rmdir "$CORE_STATE/state/metadata" 2>/dev/null
+      if [[ -e $T/history_on_stop ]]; then
+        mkdir -p "$CORE_STATE/state/metadata/native-intents"
+        echo anchor >"$CORE_STATE/state/metadata/native-intents/key-v1"
+      fi
+    fi ;;
   reset-failed|daemon-reload) ;;
   show)
     shift   # -p
@@ -176,6 +192,7 @@ EOF
 case $1 in
   check-config) [[ -e $T/fail_check ]] && { echo refused >&2; exit 1; }; echo "Configuration OK" ;;
   check-native-history)
+    echo "$0" >>"$T/strict-calls"
     state=$(jq -er .state_dir "$2") || exit 1
     if [[ ! -s $state/metadata/native-intents/key-v1 ]]; then
       echo "State command refused: native intent key anchor missing" >&2
@@ -184,7 +201,7 @@ case $1 in
     [[ -e $T/reject_history ]] && exit 1
     [[ -e $T/reject_previous_history && $0 == *1111111111111111111111111111111111111111 ]] && exit 1
     echo "Native intent history compatible and authenticated" ;;
-  migrate-state) [[ -e $T/fail_migrate ]] && exit 1; mkdir -p "$4"; echo migrated ;;
+  migrate-state) [[ -e $T/fail_migrate ]] && exit 1; mkdir -p "$4" "$CORE_STATE/state/metadata"; echo migrated ;;
   backup-state) [[ -e $T/fail_backup ]] && exit 1; mkdir -p "$3"; echo backed-up ;;
 esac
 EOF
@@ -356,7 +373,7 @@ ok "and the previous release keeps serving" bash -c "[[ \$(readlink '$T/rel/reac
 
 echo "== a configured RDP worker is rebuilt from the deployed revision and pinned"
 setup
-printf '{"node":"/bin/true","worker_script":"%s","state_dir":"%s","rdp":{"worker":"/old","worker_sha256":"%s"}}' "$T/worker.mjs" "$T/core-state/state" "$(printf 0%.0s {1..64})" >"$T/etc/core.json"
+printf '{"node":"/bin/true","worker_script":"%s","state_dir":"%s","state_key_file":"%s","rdp":{"worker":"/old","worker_sha256":"%s"}}' "$T/worker.mjs" "$T/core-state/state" "$T/etc/session-state.key" "$(printf 0%.0s {1..64})" >"$T/etc/core.json"
 printf 'WORKER-ONE' >"$T/worker-1"
 printf 'WORKER-TWO' >"$T/worker-2"
 WORKER_FILE=$T/worker-1
@@ -424,6 +441,8 @@ ok "incompatible previous Core cannot recover or fall back to Node" is "$RC" 6
 ok "Node remains stopped after incompatible recovery" inactive isoc-mcp-dev.service
 ok "Core remains stopped rather than serving an incompatible ledger" inactive reach-core-dev.service
 ok "incompatible rollback does not select the old binary" is "$(readlink "$T/rel/reach-core")" "$T/rel/reach-core.$SHA2"
+ok "strict recovery refusal tells operator to investigate" mentions investigate
+ok "strict recovery keeps candidate config" is "$(jq -r .worker_script "$T/etc/core.json")" "$T/rel/reach-worker.$SHA2/worker-host/worker_main.mjs"
 ok "history was not discarded" is "$(cat "$T/core-state/state/metadata/native-intents/ledger.json")" "fixture history"
 
 echo "== explicit initialized Native startup fence"
@@ -463,7 +482,7 @@ ok "strict configuration is retained" is "$(jq -r .state_startup "$T/etc/core.js
 ok "old binary was not selected" is "$(readlink "$T/rel/reach-core")" "$T/rel/reach-core.$SHA2"
 setup
 run_deploy $SHA1
-mkdir -p "$T/core-state/state"
+rmdir "$T/core-state/state/metadata"
 printf 'unknown format' > "$T/core-state/state/metadata"
 run_rollback
 ok "non-directory canonical metadata blocks Node rollback" is "$RC" 6
@@ -495,6 +514,14 @@ cp "$FIXTURE/original.mjs" "$entry"
 mv "$FIXTURE/cache" "$FIXTURE/cache.off"
 ok "missing Chromium revision refuses a bundle" bundle_rejected chromium chromium-
 mv "$FIXTURE/cache.off" "$FIXTURE/cache"
+# Keep even the default-config path inside this fixture on a first install.
+install_pristine() {
+  cp "$HERE/core.dev.example.json" "$T/example"
+  jq --arg d "$T/core-state/state" --arg k "$T/etc/session-state.key" \
+    '.state_dir=$d | .state_key_file=$k' "$T/example" >"$HERE/core.dev.example.json"
+  run_deploy "$SHA1"
+  cp "$T/example" "$HERE/core.dev.example.json"
+}
 echo "== verified release set"
 setup
 FAKE_HEAD=$SHA2 run_deploy "$SHA1"
@@ -503,7 +530,8 @@ touch "$T/dirty"
 run_deploy "$SHA1"
 ok "tracked changes are refused" is "$RC" 2
 rm "$T/dirty" "$T/etc/core.json"
-run_deploy "$SHA1"
+rmdir "$T/core-state/state/metadata"
+install_pristine
 pinned() {
   local bundle=$T/rel/reach-worker.$1
   [[ $(jq -r .worker_script "$T/etc/core.json") == "$bundle/worker-host/worker_main.mjs" &&
@@ -560,7 +588,7 @@ for value in "" unverified; do
 done
 cat "$T/valid-set" >"$record"
 echo current >"$T/core-state/marker"
-saved=$T/etc/core.json.pre-$SHA2
+saved=$(jq -er .config.path "$record")
 cp "$saved" "$T/clean-config"
 printf ' ' >>"$saved"
 run_rollback --previous-release
@@ -598,6 +626,132 @@ done
 absent() { grep -rEq -- "$1" "${@:2}"; [[ $? == 1 ]]; }
 ok "no shared checkout in deploy" absent 'o14''-obs' "$ORIGINAL"
 ok "scripts never invoke state restoration" absent 'restore''-state' "$ORIGINAL"/{deploy,deploy-core,deploy-lib,rollback-core}.sh
+
+echo "== RELFIX2 history boundaries"
+probe() (
+  CORE_STATE=$T/core-state CONFIG_DIR=$T/etc RELEASE_DIR=$T/rel
+  source "$HERE/deploy-lib.sh"
+  native_history_state "$@"
+)
+snapshot() {
+  readlink "$T/rel/reach-core"
+  for path in "$T/etc/core.json" "$T/rel/previous.set" "$T/core-state/marker" "$S/stops"; do
+    if [[ -f $path ]]; then sha256sum "$path"; else echo missing; fi
+  done
+}
+kept_running() {
+  [[ $RC == 6 && $(snapshot) == "$before" && ! -e $S/core_unhealthy ]] &&
+    active reach-core-dev.service && inactive isoc-mcp-dev.service
+}
+setup
+# Only the initial adoption path can proceed with neither config nor metadata.
+mv "$T/etc/core.json" "$T/template"
+rmdir "$T/core-state/state/metadata"
+ok "pristine host outside initial is unknown" is "$(probe)" unknown
+install_pristine
+ok "pristine initial adoption succeeds" pinned "$SHA1"
+meta=$T/core-state/state/metadata
+echo current >"$T/core-state/marker"
+cp "$T/etc/core.json" "$T/live"
+for fault in missing relative mode malformed no_metadata link file empty dangling entry; do
+  case $fault in
+    missing) mv "$T/etc/core.json" "$T/removed" ;;
+    relative) jq '.state_dir="relative"' "$T/live" >"$T/etc/core.json" ;;
+    mode) jq '.state_startup="other"' "$T/live" >"$T/etc/core.json" ;;
+    malformed) echo '{' >"$T/etc/core.json" ;;
+    no_metadata) rmdir "$meta" ;;
+    link) rmdir "$meta"; mkdir "$T/other"; ln -s "$T/other" "$meta" ;;
+    file) rmdir "$meta"; touch "$meta" ;;
+    empty) mkdir "$meta/native-intents" ;;
+    dangling) ln -s nowhere "$meta/native-intents" ;;
+    entry) touch "$meta/native-intents" ;;
+  esac
+  expected=unknown
+  case $fault in empty|dangling|entry) expected=present ;; esac
+  ok "$fault probe is $expected" is "$(probe)" "$expected"
+  before=$(snapshot)
+  run_rollback
+  ok "$fault blocks Node before stop" kept_running
+  if [[ $fault == no_metadata || $fault == empty || $fault == missing ]]; then
+    run_deploy "$SHA2"
+    ok "$fault blocks switch before stop" kept_running
+  fi
+  cp "$T/live" "$T/etc/core.json"
+  chmod 600 "$T/etc/core.json"
+  case $fault in
+    link|file) rm "$meta"; mkdir "$meta" ;;
+    no_metadata) mkdir "$meta" ;;
+    empty) rmdir "$meta/native-intents" ;;
+    dangling|entry) rm "$meta/native-intents" ;;
+  esac
+done
+mkdir -p "$T/custom/metadata"
+jq --arg d "$T/custom" '.state_dir=$d' "$T/live" >"$T/etc/core.json"
+touch "$meta/native-intents"
+ok "default namespace fences custom state" is "$(probe)" present
+rm "$meta/native-intents"
+touch "$T/custom/metadata/native-intents"
+ok "configured namespace fences custom state" is "$(probe)" present
+cp "$T/live" "$T/etc/core.json"
+jq '.state_startup="existing_native"' "$T/live" >"$T/tested"
+ok "tested initialized mode alone requires strict check" is "$(probe "$T/tested")" present
+run_deploy "$SHA2"
+record=$T/rel/previous.set
+cp "$record" "$T/valid"
+saved=$(jq -er .config.path "$record")
+cp "$saved" "$T/original-config"
+for field in state_dir state_key_file; do
+  jq --arg f "$field" '.[$f]="/different"' "$T/original-config" >"$saved"
+  jq --arg h "$(sha256sum "$saved" | cut -d' ' -f1)" '.config.sha256=$h' "$T/valid" >"$record"
+  ok "$field mismatch is unknown" is "$(probe "$saved")" unknown
+  before=$(snapshot)
+  run_rollback --previous-release
+  ok "$field mismatch blocks manual before stop" kept_running
+done
+cp "$T/original-config" "$saved"
+for value in "" unverified; do
+  jq --arg v "$value" '.check_native_history=$v' "$T/valid" >"$record"
+  before=$(snapshot)
+  run_deploy "$SHA1"
+  ok "bad record '$value' blocks switch before stop" kept_running
+  run_rollback --previous-release
+  ok "bad record '$value' blocks manual before stop" kept_running
+done
+cp "$T/valid" "$record"
+mkdir "$meta/native-intents"
+before=$(snapshot)
+run_rollback --previous-release
+ok "missing anchor blocks manual before stop" kept_running
+ok "manual strict failure reports missing anchor" mentions "State command refused: native intent key anchor missing"
+rmdir "$meta/native-intents"
+jq '.check_native_history="verified"' "$T/valid" >"$record"
+run_rollback --previous-release
+ok "verified record permits currently confirmed absence" pinned "$SHA1"
+touch "$T/unknown_on_start"
+run_deploy "$SHA2" "$T/release-bad"
+stopped_on() {
+  [[ $RC == 6 && $(readlink "$T/rel/reach-core") == "$T/rel/reach-core.$1" &&
+    $(jq -r .worker_script "$T/etc/core.json") == "$T/rel/reach-worker.$1/worker-host/worker_main.mjs" ]] &&
+    inactive reach-core-dev.service && inactive isoc-mcp-dev.service && mentions investigate
+}
+ok "unknown during recovery leaves candidate stopped and selected" stopped_on "$SHA2"
+for path in switch manual; do
+  for late in history unknown; do
+    setup
+    run_deploy "$SHA1"
+    selected=$SHA1
+    if [[ $path == manual ]]; then run_deploy "$SHA2"; selected=$SHA2; fi
+    touch "$T/${late}_on_stop"
+    if [[ $path == manual ]]; then run_rollback --previous-release; else run_deploy "$SHA2"; fi
+    if [[ $late == unknown ]]; then
+      ok "$path refuses unknown after stop without swap" stopped_on "$selected"
+    else
+      if [[ $path == manual ]]; then expected=$SHA1; else expected=$SHA2; fi
+      ok "$path authenticates late history with selected binary" grep -Fxq "$T/rel/reach-core.$expected" "$T/strict-calls"
+      ok "$path starts compatible release after late history" pinned "$expected"
+    fi
+  done
+done
 
 echo "== backup verification"
 setup

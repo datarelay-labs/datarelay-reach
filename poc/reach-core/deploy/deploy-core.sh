@@ -59,7 +59,9 @@ recover() {
     log "verified previous release restored" >&2
     exit 4
   fi
-  if native_history_present; then
+  local adoption_config=$LIVE
+  if [[ ! -e $LIVE ]]; then adoption_config=$NEW; fi
+  if native_history_present "$adoption_config" initial; then
     die "refusing Node fallback: native intent history exists or cannot be excluded" 6
   fi
   if [[ -s $RELEASE_DIR/legacy.manifest ]] && [[ -d $LEGACY ]]; then
@@ -108,6 +110,9 @@ connections=$(port_connections)
 
 if "$SYSTEMCTL" is-active --quiet "$CORE_UNIT"; then
   MODE=upgrade
+  if [[ -e $SET || -L $SET ]]; then
+    valid_history_record "$SET" || die "invalid previous history record" 6
+  fi
   PREVIOUS_RELEASE=$(readlink -f "$RELEASE_DIR/reach-core" || true)
   core_ready || die "refusing: the running Core is not healthy ($READY_WHY); fix or roll back first" 5
   # A restart ends every browser a person is signing in to or holds, every signed-in browser whose sign-in is not
@@ -162,6 +167,7 @@ if [[ ! -e $CONFIG_DIR/session-state.key ]]; then
   # The session key must be the legacy one so saved sign-ins stay readable.
   install_owned -m 0600 "$LEGACY/session-state/state.key" "$CONFIG_DIR/session-state.key"
 fi
+if [[ $MODE == upgrade && ! -f $LIVE ]]; then die "missing live configuration" 6; fi
 BASE_CONFIG=$HERE/core.dev.example.json
 if [[ -e $LIVE ]]; then
   [[ $(stat -c %a "$LIVE") == 600 ]] || die "config must have mode 0600" 6
@@ -187,11 +193,12 @@ install_owned -m 0600 /dev/null "$NEW"
 jq --arg worker "$RDP_WORKER" --arg digest "$rdp_hash" --arg node "$NODE" --arg ssl "$OPENSSL" \
    --arg script "$BUNDLE/worker-host/worker_main.mjs" --arg pin "$PIN" '
    .node=$node | .openssl=$ssl | .worker_script=$script | .worker_manifest_sha256=$pin |
-   if .rdp then .rdp.worker=$worker | .rdp.worker_sha256=$digest else . end' "$BASE_CONFIG" >"$NEW"
+   if .rdp then .rdp.worker=$worker | .rdp.worker_sha256=$digest else . end' "$BASE_CONFIG" >"$NEW" || die "invalid configuration" 6
 NEW_HASH=$(digest "$NEW")
 verify_files "$SHA" "$NEW" "$PIN" || die "candidate verification failed" 6
-if native_history_present; then
-  [[ $MODE == upgrade ]] || die "refusing legacy adoption over existing native intent history" 6
+if [[ $MODE == initial ]]; then
+  if native_history_present "$NEW" initial; then die "refusing legacy adoption over existing native intent history" 6; fi
+else
   history_check "$BIN" "$NEW" || die "candidate cannot authenticate/read native intent history" 6
 fi
 
@@ -224,6 +231,9 @@ else
   fi
   [[ $(readlink "${PROC_ROOT:-/proc}/$(unit_show MainPID "$CORE_UNIT")/exe") == "$PREVIOUS_RELEASE" ]] ||
     die "running Core and previous release disagree" 6
+  # Verify the staged record before replacing an existing rollback set.
+  published_set=$SET
+  SET=$SET.pending
   save_previous "$prev" "$old_cfg" "$old_pin"
 fi
 
@@ -245,6 +255,10 @@ if [[ $MODE == upgrade ]]; then
   [[ $(port_connections) -eq 0 && ! -e $E2E_MARKER ]] || die "busy after verification" 3
 fi
 [[ $(digest "$NEW") == "$NEW_HASH" ]] || die "candidate config changed" 6
+if [[ $MODE == upgrade ]]; then
+  mv -f "$SET" "$published_set"
+  SET=$published_set
+fi
 PHASE=switching
 install -m 0644 "$HERE/reach-core-dev.service.example" "$UNIT"
 "$SYSTEMCTL" daemon-reload
@@ -268,10 +282,7 @@ else
   }
   # The Core is stopped, so this copy is quiet; it is what a failed upgrade or a later rollback keeps.
   backup_verified "$CORE_STATE" "$BACKUP"
-  if native_history_present; then
-    as_aella "$BIN" check-native-history "$NEW" ||
-      recover "candidate cannot authenticate/read the stopped native intent history"
-  fi
+  history_check "$BIN" "$NEW" || recover "candidate cannot authenticate/read the stopped native intent history"
   # Manual recovery copy only. Code rollback always keeps current state.
   as_aella "$BIN" backup-state "$NEW" "$BACKUP-native"
   mv -f "$NEW" "$LIVE"
