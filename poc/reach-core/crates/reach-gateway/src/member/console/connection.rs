@@ -1,0 +1,721 @@
+//! Display projections only. All operations still use the existing scoped POSTs.
+use super::{escape, portal::*, Console, PREFIX};
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+pub(super) const LOGOUT: &str = "Sign out ends all your console sessions and open Work, closes browsers without a final save and deletes saved browser sign-ins. Registrations and AI grants stay.";
+pub(super) const REVOKE: &str = "Revoking stops only this connection’s tokens and refresh. Work it opened stays open until ended and may lose its client label. Other grants and sign-ins stay.";
+pub(super) const DESKTOP: &str = "Ends one desktop and its login and viewer links in this Work. Work, browsers, registrations, grants and other desktops stay.";
+pub(super) const REUSE: &str =
+    "Reach may reuse the open browser without asking for new credentials.";
+pub(super) const REPLACE: &str = "Sign in replaces any earlier link for this target in this Work.";
+pub(super) const GRANT: &str = "Reach cannot see whether the client is connected right now.";
+pub(super) fn end(data: &Summary, w: &Work) -> String {
+    let count = data
+        .desktops
+        .iter()
+        .filter(|d| {
+            d.work == w.id
+                && d.generation == w.generation
+                && !matches!(d.state.as_str(), "none" | "disconnected")
+        })
+        .count();
+    let browsers = w.browsers.len();
+    format!("End Work closes browsers for every app in this Work ({browsers} open). Desktop sessions in it ({count}) end later. Other Works, registrations and grants stay.")
+}
+#[derive(Serialize, Clone)]
+pub(super) struct State {
+    pub status: &'static str,
+    pub reason: String,
+    pub next_action: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<&'static str>,
+    pub target_auth: Auth,
+    #[serde(skip)]
+    viewer: Option<String>,
+    #[serde(skip)]
+    browser_phase: Option<&'static str>,
+}
+#[derive(Serialize, Clone)]
+pub(super) struct Auth {
+    evidence: String,
+    control_owner: String,
+    save_phase: &'static str,
+    scope: String,
+}
+#[derive(Serialize)]
+pub(super) struct Row {
+    pub id: String,
+    pub label: String,
+    #[serde(serialize_with = "serialize_generation")]
+    pub generation: u64,
+    #[serde(flatten)]
+    pub state: State,
+}
+fn serialize_generation<S: serde::Serializer>(
+    generation: &u64,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(generation)
+}
+#[derive(Serialize)]
+struct Registration {
+    id: String,
+    alias: String,
+    reference: String,
+}
+#[derive(Serialize)]
+pub(super) struct Connection {
+    kind: &'static str,
+    registration: Registration,
+    ai_access: String,
+    #[serde(flatten)]
+    pub state: State,
+    pub works: Vec<Row>,
+    pub impacts: BTreeMap<&'static str, String>,
+}
+const REQUIRED: &str = "action_required";
+const CONNECTED: &str = "connected";
+const UNAVAILABLE: &str = "unavailable";
+const CHECK: &str = "Check status";
+const AGAIN: &str = "Sign in again";
+const START: &str = "Start sign-in";
+const VIEW: &str = "Open trusted viewer";
+fn state(status: &'static str, reason: &str, next_action: &'static str) -> State {
+    State {
+        status,
+        reason: reason.into(),
+        next_action,
+        progress: None,
+        viewer: None,
+        browser_phase: None,
+        target_auth: Auth {
+            evidence: reason.into(),
+            control_owner: "No one".into(),
+            save_phase: "Not applicable",
+            scope: "Registration".into(),
+        },
+    }
+}
+impl State {
+    fn progress(mut self, p: &'static str) -> Self {
+        self.progress = Some(p);
+        self
+    }
+    pub fn label(&self) -> &'static str {
+        match self.status {
+            CONNECTED => "Connected",
+            REQUIRED => "Action required",
+            "expired" => "Expired",
+            _ => "Unavailable",
+        }
+    }
+    pub fn login(&self) -> bool {
+        matches!(self.next_action, START | AGAIN)
+    }
+    fn html(&self, key: &str, work: Option<&str>) -> String {
+        let a = &self.target_auth;
+        let action = if let Some(url) = &self.viewer {
+            format!(
+                r#"<a data-viewer="{}" href="{}" target="_blank" rel="noopener">{}</a>"#,
+                escape(&work.map_or_else(|| key.to_owned(), |id| format!("{key}:{id}"))),
+                escape(url),
+                self.next_action
+            )
+        } else if matches!(self.next_action, CHECK | "Refresh") {
+            format!(
+                r#"<a href="{PREFIX}/?app={}">{}</a>"#,
+                escape(key),
+                self.next_action
+            )
+        } else {
+            escape(self.next_action)
+        };
+        format!(
+            "<p>{} · {} · {} · {action}</p><p>{} · Control {} · Save {} · {}</p>",
+            self.label(),
+            escape(&self.reason),
+            self.progress.unwrap_or(""),
+            escape(&a.evidence),
+            escape(&a.control_owner),
+            a.save_phase,
+            escape(&a.scope)
+        )
+    }
+}
+fn browser(phase: &'static str, viewer: Option<String>) -> State {
+    let mut s = match phase {
+        "ready" | "saved_live" => state(CONNECTED, "Browser control returned", CHECK),
+        "saving" => state(CONNECTED, "Browser control returned", CHECK).progress("Saving sign-in"),
+        "incomplete" => state(
+            REQUIRED,
+            "Connected now but the sign-in was not saved",
+            AGAIN,
+        ),
+        "restored" => state(
+            CONNECTED,
+            "Restored from a saved sign-in; the site has not confirmed it",
+            CHECK,
+        ),
+        "saved" => state(
+            CONNECTED,
+            "Reach restores it when your AI client opens the app",
+            CHECK,
+        ),
+        "login_required" => state(
+            REQUIRED,
+            "Finish signing in",
+            if viewer.is_some() { VIEW } else { START },
+        ),
+        "human" => state(
+            REQUIRED,
+            "Return control in the viewer",
+            if viewer.is_some() {
+                VIEW
+            } else {
+                "Return control in the viewer"
+            },
+        ),
+        "expired" | "too_old" | "native_expired" | "upstream_expired" => {
+            state("expired", &format!("Sign-in expired ({phase})"), AGAIN)
+        }
+        "unreadable" | "empty" | "corrupt" => {
+            state(UNAVAILABLE, "Saved sign-in cannot be used", AGAIN)
+        }
+        "none" => state(REQUIRED, "No saved sign-in", START),
+        _ => state(UNAVAILABLE, "Status unavailable right now", "Refresh"),
+    };
+    s.browser_phase = Some(phase);
+    if matches!(
+        phase,
+        "ready" | "saved_live" | "saving" | "incomplete" | "restored"
+    ) {
+        s.target_auth.control_owner = "AI".into();
+    }
+    if matches!(phase, "login_required" | "human") {
+        s.target_auth.control_owner = "Human".into();
+        s.viewer = viewer;
+    }
+    if matches!(phase, "ready" | "saved_live" | "saving" | "incomplete") {
+        s.target_auth.evidence =
+            "You returned control; Reach has not verified the account on the site".into();
+    }
+    if phase == "saved" {
+        s.target_auth.evidence = "Saved sign-in, not yet used".into();
+    }
+    s.target_auth.save_phase = match phase {
+        "saved_live" | "saved" => "Saved",
+        "saving" => "SavePending",
+        "incomplete" => "SaveIncomplete",
+        "restored" => "Restored",
+        _ => "Unknown",
+    };
+    s
+}
+fn native(value: &str) -> State {
+    match value {
+        "tenant verified" => state(CONNECTED, "Tenant verified for this Work only", CHECK),
+        "candidate" => state(
+            REQUIRED,
+            "Candidate. Reach does not yet report why",
+            "Ask your AI client to verify the tenant",
+        ),
+        "off" => state(
+            UNAVAILABLE,
+            "Native API is off",
+            "Contact your Reach administrator",
+        ),
+        _ => state(
+            UNAVAILABLE,
+            "Native API unavailable. Reach does not yet report why",
+            "Refresh",
+        ),
+    }
+}
+fn desktop(d: &Desktop) -> State {
+    let mut s = match d.state.as_str() {
+        "active" | "connected" => state(CONNECTED, "Desktop connected", CHECK),
+        "connecting" | "authenticating" => state(REQUIRED, "Windows connection in progress", CHECK)
+            .progress(if d.state == "connecting" {
+                "Connecting"
+            } else {
+                "Authenticating"
+            }),
+        "none" | "disconnected" | "auth_required" => {
+            let mut result = match d.result {
+                Some("AUTH_FAILED") => {
+                    state(REQUIRED, "Check username, domain and password", "Sign in")
+                }
+                Some(
+                    "ACCOUNT_LOCKED" | "ACCOUNT_DISABLED" | "PASSWORD_EXPIRED"
+                    | "ACCOUNT_RESTRICTED",
+                ) => state(
+                    REQUIRED,
+                    "A Windows administrator must fix the account",
+                    "Contact your Windows administrator",
+                ),
+                Some("CERTIFICATE_MISMATCH" | "PROTOCOL_REJECTED") => state(
+                    REQUIRED,
+                    "Desktop certificate pin or protocol rejected",
+                    "Ask your administrator to check the pin and protocol",
+                ),
+                Some(code) if code.starts_with("CONNECT_") => state(
+                    REQUIRED,
+                    "Desktop could not be reached",
+                    "Ask your administrator to check desktop connectivity",
+                ),
+                _ => state(REQUIRED, "Windows sign-in required", "Sign in"),
+            };
+            if let Some(p @ ("link_pending" | "form_open")) = d.login {
+                result.next_action = "Finish the sign-in page you opened";
+                result.progress = Some(if p == "link_pending" {
+                    "Link issued"
+                } else {
+                    "Form open"
+                });
+            } else if d.state == "auth_required" && result.next_action == "Sign in" {
+                result.next_action = "Sign in on the credential page";
+            }
+            result
+        }
+        _ => state(UNAVAILABLE, "Desktop status unavailable", "Refresh"),
+    };
+    s.target_auth.control_owner = d.control.clone();
+    s
+}
+fn row(data: &Summary, w: &Work, mut state: State) -> Row {
+    let label = if data
+        .works
+        .iter()
+        .filter(|other| other.label == w.label)
+        .count()
+        > 1
+    {
+        let suffix = &w.id[w.id.char_indices().rev().nth(5).map_or(0, |(i, _)| i)..];
+        format!("{} · {suffix}", w.label)
+    } else {
+        w.label.clone()
+    };
+    state.target_auth.scope = label.clone();
+    Row {
+        id: w.id.clone(),
+        label,
+        generation: w.generation,
+        state,
+    }
+}
+impl Connection {
+    fn new(
+        kind: &'static str,
+        id: &str,
+        alias: &str,
+        reference: &str,
+        data: Option<&Summary>,
+        state: State,
+        works: Vec<Row>,
+    ) -> Self {
+        Self {
+            kind,
+            registration: Registration {
+                id: id.into(),
+                alias: alias.into(),
+                reference: reference.into(),
+            },
+            ai_access: data.map_or_else(
+                || "Grant count unavailable".into(),
+                |d| format!("{} active grants across your account", d.grants.len()),
+            ),
+            state,
+            works,
+            impacts: BTreeMap::new(),
+        }
+    }
+    pub fn rdp(t: &DesktopTarget, data: Option<&Summary>) -> Self {
+        let mut works = vec![];
+        if let Some(data) = data {
+            for w in &data.works {
+                if let Some(d) = data
+                    .desktops
+                    .iter()
+                    .find(|d| d.id == t.id && d.work == w.id && d.generation == w.generation)
+                {
+                    works.push(row(data, w, desktop(d)));
+                }
+            }
+        }
+        let mut s = works
+            .iter()
+            .min_by_key(|r| r.state.status == CONNECTED)
+            .map_or_else(
+                || {
+                    if data.is_some_and(|d| d.works.is_empty()) {
+                        state(REQUIRED, "No open Work", "Ask your AI client to open Work")
+                    } else {
+                        state(UNAVAILABLE, "Work state unavailable", "Refresh")
+                    }
+                },
+                |r| r.state.clone(),
+            );
+        if s.next_action == "Sign in" && works.len() > 1 {
+            s.next_action = "Choose a Work to sign in";
+        }
+        let mut c = Self::new("rdp", &t.id, &t.alias, &t.id, data, s, works);
+        c.impacts.insert("login", REPLACE.into());
+        c.impacts.insert("desktop", DESKTOP.into());
+        c
+    }
+    pub fn html(&self) -> String {
+        let key = if self.kind == "rdp" {
+            format!("desktop-{}", self.registration.id)
+        } else {
+            self.registration.id.clone()
+        };
+        let mut out = format!(
+            "<h4>{}</h4>{}<p>{} · <a href=\"{PREFIX}/portal/clients\">AI clients</a></p>",
+            match self.kind {
+                "rdp" => "Desktop",
+                "native_api" => "Native API",
+                _ => "Browser",
+            },
+            self.state.html(&key, None),
+            escape(&self.ai_access)
+        );
+        for r in &self.works {
+            out.push_str(&format!(
+                "<p>{}</p>{}",
+                escape(&r.label),
+                r.state.html(&key, Some(&r.id))
+            ));
+            if self.kind == "rdp" && r.state.next_action == "Sign in" {
+                out.push_str(REPLACE);
+                out.push_str(&controls_on(
+                    "login",
+                    "Sign in",
+                    &self.registration.id,
+                    r.generation,
+                    &r.id,
+                    "",
+                    true,
+                ));
+            }
+        }
+        if self.state.browser_phase == Some("incomplete") {
+            out.push_str(REUSE);
+        }
+        for impact in self.impacts.values() {
+            out.push_str(&format!("<p>{}</p>", escape(impact)));
+        }
+        out
+    }
+}
+impl Console {
+    pub(super) fn connections(
+        &self,
+        site: &crate::sites::Site,
+        raw: &'static str,
+        data: Option<&Summary>,
+    ) -> (Connection, Option<Connection>) {
+        let id = site.site_id.to_string();
+        let mut rows = vec![];
+        let mut natives = vec![];
+        let mut live = vec![];
+        let mut portal_native = "unavailable";
+        let project = |b: &Browser| {
+            browser(
+                if b.phase == "saved" {
+                    "saved_live"
+                } else {
+                    b.phase
+                },
+                self.login_url(&b.viewer),
+            )
+        };
+        if let Some(d) = data {
+            for w in &d.works {
+                if let Some(b) = w.browsers.iter().find(|b| b.site == id) {
+                    rows.push(row(d, w, project(b)));
+                    natives.push(row(d, w, native(b.native)));
+                }
+            }
+            for b in d.console_browsers.iter().filter(|b| b.site == id) {
+                let mut s = project(b);
+                s.target_auth.scope = "Portal".into();
+                if matches!(b.native, "candidate" | "off") {
+                    portal_native = b.native;
+                }
+                live.push(s);
+            }
+        }
+        let mut s = rows
+            .iter()
+            .map(|r| &r.state)
+            .chain(&live)
+            .filter(|s| {
+                matches!(
+                    (raw, s.browser_phase),
+                    ("ready", Some("saved_live" | "saving" | "incomplete"))
+                        | ("saved", Some("restored"))
+                        | ("human", Some("human"))
+                        | ("login_required", Some("login_required"))
+                )
+            })
+            .min_by_key(|s| match s.browser_phase {
+                Some("incomplete") => 0,
+                Some("saving") => 1,
+                _ => 2,
+            })
+            .cloned()
+            .unwrap_or_else(|| {
+                browser(
+                    if data.is_none() && raw == "saved" {
+                        "unavailable"
+                    } else {
+                        raw
+                    },
+                    None,
+                )
+            });
+        let waiting = rows
+            .iter()
+            .filter(|r| matches!(r.state.browser_phase, Some("human" | "login_required")))
+            .count();
+        if waiting > 0 {
+            s.reason += &format!(" · {waiting} Work(s) waiting for sign-in");
+        }
+        let count = data.map_or(String::new(), |_| {
+            format!(" ({} open Work with browsers)", rows.len())
+        });
+        let mut c = Connection::new("browser", &id, &site.alias, &site.origin, data, s, rows);
+        c.impacts.insert("disconnect", format!("Disconnect closes this app’s browsers in all your Works{count} and deletes its saved sign-in. Registration and Work records stay."));
+        c.impacts.insert("remove", format!("Delete application closes it everywhere{count} and deletes its registration and saved sign-in. Work records, AI client access and other apps stay. Remote logout is not guaranteed."));
+        c.impacts.insert("close", format!("End app sessions closes this app’s browsers in all your Works{count} and saves sign-in where possible."));
+        let api = matches!(site.kind, crate::sites::Kind::Dp).then(|| {
+            let mut s = natives
+                .iter()
+                .min_by_key(|r| match r.state.status {
+                    REQUIRED => 0,
+                    CONNECTED => 1,
+                    _ => 2,
+                })
+                .map_or_else(|| native(portal_native), |r| r.state.clone());
+            if s.status == CONNECTED {
+                s.reason = format!("{} · {}", s.reason, s.target_auth.scope);
+            }
+            Connection::new(
+                "native_api",
+                &id,
+                &site.alias,
+                &site.origin,
+                data,
+                s,
+                natives,
+            )
+        });
+        (c, api)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn assert_parity(s: &State) {
+        let html = s.html("example", None);
+        let value = json!(s);
+        for key in ["reason", "next_action", "progress"] {
+            if let Some(text) = value[key].as_str() {
+                assert!(html.contains(&escape(text)), "{key}");
+            }
+        }
+        assert!(html.contains(s.label()));
+        assert!(html.contains(&escape(&s.target_auth.evidence)));
+    }
+    macro_rules! browser_cases {
+ ($($test:ident:$phase:literal,$status:expr,$action:expr,$save:literal);+ $(;)?)=>{$(
+ #[test]fn $test(){
+ let s=browser($phase,None);
+ assert_eq!((s.status,s.next_action,s.target_auth.save_phase),($status,$action,$save));
+ if s.status=="expired"{assert!(s.reason.contains($phase));}
+ if $phase=="saving"{assert_eq!(s.progress,Some("Saving sign-in"));}
+ assert_parity(&s);
+ }
+ )+}
+ }
+    browser_cases! {
+    returned_saved:"saved_live",CONNECTED,CHECK,"Saved";
+    pending_save:"saving",CONNECTED,CHECK,"SavePending";
+    incomplete_save:"incomplete",REQUIRED,AGAIN,"SaveIncomplete";
+    restored:"restored",CONNECTED,CHECK,"Restored";
+    dormant:"saved",CONNECTED,CHECK,"Saved";
+    login_wait:"login_required",REQUIRED,START,"Unknown";
+    handoff:"human",REQUIRED,"Return control in the viewer","Unknown";
+    expired:"expired","expired",AGAIN,"Unknown";
+    upstream:"upstream_expired","expired",AGAIN,"Unknown";
+    age:"too_old","expired",AGAIN,"Unknown";
+    native_window:"native_expired","expired",AGAIN,"Unknown";
+    unreadable:"unreadable",UNAVAILABLE,AGAIN,"Unknown";
+    corrupt:"corrupt",UNAVAILABLE,AGAIN,"Unknown";
+    empty:"empty",UNAVAILABLE,AGAIN,"Unknown";
+    absent:"none",REQUIRED,START,"Unknown";
+    unknown:"future",UNAVAILABLE,"Refresh","Unknown";
+    busy:"unavailable",UNAVAILABLE,"Refresh","Unknown";
+    }
+    #[test]
+    fn return_is_not_identity_proof() {
+        for phase in ["ready", "saved_live", "saving", "incomplete"] {
+            let s = browser(phase, None);
+            for text in [
+                s.target_auth.evidence.clone(),
+                json!(s).to_string(),
+                s.html("app", None),
+            ] {
+                assert!(text.contains(
+                    "You returned control; Reach has not verified the account on the site"
+                ));
+                let positive = text.to_lowercase().replace("has not verified", "");
+                assert!(
+                    !positive.contains("verified")
+                        && !positive.contains("login complete")
+                        && !positive.contains("signed in")
+                );
+            }
+        }
+        assert_eq!(
+            browser("restored", None).target_auth.evidence,
+            "Restored from a saved sign-in; the site has not confirmed it"
+        );
+        assert_eq!(
+            browser("saved", None).target_auth.evidence,
+            "Saved sign-in, not yet used"
+        );
+    }
+    #[test]
+    fn viewer_is_html_only() {
+        for phase in ["human", "login_required"] {
+            let s = browser(phase, Some("/native-login/private-test-viewer/".into()));
+            assert_eq!(s.next_action, VIEW);
+            assert_parity(&s);
+            assert!(!json!(s).to_string().contains("private-test-viewer"));
+            assert!(s.html("app", None).contains("private-test-viewer"));
+        }
+    }
+    fn desk(value: &str) -> Desktop {
+        Desktop {
+            id: "d".into(),
+            alias: "Desk".into(),
+            work: "work".into(),
+            work_label: "Report".into(),
+            generation: 7,
+            state: value.into(),
+            result: None,
+            login: None,
+            control: "human".into(),
+        }
+    }
+    macro_rules! desktop_cases{
+ ($($test:ident:$state:literal,$login:expr,$status:expr,$progress:expr,$action:expr);+ $(;)?)=>{$(
+ #[test]fn $test(){
+ let mut d=desk($state);d.login=$login;let s=desktop(&d);
+ assert_eq!((s.status,s.progress,s.next_action),($status,$progress,$action));
+ assert_eq!(s.target_auth.control_owner,"human");assert_parity(&s);
+ }
+ )+}
+ }
+    desktop_cases! {
+    rdp_none:"none",None,REQUIRED,None,"Sign in";
+    disconnected:"disconnected",None,REQUIRED,None,"Sign in";
+    link:"none",Some("link_pending"),REQUIRED,Some("Link issued"),"Finish the sign-in page you opened";
+    form:"disconnected",Some("form_open"),REQUIRED,Some("Form open"),"Finish the sign-in page you opened";
+    connecting:"connecting",None,REQUIRED,Some("Connecting"),CHECK;
+    authenticating:"authenticating",None,REQUIRED,Some("Authenticating"),CHECK;
+    auth_required:"auth_required",None,REQUIRED,None,"Sign in on the credential page";
+    active:"active",None,CONNECTED,None,CHECK;
+    connected:"connected",None,CONNECTED,None,CHECK;
+    }
+    #[test]
+    fn no_work() {
+        let t = DesktopTarget {
+            id: "d".into(),
+            alias: "Desk".into(),
+        };
+        let c = Connection::rdp(&t, Some(&Summary::default()));
+        assert_eq!(c.state.next_action, "Ask your AI client to open Work");
+        assert_eq!(c.state.status, REQUIRED);
+        assert!(!c.html().contains("Disconnected"));
+        assert_eq!(Connection::rdp(&t, None).state.status, UNAVAILABLE);
+    }
+    #[test]
+    fn guidance_only_from_allowed_codes() {
+        let mut d = desk("disconnected");
+        for (code, message) in [
+            ("AUTH_FAILED", "Check username, domain and password"),
+            ("ACCOUNT_LOCKED", "Windows administrator"),
+            ("ACCOUNT_DISABLED", "Windows administrator"),
+            ("PASSWORD_EXPIRED", "Windows administrator"),
+            ("ACCOUNT_RESTRICTED", "Windows administrator"),
+            ("CERTIFICATE_MISMATCH", "pin"),
+            ("PROTOCOL_REJECTED", "protocol"),
+            ("CONNECT_TIMEOUT", "could not be reached"),
+            ("CONNECT_FAILED", "could not be reached"),
+            ("private-remote-text", "Windows sign-in required"),
+        ] {
+            d.result = Some(code);
+            let s = desktop(&d);
+            assert!(s.reason.contains(message));
+            assert!(!json!(s).to_string().contains(code));
+            assert_parity(&s);
+        }
+    }
+    #[test]
+    fn work_impacts_exclude_stale_desktops_and_other_works() {
+        let mut stale = desk("active");
+        stale.generation += 1;
+        let mut other = desk("active");
+        other.work = "other".into();
+        let d = Summary {
+            desktops: vec![stale, other, desk("active"), desk("disconnected")],
+            ..Default::default()
+        };
+        let work = Work {
+            id: "work".into(),
+            label: "Report".into(),
+            generation: 7,
+            created: 0,
+            last_used: 0,
+            client: None,
+            browsers: vec![],
+        };
+        let impact = end(&d, &work);
+        assert!(impact.contains("(0 open)") && impact.contains("(1) end later"));
+        assert!(impact.contains("Other Works, registrations and grants stay"));
+    }
+    #[test]
+    fn native_candidate() {
+        let s = native("candidate");
+        assert_eq!(s.status, REQUIRED);
+        assert!(s.reason.contains("Reach does not yet report why"));
+        assert_eq!(s.next_action, "Ask your AI client to verify the tenant");
+        assert_parity(&s);
+    }
+    #[test]
+    fn native_verified() {
+        let s = native("tenant verified");
+        assert_eq!(s.status, CONNECTED);
+        assert!(s.reason.contains("this Work only"));
+        assert_parity(&s);
+    }
+    #[test]
+    fn native_off() {
+        let s = native("off");
+        assert_eq!(s.status, UNAVAILABLE);
+        assert!(s.reason.contains("off"));
+        assert_parity(&s);
+    }
+    #[test]
+    fn native_unavailable() {
+        let s = native("unavailable");
+        assert_eq!(s.status, UNAVAILABLE);
+        assert!(s.reason.contains("Reach does not yet report why"));
+        assert_parity(&s);
+    }
+}

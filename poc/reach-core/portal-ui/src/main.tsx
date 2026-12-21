@@ -38,7 +38,7 @@ function TrustedHtml({
 }) {
   return <div dangerouslySetInnerHTML={{ __html: model.html }} />;
 }
-function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
+function Portal({ m, pending, viewers }: { m: Model; viewers: Map<string,string>; pending: HTMLElement | null }) {
   useLayoutEffect(() => {
     const fallback = document.querySelector<HTMLLinkElement>(
       'link[href="/native-login/member/reach.css"]',
@@ -94,14 +94,16 @@ function Portal({ m, pending }: { m: Model; pending: HTMLElement | null }) {
       pageTitle={m.title}
       pageSubtitle={descriptions[m.page]}
       principal={m.principal}
-      userActions={m.logout && <Form form={m.logout} variant="secondary" />}
+      userActions={m.logout && (m.logout.note
+        ? <details><summary>Sign out</summary><Form form={m.logout} variant="danger" /></details>
+        : <Form form={m.logout} variant="secondary" />)}
     >
       <ContentWidth>
         {notice}
         {m.page === "administration" ? (
           <Administration tasks={m.tasks} />
         ) : m.page === "applications" ? (
-          <Applications cards={m.cards} pending={pending} empty={m.empty} />
+          <Applications viewers={viewers} cards={m.cards} pending={pending} empty={m.empty} />
         ) : m.page === "overview" ? (
           <Overview model={m} />
         ) : (
@@ -130,6 +132,11 @@ function mount() {
   // Keep opaque continuation values and trusted viewer URLs out of JSON.
   // Move the original region so pending.js retains its live DOM reference.
   const pending = root.querySelector<HTMLElement>("#pending-logins");
+  const viewers = new Map<string,string>();
+  for (const link of root.querySelectorAll<HTMLAnchorElement>("a[data-viewer]")) {
+    if (link.dataset.viewer && link.origin === location.origin && link.pathname.startsWith("/native-login/"))
+      viewers.set(link.dataset.viewer, link.href);
+  }
   const continuations = new Map<string, string>();
   for (const input of root.querySelectorAll<HTMLInputElement>(
     'input[name="resume"][type="hidden"]',
@@ -145,7 +152,7 @@ function mount() {
       }
     >
       <Continuations.Provider value={continuations}>
-        <Portal m={model} pending={pending} />
+        <Portal viewers={viewers} m={model} pending={pending} />
       </Continuations.Provider>
     </ThemeRoot>,
   );

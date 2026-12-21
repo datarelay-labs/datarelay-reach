@@ -1,6 +1,6 @@
 type Status = { label: string; reason: string; tone?: "success" | "warning" | "critical" };
 const states = new Map<string, Status>([
-  ["ready", { label: "Signed in", reason: "Signed in", tone: "success" }],
+  ["ready", { label: "Connected", reason: "Browser control returned", tone: "success" }],
   ["login_required", { label: "Waiting for sign-in", reason: "Waiting for you to sign in", tone: "warning" }],
   ["expired", { label: "Sign-in expired", reason: "Saved sign-in expired", tone: "critical" }],
   ["none", { label: "Not signed in", reason: "No saved sign-in" }],

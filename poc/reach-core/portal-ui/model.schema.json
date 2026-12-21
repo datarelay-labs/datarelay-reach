@@ -135,6 +135,9 @@
         },
         "dangerous": {
           "type": "boolean"
+        },
+        "note": {
+          "type": "string"
         }
       }
     },
@@ -447,6 +450,9 @@
               }
             }
           }
+        },
+        "connection": {
+          "$ref": "#/definitions/connection"
         }
       }
     },
@@ -603,6 +609,186 @@
       "type": "array",
       "items": {
         "$ref": "#/definitions/card"
+      }
+    },
+    "targetAuth": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "evidence",
+        "control_owner",
+        "save_phase",
+        "scope"
+      ],
+      "properties": {
+        "evidence": {
+          "type": "string"
+        },
+        "control_owner": {
+          "type": "string"
+        },
+        "save_phase": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        }
+      }
+    },
+    "connection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "registration",
+        "ai_access",
+        "status",
+        "reason",
+        "next_action",
+        "target_auth",
+        "works",
+        "impacts"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "browser",
+            "rdp",
+            "native_api"
+          ]
+        },
+        "registration": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "alias",
+            "reference"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "alias": {
+              "type": "string"
+            },
+            "reference": {
+              "type": "string"
+            }
+          }
+        },
+        "ai_access": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "connected",
+            "action_required",
+            "expired",
+            "unavailable"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "next_action": {
+          "type": "string",
+          "minLength": 1
+        },
+        "progress": {
+          "type": "string",
+          "enum": [
+            "Saving sign-in",
+            "Link issued",
+            "Form open",
+            "Connecting",
+            "Authenticating"
+          ]
+        },
+        "target_auth": {
+          "$ref": "#/definitions/targetAuth"
+        },
+        "works": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "label",
+              "generation",
+              "status",
+              "reason",
+              "next_action",
+              "target_auth"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "generation": {
+                "type": "string",
+                "pattern": "^[0-9]{1,20}$"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "connected",
+                  "action_required",
+                  "expired",
+                  "unavailable"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "next_action": {
+                "type": "string",
+                "minLength": 1
+              },
+              "progress": {
+                "type": "string",
+                "enum": [
+                  "Saving sign-in",
+                  "Link issued",
+                  "Form open",
+                  "Connecting",
+                  "Authenticating"
+                ]
+              },
+              "target_auth": {
+                "$ref": "#/definitions/targetAuth"
+              }
+            }
+          }
+        },
+        "impacts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "remove": {
+              "type": "string"
+            },
+            "disconnect": {
+              "type": "string"
+            },
+            "close": {
+              "type": "string"
+            },
+            "login": {
+              "type": "string"
+            },
+            "desktop": {
+              "type": "string"
+            }
+          }
+        }
       }
     }
   },

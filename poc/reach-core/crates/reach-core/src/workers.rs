@@ -2427,7 +2427,7 @@ impl Workspace for Workers {
         drop(live);
         found.or_else(|| match self.saved_standing(member, site) {
             Saved::Usable => Some("saved"),
-            Saved::Ended(_) => Some("expired"),
+            Saved::Ended(reason) => Some(reason),
             Saved::Absent => None,
         })
     }
@@ -3140,21 +3140,31 @@ impl Workers {
             })
             .map(|((_, _, site), entry)| {
                 let c = &entry.control;
-                let state = if c.ready.load(Ordering::Acquire) {
-                    if c.restored.load(Ordering::Acquire) {
-                        "AI · restored, unverified"
-                    } else {
-                        "AI · signed in"
+                let (phase, control, ready) = match c.phase() {
+                    Phase::Saved | Phase::SavePending | Phase::SaveIncomplete
+                        if c.restored.load(Ordering::Acquire) =>
+                    {
+                        ("restored", "AI · restored from a saved sign-in", true)
                     }
-                } else if c.handoff.load(Ordering::Acquire) {
-                    "Human · awaiting return"
-                } else {
-                    "Human · sign-in required"
+                    Phase::Saved => ("saved", "AI · control returned", true),
+                    Phase::SavePending => ("saving", "AI · saving sign-in", true),
+                    Phase::SaveIncomplete => ("incomplete", "AI · sign-in not saved", true),
+                    Phase::HandedOver => ("human", "Human · awaiting return", false),
+                    Phase::LoginWait | Phase::Authenticating => {
+                        ("login_required", "Human · sign-in required", false)
+                    }
+                    Phase::Ended => ("unavailable", "Unavailable", false),
                 };
                 reach_gateway::member::console::portal::Browser {
                     site: site.clone(),
-                    ready: c.ready.load(Ordering::Acquire),
-                    control: state,
+                    ready,
+                    phase,
+                    control,
+                    viewer: if ready {
+                        String::new()
+                    } else {
+                        entry.viewer_url.clone()
+                    },
                     native: self.native_status(entry, work_generation),
                 }
             })

@@ -85,6 +85,7 @@ function TrustedLogin({pending}: {pending: HTMLElement | null}) {
 function Facts({block: b, title}: {block: Block; title: string}) {
   const { grant, evidence } = b;
   if (grant) return <KeyValueList rows={[
+    ["Access", `Grant active until ${grant.expires}`], ["Live status", "Reach cannot see whether the client is connected right now."],
     ["Client ID digest", grant.client], ["Scope", grant.scope], ["Expires", grant.expires],
     ["Grant", grant.id], ["Callback host", grant.callback],
   ]} />;
@@ -126,7 +127,7 @@ function ActivityRow({page, title, block, identity, desktops}: {
   const human = page === "sessions" &&
     (desktops.length > 0 || block.browsers?.some(b => b.control.startsWith("Human")));
   const state = human ? "human" : block.evidence?.retention ?? block.auth ??
-    (block.grant ? "Active" : block.forms?.some(f => f.fields.some(x => x.name === "action" && x.value === "end")) ? "Open" : undefined);
+    (block.grant ? "Connected" : block.forms?.some(f => f.fields.some(x => x.name === "action" && x.value === "end")) ? "Open" : undefined);
   let meta = <Facts block={block} title={title} />;
   if (identity && block.work) {
     meta = <WorkFacts block={block} identity={identity} desktops={desktops} />;
@@ -183,7 +184,7 @@ export function Activity({model: m, pending}: {model: ActivityModel; pending: HT
               ))}
             </ItemList>
           ) : address ? (
-            <div><strong>No connected clients yet</strong><p>Follow the <a href="#connect">connection guide</a> above.</p></div>
+            <div><strong>No connected clients yet</strong><p>Authorize again from your AI client. Follow the <a href="#connect">connection guide</a> above.</p></div>
           ) : m.page === "sessions" ? (
             <div><strong>No open Work</strong><p>Your AI client starts Work; Reach does not open it for you.</p>
               <a href="/native-login/member/portal/clients">AI clients</a></div>
@@ -196,10 +197,10 @@ export function Activity({model: m, pending}: {model: ActivityModel; pending: HT
           Revoking a grant stops only that connection. Reach and target sign-ins stay separate.
         </div>}
         {m.page === "sessions" && cards.length > 0 && <div className="reach-meta">
-          Ending Work closes only its browsers. The application remains registered.
+          Ending Work closes its browsers and ends its desktop sessions later.
         </div>}
         {m.page === "sessions" && <div className="reach-meta">
-          Sessions lists Work that is open now. An application with a saved sign-in but no open browser shows as Signed in under Applications only.
+          Sessions lists Work that is open now. Applications shows saved sign-ins separately from open browsers.
         </div>}
         {m.page === "files" && <div className="reach-meta">
           Coverage and freshness are unverified. Keeping a capture does not prevent expiry or sign-out cleanup.

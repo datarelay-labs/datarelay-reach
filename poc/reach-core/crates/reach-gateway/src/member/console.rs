@@ -16,6 +16,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+mod connection;
 mod model;
 use model::{Block, Model, Post};
 pub mod portal;
@@ -637,7 +638,12 @@ async fn home(
     } else {
         String::new()
     };
-    set_cookie(portal::styled(&console,StatusCode::OK, format!("{links}<h1>Signed in as {}</h1>{manager}<form method=\"post\" action=\"{PREFIX}/target\">{hidden}<label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>{dp_button}</button></form>{generic}<h2>Pending trusted logins</h2><div id=\"pending-logins\">{}</div>{poll_script}<form method=\"post\" action=\"{PREFIX}/logout\"><button>Sign out</button></form>", escape(&member), console.pending_html(&member)), true,model), cookie)
+    let logout_note = if console.portal.is_some() {
+        connection::LOGOUT
+    } else {
+        ""
+    };
+    set_cookie(portal::styled(&console,StatusCode::OK, format!("{links}<h1>Signed in as {}</h1>{manager}<form method=\"post\" action=\"{PREFIX}/target\">{hidden}<label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>{dp_button}</button></form>{generic}<h2>Pending trusted logins</h2><div id=\"pending-logins\">{}</div>{poll_script}<form method=\"post\" action=\"{PREFIX}/logout\">{logout_note}<button>Sign out</button></form>", escape(&member), console.pending_html(&member)), true,model), cookie)
 }
 
 async fn pending(State(console): State<Console>, headers: HeaderMap) -> Response {
@@ -755,7 +761,9 @@ fn normalized_auth(state: Option<&str>) -> &str {
         Some(
             value @ ("ready" | "expired" | "login_required" | "unavailable" | "saved" | "human"),
         ) => value,
-        _ => "none",
+        None | Some("none") => "none",
+        Some("too_old" | "upstream_expired" | "native_expired") => "expired",
+        _ => "unavailable",
     }
 }
 
@@ -773,7 +781,7 @@ fn normalize_site_status() {
         assert_eq!(normalized_auth(Some(state)), state);
     }
     assert_eq!(normalized_auth(None), "none");
-    assert_eq!(normalized_auth(Some("unknown")), "none");
+    assert_eq!(normalized_auth(Some("unknown")), "unavailable");
 }
 
 fn render_sites(
@@ -784,12 +792,14 @@ fn render_sites(
     model: &mut Model,
 ) -> String {
     let mut html = "<h2>Registered sites</h2><p>Settings and management. To sign in to a site, open the link your assistant gives you; you do not need this page.</p>".to_owned();
+    if console.portal.is_some() {
+        html="<h2>Registered sites</h2><p>Check the Reach logo and target origin in the trusted viewer. Sign in on the site and return control. Reach login and AI client grants are separate.</p>".into();
+    }
     for site in sites {
-        let auth = normalized_auth(
-            console
-                .workspace
-                .site_status(member, &site.site_id.to_string()),
-        );
+        let raw = console
+            .workspace
+            .site_status(member, &site.site_id.to_string());
+        let auth = normalized_auth(raw);
         let label = match auth {
             "ready" => "Signed in",
             "saved" => "Saved sign-in · account unverified",
@@ -807,15 +817,17 @@ fn render_sites(
                 escape(account)
             )
         });
-        let native = console
-            .portal
-            .as_ref()
-            .map_or("unavailable", |p| p.native_state(member, site.site_id));
         let id = site.site_id;
         let alias = escape(&site.alias);
         let origin = escape(&site.origin);
         let heading = format!(r#"<h3 id="site-{id}">{alias}</h3>"#);
-        let engines = format!("Registered · Browser enabled · Native API {native}");
+        let engines = if console.portal.is_none() {
+            "Registered · Browser enabled · Native API unavailable".to_owned()
+        } else if matches!(site.kind, crate::sites::Kind::Dp) {
+            "Registered · Browser enabled · Native API per Work".into()
+        } else {
+            "Registered · Browser enabled".into()
+        };
         let form = format!(
             r#"<form method="post" action="{PREFIX}/sites"><input type="hidden" name="site_id" value="{id}">"#
         );
@@ -838,25 +850,31 @@ fn render_sites(
             crate::sites::Kind::Generic => "Web application",
             crate::sites::Kind::Dp => "DP",
         };
-        let pending = if auth == "login_required" && console.login_link(member).is_some() {
-            r##"<a href="#pending-logins">Pending trusted logins</a>"##
-        } else {
-            ""
-        };
-        let (_, line) = portal::work_facts(data, &id.to_string(), false);
-        model.site(
-            &site,
-            engines.clone(),
-            auth,
-            label,
-            line.clone(),
-            !pending.is_empty(),
+        let (connection, api) = console.connections(&site, raw.unwrap_or("none"), data);
+        let projection = connection.html()
+            + &api
+                .as_ref()
+                .map_or_else(String::new, connection::Connection::html);
+        let status = format!(
+            r#"<span data-auth="{auth}">{}</span>"#,
+            connection.state.label()
         );
+        let login = if connection.state.login() {
+            format!(
+                r#"<button name="action" value="login">{}</button>"#,
+                connection.state.next_action
+            )
+        } else {
+            String::new()
+        };
+        let close = r#"<button name="action" value="close">End working session for this app across all Work</button>"#;
+        let (_, line) = portal::work_facts(data, &id.to_string(), false);
+        model.site(&site, engines.clone(), auth, line.clone(), connection, api);
         let work = format!("<p>{}</p>", escape(&line));
         html.push_str(&format!(
-            "<article>{heading}{form}
+            "<article>{heading}{projection}{form}
 <section><h4>Registration</h4><p>{kind} · {engines}</p>{fields}{save} {remove}</section>
-<section><h4>Authentication</h4>{status} {pending} {actions} {login}</section></form>
+<section><h4>Authentication</h4>{status} {actions} {login} {close}</section></form>
 <section><h4>Work</h4>{work}</section></article>"
         ));
     }
