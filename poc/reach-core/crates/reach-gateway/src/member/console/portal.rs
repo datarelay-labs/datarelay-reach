@@ -1,5 +1,6 @@
 //! Reach-owned views in the existing trusted console. Foundation mounts over the server fallback.
 use super::*;
+use crate::oauth::PortalGrant;
 use axum::extract::Path;
 use futures_util::stream;
 
@@ -13,7 +14,7 @@ pub struct Actor {
 #[derive(Default)]
 pub struct Summary {
     pub console_browsers: Vec<Browser>,
-    pub grants: Vec<(String, String, u64, String)>,
+    pub grants: Vec<PortalGrant>,
     pub works: Vec<Work>,
     pub desktops: Vec<Desktop>,
     /// The member's registered IronRDP targets, whether or not any Work has opened a session on them.
@@ -38,8 +39,8 @@ impl Summary {
     pub fn work_client(&self, principal: &str) -> Option<ClientLabel> {
         self.grants
             .iter()
-            .find(|g| g.0 == principal)
-            .map(|g| ClientLabel(model::client_label(&g.3)))
+            .find(|g| g.id == principal)
+            .map(|g| ClientLabel(model::client_label(&g.host)))
     }
 }
 
@@ -749,7 +750,15 @@ fn summary(
             if data.grants.is_empty() {
                 out.push_str("<p>No active grants. Authorize again from your AI client.</p>")
             }
-            for (id, client, expires, host) in data.grants {
+            for PortalGrant {
+                id,
+                client,
+                expires,
+                host,
+                created,
+                last_used,
+            } in data.grants
+            {
                 let label = model::client_label(&host);
                 let callback = if host.is_empty() {
                     "Unavailable"
@@ -783,10 +792,22 @@ fn summary(
                 );
                 block.lines.push(standing.clone());
                 out.push_str(&format!("<p>{standing}</p>"));
-                block.grant = Some(serde_json::json!({
+                let mut grant = serde_json::json!({
                     "client": client, "id": id, "callback": callback,
                     "scope": "mcp:tools", "expires": crate::sites::iso_date(expires)
-                }));
+                });
+                let mut dates = String::new();
+                for (key, name, seconds) in [
+                    ("created", "Connected", created),
+                    ("last_used", "Last used", last_used),
+                ] {
+                    if let Some(seconds) = seconds {
+                        let date = crate::sites::iso_date(seconds.saturating_mul(1000));
+                        dates.push_str(&format!("<p>{name} {date}</p>"));
+                        grant[key] = date.into();
+                    }
+                }
+                block.grant = Some(grant);
                 model.card(None, label, vec![block]);
                 let host = if host.is_empty() {
                     "Unavailable".into()
@@ -794,7 +815,7 @@ fn summary(
                     escape(&host)
                 };
                 out.push_str(&format!(
-                    "<article><h2>{label}</h2><p>Registered callback host · {host}</p><p>Client {}</p><p>Grant {} · Scope mcp:tools</p><p>Expires {}</p>",
+                    "<article><h2>{label}</h2>{dates}<p>Registered callback host · {host}</p><p>Client {}</p><p>Grant {} · Scope mcp:tools</p><p>Expires {}</p>",
                     escape(&client),
                     escape(&id),
                     crate::sites::iso_date(expires)
@@ -1454,8 +1475,13 @@ async fn portal_http_permissions_and_stream_integrity() {
                         grants: ["claude.ai", "chatgpt.com", "chatgpt.com.invalid"]
                             .into_iter()
                             .enumerate()
-                            .map(|(i, h)| {
-                                (format!("grant-{i}"), "abcdef123456".into(), 1000, h.into())
+                            .map(|(i, h)| PortalGrant {
+                                id: format!("grant-{i}"),
+                                client: "abcdef123456".into(),
+                                expires: 1_800_000_000_000,
+                                host: h.into(),
+                                created: Some(1_700_000_000),
+                                last_used: (i == 0).then_some(1_700_086_400),
                             })
                             .collect(),
                         ..Default::default()
@@ -1853,6 +1879,11 @@ async fn portal_http_permissions_and_stream_integrity() {
                         assert_eq!(grant["id"], format!("grant-{i}"));
                         assert_eq!(grant["client"], "abcdef123456");
                         assert_eq!(grant["scope"], "mcp:tools");
+                        assert_eq!(grant["created"], "2023-11-14T22:13:20.000Z");
+                        assert_eq!(
+                            grant.get("last_used").and_then(|v| v.as_str()),
+                            (i == 0).then_some("2023-11-15T22:13:20.000Z")
+                        );
                         assert!(raw.contains(connection::GRANT));
                         assert!(raw.contains(&format!(
                             "grant active until {}",

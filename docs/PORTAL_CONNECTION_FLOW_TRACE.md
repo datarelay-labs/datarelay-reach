@@ -209,3 +209,20 @@ No integrated assertion found proving the entire impact matrix for Disconnect, D
 8. Native candidate hides unsupported build, absent binding and missing tenant proof.
 9. Tenant verified can describe another Work and does not certify operation authorization.
 10. OAuth Sign-in complete can precede exchange, and Active means an unexpired grant rather than confirmed client connectivity.
+
+## AI clients after ACLI
+
+At code exchange Reach records the host of the selected registered redirect only
+after checking the callback policy. The portal maps that host through
+`client_label`. Client names, IDs and lists of possible redirects do not identify
+the connection. **Unavailable** means no readable verified host was recorded,
+including grants issued before this change. A verified host outside the label
+table still appears with **Unrecognized client**.
+
+The sealed grant snapshot is unchanged for rollback. A separate authenticated
+record under `grant-display/oauth/<grant-id>` stores only the host and creation
+time in Unix seconds. Grant removal prunes the record in the same transaction.
+**Connected** shows the creation date. **Last used** shows the latest successful
+access-token validation or refresh observed in this process and disappears on
+restart. Neither date is inferred from expiry. Missing or damaged records
+suppress both dates and do not affect grant checks.

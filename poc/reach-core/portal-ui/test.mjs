@@ -85,6 +85,7 @@ for (const change of [
 for (const change of [{kind:"unknown"}, {engines:""}, {engines:"a".repeat(257)}, {unknown:true}])
   invalid.push({...overview, readiness:[{...overview.readiness[0], ...change}]});
 for (const [page,key,change] of [["clients","grant",{client:"x".repeat(2049)}],
+  ["clients","grant",{created:null}], ["clients","grant",{last_used:"undefined"}],
   ["clients","grant",{unknown:true}], ["files","evidence",{retention:"Permanent"}],
   ["files","evidence",{filename:"../unsafe"}], ["files","evidence",{sha:"x".repeat(257)}]]) {
   const model=json("fixtures/"+page+".json");
@@ -792,6 +793,14 @@ test("Chromium", async (t) => {
             const row = rows.nth(i), b = c.sections[0];
             assert.equal(await row.locator(".reach-label").innerText(),b.evidence?.filename ?? c.title);
             const text = await row.textContent();
+            if (b.grant) {
+              assert.doesNotMatch(await row.innerText(), /\b(?:none|null|undefined)\b/i);
+              for (const [key,label] of [["created","Connected"],["last_used","Last used"]]) {
+                const term = row.locator("dt").filter({hasText:new RegExp("^"+label+"$")});
+                assert.equal(await term.count(), Number(key in b.grant));
+                if (key in b.grant) assert.equal(await term.locator("xpath=../dd").innerText(), b.grant[key]);
+              }
+            }
             if (m.page === "target" && b.auth) assert.ok(await row.getByText(pills[b.auth] ?? b.auth,{exact:true}).isVisible());
             if (m.page === "target" && b.sessions) await checkDesktop(row,b.sessions[0],"target");
             for (const value of [...b.lines,...Object.values(b.grant ?? {}),...Object.values(b.evidence ?? {})])

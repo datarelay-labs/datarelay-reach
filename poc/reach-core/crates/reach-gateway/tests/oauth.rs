@@ -136,6 +136,7 @@ static CLOCK: AtomicU64 = AtomicU64::new(1_700_000_000_000);
 
 #[derive(Default)]
 struct OAuthRuntime {
+    display_fixture: bool,
     approve: AtomicBool,
     /// When set, the runtime no longer accepts any grant (its member left, or its invitation changed).
     reject: AtomicBool,
@@ -173,11 +174,17 @@ impl EnrollmentRuntime for OAuthRuntime {
     }
 
     fn client_metadata<'a>(&'a self, _client: &'a str) -> BoxFuture<'a, Option<ClientMetadata>> {
-        Box::pin(async { None })
+        Box::pin(async move {
+            self.display_fixture.then(|| ClientMetadata {
+                client_id: _client.into(),
+                client_id_issued_at: None,
+                redirect_uris: vec!["https://client.invalid/callback".into()],
+            })
+        })
     }
 
     fn persistence_extra(&self, _connection: Uuid) -> Option<String> {
-        None
+        self.display_fixture.then(|| "owner".into())
     }
 
     fn persist_grant(&self, _connection: Uuid) -> bool {
@@ -616,7 +623,7 @@ async fn portal_revokes_only_the_selected_owned_grant() {
     )
     .unwrap();
     txn.commit().unwrap();
-    let store = GrantStore::new(state, "oauth".into());
+    let store = GrantStore::new(state.clone(), "oauth".into());
     let mut fixture = store.load().unwrap().unwrap();
     let mut first = fixture.grants[0].clone();
     first.extra = Some("synthetic-owner".into());
@@ -645,18 +652,259 @@ async fn portal_revokes_only_the_selected_owned_grant() {
     let runtime = Arc::new(OAuthRuntime::default());
     let provider = Enrollment::new(config, runtime.clone(), Some(store.clone())).unwrap();
     let mine = |v: &str| v == "synthetic-owner";
+    // Registration alone is not proof of which redirect was used.
+    assert!(provider
+        .portal_grants(mine)
+        .iter()
+        .all(|g| g.host.is_empty() && g.created.is_none()));
+    let mut txn = state.begin().unwrap();
+    for grant in [&first, &second] {
+        let bytes = reach_state::legacy::seal_envelope(
+            &[42; 32],
+            format!("reach-grant-display-v1\0{}", grant.id).as_bytes(),
+            &json!({"host":"synthetic.invalid","created":1}),
+        )
+        .unwrap();
+        txn.put("grant-display/oauth", &grant.id, bytes).unwrap();
+    }
+    txn.commit().unwrap();
     assert!(provider.portal_grants(|_| false).is_empty());
     assert_eq!(provider.portal_grants(mine).len(), 2);
     assert!(provider.portal_revoke(&first.id, |_| false).await.is_err());
     assert!(provider.portal_revoke(&first.id, mine).await.is_ok());
     assert!(provider.portal_revoke(&first.id, mine).await.is_err());
     let left = provider.portal_grants(mine);
-    assert_eq!(left[0].3, "synthetic.invalid");
-    assert_eq!(left[0].1.len(), 12);
-    assert!(left.len() == 1 && left[0].0 == second.id && left[0].2 > NOW.load(Ordering::Relaxed));
+    assert_eq!(
+        state
+            .begin_read()
+            .unwrap()
+            .keys("grant-display/oauth")
+            .unwrap(),
+        vec![second.id.clone()]
+    );
+    assert_eq!(left[0].host, "synthetic.invalid");
+    assert_eq!(left[0].client.len(), 12);
+    assert!(
+        left.len() == 1 && left[0].id == second.id && left[0].expires > NOW.load(Ordering::Relaxed)
+    );
     assert_eq!(store.load().unwrap().unwrap().grants.len(), 1);
     assert_eq!(
         *runtime.revoked.lock().unwrap(),
         vec![GrantEnd::ClientRevoked]
     );
+}
+
+#[tokio::test]
+async fn portal_selected_callback() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../contract/oauth_flow.json")).unwrap();
+    let resource = fixture["resource"].as_str().unwrap();
+    let callback = fixture["callback"].as_str().unwrap();
+
+    static TIME: AtomicU64 = AtomicU64::new(0);
+    for cimd in [false, true] {
+        for mode in ["present", "absent", "corrupt", "expired"] {
+            TIME.store(1_700_000_000_000, Ordering::Relaxed);
+            let mut config = EnrollmentConfig::new(
+                Discovery::new(resource, true).unwrap(),
+                CallbackPolicy::new(&[callback.to_owned()]).unwrap(),
+            );
+
+            config.clock = || TIME.load(Ordering::Relaxed);
+            let runtime = Arc::new(OAuthRuntime {
+                display_fixture: true,
+                ..Default::default()
+            });
+            runtime.approve.store(true, Ordering::Relaxed);
+            let tree = GrantTree(std::env::temp_dir().join(Uuid::new_v4().to_string()));
+            std::fs::create_dir(&tree.0).unwrap();
+            let state = StateStore::open(tree.0.join("state")).unwrap();
+            let store = GrantStore::new(state.clone(), "oauth".into());
+            store.ensure_key().unwrap();
+            let provider =
+                Enrollment::new(config.clone(), runtime.clone(), Some(store.clone())).unwrap();
+            let app = provider.router();
+            let client_id = if cimd {
+                "https://client.invalid/metadata".to_string()
+            } else {
+                let registration = Request::post("/register")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"redirect_uris":["https://claude.ai/api/mcp/auth_callback", callback],"client_name":"Claude","software_id":"ChatGPT","token_endpoint_auth_method":"none"}).to_string(),
+            ))
+            .unwrap();
+                let response = app.clone().oneshot(registration).await.unwrap();
+                assert!(response.status().is_success());
+                let client: Value =
+                    serde_json::from_slice(&to_bytes(response.into_body(), 16384).await.unwrap())
+                        .unwrap();
+
+                client["client_id"].as_str().unwrap().to_owned()
+            };
+            let client_id = client_id.as_str();
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([
+                    ("client_id", client_id),
+                    ("redirect_uri", callback),
+                    ("response_type", "code"),
+                    ("code_challenge", fixture["challenge"].as_str().unwrap()),
+                    ("code_challenge_method", "S256"),
+                    ("resource", resource),
+                ])
+                .finish();
+            let request = Request::get(format!("/authorize?{query}"))
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), 302);
+            let redirect = Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();
+            assert_eq!(redirect.as_str().split('?').next(), Some(callback));
+            assert!(!redirect.query_pairs().any(|(key, _)| key == "error"));
+            let code = redirect
+                .query_pairs()
+                .find(|(key, _)| key == "code")
+                .unwrap()
+                .1;
+            let form = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([
+                    ("grant_type", "authorization_code"),
+                    ("client_id", client_id),
+                    ("code", code.as_ref()),
+                    ("code_verifier", fixture["verifier"].as_str().unwrap()),
+                    ("redirect_uri", callback),
+                    ("resource", resource),
+                ])
+                .finish();
+            let exchange = Request::post("/token")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(form))
+                .unwrap();
+            let reply = app.clone().oneshot(exchange).await.unwrap();
+            assert_eq!(reply.status(), 200);
+            let issued: Value =
+                serde_json::from_slice(&to_bytes(reply.into_body(), 16384).await.unwrap()).unwrap();
+
+            assert!(issued["refresh_token"].is_string());
+
+            let rows = provider.portal_grants(|_| true);
+            let id = &rows[0].id;
+            assert_eq!(rows[0].host, "client.invalid");
+            assert_eq!(rows[0].created, Some(1_700_000_000));
+            assert_eq!(rows[0].last_used, None);
+            rollback::check(&store.load().unwrap().unwrap());
+            let access = issued["access_token"].as_str().unwrap();
+            let root = "grant-display/oauth";
+            if mode == "absent" || mode == "corrupt" {
+                let mut txn = state.begin().unwrap();
+                if mode == "absent" {
+                    txn.delete(root, id).unwrap();
+                } else {
+                    txn.put(root, id, b"broken".to_vec()).unwrap();
+                }
+                txn.commit().unwrap();
+            }
+            TIME.fetch_add(2000, Ordering::Relaxed);
+            assert_eq!(
+                provider
+                    .grant_authorizer()
+                    .authorize_grant(access)
+                    .unwrap()
+                    .0,
+                *id
+            );
+            let visible = matches!(mode, "present" | "expired");
+            let row = &provider.portal_grants(|_| true)[0];
+            assert_eq!(row.last_used, visible.then_some(1_700_000_002));
+            assert_eq!(row.host, if visible { "client.invalid" } else { "" });
+            assert_eq!(row.created, visible.then_some(1_700_000_000));
+            drop(app);
+            drop(provider);
+            drop(store);
+            drop(state);
+            let state = StateStore::open(tree.0.join("state")).unwrap();
+            let store = GrantStore::new(state.clone(), "oauth".into());
+            let restored = Enrollment::new(config, runtime, Some(store.clone())).unwrap();
+            let rows = restored.portal_grants(|_| true);
+            assert_eq!(rows[0].id, *id);
+            assert_eq!(rows[0].host, row.host);
+            assert_eq!(rows[0].created, row.created);
+            assert_eq!(rows[0].last_used, None);
+            TIME.fetch_add(3000, Ordering::Relaxed);
+            let form = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([
+                    ("grant_type", "refresh_token"),
+                    ("client_id", client_id),
+                    ("resource", resource),
+                    ("refresh_token", issued["refresh_token"].as_str().unwrap()),
+                ])
+                .finish();
+            let request = Request::post("/token")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(form))
+                .unwrap();
+            let reply = restored.router().oneshot(request).await.unwrap();
+            assert_eq!(reply.status(), 200);
+            let value: Value =
+                serde_json::from_slice(&to_bytes(reply.into_body(), 16384).await.unwrap()).unwrap();
+            let access = value["access_token"].as_str().unwrap();
+            assert_eq!(
+                restored.portal_grants(|_| true)[0].last_used,
+                visible.then_some(1_700_000_005)
+            );
+            assert_eq!(restored.authorize_token(access).as_ref(), Some(id));
+            if mode == "expired" {
+                TIME.fetch_add(172_801_000, Ordering::Relaxed);
+                restored.expire().await;
+            } else {
+                restored.portal_revoke(id, |_| true).await.unwrap();
+            }
+            assert!(restored.authorize_token(access).is_none());
+            assert!(restored.portal_grants(|_| true).is_empty());
+            assert!(store.load().unwrap().unwrap().grants.is_empty());
+            assert!(state.begin_read().unwrap().keys(root).unwrap().is_empty());
+        }
+    }
+}
+
+// Verbatim strict grant shapes from 7eaa2d6 and 9c9a0d8.
+mod rollback {
+    use reach_gateway::oauth::{RefreshDigest, SpentDigest, StoredClient};
+    use serde::{Deserialize, Serialize};
+    #[derive(Clone, Default, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "camelCase")]
+    pub struct GrantSnapshot {
+        pub saved_at: u64,
+        pub clients: Vec<StoredClient>,
+        pub grants: Vec<StoredGrant>,
+        pub refresh: Vec<RefreshDigest>,
+        pub spent: Vec<SpentDigest>,
+    }
+
+    #[derive(Clone, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct StoredGrant {
+        pub id: String,
+        pub client: String,
+        pub expires: u64,
+        pub hard: u64,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "optional_value"
+        )]
+        pub extra: Option<String>,
+    }
+
+    fn optional_value<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+        input: D,
+    ) -> Result<Option<T>, D::Error> {
+        T::deserialize(input).map(Some)
+    }
+
+    pub fn check(snapshot: &reach_gateway::oauth::GrantSnapshot) {
+        let wire = serde_json::to_vec(snapshot).unwrap();
+        let previous: GrantSnapshot = serde_json::from_slice(&wire).unwrap();
+        assert!(!previous.grants.is_empty());
+        assert!(serde_json::to_vec(&previous).unwrap() == wire);
+    }
 }

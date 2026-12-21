@@ -455,9 +455,12 @@ fn portal_grant_owner_and_rotation() {
         ("rotated", "alice", "old", "chatgpt.com"),
     ] {
         if owns(&a, &record(member, fingerprint)) {
-            summary
-                .grants
-                .push((id.into(), String::new(), 1, host.into()));
+            summary.grants.push(reach_gateway::oauth::PortalGrant {
+                id: id.into(),
+                expires: 1,
+                host: host.into(),
+                ..Default::default()
+            });
         }
     }
     assert_eq!(

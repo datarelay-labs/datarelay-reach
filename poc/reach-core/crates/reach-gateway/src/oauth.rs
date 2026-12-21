@@ -374,15 +374,63 @@ impl GrantStore {
         txn.commit()
     }
 
+    // Opaque files avoid the global .json/.enc startup validators. Only the
+    // portal opens these envelopes, authenticated independently per grant.
+    fn display_root(&self) -> String {
+        format!("grant-display/{}", self.namespace)
+    }
+
+    fn displays(&self, rows: &mut [PortalGrant]) -> io::Result<()> {
+        let txn = self.store.begin_read()?;
+        let key = self.key(&txn)?;
+        for row in rows {
+            let Ok(Some(bytes)) = txn.get(&self.display_root(), &row.id) else {
+                continue;
+            };
+            if let Ok(value) = open_envelope(&key, &display_aad(&row.id), bytes) {
+                row.host = value["host"].as_str().unwrap_or_default().into();
+                row.created = value["created"].as_u64();
+            }
+        }
+        Ok(())
+    }
+
+    fn prune_displays(&self, txn: &mut Txn, grants: &[StoredGrant]) -> io::Result<()> {
+        let root = self.display_root();
+        for id in txn.keys(&root)? {
+            if !grants.iter().any(|g| g.id == id) {
+                txn.delete(&root, &id)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Update a migrated grant file under the same transaction lock used for reading.
     pub fn change<T>(
         &self,
         apply: impl FnOnce(&mut GrantSnapshot) -> io::Result<T>,
     ) -> io::Result<T> {
+        self.update(apply, None)
+    }
+
+    fn update<T>(
+        &self,
+        apply: impl FnOnce(&mut GrantSnapshot) -> io::Result<T>,
+        display: Option<(&str, &str, u64)>,
+    ) -> io::Result<T> {
         let mut txn = self.store.begin()?;
         let mut snapshot = self.read(&txn)?.unwrap_or_default();
         let result = apply(&mut snapshot)?;
         snapshot.validate()?;
+        self.prune_displays(&mut txn, &snapshot.grants)?;
+        if let Some((id, host, created)) = display {
+            if snapshot.grants.iter().any(|g| g.id == id) {
+                let value = json!({"host":host,"created":created});
+                if let Ok(bytes) = seal_envelope(&self.key(&txn)?, &display_aad(id), &value) {
+                    let _ = txn.put(&self.display_root(), id, bytes);
+                }
+            }
+        }
         let value = serde_json::to_value(snapshot).map_err(|_| invalid_grants())?;
         let bytes =
             seal_envelope(&self.key(&txn)?, OAUTH_AAD, &value).map_err(|_| invalid_grants())?;
@@ -395,19 +443,28 @@ impl GrantStore {
 mod provider;
 pub use provider::{
     Approval, Enrollment, EnrollmentConfig, EnrollmentRuntime, GrantAuthorizer, GrantEnd,
+    PortalGrant,
 };
 
 impl GrantStore {
-    fn save(&self, snapshot: GrantSnapshot) -> io::Result<()> {
-        self.change(|current| {
-            *current = snapshot;
-            Ok(())
-        })
+    fn save(&self, snapshot: GrantSnapshot, display: Option<(&str, &str, u64)>) -> io::Result<()> {
+        self.update(
+            |current| {
+                *current = snapshot;
+                Ok(())
+            },
+            display,
+        )
     }
 
     fn clear(&self) -> io::Result<()> {
         let mut txn = self.store.begin()?;
         txn.delete(&self.namespace, GRANT_DATA)?;
+        self.prune_displays(&mut txn, &[])?;
         txn.commit()
     }
+}
+
+fn display_aad(id: &str) -> Vec<u8> {
+    format!("reach-grant-display-v1\0{id}").into_bytes()
 }

@@ -100,7 +100,9 @@ async fn portal_member_boundaries() {
     for a in [&alice, &bob] {
         let grants = p.summary(a).await.unwrap().grants;
         assert_eq!(grants.len(), 2);
-        for (i, (id, _, _, _)) in grants.iter().enumerate() {
+        for (i, grant) in grants.iter().enumerate() {
+            assert!(grant.host.is_empty() && grant.created.is_none() && grant.last_used.is_none());
+            let id = &grant.id;
             settings
                 .works
                 .open(&a.member, id, &format!("{}-{i}", a.member))
@@ -114,7 +116,7 @@ async fn portal_member_boundaries() {
     assert!(other.desktops.is_empty());
     assert_eq!(other.works.len(), 2);
     assert!(other.works.iter().all(|w| w.label.starts_with("bob-")));
-    let grant = data.grants[0].0.clone();
+    let grant = data.grants[0].id.clone();
     assert_eq!(
         p.act(&bob, Action::Revoke(grant.clone())).await,
         Err("DENIED")
@@ -125,7 +127,7 @@ async fn portal_member_boundaries() {
         .unwrap()
         .grants
         .iter()
-        .any(|g| g.0 == grant));
+        .any(|g| g.id == grant));
     let site = Site {
         site_id: uuid::Uuid::new_v4(),
         alias: "fixture".into(),
@@ -256,14 +258,18 @@ async fn desktop_login_is_bound_to_the_exact_same_name_work() {
     };
     let alice = actor("alice");
     let bob = actor("bob");
-    let grant = &p.summary(&alice).await.unwrap().grants[0].0;
+    let grant = &p.summary(&alice).await.unwrap().grants[0].id;
     let works = &p.workers.settings.works;
     let first = works.open("alice", grant, "Report").unwrap();
     // New Works start at generation one. Renew A before opening B.
     assert_eq!(works.renew_all().unwrap(), 1);
     let second = works.open("alice", grant, "Report").unwrap();
     works
-        .open("bob", &p.summary(&bob).await.unwrap().grants[0].0, "Report")
+        .open(
+            "bob",
+            &p.summary(&bob).await.unwrap().grants[0].id,
+            "Report",
+        )
         .unwrap();
     let data = p.summary(&alice).await.unwrap();
     assert_eq!(data.desktops.len(), 2);
