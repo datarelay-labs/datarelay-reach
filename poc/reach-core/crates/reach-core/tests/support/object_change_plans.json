@@ -1363,6 +1363,149 @@
     "identity_binding": "a487b4816d343293c8dc2f6ce83bae2cbcff1b669b871857e5fb1d51569dcc76",
     "registry_revision": "0075aa0fead0dcae3562191732c9ea6b51d2e538f4fa020db2d9fa65e4ad1a55"
    }
+  },
+  "set an Alert status": {
+   "parameters": {
+    "selected_tenant_id": "11111111111111111111111111111111",
+    "object": "alert",
+    "action": "status",
+    "id": "0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE=",
+    "index": "aella-ser-2026.12.22-11111111111111111111111111111111",
+    "status": "Closed"
+   },
+   "data": {
+    "method": "POST",
+    "path": "/api/events/update_batch",
+    "body": {
+     "action": "Status",
+     "bulk": "selected-items",
+     "data": {
+      "user": "admin",
+      "event_status": "Closed"
+     },
+     "events": [
+      "aella-ser-2026.12.22-11111111111111111111111111111111/_doc/0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE="
+     ]
+    },
+    "definition_revision": "96ab86c8d03cc9194b9cba5c9ba0a1b5517ef5dc41049a00333072e2aa656800",
+    "desired_revision": "2942a98684c10144e342f694e1bf6c9ee644e6f1be267c3e07b595cf83a99540",
+    "body_json": "{\"action\":\"Status\",\"bulk\":\"selected-items\",\"data\":{\"user\":\"admin\",\"event_status\":\"Closed\"},\"events\":[\"aella-ser-2026.12.22-11111111111111111111111111111111/_doc/0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE=\"]}",
+    "before": {
+     "cust_id": "11111111111111111111111111111111",
+     "status": "New",
+     "tags": [
+      "keep",
+      "old"
+     ]
+    },
+    "aux": null,
+    "context": {
+     "in_use": false,
+     "query": null,
+     "run": null
+    },
+    "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
+    "tenant_id": "11111111111111111111111111111111",
+    "organization_id": "org-1",
+    "identity_binding": "a487b4816d343293c8dc2f6ce83bae2cbcff1b669b871857e5fb1d51569dcc76",
+    "registry_revision": "0075aa0fead0dcae3562191732c9ea6b51d2e538f4fa020db2d9fa65e4ad1a55"
+   }
+  },
+  "tag an Alert": {
+   "parameters": {
+    "selected_tenant_id": "11111111111111111111111111111111",
+    "object": "alert",
+    "action": "tag",
+    "id": "0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE=",
+    "index": "aella-ser-2026.12.22-11111111111111111111111111111111",
+    "add": "a new tag"
+   },
+   "data": {
+    "method": "POST",
+    "path": "/api/events/update_batch",
+    "body": {
+     "action": "Event Tags",
+     "bulk": "selected-items",
+     "data": {
+      "user": "admin",
+      "event_tag": "a new tag",
+      "option": "apply"
+     },
+     "events": [
+      "aella-ser-2026.12.22-11111111111111111111111111111111/_doc/0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE="
+     ]
+    },
+    "definition_revision": "96ab86c8d03cc9194b9cba5c9ba0a1b5517ef5dc41049a00333072e2aa656800",
+    "desired_revision": "2026be8cbb0ceebcc0b45b96501914a51b33e2ab330950632a14d645fe60b638",
+    "body_json": "{\"action\":\"Event Tags\",\"bulk\":\"selected-items\",\"data\":{\"user\":\"admin\",\"event_tag\":\"a new tag\",\"option\":\"apply\"},\"events\":[\"aella-ser-2026.12.22-11111111111111111111111111111111/_doc/0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE=\"]}",
+    "before": {
+     "cust_id": "11111111111111111111111111111111",
+     "status": "New",
+     "tags": [
+      "keep",
+      "old"
+     ]
+    },
+    "aux": null,
+    "context": {
+     "in_use": false,
+     "query": null,
+     "run": null
+    },
+    "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
+    "tenant_id": "11111111111111111111111111111111",
+    "organization_id": "org-1",
+    "identity_binding": "a487b4816d343293c8dc2f6ce83bae2cbcff1b669b871857e5fb1d51569dcc76",
+    "registry_revision": "0075aa0fead0dcae3562191732c9ea6b51d2e538f4fa020db2d9fa65e4ad1a55"
+   }
+  },
+  "untag an Alert": {
+   "parameters": {
+    "selected_tenant_id": "11111111111111111111111111111111",
+    "object": "alert",
+    "action": "tag",
+    "id": "0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE=",
+    "index": "aella-ser-2026.12.22-11111111111111111111111111111111",
+    "remove": "old"
+   },
+   "data": {
+    "method": "POST",
+    "path": "/api/events/update_batch",
+    "body": {
+     "action": "Event Tags",
+     "bulk": "selected-items",
+     "data": {
+      "user": "admin",
+      "event_tag": "old",
+      "option": "delete"
+     },
+     "events": [
+      "aella-ser-2026.12.22-11111111111111111111111111111111/_doc/0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE="
+     ]
+    },
+    "definition_revision": "96ab86c8d03cc9194b9cba5c9ba0a1b5517ef5dc41049a00333072e2aa656800",
+    "desired_revision": "5a6c1fb755b8f5adceab84e3f18f8917830810cb6b0ad74847ac21dea0052bae",
+    "body_json": "{\"action\":\"Event Tags\",\"bulk\":\"selected-items\",\"data\":{\"user\":\"admin\",\"event_tag\":\"old\",\"option\":\"delete\"},\"events\":[\"aella-ser-2026.12.22-11111111111111111111111111111111/_doc/0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE=\"]}",
+    "before": {
+     "cust_id": "11111111111111111111111111111111",
+     "status": "New",
+     "tags": [
+      "keep",
+      "old"
+     ]
+    },
+    "aux": null,
+    "context": {
+     "in_use": false,
+     "query": null,
+     "run": null
+    },
+    "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
+    "tenant_id": "11111111111111111111111111111111",
+    "organization_id": "org-1",
+    "identity_binding": "a487b4816d343293c8dc2f6ce83bae2cbcff1b669b871857e5fb1d51569dcc76",
+    "registry_revision": "0075aa0fead0dcae3562191732c9ea6b51d2e538f4fa020db2d9fa65e4ad1a55"
+   }
   }
  }
 }

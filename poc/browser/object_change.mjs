@@ -5,7 +5,8 @@ import {isDeepStrictEqual} from "node:util";
 
 export const changePlan="internal.object.change.plan",changeReconcile="internal.object.change.reconcile",changeOperation="object.definition.change";
 export const changeActions=Object.freeze({ath:Object.freeze(["edit","enable","disable","clone","delete","run"]),
- query:Object.freeze(["create","edit","clone","delete"]),case:Object.freeze(["tags"])});
+ query:Object.freeze(["create","edit","clone","delete"]),case:Object.freeze(["tags"]),alert:Object.freeze(["status","tag"])});
+export const alertStatuses=Object.freeze(["New","In Progress","Ignored","Closed"]);
 const creating=p=>p.action==="clone"||p.action==="create";
 
 const plain=v=>v!==null&&typeof v==="object"&&Object.getPrototypeOf(v)===Object.prototype;
@@ -17,6 +18,12 @@ const tenantId=v=>identifier(v)&&!["all","all-tenants","all_tenants","root","roo
 const name=v=>typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$/u.test(v)&&v===v.trim();
 const text=(v,max)=>typeof v==="string"&&Buffer.byteLength(v)<=max&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
 const count=(v,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(v)&&v>=1&&v<=max;
+// The dated index names its tenant, and a composite ID repeats its index.
+const alertReference=(id,index,tenant)=>{
+ if(typeof id!=="string"||typeof index!=="string"||index.length>132||!/^aella-ser-\d{4}\.\d{2}\.\d{2}-/u.test(index)||index.slice(21)!==tenant)return false;
+ const prefix=/^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}[0-9]{13}-/u.exec(id);
+ return prefix?id===prefix[0]+Buffer.from(index).toString("base64"):identifier(id);
+};
 const canonical=v=>Array.isArray(v)?v.map(canonical):plain(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 export const changeDigest=v=>createHash("sha256").update(JSON.stringify(canonical(v))).digest("hex");
 
@@ -44,6 +51,9 @@ export function changeInput(p){
  let valid=false;
  if(p.object==="case")valid=only(p,[...base,"id"],["add","remove"])&&storageId(p.id)&&(p.add!==undefined||p.remove!==undefined)&&
   [p.add,p.remove].every(v=>v===undefined||tagList(v))&&!(p.add??[]).some(t=>(p.remove??[]).includes(t));
+ else if(p.object==="alert")valid=alertReference(p.id,p.index,p.selected_tenant_id)&&(p.action==="status"?
+  only(p,[...base,"id","index","status"])&&alertStatuses.includes(p.status):
+  only(p,[...base,"id","index"],["add","remove"])&&(p.add===undefined)!==(p.remove===undefined)&&tagList([p.add??p.remove]));
  else if(p.action==="create")valid=only(p,[...base,"name","conditions"],["description"])&&name(p.name)&&changeConditions(p.conditions)&&
   (p.description===undefined||text(p.description,512));
  else{
@@ -137,6 +147,18 @@ export function deriveChange(p,snapshot,account){
    const tags=[...before.tags.filter(t=>!(p.remove??[]).includes(t)),...(p.add??[]).filter(t=>!before.tags.includes(t))];
    if(isDeepStrictEqual(tags,before.tags))refuse("UNCHANGED");
    body={tags};desired={...before,tags};
+  }else if(p.object==="alert"){
+   // The product's own bulk request. It names one field, so a change someone else makes to another field stays.
+   let action="Status",data={user:account,event_status:p.status};
+   if(p.action==="status")desired={...before,status:p.status};
+   else{
+    const tag=p.add??p.remove,has=before.tags.includes(tag);
+    if(p.add===undefined&&!has)refuse("NOT_OBSERVED");
+    action="Event Tags";data={user:account,event_tag:tag,option:p.add===undefined?"delete":"apply"};
+    desired={...before,tags:p.add===undefined?before.tags.filter(t=>t!==tag):has?before.tags:[...before.tags,tag].sort()};
+   }
+   if(isDeepStrictEqual(desired,before))refuse("UNCHANGED");
+   method="POST";path="/api/events/update_batch";body={action,bulk:"selected-items",data,events:[p.index+"/_doc/"+p.id]};
   }else if(p.object==="query"){
    if(p.action==="create"){
     method="POST";path=root;
@@ -215,7 +237,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  const deny=reason=>{throw new Error(reason);};
  const answer=(status,data)=>data===undefined?{status}:{status,data};
  if(location.origin!==origin)return answer("AUTH_REQUIRED");
- const tenant=change.selected_tenant_id,ath=change.object==="ath",kase=change.object==="case";
+ const tenant=change.selected_tenant_id,ath=change.object==="ath",kase=change.object==="case",alert=change.object==="alert";
  const root=ath?"/api/alert_watchers":kase?"/api/cases":"/api/queries";
  const request=async(path,{method="GET",body=null,marker=null,timeout=8000,max=262144}={})=>{
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
@@ -295,15 +317,43 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
      !Number.isSafeInteger(last.start_ts)||last.start_ts<1)return {status:"UPSTREAM_ERROR"};
   return {status:"OK",run:{run_id_sha256:await digest(last.run_id),start_ts:last.start_ts}};
  };
+ // Only the two fields a change can name. Everything else on the record moves without this product.
+ const alertView=s=>{
+  const tags=s.event_tags??[],status=s.event_status??null;
+  if(!Array.isArray(tags)||tags.some(t=>typeof t?.tag!=="string")||status!==null&&typeof status!=="string")return null;
+  return {cust_id:s.tenantid,status,tags:[...new Set(tags.map(t=>t.tag))].sort()};
+ };
+ const alertRecord=async()=>{
+  let source;
+  if(all){
+   const must=[{term:{"tenantid.keyword":tenant}},{term:{_index:change.index}},{ids:{values:[change.id]}}];
+   const r=await request("/api/asset_events",{method:"POST",body:JSON.stringify({query:{size:1,timeout:"2s",track_total_hits:false,
+    _source:["tenantid","event_status","event_tags"],query:{constant_score:{filter:{bool:{must}}}}}})}),d=r.body?.data,hits=d?.hits?.hits;
+   if(r.status!==200||d?.timed_out!==false||d._shards?.failed!==0||!Array.isArray(hits)||hits.length>1)return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
+   if(!hits.length)return {status:"NOT_OBSERVED"};
+   if(hits[0]._id!==change.id||hits[0]._index!==change.index)return {status:"UPSTREAM_ERROR"};
+   source=hits[0]._source;
+  }else{
+   // The reply names a backing index here, not the requested one.
+   const r=await request("/api/getRecord/"+change.index+"/"+change.id),hit=r.body?.data;
+   if(r.status===404)return {status:"NOT_OBSERVED"};
+   if(r.status!==200||hit?.found!==true||hit._id!==change.id)return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
+   source=hit._source;
+  }
+  if(source?.tenantid!==tenant)return {status:"FORBIDDEN"};
+  const before=alertView(source);
+  return before?{status:"OK",before}:{status:"DEFINITION_UNSUPPORTED"};
+ };
  const observe=async()=>{
   const context={in_use:false,query:null,run:null,absent:false};
   let before=null,aux=null,rows=null;
-  if(!kase){const r=await list();if(r.status!=="OK")return r;rows=r.rows;}
+  if(!kase&&!alert){const r=await list();if(r.status!=="OK")return r;rows=r.rows;}
   // A creation assigns the logical ID, an existing ATH is named by its storage ID.
   const row=rows&&lookup!==null?rows.find(r=>ath&&!lookup.assigned?r._id===lookup.id:r.id===lookup.id):null;
   if(needs.name!==null&&rows.some(r=>r!==row&&r.name===needs.name||r===row&&change.action==="clone"&&r.name===needs.name))return {status:"CONFLICT"};
   if(lookup!==null){
-   if(!kase&&!row)context.absent=true;
+   if(alert){const r=await alertRecord();if(r.status!=="OK")return r;before=r.before;}
+   else if(!kase&&!row)context.absent=true;
    else{
     const r=await request(root+"/"+encodeURIComponent(ath?row.id:lookup.id)),d=r.body?.data;
     if(r.status===404&&kase)return {status:"NOT_OBSERVED"};
@@ -339,8 +389,11 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  let seen=await observe();
  if(seen.status!=="OK")return answer(seen.status);
  if(effect===null){
-  // A manual run is recorded shortly after it is accepted. Look again for a few seconds, never send again.
-  for(let i=0;i<8&&needs.after!==undefined&&(seen.context.run===null||seen.context.run.run_id_sha256===needs.after?.run_id_sha256);i++){
+  // A manual run is recorded, and a changed Alert becomes searchable, shortly after it is accepted.
+  // Look again for a few seconds, never send again.
+  const unsettled=async()=>needs.after!==undefined&&(seen.context.run===null||seen.context.run.run_id_sha256===needs.after?.run_id_sha256)||
+   needs.desired!==undefined&&await digest(seen.before)!==needs.desired;
+  for(let i=0;i<8&&await unsettled();i++){
    await new Promise(done=>setTimeout(done,1000));seen=await observe();if(seen.status!=="OK")return answer(seen.status);
   }
   const end=await identity();
@@ -358,7 +411,8 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  try{
   const r=await request(effect.path,{method:effect.method,body:effect.body_json,marker:effect.marker,timeout:change.action==="run"?65000:8000});
   if(![200,201].includes(r.status))return answer("OUTCOME_UNKNOWN");
-  if(change.action==="run"&&Number(r.body?.data?.status)>=400)return answer("OUTCOME_UNKNOWN");
+  // The bulk reply is 200 even when the one record in it was refused.
+  if(change.action==="run"&&Number(r.body?.data?.status)>=400||alert&&r.body?.data?.errors)return answer("OUTCOME_UNKNOWN");
   if(await identity()!=="OK")return answer("OUTCOME_UNKNOWN");
   if(!["create","clone"].includes(change.action))return answer("OK");
   const valid=id=>typeof id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(id);

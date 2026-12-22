@@ -1078,7 +1078,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const p=change??changed.change,id=changed?.assigned_id??p.id;
     const value=await page.evaluate(objectChangePage,{origin,expected:account,binding:active.pin,approvedBuilds,change:p,effect:null,
-      needs:change?changeNeeds(p):{name:null,query_id:null,run:p.action==="run",...(p.action==="run"?{after:changed.run}:{})},
+      needs:change?changeNeeds(p):{name:null,query_id:null,run:p.action==="run",...(p.action==="run"?{after:changed.run}:{}),...(p.object==="alert"?{desired:changed.scope.desired_revision}:{})},
       lookup:id===undefined?null:{id,assigned:changed?.assigned_id!=null}});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const d=value?.data;

@@ -8798,6 +8798,68 @@ async fn public_fixture(
                 execute("change.plan", change("enable", json!({}))).await["status"],
                 "NOT_OBSERVED"
             );
+            // An Alert takes one field per request. Its first readback still shows the old record.
+            let alert = |more: Value| {
+                let mut p = json!({"object":"alert","id":"lab-alert","index":"aella-ser-2026.12.22-tenant-a"});
+                p.as_object_mut()
+                    .unwrap()
+                    .extend(more.as_object().unwrap().clone());
+                p
+            };
+            for (n, (more, lost, status, tags)) in [
+                (
+                    json!({"action":"status","status":"In Progress"}),
+                    false,
+                    "In Progress",
+                    json!(["keep"]),
+                ),
+                (
+                    json!({"action":"tag","add":"reach lab"}),
+                    true,
+                    "In Progress",
+                    json!(["keep", "reach lab"]),
+                ),
+                (
+                    json!({"action":"tag","remove":"reach lab"}),
+                    false,
+                    "In Progress",
+                    json!(["keep"]),
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let plan = execute("change.plan", alert(more.clone())).await;
+                assert_eq!(plan["status"], "OK", "{more} {plan}");
+                writeln!(
+                    stdin,
+                    "ath-change-count {}",
+                    if lost { "lose" } else { "keep" }
+                )
+                .unwrap();
+                read(output);
+                let apply = json!({"plan":pair(&plan["data"]["plan"])});
+                let v = execute("change.apply", apply.clone()).await;
+                assert_eq!(v["status"], "OK", "{more} {v}");
+                assert_eq!(v["data"]["readback"], "VERIFIED");
+                assert_eq!(
+                    execute("change.apply", apply).await["status"],
+                    "REQUEST_ID_IN_USE"
+                );
+                writeln!(stdin, "alert-change-count").unwrap();
+                assert_eq!(
+                    read(output),
+                    json!({"changes":n + 1,"status":status,"tags":tags})
+                );
+            }
+            assert_eq!(
+                execute(
+                    "change.plan",
+                    alert(json!({"action":"status","status":"In Progress"}))
+                )
+                .await["status"],
+                "UNCHANGED"
+            );
             // A creation receipt is never a change receipt and the other way round.
             let cross = json!({"plan":pair(&plan["data"]["plan"])});
             assert_eq!(execute("change.apply", cross).await["status"], "FORBIDDEN");

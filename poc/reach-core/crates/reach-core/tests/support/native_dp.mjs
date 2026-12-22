@@ -38,6 +38,7 @@ const evidenceRefs=tenant=>Array.from({length:caseEvidenceFault==="empty"||caseE
 // Only the explicitly enabled loopback test has a writable Case and an
 // explicit tenant-detail organization witness. All other selected fixtures remain read-only.
 let commentFixture=false,commentWrites=0,commentFault="normal";
+const labAlert={_id:"lab-alert",_index:"aella-ser-2026.12.22-tenant-a",_source:{tenantid:"tenant-a",event_status:"New",event_tags:[{tag:"keep"}]}};let alertChanges=0,alertLate=null;
 const athRows=[];let athWrites=0,athChanges=0,athChangeLost=false,athRun=null;
 let alertReadbackComments;
 const analystNote={_id:"analyst-note",case_id:"case-tenant-a",user:"fixture-analyst",comment:"Existing analyst note"};
@@ -151,6 +152,11 @@ const server=https.createServer({key,cert},async(req,res)=>{
      const must=q?.query?.constant_score?.filter?.bool?.must;
      const tenant=must?.find(r=>Object.hasOwn(r.term??{},"tenantid.keyword"))?.term["tenantid.keyword"];
      if(!["tenant-a","tenant-b"].includes(tenant)||q.timeout!=="2s"||q.track_total_hits!==false)return json({},400);
+     if(commentFixture&&q.size===1&&isDeepStrictEqual(must,[{term:{"tenantid.keyword":"tenant-a"}},{term:{_index:labAlert._index}},{ids:{values:[labAlert._id]}}])){
+       // One search still answers from before the write, as the product's index does.
+       const _source=alertLate??labAlert._source;alertLate=null;
+       return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[{...labAlert,_source}]}}});
+     }
      if(caseEvidenceMode&&q.size===1){
        const ref=evidenceRefs(tenant).find(r=>isDeepStrictEqual(must,[
          {term:{"tenantid.keyword":tenant}},{term:{_index:r._index}},{ids:{values:[r._id]}}]));
@@ -239,6 +245,18 @@ const server=https.createServer({key,cert},async(req,res)=>{
      else{const body=JSON.parse(text);if(body.cust_id!=="tenant-a")return json({},400);athRows[0]={...athRows[0],...body};}
      if(athChangeLost){athChangeLost=false;return json({},503);}
      return json({data:{status:200}});
+   }
+   if(commentFixture&&req.method==="POST"&&req.url==="/api/events/update_batch"){
+     selectedEffects++;alertChanges++;
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     const {action,bulk,data,events,...rest}=JSON.parse(Buffer.concat(chunks)),s=labAlert._source;
+     if(req.headers["x-isoc-native-effect"]!==undefined||Object.keys(rest).length||bulk!=="selected-items"||
+        !isDeepStrictEqual(events,[labAlert._index+"/_doc/"+labAlert._id]))return json({},400);
+     alertLate=s;
+     labAlert._source=action==="Status"?{...s,event_status:data.event_status}:
+       {...s,event_tags:data.option==="apply"?[...s.event_tags,{tag:data.event_tag}]:s.event_tags.filter(t=>t.tag!==data.event_tag)};
+     if(athChangeLost){athChangeLost=false;return json({},503);}
+     return json({data:{errors:false,items:[{update:{status:200}}]}});
    }
    if(commentFixture&&req.method==="POST"&&req.url==="/api/alert_watchers"){
      const clone=athRows.length>0;selectedEffects++;if(clone)athChanges++;else athWrites++;
@@ -649,6 +667,8 @@ commands.on("line",line=>{
  if(line==="case-comment-fixture"){commentFixture=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line.startsWith("ath-change-count ")){athChangeLost=line.endsWith("lose");
   process.stdout.write(JSON.stringify({changes:athChanges,active:athRows[0]?.active??false})+"\n");}
+ if(line==="alert-change-count")process.stdout.write(JSON.stringify({changes:alertChanges,status:labAlert._source.event_status,
+  tags:labAlert._source.event_tags.map(t=>t.tag)})+"\n");
  if(line==="ath-create-count")process.stdout.write(JSON.stringify({writes:athWrites,rows:athRows.length})+"\n");
  if(line==="case-comment-count")process.stdout.write(JSON.stringify({writes:commentWrites,effects:selectedEffects,comments:fixtureComments})+"\n");
  if(line.startsWith("case-evidence-mode ")){
