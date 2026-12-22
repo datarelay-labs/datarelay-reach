@@ -444,6 +444,14 @@ fn operation_input(args: &Value) -> Option<Value> {
         ("soc.original_reference", 3) => {
             soc::original_input(tenant, p["id"].as_str()?, p["index"].as_str()?)
         }
+        ("ath.create.plan", 6) if intent::valid_selected_ath(p) => Some(p.clone()),
+        ("ath.create", n)
+            if n == 2 + usize::from(p.get("recover_only").is_some())
+                && p.get("recover_only").is_none_or(Value::is_boolean)
+                && receipt(&p["plan"]) =>
+        {
+            Some(p.clone())
+        }
         ("ath.inventory", 1) => AthRead::SelectedWatchers(tenant).input(),
         ("ath.detail", 2) => AthRead::SelectedWatcher {
             tenant,
@@ -543,9 +551,10 @@ pub(crate) async fn public_read(
         return status("ROUTE_UNAVAILABLE");
     };
     if name == "execute_operation"
-        && args["operation_id"]
-            .as_str()
-            .is_some_and(|op| op.starts_with("soc.") && op != "soc.original_reference")
+        && args["operation_id"].as_str().is_some_and(|op| {
+            op.starts_with("soc.") && op != "soc.original_reference"
+                || matches!(op, "ath.create.plan" | "ath.create")
+        })
     {
         return BindingReply::Status(plane.public_soc(scope, &args, input, bounds).await);
     }
@@ -825,6 +834,12 @@ mod tests {
             ),
             ("soc.case.comment.plan", json!({"analysis":receipt})),
             ("soc.case.comment.write", json!({"plan":receipt})),
+            (
+                "ath.create.plan",
+                json!({"name":"Reach lab 1","query_id":"q","interval_minutes":60,"minimum_hits":2,
+                    "alert":{"type":"custom_lab","fidelity":1,"severity":1}}),
+            ),
+            ("ath.create", json!({"plan":receipt})),
         ] {
             let mut valid = args(op, p);
             assert!(operation_input(&valid).is_some(), "{op}");
@@ -855,7 +870,45 @@ mod tests {
                 json!({"analysis":{"id":"a","sha256":"f".repeat(63)}}),
             ),
             args("soc.analysis.admit", json!({"target":receipt,"sources":[]})),
+            args("ath.create", json!({"plan":receipt,"recover_only":1})),
+            args("ath.definition.create", json!({"plan":receipt})),
         ]);
+        // Every bound of the only creation input, one field at a time.
+        for (field, bad) in [
+            ("name", json!("")),
+            ("name", json!(" lead")),
+            ("name", json!("trail ")),
+            ("name", json!("a/b")),
+            ("name", json!("a".repeat(129))),
+            ("query_id", json!("a/b")),
+            ("interval_minutes", json!(0)),
+            ("interval_minutes", json!(10_081)),
+            ("interval_minutes", json!("60")),
+            ("minimum_hits", json!(0)),
+            ("alert", Value::Null),
+            ("alert", json!({"type":"custom_lab","fidelity":1})),
+            (
+                "alert",
+                json!({"type":"custom-lab","fidelity":1,"severity":1}),
+            ),
+            (
+                "alert",
+                json!({"type":"custom_lab","fidelity":0,"severity":1}),
+            ),
+            (
+                "alert",
+                json!({"type":"custom_lab","fidelity":1,"severity":101}),
+            ),
+            (
+                "alert",
+                json!({"type":"custom_lab","fidelity":1,"severity":1,"active":true}),
+            ),
+        ] {
+            let mut p = json!({"name":"Reach lab 1","query_id":"q","interval_minutes":60,"minimum_hits":2,
+                "alert":{"type":"custom_lab","fidelity":1,"severity":1}});
+            p[field] = bad;
+            rejected.push(args("ath.create.plan", p));
+        }
         for bad in ["".into(), "bad/id".into(), "a".repeat(129), "root".into()] {
             let mut a = args("work.tenant.verify", json!({}));
             a["parameters"]["selected_tenant_id"] = json!(bad);

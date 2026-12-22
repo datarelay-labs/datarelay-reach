@@ -105,6 +105,8 @@ ATH inventory, detail and lifecycle and `soc.original_reference` remain availabl
 
 | Operation | Parameters beyond the tenant and result |
 |---|---|
+| `ath.create.plan` | `name`, `query_id`, `interval_minutes`, `minimum_hits` and `alert` (`type`, `fidelity`, `severity`). Returns a plan receipt and preview. No POST |
+| `ath.create` | A `plan` receipt creates one inactive ATH playbook at most once and reads it back. Only `recover_only: true` requests read-only reconciliation |
 | `soc.case.list` | Bounded selected Case list |
 | `soc.case.inventory` | Case `id`, associated Alerts and relation revision |
 | `soc.alert.detail` | Exact SER `index` and `id`. Optional `include_source: true` stores bounded native JSON |
@@ -123,13 +125,30 @@ Coverage describes observed evidence only. SER source does not prove original
 event coverage. External verdicts and proposed tags remain analyst content.
 
 `native_write_tenants` is a Core JSON array of exact DP tenant IDs. Omitted or
-`[]` denies every comment write with `WRITE_NOT_ENABLED`. It grants no authority.
+`[]` denies every comment write and ATH creation with `WRITE_NOT_ENABLED`. It grants no authority.
 The live allocation, page proof, source checks, actor, build and revisions must
 still match. A verified POST returns the assigned ID and independent readback.
 A used plan cannot POST again. On `OUTCOME_UNKNOWN` preserve the plan and use
 recovery only. Never automatically submit a replacement. A missing assigned ID
 or mismatched readback cannot establish success. Closing Work mid-call returns
 `work_session_ended` with unknown effect.
+
+A write also needs the native intent history, which records every write before it
+is sent. A Core that never had one answers `WRITE_NOT_ENABLED` and sends nothing,
+and `write_enabled` in a plan is false. `deploy/provision-native-history.sh
+--first-use` creates it once, with the Core stopped and backed up. That is an
+Owner decision: the Node fallback is refused afterwards. It enables no tenant.
+A lost or damaged history is never replaced this way.
+
+`ath.create` needs a Root session with an explicit organization and a tenant of
+that organization. The query must belong to the selected tenant or be shared.
+The playbook holds that one query, one total-hits condition and one Create
+Alert action for an existing Custom Alert Type. It is created inactive. No
+public operation enables, runs, edits or deletes it. A name that already exists
+returns `CONFLICT`. The Worker, Node and Core each rebuild the exact body, and
+the readback must match the whole definition. After `OUTCOME_UNKNOWN` look at
+the Automation list before anything else, because the playbook may exist.
+On PoC APAC this is the only admitted effect.
 
 | DP field | Case | Alert |
 |---|---|---|

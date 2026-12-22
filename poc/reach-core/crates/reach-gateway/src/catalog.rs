@@ -545,6 +545,8 @@ mod tests {
                     "ath.inventory",
                     "ath.detail",
                     "ath.lifecycle",
+                    "ath.create.plan",
+                    "ath.create",
                     "soc.original_reference",
                     "soc.case.list",
                     "soc.case.inventory",

@@ -1,5 +1,6 @@
 use reach_core::{
-    backup_state, check_config, check_native_history, migrate_state, restore_state, run, Config,
+    backup_state, check_config, check_native_history, migrate_state, provision_native_history,
+    restore_state, run, Config,
 };
 use std::{io, path::Path, process::ExitCode};
 use tokio::signal::unix::{signal, SignalKind};
@@ -51,6 +52,27 @@ fn backup(arguments: &[std::ffi::OsString]) -> io::Result<()> {
     };
     backup_state(&Config::load(Path::new(config))?, Path::new(backup))?;
     println!("State backed up to {}", Path::new(backup).display());
+    Ok(())
+}
+
+fn provision(arguments: &[std::ffi::OsString]) -> io::Result<()> {
+    let [config, backup, confirm] = arguments else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: reach-core provision-native-history CONFIG NEW_BACKUP_DIR --first-use",
+        ));
+    };
+    if confirm != "--first-use" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "--first-use must state that this Core never had a native intent history",
+        ));
+    }
+    provision_native_history(&Config::load(Path::new(config))?, Path::new(backup))?;
+    println!(
+        "Native intent history created and authenticated; previous state backed up to {}",
+        Path::new(backup).display()
+    );
     Ok(())
 }
 
@@ -118,6 +140,12 @@ async fn serve() -> io::Result<()> {
     }
     if arguments
         .first()
+        .is_some_and(|name| name == "provision-native-history")
+    {
+        return provision(&arguments[1..]);
+    }
+    if arguments
+        .first()
         .is_some_and(|name| name == "check-native-history")
     {
         let [config] = &arguments[1..] else {
@@ -169,6 +197,7 @@ async fn main() -> ExitCode {
                     || name == "backup-state"
                     || name == "check-config"
                     || name == "check-native-history"
+                    || name == "provision-native-history"
             }) {
                 eprintln!("State command refused: {error}");
             } else {

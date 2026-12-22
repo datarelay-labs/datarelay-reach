@@ -9,6 +9,7 @@ use reach_lease::work::Scope;
 use sha2::{Digest, Sha256};
 
 const PLAN: &str = "reach-case-comment-plan-v1";
+const ATH_PLAN: &str = "reach-ath-create-plan-v1";
 
 impl Workers {
     pub(crate) async fn public_soc(
@@ -23,7 +24,8 @@ impl Workers {
         let page = args["page_id"].as_str().unwrap_or_default();
         let p = &args["parameters"];
         let tenant = p["selected_tenant_id"].as_str().unwrap_or_default();
-        let write = op == "soc.case.comment.write";
+        let ath = matches!(op, "ath.create.plan" | "ath.create");
+        let write = matches!(op, "soc.case.comment.write" | "ath.create");
         if !self.settings.native_reads {
             return status("ROUTE_UNAVAILABLE");
         }
@@ -38,6 +40,22 @@ impl Workers {
         if write && !enabled {
             return status("WRITE_NOT_ENABLED");
         }
+        // A write is sent only after its intent is recorded. Without any provisioned history nothing can be sent, so
+        // say that instead of an unknown outcome. Recovery keeps the unknown answer: a lost history proves nothing.
+        let provisioned = !enabled
+            || tokio::task::block_in_place(|| {
+                self.settings.store.begin_read().map_or(true, |txn| {
+                    reach_state::native_intent::NativeIntentKey::provisioned(&txn)
+                })
+            });
+        if write && !provisioned {
+            return status(if p["recover_only"] == true {
+                "OUTCOME_UNKNOWN"
+            } else {
+                "WRITE_NOT_ENABLED"
+            });
+        }
+        let enabled = enabled && provisioned;
         let Some(mut pin) = self.pin_native(scope, site).await else {
             return self.finish_native_scope(scope, status("ROUTE_UNAVAILABLE"));
         };
@@ -59,7 +77,11 @@ impl Workers {
                 Ok(())
             }
         };
-        let result = self.dispatch_soc(&pin, args, input, &bounds, check).await;
+        let result = if ath {
+            self.dispatch_ath(&pin, args, &bounds, check).await
+        } else {
+            self.dispatch_soc(&pin, args, input, &bounds, check).await
+        };
         let mut answer = result.unwrap_or_else(status);
         if !pin.current().await || check().is_err() {
             return self.finish_native_scope(
@@ -76,9 +98,14 @@ impl Workers {
             answer["data"]["readback"] = json!("VERIFIED");
         }
         if answer["status"] == "OK" {
-            answer["data"]["writeback"] = crate::native::writeback_capabilities();
-            if enabled {
-                answer["data"]["writeback"]["case"]["public_writable_fields"] = json!(["comment"]);
+            if ath {
+                answer["data"]["write_enabled"] = json!(enabled);
+            } else {
+                answer["data"]["writeback"] = crate::native::writeback_capabilities();
+                if enabled {
+                    answer["data"]["writeback"]["case"]["public_writable_fields"] =
+                        json!(["comment"]);
+                }
             }
             answer["data"]["provenance_scope"] = json!({"work_session":scope.work,"selected_tenant_id":tenant,"operation":op,
                 "request_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(args).expect("JSON request")))});
@@ -86,6 +113,107 @@ impl Workers {
             answer["page_id"] = json!(page);
         }
         self.finish_native_artifact(scope, answer)
+    }
+
+    /// Plan first, then at most one creation from that exact plan.
+    async fn dispatch_ath(
+        &self,
+        pin: &PinnedNative<'_>,
+        args: &Value,
+        bounds: &Bounds,
+        check: impl Fn() -> Result<(), &'static str> + Copy,
+    ) -> Result<Value, &'static str> {
+        let (scope, site) = (pin.scope, pin.site);
+        let page = args["page_id"].as_str().ok_or("INVALID_INPUT")?;
+        let p = &args["parameters"];
+        let tenant = p["selected_tenant_id"].as_str().ok_or("INVALID_INPUT")?;
+        let allocation = soc_analysis::allocation_digest(scope, &pin.lease, &pin.record);
+        let key =
+            reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
+        let execution = |request: Uuid, parameters: Value| crate::native::ScheduleExecution {
+            store: &self.settings.store,
+            ledger: pin.ledger(),
+            key: &key,
+            lease: &pin.lease,
+            site: &pin.record,
+            page,
+            request,
+            parameters,
+            bounds: bounds.clone(),
+        };
+        check()?;
+        let artifacts = pin.artifacts().await.ok_or("ROUTE_UNAVAILABLE")?;
+        if args["operation_id"] == "ath.create.plan" {
+            let request = Uuid::new_v4();
+            let plan = execution(request, p.clone()).plan_selected_ath(pin).await;
+            if plan["status"] != "OK" {
+                return Ok(plan);
+            }
+            let doc = json!({"format":ATH_PLAN,"request_id":request,"work_session":scope.work,"work_generation":scope.generation,
+                "allocation_sha256":allocation,"worker_generation":pin.generation,"control_epoch":pin.control_epoch,
+                "site_id":site,"page_id":page,"tenant":tenant,"parameters":p,"worker_plan":plan["data"]});
+            check()?;
+            let reply = tokio::task::block_in_place(|| {
+                artifacts.lock().unwrap().store_generated_json(&doc, check)
+            });
+            let receipt = reply
+                .data
+                .filter(|_| reply.status == "OK")
+                .ok_or(reply.status)?;
+            let receipt =
+                crate::pages::annotate(json!({"data":receipt}), site, Some(page))["data"].clone();
+            return Ok(
+                json!({"status":"OK","data":{"plan":receipt,"request_id":request,"effect":"none",
+                "preview":{"name":p["name"],"query_id":p["query_id"],"query_revision":plan["data"]["query_revision"],
+                    "interval_minutes":p["interval_minutes"],"minimum_hits":p["minimum_hits"],"alert":p["alert"],
+                    "tenants":[tenant],"active":false}}}),
+            );
+        }
+        let receipt = source(&p["plan"]).ok_or("INVALID_INPUT")?;
+        let doc = tokio::task::block_in_place(|| {
+            crate::native::read_admitted_analysis(&mut artifacts.lock().unwrap(), &receipt)
+        })?;
+        if doc["format"] != ATH_PLAN
+            || doc["allocation_sha256"] != allocation
+            || doc["tenant"] != tenant
+            || doc["parameters"]["selected_tenant_id"] != tenant
+            || doc["site_id"] != site
+            || doc["page_id"] != page
+            || doc["work_session"] != scope.work
+            || doc["work_generation"] != scope.generation
+        {
+            return Err("FORBIDDEN");
+        }
+        let request = serde_json::from_value::<Uuid>(doc["request_id"].clone())
+            .map_err(|_| "INVALID_INPUT")?;
+        check()?;
+        let execution = execution(request, doc["parameters"].clone());
+        let mut answer = if p["recover_only"] == true {
+            execution.recover_planned_ath(pin).await
+        } else {
+            if doc["worker_generation"] != pin.generation
+                || doc["control_epoch"] != pin.control_epoch
+            {
+                return Err("FORBIDDEN");
+            }
+            match pin.ledger().native_receipt(&key, request) {
+                Ok(Some(_)) => return Err("REQUEST_ID_IN_USE"),
+                Ok(None) => {}
+                Err(_) => return Err("OUTCOME_UNKNOWN"),
+            }
+            if !matches!(pin.ledger().recover_native(&key, request), Ok(None)) {
+                return Err("OUTCOME_UNKNOWN");
+            }
+            execution.run_planned_ath(pin, &doc["worker_plan"]).await
+        };
+        if answer["status"] == "PENDING" {
+            return Err("OUTCOME_UNKNOWN");
+        }
+        if answer["status"] == "VERIFIED" {
+            answer["data"]["name"] = doc["parameters"]["name"].clone();
+            answer["data"]["active"] = json!(false);
+        }
+        Ok(answer)
     }
 
     async fn dispatch_soc(

@@ -38,6 +38,7 @@ const evidenceRefs=tenant=>Array.from({length:caseEvidenceFault==="empty"||caseE
 // Only the explicitly enabled loopback test has a writable Case and an
 // explicit tenant-detail organization witness. All other selected fixtures remain read-only.
 let commentFixture=false,commentWrites=0,commentFault="normal";
+const athRows=[];let athWrites=0;
 let alertReadbackComments;
 const analystNote={_id:"analyst-note",case_id:"case-tenant-a",user:"fixture-analyst",comment:"Existing analyst note"};
 const fixtureComments=[analystNote];
@@ -214,6 +215,25 @@ const server=https.createServer({key,cert},async(req,res)=>{
        score:investigationMode==="alert-drift"&&investigationAlertReads>=4?81:80,...((investigationMode==="source-drift"||investigationMode==="standalone-late-source"&&investigationAlertReads>=2)?{source_only_change:true}:{}),
        ...(isAlert&&alertReadbackComments!==undefined?{comments:alertReadbackComments}:{})}};
      return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[row]}}});
+   }
+   if(commentFixture&&req.method==="GET"&&req.url==="/api/queries/q-ath")
+     return json({data:{id:"q-ath",type:"query",name:"Lab query",cust_id:"tenant-a",conditions:{modifier:"and",conditions:[]},
+       in_use_ath:athRows.map(row=>({name:row.name})),in_use_chart:[],in_use_correlation:[],in_use_report:[]}});
+   if(commentFixture&&req.method==="GET"&&req.url==="/api/alert_watchers?cust_id=tenant-a")
+     return json({data:[{id:"Shared ATH definition",name:"Shared ATH definition",cust_id:"all-tenants",tenants:["all-tenants"]},...athRows]});
+   if(commentFixture&&req.method==="GET"&&req.url==="/api/alert_watchers/ath-created")
+     return athRows.length?json({data:athRows[0]}):json({},404);
+   if(commentFixture&&req.method==="POST"&&req.url==="/api/alert_watchers"){
+     selectedEffects++;athWrites++;
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     let body;try{body=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
+     // The local one-shot marker must never reach the product.
+     if(req.headers["x-isoc-native-effect"]!==undefined||body.active!==false||body.cust_id!=="tenant-a"||
+        Object.keys(JSON.parse(body.conf).actions).length!==1)return json({},400);
+     const saved={...body,_id:"c".repeat(24),id:"ath-created",org_id:identity.org_id,recipients:[],
+       query_ids:[JSON.parse(body.conf).metadata.query_id],custom_sec_events:["custom_lab"],created_timestamp:1};
+     athRows.push(commentFault==="mismatch"?{...saved,active:true}:saved);
+     return commentFault==="lost"?json({},503):json({data:{id:"ath-created"}});
    }
    if(commentFixture&&req.url==="/api/cases/case-tenant-a/comments"){
      if(req.method==="GET")return json({data:fixtureComments});
@@ -610,6 +630,7 @@ commands.on("line",line=>{
    process.stdout.write(JSON.stringify({ready:true})+"\n");
  }
  if(line==="case-comment-fixture"){commentFixture=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
+ if(line==="ath-create-count")process.stdout.write(JSON.stringify({writes:athWrites,rows:athRows.length})+"\n");
  if(line==="case-comment-count")process.stdout.write(JSON.stringify({writes:commentWrites,effects:selectedEffects,comments:fixtureComments})+"\n");
  if(line.startsWith("case-evidence-mode ")){
    const mode=line.slice("case-evidence-mode ".length);

@@ -302,3 +302,33 @@ export function dnsTrackingBody(body,{domains},{before}){
  const merged=[...new Set([...before,...domains])];
  return merged.length>before.length&&isDeepStrictEqual(entry.domains,merged);
 }
+
+// Independent of the evaluator: the only Root-selected ATH body Node will permit.
+export const selectedAthAlert=value=>value!==null&&typeof value==="object"&&Object.getPrototypeOf(value)===Object.prototype&&
+ Reflect.ownKeys(value).length===3&&typeof value.type==="string"&&/^[A-Za-z0-9_]{1,128}$/u.test(value.type)&&
+ [value.fidelity,value.severity].every(n=>Number.isSafeInteger(n)&&n>=1&&n<=100);
+export function selectedAthBody(body,parameters,owner){
+ const {name,query_id,interval_minutes,minimum_hits,selected_tenant_id,alert}=parameters;
+ if(!identifier.test(selected_tenant_id)||!selectedAthAlert(alert)||typeof owner!=="string"||!owner)return false;
+ const condition="ReachCondition00000000001",action="ReachAction00000000000001",label="TotalHits";
+ const source="def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];";
+ const interval=interval_minutes+"m",scheduled="{{ctx.trigger.scheduled_time}}";
+ const conf={
+  metadata:{name,aggs:"[]",additionalExtractedFields:{},conditions:JSON.stringify({[condition]:{name:label,type:"compare_value",
+   condition_list_key:null,condition_list_name:"",condition_list_path_root:"",condition_list_path_branch:"",
+   condition_value_path:"hits.total.value",condition_transform:source,input_value:minimum_hits,input_list_type:"some",
+   input_comparator:"gte",input_value_type:"long"}}),actions:{[action]:label},firewall:"[]",slack:"[]",
+   interval:{type:"m",value:interval_minutes},query_id},
+  trigger:{schedule:{interval},timezone:"UTC"},
+  input:{search:{reference:query_id,time_range:{range:{write_time:{gte:scheduled+"||-"+interval,lte:scheduled}}},
+   indices:["aella-ser-*"],aggs:{}}},
+  condition:{always:{}},
+  actions:{[action]:{condition:{compare:{"ctx.payload.hits.total.value":{gte:minimum_hits}}},
+   event:{name:alert.type,event_combine:false,event_fidelity:alert.fidelity,event_severity:alert.severity,event_source:"playbook"},
+   deduplication:{deduplicate:true,default_config:true,time_window:"5m",add_to_incident:false,whitelist_fields:[]},
+   transform:{script:{source}}}}
+ };
+ return JSON.stringify(body)===JSON.stringify({active:false,name,
+  description:"Created by DataRelay Reach. Inactive until a person enables it.",cust_id:selected_tenant_id,
+  tenants:[selected_tenant_id],tenant_grps:[],per_tenant:false,conf:JSON.stringify(conf),created_user:owner});
+}

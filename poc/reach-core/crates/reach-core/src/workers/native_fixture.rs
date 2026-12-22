@@ -779,7 +779,9 @@ async fn run_fixture(mode: Fault) {
         .unwrap();
     let key =
         reach_state::native_intent::NativeIntentKey::from_state_key(&workers.settings.state_key);
-    key.provision_new(&workers.settings.store).unwrap();
+    if mode != Fault::PublicSoc("unprovisioned") {
+        key.provision_new(&workers.settings.store).unwrap();
+    }
     assert!(persist(&workers.settings.store,&workers.settings.state_key,member,&site,json!({
         "state":{"cookies":[{"name":"fixture_session","value":"valid","domain":"127.0.0.1","path":"/",
             "expires":-1,"httpOnly":true,"secure":true,"sameSite":"Strict"}],"origins":if work_tenant {json!([{"origin":site.origin,"localStorage":[{"name":"selectedTenant","value":"tenant-a"}]}])} else {json!([])}},"sessionExpiresAt":null
@@ -8469,7 +8471,7 @@ async fn public_soc_workflow() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "synthetic loopback DP and Chromium"]
 async fn public_soc_faults() {
-    for mode in ["disabled", "mismatch", "lost", "close"] {
+    for mode in ["disabled", "unprovisioned", "mismatch", "lost", "close"] {
         run_fixture(Fault::PublicSoc(mode)).await;
     }
 }
@@ -8489,6 +8491,8 @@ async fn public_fixture(
         member::console::portal::{Actor, Portal},
     };
     let workers = &app.workers;
+    // Not allowed by configuration, or allowed before the write history exists: nothing may be sent either way.
+    let unwritable = matches!(mode, "disabled" | "unprovisioned");
     let identity = Identity {
         member: scope.member.clone(),
         connection: "native-fixture".into(),
@@ -8525,6 +8529,8 @@ async fn public_fixture(
     let analysis = json!({"tenant_id":"tenant-a","target":{"kind":"case","id":"case-tenant-a"},"analysis_timestamp_ms":now(),"model":"fixture","model_version":"1","assessment":assessment,"alerts":[{"alert":reference,"assessment":assessment}],"proposed_tags":["review"]});
     let case = json!({"id":"case-tenant-a"});
     let dummy = json!({"id":Uuid::new_v4(),"sha256":"a".repeat(64)});
+    let lab_ath = json!({"name":"Reach lab ATH","query_id":"q-ath","interval_minutes":60,"minimum_hits":2,
+        "alert":{"type":"custom_lab","fidelity":1,"severity":1}});
     let operations = [
         ("soc.case.list", json!({})),
         ("soc.case.inventory", case.clone()),
@@ -8536,7 +8542,10 @@ async fn public_fixture(
         ),
         ("soc.case.comment.plan", json!({"analysis":dummy})),
         ("soc.case.comment.write", json!({"plan":dummy})),
+        ("ath.create.plan", lab_ath.clone()),
+        ("ath.create", json!({"plan":dummy})),
     ];
+    let writes = |op: &str| matches!(op, "soc.case.comment.write" | "ath.create");
     let registry = &workers.settings.works;
     let peer = registry.open(&scope.member, "other", "peer").unwrap();
     let closed = registry
@@ -8612,7 +8621,7 @@ async fn public_fixture(
         let denied = execute(op, p.clone()).await;
         assert_eq!(
             denied["status"],
-            if mode == "disabled" && op.ends_with(".write") {
+            if unwritable && writes(op) {
                 "WRITE_NOT_ENABLED"
             } else {
                 "FORBIDDEN"
@@ -8641,7 +8650,7 @@ async fn public_fixture(
         };
         assert_eq!(
             v["status"],
-            if op.ends_with(".write") {
+            if writes(op) {
                 "WRITE_NOT_ENABLED"
             } else {
                 "FORBIDDEN"
@@ -8662,6 +8671,62 @@ async fn public_fixture(
     let stdin = fixture.0.stdin.as_mut().unwrap();
     writeln!(stdin, "public-comment {mode}").unwrap();
     assert_eq!(read(output)["ready"], true);
+    if mode != "close" {
+        // A person sees the plan first. Planning alone changes nothing.
+        let plan = execute("ath.create.plan", lab_ath.clone()).await;
+        assert_eq!(plan["status"], "OK", "{plan}");
+        assert_eq!(plan["data"]["effect"], "none");
+        assert_eq!(plan["data"]["preview"]["active"], false);
+        assert_eq!(plan["data"]["preview"]["tenants"], json!(["tenant-a"]));
+        assert_eq!(plan["data"]["write_enabled"], !unwritable);
+        writeln!(stdin, "ath-create-count").unwrap();
+        assert_eq!(read(output), json!({"writes":0,"rows":0}));
+        let create = json!({"plan":pair(&plan["data"]["plan"])});
+        let mut wrong = create.clone();
+        wrong["plan"]["sha256"] = json!("0".repeat(64));
+        if !unwritable {
+            assert_eq!(
+                execute("ath.create", wrong).await["status"],
+                "ARTIFACT_UNAVAILABLE"
+            );
+        }
+        let answer = execute("ath.create", create.clone()).await;
+        let mut recover = create.clone();
+        recover["recover_only"] = json!(true);
+        match mode {
+            "normal" => {
+                assert_eq!(answer["status"], "OK", "{answer}");
+                assert_eq!(answer["data"]["id"], "ath-created");
+                assert_eq!(answer["data"]["active"], false);
+                assert_eq!(answer["data"]["readback"], "VERIFIED");
+                assert_eq!(
+                    execute("ath.create", create).await["status"],
+                    "REQUEST_ID_IN_USE"
+                );
+                assert_eq!(
+                    execute("ath.create.plan", lab_ath.clone()).await["status"],
+                    "CONFLICT"
+                );
+            }
+            "disabled" | "unprovisioned" => {
+                assert_eq!(answer["status"], "WRITE_NOT_ENABLED", "{answer}")
+            }
+            _ => {
+                assert_eq!(answer["status"], "OUTCOME_UNKNOWN", "{answer}");
+                assert_eq!(
+                    execute("ath.create", create).await["status"],
+                    "OUTCOME_UNKNOWN"
+                );
+                assert_eq!(
+                    execute("ath.create", recover).await["status"],
+                    "OUTCOME_UNKNOWN"
+                );
+            }
+        }
+        writeln!(stdin, "ath-create-count").unwrap();
+        let sent = u64::from(!unwritable);
+        assert_eq!(read(output), json!({"writes":sent,"rows":sent}));
+    }
     if mode == "normal" {
         for (op, p) in &operations[..3] {
             let v = execute(op, p.clone()).await;
@@ -8847,7 +8912,9 @@ async fn public_fixture(
             assert_eq!(answer["data"]["id"], "fixture-ai-comment");
             assert_eq!(submit().await["status"], "REQUEST_ID_IN_USE");
         }
-        "disabled" => assert_eq!(answer["status"], "WRITE_NOT_ENABLED"),
+        "disabled" | "unprovisioned" => {
+            assert_eq!(answer["status"], "WRITE_NOT_ENABLED", "{answer}")
+        }
         "close" => assert_eq!(answer["data"]["reason"], "work_session_ended"),
         _ => {
             assert_eq!(answer["status"], "OUTCOME_UNKNOWN", "{answer}");
@@ -8859,5 +8926,5 @@ async fn public_fixture(
         }
     }
     writeln!(stdin, "case-comment-count").unwrap();
-    assert_eq!(read(output)["writes"], u64::from(mode != "disabled"));
+    assert_eq!(read(output)["writes"], u64::from(!unwritable));
 }

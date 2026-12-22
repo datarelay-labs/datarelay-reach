@@ -203,6 +203,11 @@ case $1 in
     echo "Native intent history compatible and authenticated" ;;
   migrate-state) [[ -e $T/fail_migrate ]] && exit 1; mkdir -p "$4" "$CORE_STATE/state/metadata"; echo migrated ;;
   backup-state) [[ -e $T/fail_backup ]] && exit 1; mkdir -p "$3"; echo backed-up ;;
+  provision-native-history)
+    [[ $4 == --first-use && ! -e $T/fail_provision ]] || exit 1
+    state=$(jq -er .state_dir "$2") || exit 1
+    mkdir "$3" "$state/metadata/native-intents" || exit 1
+    echo anchor >"$state/metadata/native-intents/key-v1" ;;
 esac
 EOF
   sed 's/^#!\/bin\/bash$/#!\/bin\/bash\n# BADRELEASE/' "$T/release-good" >"$T/release-bad"
@@ -228,6 +233,16 @@ run_rollback() {
     export BACKUPS=$T/bk E2E_MARKER=$T/e2e LOCK_FILE=$T/lock UNIT_DIR=$T/units INSTALL_OWNER=
     export READY_TIMEOUT=3 STABLE_SECONDS=2 STOP_TIMEOUT=3
     bash "$HERE/rollback-core.sh" "$@"
+  ) >"$T/out" 2>&1
+  RC=$?
+}
+run_provision() {
+  (
+    export PATH="$T/bin:$PATH" SYSTEMCTL=systemctl CURL=curl SS=ss JOURNALCTL=journalctl
+    export PORT=18999 LEGACY=$T/legacy CORE_STATE=$T/core-state CONFIG_DIR=$T/etc RELEASE_DIR=$T/rel
+    export BACKUPS=$T/bk E2E_MARKER=$T/e2e LOCK_FILE=$T/lock UNIT_DIR=$T/units INSTALL_OWNER=
+    export READY_TIMEOUT=3 STABLE_SECONDS=2 STOP_TIMEOUT=3
+    bash "$HERE/provision-native-history.sh" "$@"
   ) >"$T/out" 2>&1
   RC=$?
 }
@@ -752,6 +767,41 @@ for path in switch manual; do
     fi
   done
 done
+
+echo "== first-use native history"
+setup
+run_deploy "$SHA1"
+made=$T/core-state/state/metadata/native-intents/key-v1
+stops() { wc -l <"$S/stops"; }
+stopped=$(stops)
+serving() { [[ -e $S/active.reach-core-dev.service && $(readlink "$T/rel/reach-core") == "$T/rel/reach-core.$SHA1" ]]; }
+untouched() { [[ $RC == "$1" && ! -e $made && $(stops) == "$stopped" ]] && serving; }
+run_provision
+ok "first use must be stated" untouched 2
+touch "$T/e2e"
+run_provision --first-use
+ok "an E2E marker refuses it before the stop" untouched 3
+rm "$T/e2e"
+echo '{"with_person":1,"signed_in":0,"saved":0,"desktops":0}' >"$S/sessions"
+run_provision --first-use
+ok "a session at risk refuses it before the stop" untouched 3
+rm "$S/sessions"
+cp "$T/etc/core.json" "$T/live"
+echo >>"$T/etc/core.json"
+run_provision --first-use
+ok "config drift refuses it before the stop" untouched 6
+cp "$T/live" "$T/etc/core.json"
+touch "$T/fail_provision"
+run_provision --first-use
+ok "a refused creation serves the same release again" bash -c "[[ $RC == 4 && ! -e $made && -e $S/active.reach-core-dev.service ]]"
+rm "$T/fail_provision"
+run_provision --first-use
+ok "the history is created and the same release serves" bash -c "[[ $RC == 0 && -s $made && -e $S/active.reach-core-dev.service ]]"
+ok "the serving binary authenticated it" grep -Fxq "$T/rel/reach-core.$SHA1" "$T/strict-calls"
+ok "a backup was taken first" is "$(backups 'reach-core-state-*-preprovision-1111111')" 1
+stopped=$(stops)
+run_provision --first-use
+ok "a second run is refused before the stop" bash -c "[[ $RC == 6 && $(stops) == $stopped && -s $made ]]"
 
 echo "== backup verification"
 setup

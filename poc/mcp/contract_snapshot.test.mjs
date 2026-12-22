@@ -42,8 +42,9 @@ test("Work SOC contract is closed and discloses comment effects", () => {
   const {operation_id, parameters} = inputSchema.properties;
   assert.deepEqual(parameters, {type:"object",additionalProperties:true});
   assert.equal(operation_id.type, "string");
-  // The 13 input forms share 12 IDs. Evidence accepts either a case ID or continuation receipts.
+  // The 15 input forms share 14 IDs. Evidence accepts either a case ID or continuation receipts.
   assert.deepEqual(operation_id.enum, ["work.tenant.verify","ath.inventory","ath.detail","ath.lifecycle",
+    "ath.create.plan","ath.create",
     "soc.original_reference","soc.case.list","soc.case.inventory","soc.alert.detail","soc.case.evidence",
     "soc.analysis.admit","soc.case.comment.plan","soc.case.comment.write"]);
   for (const id of operation_id.enum) assert.ok(actual.work_operation.description.includes(id), id);
