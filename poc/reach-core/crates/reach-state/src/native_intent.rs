@@ -1985,13 +1985,18 @@ impl NativeIntentKey {
 
     fn creation_operation(intent: &KeyedNativeIntent) -> io::Result<bool> {
         let material: Value = serde_json::from_slice(&intent.recovery)?;
-        Ok(matches!(
-            field(&material, "operation")?,
+        Ok(match field(&material, "operation")? {
             "ath.definition.create"
-                | "query.saved.create"
-                | "case.comment.create"
-                | "detection.profile.create"
-        ))
+            | "query.saved.create"
+            | "case.comment.create"
+            | "detection.profile.create" => true,
+            // A change that makes a new object excludes others by its name, every other change by its object.
+            "object.definition.change" => matches!(
+                field(&material, "resource_kind")?,
+                "ath.creation-name" | "query.creation-name"
+            ),
+            _ => false,
+        })
     }
 
     fn receipt_aad<'a>(
@@ -2242,6 +2247,41 @@ impl NativeIntentKey {
         record.recovery = None;
         save(txn, &records, &workflows, Some(self), || Ok(()))?;
         Ok(Cancellation::Cancelled)
+    }
+
+    /// End a dispatch whose one-shot request provably never left: the original live allocation reports that its own
+    /// gate admitted nothing and is gone. Silence, a timeout or a lost allocation is never that proof.
+    pub fn cancel_unsent<'a>(
+        &self,
+        store: &StateStore,
+        intent: &KeyedNativeIntent,
+        owner: impl Into<NativeLedgerOwner<'a>>,
+        lease: &str,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        let owner = owner.into();
+        let bound = self.bind_owner(intent, owner)?;
+        let tag = self.lease_tag(owner, lease)?;
+        let txn = store.begin_native()?;
+        check(&txn)?;
+        let LoadedHistory {
+            mut records,
+            workflows,
+        } = self.verified_history(&txn)?;
+        let Some(record) = records.iter_mut().find(|r| r.intent == bound) else {
+            return Ok(false);
+        };
+        if record.phase != Phase::Dispatched
+            || record.quiesced
+            || record.assigned_id.is_some()
+            || record.lease_tag.as_ref() != Some(&tag)
+        {
+            return Ok(false);
+        }
+        record.phase = Phase::Cancelled;
+        record.recovery = None;
+        save(txn, &records, &workflows, Some(self), || Ok(()))?;
+        Ok(true)
     }
 
     pub fn cancel_before_dispatch<'a>(

@@ -1,0 +1,268 @@
+// The whole carrier against a fake DP: snapshot, plan, one request, readback. No real target.
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync,writeFileSync} from "node:fs";
+import {changeInput,changeDigest,deriveChange,changeConditions} from "./object_change.mjs";
+
+const aio="https://aio.isoc.ooo",apac="https://poc-apac.stellarcyber.cloud";
+const tenant="1".repeat(32),other="2".repeat(32),org="org-1",owner="admin";
+const user={user_id:"u1",name:owner,user_role:"root",org_id:org};
+const example=JSON.parse(readFileSync(new URL("../reach-core/crates/reach-core/tests/support/selected_ath_body.json",import.meta.url),"utf8"));
+const conditions={modifier:"and",conditions:[{field:"event_type",type:"string",op:"==",value:["reach_none"],caseSensitive:false}]};
+const athId="a".repeat(24),sharedId="b".repeat(24),mailId="c".repeat(24),caseId="d".repeat(24);
+const scope={selected_tenant_id:tenant};
+const ath=(action,more={})=>({...scope,object:"ath",action,id:athId,...more});
+const query=(action,more={})=>({...scope,object:"query",action,id:"query-1",...more});
+const vectors=new Map();
+
+async function world(t,{build="1d34e22e",origin=aio}={}){
+ const saved=body=>({...body,recipients:[],custom_sec_events:Object.values(JSON.parse(body.conf).actions).filter(a=>a.event).map(a=>a.event.name),
+  query_ids:[JSON.parse(body.conf).input.search.reference],org_id:org,last_modified_timestamp:Math.random()});
+ const own={...saved({...example.body,cust_id:tenant,tenants:[tenant]}),_id:athId,id:"logical 1",created_user:owner};
+ const mail=JSON.parse(own.conf);mail.actions.Mail={condition:{},email:{to:"x"}};
+ const w={sent:[],status:200,answerId:true,user,ownerOrg:org,afterWrite:x=>x,runAfter:1,history:null,
+  rows:[own,{...own,_id:sharedId,id:"shared-1",name:"Shared playbook",cust_id:"all-tenants",tenants:["all-tenants"]},
+   {...own,_id:mailId,id:"mail-1",name:"Mail playbook",conf:JSON.stringify(mail)}],
+  queries:["query-1","query-2"].map(id=>({id,type:"query",cust_id:tenant,name:"Q "+id,conditions,data:{description:"d"},
+   metadata:{lookups:[],data_source:["aella-ser-*"],is_expensive:false,time_range:{type:"relative",period:"24h"},query:"{cached}"},
+   in_use_ath:id==="query-1"?[{name:own.name}]:[],in_use_chart:[],in_use_correlation:[],in_use_report:[]})),
+  kase:{_id:caseId,cust_id:tenant,name:"Case 1",tags:["old","keep"],score:10,size:2}};
+ const wire=(url,options)=>{
+  const path=url.split("?")[0],scoped=url.endsWith("?cust_id="+tenant);
+  if(options.method!=="GET"){
+   const body=options.body===undefined?null:JSON.parse(options.body);
+   w.sent.push({method:options.method,url,body,headers:options.headers});
+   if(w.status!==200)return Response.json({error:"x"},{status:w.status});
+   let reply={ok:true};
+   const row=w.rows.find(r=>path==="/api/alert_watchers/"+encodeURIComponent(r.id)),q=w.queries.find(r=>path==="/api/queries/"+r.id);
+   if(options.method==="DELETE"){if(row)w.rows=w.rows.filter(r=>r!==row);if(q)w.queries=w.queries.filter(r=>r!==q);}
+   else if(path.startsWith("/api/alert_watchers/run_playbook/")){
+    w.history={run_id:"run-"+w.sent.length,start_ts:(w.history?.start_ts??0)+w.runAfter};reply={status:200,response:"Rule triggered successfully."};
+   }else if(options.method==="POST"&&path==="/api/alert_watchers"){
+    w.rows.push(w.afterWrite({...saved(body),id:"new-ath",_id:"e".repeat(24)}));reply=w.answerId?{id:"new-ath"}:reply;
+   }else if(options.method==="POST"){
+    w.queries.push(w.afterWrite({...body,id:"new-query",type:"query",metadata:{...body.metadata,query:"{cached}"}}));reply=w.answerId?{id:"new-query"}:reply;
+   }else if(row){const next=w.afterWrite({...row,...body});w.rows=w.rows.map(r=>r===row?{...next,...saved(next)}:r);}
+   else if(q)w.queries=w.queries.map(r=>r===q?w.afterWrite({...r,...body}):r);
+   else if(path==="/api/cases/"+caseId)w.kase=w.afterWrite({...w.kase,...body,score:11});
+   else return Response.json({},{status:404});
+   return Response.json({data:reply});
+  }
+  if(url==="/auth/build_hash")return Response.json({data:build});
+  if(url==="/auth/is_authenticated")return Response.json({isAuthenticated:true});
+  if(url==="/auth/getcurrentuser")return Response.json({data:w.user});
+  if(url==="/api/tenants?fields=cust_name,cust_id")
+   return Response.json({data:[{cust_id:"",cust_name:"root_tenant"},{cust_id:tenant,cust_name:"Lab"},{cust_id:other,cust_name:"Other"}]});
+  if(url==="/api/tenants/"+tenant)return Response.json({data:{cust_id:tenant,org_id:w.ownerOrg}});
+  if(path==="/api/watch_status"&&scoped)return Response.json({data:{run_history:w.rows.filter(r=>r._id===athId).map(r=>({track_rule_id:r.id,track_rule_name:r.name,cust_id:r.cust_id,
+   last_manual:w.history&&{...w.history,track_rule_id:r.id,run_type:"manual"}}))}});
+  if(path==="/api/alert_watchers"&&scoped)return Response.json({data:w.rows});
+  if(path==="/api/queries"&&scoped)return Response.json({data:w.queries});
+  if(path==="/api/cases/"+caseId)return Response.json({data:w.kase});
+  const row=[...w.rows.map(r=>["/api/alert_watchers/"+encodeURIComponent(r.id),r]),...w.queries.map(r=>["/api/queries/"+r.id,r])].find(([p])=>p===url)?.[1];
+  return row?Response.json({data:row}):Response.json({},{status:404});
+ };
+ const previous=globalThis.location,main={};
+ t.after(()=>{globalThis.location=previous;});
+ globalThis.location={origin};
+ let handler=null,phase="VERIFYING";
+ t.mock.method(globalThis,"fetch",async(url,options)=>{
+  if(options.method==="GET"||!handler)return wire(url,options);
+  const headers=Object.fromEntries(Object.entries(options.headers).map(([k,v])=>[k.toLowerCase(),v]));
+  let sent=null;
+  await handler({request:()=>({method:()=>options.method,url:()=>origin+url,headers:()=>headers,frame:()=>main,
+    postDataBuffer:()=>options.body===undefined?null:Buffer.from(options.body),allHeaders:async()=>({...headers})}),
+   abort:async()=>{},fallback:async change=>{sent=change?.headers??headers;}});
+  if(!sent)throw TypeError("Failed to fetch");
+  return wire(url,{...options,headers:sent});
+ });
+ const page={url:()=>origin,mainFrame:()=>main,evaluate:(fn,input)=>fn(structuredClone(input)),
+  route:async(_,run)=>{handler=run;},unroute:async()=>{handler=null;}};
+ const {createRegisteredNativeReads}=await import("./registered_native_reads.mjs");
+ const carrier=createRegisteredNativeReads({origin,account:owner,phase:()=>phase,epoch:()=>1,isPage:p=>p===page});
+ assert.equal(await carrier.attach(page),true);
+ phase="AI";
+ w.plan=parameters=>carrier.execute(page,{operation:"internal.object.change.plan",parameters});
+ w.effect=(parameters,plan)=>carrier.executeEffect(page,{operation:"object.definition.change",parameters,plan:{sha256:changeDigest(plan.data)}});
+ w.recovery=(parameters,plan,assigned_id)=>({selected_tenant_id:parameters.selected_tenant_id,change:parameters,run:plan.data.context.run,...(assigned_id?{assigned_id}:{}),
+  scope:Object.fromEntries(["definition_revision","desired_revision","build_revision","tenant_id","organization_id","identity_binding","registry_revision"].map(k=>[k,plan.data[k]]))});
+ w.readback=(...args)=>carrier.execute(page,{operation:"internal.object.change.reconcile",parameters:w.recovery(...args)});
+ w.apply=async parameters=>{
+  const plan=await w.plan(parameters);
+  assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+  assert.deepEqual(w.sent,[]);
+  const effect=await w.effect(parameters,plan);
+  return {plan,effect,back:await w.readback(parameters,plan,effect.data?.assigned_id)};
+ };
+ return w;
+}
+const done={status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"OK"}};
+const made=id=>({status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"NATIVE_CREATION_RECEIPT",assigned_id:id}});
+
+const cases={
+ "edit an ATH":[ath("edit",{set:{name:"Renamed",interval_minutes:15,minimum_hits:7,query_id:"query-2",alert:{type:"custom_other",fidelity:20,severity:30}}}),"PUT","/api/alert_watchers/logical%201?cust_id="+tenant],
+ "enable an ATH":[ath("enable"),"PUT","/api/alert_watchers/logical%201?cust_id="+tenant],
+ "clone an ATH":[ath("clone",{name:"Copy"}),"POST","/api/alert_watchers"],
+ "clone a shared ATH into the tenant":[ath("clone",{id:sharedId,name:"Copy"}),"POST","/api/alert_watchers"],
+ "delete an ATH":[ath("delete"),"DELETE","/api/alert_watchers/logical%201?cust_id="+tenant],
+ "run an ATH":[ath("run"),"POST","/api/alert_watchers/run_playbook/logical%201"],
+ "create a query":[{...scope,object:"query",action:"create",name:"New query",conditions},"POST","/api/queries"],
+ "edit a query":[query("edit",{set:{name:"Q2",conditions:{...conditions,modifier:"or"}}}),"PUT","/api/queries/query-1"],
+ "clone a query":[query("clone",{name:"Q copy"}),"POST","/api/queries"],
+ "delete an unused query":[query("delete",{id:"query-2"}),"DELETE","/api/queries/query-2"],
+ "tag a Case":[{...scope,object:"case",action:"tags",id:caseId,add:["new"],remove:["old"]},"PUT","/api/cases/"+caseId],
+};
+for(const [label,[parameters,method,url]] of Object.entries(cases))
+test("one exact request and a matching readback: "+label,async t=>{
+ const w=await world(t),creates=["create","clone"].includes(parameters.action);
+ const {plan,effect,back}=await w.apply(parameters);
+ assert.deepEqual(effect,creates?made(parameters.object==="ath"?"new-ath":"new-query"):done);
+ assert.equal(back.status,"OK",JSON.stringify(back));
+ assert.deepEqual(w.sent.map(s=>[s.method,s.url]),[[method,url]]);
+ assert.deepEqual(w.sent[0].body,plan.data.body);
+ assert.ok(!Object.keys(w.sent[0].headers).some(k=>k.toLowerCase()==="x-isoc-native-effect"));
+ // The consumed plan can never send again.
+ assert.deepEqual(await w.effect(parameters,plan),{status:"CONFLICT"});
+ assert.equal(w.sent.length,1);
+ vectors.set(label,{parameters,data:plan.data});
+});
+
+test("disabling returns the ATH to the exact inactive state",async t=>{
+ const w=await world(t);w.rows[0]={...w.rows[0],active:true};
+ const {effect,back}=await w.apply(ath("disable"));
+ assert.deepEqual([effect,back.status,w.rows[0].active],[done,"OK",false]);
+});
+
+test("an edit changes only what was asked",async t=>{
+ const w=await world(t),before=JSON.parse(w.rows[0].conf);
+ await w.apply(ath("edit",{set:{minimum_hits:9}}));
+ const after=JSON.parse(w.rows[0].conf),action=Object.keys(before.actions)[0],form=JSON.parse(before.metadata.conditions);
+ before.actions[action].condition.compare["ctx.payload.hits.total.value"].gte=9;form[Object.keys(form)[0]].input_value=9;
+ before.metadata.conditions=JSON.stringify(form);
+ assert.deepEqual(after,before);
+ assert.ok(!Object.hasOwn(w.sent[0].body,"active"));
+});
+
+test("a clone is always inactive, even of an active ATH, and gets action IDs of its own",async t=>{
+ const w=await world(t);w.rows[0]={...w.rows[0],active:true};
+ await w.apply(ath("clone",{name:"Copy"}));
+ const made=w.rows.at(-1),ids=o=>Object.keys(JSON.parse(o.conf).actions);
+ assert.deepEqual([made.active,made.cust_id,made.tenants],[false,tenant,[tenant]]);
+ assert.ok(!ids(made).some(id=>ids(w.rows[0]).includes(id)));
+});
+
+test("refusals come before any request",async t=>{
+ const refuse=async(parameters,status,change=()=>{})=>{const w=await world(t);change(w);
+  assert.deepEqual(await w.plan(parameters),{status},JSON.stringify(parameters));assert.deepEqual(w.sent,[]);};
+ const active=w=>{w.rows[0]={...w.rows[0],active:true};};
+ await refuse(ath("edit",{set:{name:"X"}}),"MUST_BE_INACTIVE",active);
+ await refuse(ath("delete"),"MUST_BE_INACTIVE",active);
+ await refuse(ath("disable"),"UNCHANGED");
+ await refuse(ath("edit",{set:{minimum_hits:2}}),"UNCHANGED");
+ for(const action of ["enable","run"])await refuse(ath(action,{id:mailId}),"DEFINITION_UNSUPPORTED");
+ await refuse(ath("clone",{id:mailId,name:"Copy"}),"DEFINITION_UNSUPPORTED");
+ for(const [action,more] of [["enable",{}],["delete",{}],["run",{}],["edit",{set:{name:"X"}}]])await refuse(ath(action,{id:sharedId,...more}),"FORBIDDEN");
+ await refuse(ath("clone",{name:"Shared playbook"}),"CONFLICT");
+ await refuse(ath("edit",{set:{name:"Shared playbook"}}),"CONFLICT");
+ await refuse(ath("edit",{set:{query_id:"missing"}}),"NOT_OBSERVED");
+ await refuse(ath("enable",{id:"f".repeat(24)}),"NOT_OBSERVED");
+ await refuse(query("delete"),"IN_USE");
+ await refuse(query("edit",{set:{name:"Q query-2"}}),"CONFLICT");
+ await refuse(query("edit",{set:{name:"X"}}),"DEFINITION_UNSUPPORTED",w=>{w.queries[0].metadata.legacy=true;});
+ await refuse({...scope,object:"case",action:"tags",id:caseId,remove:["absent"]},"NOT_OBSERVED");
+ await refuse({...scope,object:"case",action:"tags",id:caseId,add:["keep"]},"UNCHANGED");
+ await refuse({...scope,object:"case",action:"tags",id:caseId,add:["x"]},"FORBIDDEN",w=>{w.kase.cust_id=other;});
+ await refuse(ath("enable"),"FORBIDDEN",w=>{w.ownerOrg="other";});
+ await refuse(ath("enable"),"FORBIDDEN",w=>{w.rows.push({...w.rows[0],_id:"9".repeat(24),id:"x",cust_id:other});});
+});
+
+test("another identity than the attached one is never planned for",async t=>{
+ const w=await world(t);w.user={...user,user_id:"u2"};
+ assert.equal((await w.plan(ath("enable"))).status,"AUTH_REQUIRED");
+ assert.deepEqual(w.sent,[]);
+});
+
+test("a change of the object, or a run, after the plan stops the request",async t=>{
+ for(const [parameters,drift] of [
+  [ath("enable"),w=>{w.rows[0]={...w.rows[0],name:"Drifted"};}],
+  [ath("edit",{set:{name:"X"}}),w=>{w.rows[0]={...w.rows[0],active:true};}],
+  [ath("run"),w=>{w.history={run_id:"someone",start_ts:5};}],
+  [query("edit",{set:{name:"X"}}),w=>{w.queries[0]={...w.queries[0],conditions:{...conditions,modifier:"or"}};}],
+  [query("delete",{id:"query-2"}),w=>{w.queries[1]={...w.queries[1],in_use_report:[{name:"r"}]};}],
+  [{...scope,object:"case",action:"tags",id:caseId,add:["x"]},w=>{w.kase={...w.kase,tags:["other"]};}]]){
+  const w=await world(t),plan=await w.plan(parameters);drift(w);
+  assert.deepEqual(await w.effect(parameters,plan),{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:"REVISION_CHANGED"}},JSON.stringify(parameters));
+  assert.deepEqual(w.sent,[]);
+ }
+});
+
+test("a refused or lost answer stays unknown and is sent once",async t=>{
+ for(const parameters of [ath("enable"),ath("run"),ath("clone",{name:"Copy"}),query("edit",{set:{name:"X"}})]){
+  const w=await world(t),plan=await w.plan(parameters);w.status=500;
+  assert.deepEqual(await w.effect(parameters,plan),{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"OUTCOME_UNKNOWN"}});
+  assert.equal(w.sent.length,1);
+ }
+});
+
+test("a readback that differs in anything is not a success",async t=>{
+ for(const [parameters,change] of [
+  [ath("enable"),x=>({...x,active:false})],[ath("edit",{set:{name:"X"}}),x=>({...x,active:true})],
+  [ath("clone",{name:"Copy"}),x=>({...x,active:true})],[ath("clone",{name:"Copy"}),x=>({...x,tenants:[tenant,other]})],
+  [query("edit",{set:{name:"X"}}),x=>({...x,data:{description:"changed"}})],
+  [{...scope,object:"case",action:"tags",id:caseId,add:["x"]},x=>({...x,tags:["x"]})]]){
+  const w=await world(t);w.afterWrite=change;
+  assert.equal((await w.apply(parameters)).back.status,"NOT_OBSERVED",JSON.stringify(parameters));
+ }
+});
+
+test("a run counts only when a later manual run is recorded",async t=>{
+ t.mock.timers.enable({apis:["setTimeout"]});
+ const w=await world(t);w.history={run_id:"old",start_ts:5};w.runAfter=0;
+ const tick=setInterval(()=>t.mock.timers.tick(1000),1);
+ try{
+  const {effect,back}=await w.apply(ath("run"));
+  assert.deepEqual([effect,back.status],[done,"NOT_OBSERVED"]);
+ }finally{clearInterval(tick);}
+});
+
+test("an accepted creation without an ID is named by the one new row only",async t=>{
+ for(const [parameters,id] of [[ath("clone",{name:"Copy"}),"new-ath"],[query("clone",{name:"Copy"}),"new-query"]]){
+  const w=await world(t);w.answerId=false;
+  assert.deepEqual((await w.apply(parameters)).effect,made(id));
+  const x=await world(t);x.answerId=false;x.afterWrite=row=>({...row,name:"Else"});
+  const plan=await x.plan(parameters);
+  assert.equal((await x.effect(parameters,plan)).data.evaluator_status,"OUTCOME_UNKNOWN");
+  assert.equal(x.sent.length,1);
+ }
+});
+
+test("PoC APAC refuses every object change until its build approval lists it",async t=>{
+ const w=await world(t,{build:"72c8920",origin:apac});
+ for(const [parameters] of Object.values(cases))assert.deepEqual(await w.plan(parameters),{status:"OPERATION_UNAVAILABLE_ON_BUILD"});
+ assert.deepEqual(w.sent,[]);
+});
+
+test("inputs are closed",()=>{
+ for(const bad of [{},{...ath("enable"),extra:1},ath("enable",{id:"logical 1"}),ath("edit",{set:{}}),ath("edit",{set:{active:true}}),ath("edit",{set:{interval_minutes:0}}),
+  ath("edit",{set:{alert:{type:"a-b",fidelity:1,severity:1}}}),ath("clone",{name:" x"}),ath("create"),query("run"),query("enable"),{...ath("enable"),selected_tenant_id:"all-tenants"},
+  {...scope,object:"case",action:"tags",id:caseId},{...scope,object:"case",action:"tags",id:caseId,add:["a"],remove:["a"]},{...scope,object:"case",action:"tags",id:caseId,add:[" a"]},
+  {...scope,object:"case",action:"delete",id:caseId},query("edit",{set:{conditions:{modifier:"and",conditions:[]}}})])assert.equal(changeInput(bad),null,JSON.stringify(bad));
+ const leaf=conditions.conditions[0];
+ for(const bad of [leaf,{modifier:"not",conditions:[leaf]},{modifier:"and",conditions:[{...leaf,op:"exists"}]},{modifier:"and",conditions:[{...leaf,value:"x"}]},
+  {modifier:"and",conditions:[{...leaf,type:"number"}]},{modifier:"and",conditions:Array(17).fill(leaf)}])assert.equal(changeConditions(bad),false,JSON.stringify(bad));
+ assert.equal(changeConditions({modifier:"or",conditions:[leaf,{modifier:"and",conditions:[{...leaf,type:"number",op:">=",value:[3]}]}]}),true);
+});
+
+// Core derives the same requests from the same observations. Regenerate with REACH_WRITE_VECTORS=1.
+test("the recorded plans are the ones Core checks",()=>{
+ const file=new URL("../reach-core/crates/reach-core/tests/support/object_change_plans.json",import.meta.url);
+ const now=JSON.parse(JSON.stringify({owner,plans:Object.fromEntries(vectors)}));
+ assert.equal(vectors.size,Object.keys(cases).length);
+ if(process.env.REACH_WRITE_VECTORS==="1")writeFileSync(file,JSON.stringify(now,null,1)+"\n");
+ assert.deepEqual(now,JSON.parse(readFileSync(file,"utf8")));
+ for(const {parameters,data} of Object.values(now.plans)){
+  const {status,...derived}=deriveChange(parameters,data,owner);
+  assert.equal(status,"OK");
+  assert.deepEqual(JSON.parse(JSON.stringify(derived)),Object.fromEntries(Object.keys(derived).map(k=>[k,data[k]])));
+ }
+});

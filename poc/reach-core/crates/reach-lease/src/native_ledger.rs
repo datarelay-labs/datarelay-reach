@@ -294,6 +294,20 @@ impl NativeLedger<'_> {
         })
     }
 
+    pub fn cancel_native_unsent(
+        &self,
+        key: &NativeIntentKey,
+        intent: &KeyedNativeIntent,
+    ) -> Result<bool, Error> {
+        Ok(key.cancel_unsent(
+            &self.manager.store,
+            intent,
+            self.owner,
+            &self.lease.id,
+            |txn| self.check(txn),
+        )?)
+    }
+
     pub fn cancel_abandoned_native(
         &self,
         key: &NativeIntentKey,

@@ -107,6 +107,8 @@ ATH inventory, detail and lifecycle and `soc.original_reference` remain availabl
 |---|---|
 | `ath.create.plan` | `name`, `query_id`, `interval_minutes`, `minimum_hits` and `alert` (`type`, `fidelity`, `severity`). Returns a plan receipt and preview. No POST |
 | `ath.create` | A `plan` receipt creates one inactive ATH playbook at most once and reads it back. Only `recover_only: true` requests read-only reconciliation |
+| `change.plan` | `object` (`ath`, `query`, `case`), `action` and their fields. Returns a plan receipt with the object before and after. No write |
+| `change.apply` | A `plan` receipt sends that one request at most once and reads the object back. `recover_only: true` only reads |
 | `soc.case.list` | Bounded selected Case list |
 | `soc.case.inventory` | Case `id`, associated Alerts and relation revision |
 | `soc.alert.detail` | Exact SER `index` and `id`. Optional `include_source: true` stores bounded native JSON |
@@ -143,12 +145,46 @@ A lost or damaged history is never replaced this way.
 `ath.create` needs a Root session with an explicit organization and a tenant of
 that organization. The query must belong to the selected tenant or be shared.
 The playbook holds that one query, one total-hits condition and one Create
-Alert action for an existing Custom Alert Type. It is created inactive. No
-public operation enables, runs, edits or deletes it. A name that already exists
+Alert action for an existing Custom Alert Type. It is created inactive and
+stays so until a separate `change.apply`. A name that already exists
 returns `CONFLICT`. The Worker, Node and Core each rebuild the exact body, and
 the readback must match the whole definition. After `OUTCOME_UNKNOWN` look at
 the Automation list before anything else, because the playbook may exist.
-On PoC APAC this is the only admitted effect.
+
+### Object changes
+
+| Object | Actions |
+|---|---|
+| `ath` | `edit` (name, interval, minimum hits, query, alert), `enable`, `disable`, `clone`, `delete`, `run` |
+| `query` | `create`, `edit`, `clone`, `delete` |
+| `case` | `tags` (add, remove) |
+
+`native_write_tenants` alone never opens a change. The Core setting
+`native_change_actions` lists each one by its exact name, for example
+`["ath.edit","ath.disable"]`. It is empty by default, and an unknown name stops
+the Core from starting. A closed change can still be planned, with
+`write_enabled: false`.
+
+- Same session, organization, tenant and history rules as `ath.create`. Only the
+  tenant's own object can be changed. A shared definition can be cloned into the
+  tenant, nothing else.
+- Node derives the request from the object it read. Core derives it again from
+  the same observation and refuses any difference. The page only sends it.
+- The object is read again right before the request. If it changed since the
+  plan, nothing is sent.
+- An active ATH has to be disabled before `edit` or `delete`. A clone is always
+  inactive. A query that something uses is not deleted (`IN_USE`).
+- Only ATHs whose actions all create alerts can be edited, enabled, cloned or
+  run. One that mails, blocks, calls a webhook or correlates answers
+  `DEFINITION_UNSUPPORTED`.
+- Success means a readback of the whole expected definition, a confirmed
+  absence, or a manual run recorded after the request. A lost reply is settled by
+  that readback and is never sent again.
+- A run is attributed by order only: it is the next manual run recorded for that
+  ATH. The product does not return a run ID with its answer. Read `hits` and
+  `emitted_events` with `ath.lifecycle`.
+- PoC APAC admits none of these until its build approval lists them. There
+  `ath.create` is the only admitted effect.
 
 | DP field | Case | Alert |
 |---|---|---|

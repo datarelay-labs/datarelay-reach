@@ -3,6 +3,7 @@
 mod connector_config;
 mod detection_config;
 mod enrichment_config;
+pub(crate) mod object_change;
 mod receiver_config;
 mod sensor_config;
 mod traffic_config;
@@ -467,6 +468,7 @@ enum WriteKind {
     DetectionConfig,
     EnrichmentConfig,
     TrafficConfig,
+    ObjectChange,
 }
 impl WriteKind {
     fn from_effect(op: &str) -> Option<Self> {
@@ -487,6 +489,7 @@ impl WriteKind {
             "detection.profile.configuration.update" => Some(Self::DetectionConfig),
             "enrichment.list.update" => Some(Self::EnrichmentConfig),
             "traffic.configuration.update" => Some(Self::TrafficConfig),
+            object_change::EFFECT => Some(Self::ObjectChange),
             _ => None,
         }
     }
@@ -508,6 +511,7 @@ impl WriteKind {
             Self::DetectionConfig => "internal.config.detection.plan",
             Self::EnrichmentConfig => "internal.config.enrichment.plan",
             Self::TrafficConfig => "internal.config.traffic.plan",
+            Self::ObjectChange => object_change::PLAN,
         }
     }
     fn valid(self, parameters: &Value) -> bool {
@@ -526,6 +530,7 @@ impl WriteKind {
             Self::DetectionConfig => detection_config::valid_input(parameters),
             Self::EnrichmentConfig => enrichment_config::valid_input(parameters),
             Self::TrafficConfig => traffic_config::valid_input(parameters),
+            Self::ObjectChange => object_change::valid_input(parameters),
             _ => valid_creation_input(self.plan(), parameters),
         }
     }
@@ -545,6 +550,7 @@ enum WritePlan {
     DetectionConfig(PinnedDefinitionPlan),
     EnrichmentConfig(PinnedDefinitionPlan),
     TrafficConfig(PinnedDefinitionPlan),
+    ObjectChange(PinnedDefinitionPlan),
 }
 impl WritePlan {
     fn parse(kind: WriteKind, site: &Site, parameters: &Value, body: &Value) -> io::Result<Self> {
@@ -587,6 +593,9 @@ impl WritePlan {
             }
             WriteKind::TrafficConfig => {
                 PinnedDefinitionPlan::parse(kind, site, parameters, body).map(Self::TrafficConfig)
+            }
+            WriteKind::ObjectChange => {
+                PinnedDefinitionPlan::parse(kind, site, parameters, body).map(Self::ObjectChange)
             }
             _ => CreationPlan::parse(site, kind.plan(), parameters, body).map(Self::Creation),
         }
@@ -643,6 +652,9 @@ impl WritePlan {
             Some(kind @ WriteKind::TrafficConfig) => {
                 PinnedDefinitionPlan::restore(kind, site, lease, recovered).map(Self::TrafficConfig)
             }
+            Some(kind @ WriteKind::ObjectChange) => {
+                PinnedDefinitionPlan::restore(kind, site, lease, recovered).map(Self::ObjectChange)
+            }
             Some(_) => CreationPlan::restore(site, lease, recovered).map(Self::Creation),
             None => Err(denied()),
         }
@@ -684,6 +696,7 @@ impl WritePlan {
             Self::TrafficConfig(p) => {
                 kind == WriteKind::TrafficConfig && &p.parameters == parameters
             }
+            Self::ObjectChange(p) => kind == WriteKind::ObjectChange && &p.parameters == parameters,
         }
     }
     fn reserve(&self, e: &ScheduleExecution<'_>) -> io::Result<(KeyedNativeIntent, Admission)> {
@@ -715,7 +728,8 @@ impl WritePlan {
             | Self::ReceiverConfig(p)
             | Self::DetectionConfig(p)
             | Self::EnrichmentConfig(p)
-            | Self::TrafficConfig(p) => p.reserve(e),
+            | Self::TrafficConfig(p)
+            | Self::ObjectChange(p) => p.reserve(e),
         }
     }
     fn workflow_scope(&self) -> Option<Value> {
@@ -759,6 +773,10 @@ impl WritePlan {
                 json!({"operation":p.operation,"parameters":p.parameters,
                     "plan":{"sha256":watchlist_digest(&json!(p.evidence))}})
             }
+            Self::ObjectChange(p) => {
+                json!({"operation":p.operation,"parameters":p.parameters,
+                    "plan":{"sha256":watchlist_digest(&p.evidence)}})
+            }
             Self::Creation(p) => {
                 json!({"operation":p.operation,"parameters":p.parameters,"plan":p.evidence})
             }
@@ -780,6 +798,11 @@ impl WritePlan {
     }
     fn readback(&self, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::ObjectChange(p) => {
+                let parameters = object_change::recovery(&p.parameters, &p.evidence, assigned_id)
+                    .ok_or_else(denied)?;
+                Ok(json!({"operation":object_change::RECONCILE,"parameters":parameters}))
+            }
             Self::TrafficConfig(p) if assigned_id.is_none() => Ok(
                 json!({"operation":"internal.config.traffic.reconcile","parameters":traffic_config::witness(&p.parameters,&p.evidence)}),
             ),
@@ -869,6 +892,14 @@ impl WritePlan {
     }
     fn witness(&self, result: &Value, assigned_id: Option<&str>) -> io::Result<Value> {
         match self {
+            Self::ObjectChange(p) => {
+                let parameters = object_change::recovery(&p.parameters, &p.evidence, assigned_id)
+                    .ok_or_else(denied)?;
+                if *result != object_change::witness(&parameters) {
+                    return Err(denied());
+                }
+                Ok(result["data"].clone())
+            }
             Self::TrafficConfig(p) if assigned_id.is_none() => {
                 if *result
                     != json!({"status":"OK","data":traffic_config::witness(&p.parameters,&p.evidence)})
@@ -1699,6 +1730,53 @@ impl ScheduleExecution<'_> {
         }
     }
 
+    /// Read-only Worker plan for one object change. No ledger entry.
+    pub(crate) async fn plan_change(&self, transport: &dyn NativeScheduleTransport) -> Value {
+        if !valid_id(self.page)
+            || !eligible(self.site)
+            || !object_change::valid_input(&self.parameters)
+        {
+            return tools::status("INVALID_INPUT");
+        }
+        let input = json!({"operation":object_change::PLAN,"parameters":self.parameters});
+        let result = self.call(transport, "native_read", input.clone()).await;
+        let Some(body) = self.exact_body(validate_inspection(self.site, self.page, &input, result))
+        else {
+            return tools::status("ROUTE_UNAVAILABLE");
+        };
+        match body["status"].as_str() {
+            Some("NATIVE_PLAN") => json!({"status":"OK","data":body["data"]}),
+            Some(code) if code != "OK" => tools::status(code),
+            _ => tools::status("UPSTREAM_ERROR"),
+        }
+    }
+
+    pub(crate) async fn run_planned_change(
+        self,
+        transport: &dyn NativeScheduleTransport,
+        expected: &Value,
+    ) -> Value {
+        self.run_kind_scoped(transport, WriteKind::ObjectChange, None, Some(expected))
+            .await
+    }
+
+    pub(crate) async fn recover_planned_change(
+        self,
+        transport: &dyn NativeScheduleTransport,
+    ) -> Value {
+        let pending = match self.ledger.recover_native(self.key, self.request) {
+            Ok(Some(pending)) => pending,
+            Ok(None) => return tools::status("NOT_OBSERVED"),
+            Err(_) => return tools::status("OUTCOME_UNKNOWN"),
+        };
+        match WritePlan::restore(self.site, self.lease, &pending) {
+            Ok(plan) if plan.matches(WriteKind::ObjectChange, &self.parameters) => {
+                self.recover(transport).await
+            }
+            _ => tools::status("FORBIDDEN"),
+        }
+    }
+
     pub(crate) async fn run_planned_comment(
         self,
         transport: &dyn NativeScheduleTransport,
@@ -1780,6 +1858,10 @@ impl ScheduleExecution<'_> {
                     | "NOT_OBSERVED"
                     | "REVISION_CHANGED"
                     | "BROWSER_BUSY"
+                    | "UNCHANGED"
+                    | "IN_USE"
+                    | "MUST_BE_INACTIVE"
+                    | "DEFINITION_UNSUPPORTED"
                     | "INVALID_INPUT"),
                 ) => status(code),
                 _ => status("UPSTREAM_ERROR"),
@@ -1832,6 +1914,27 @@ impl ScheduleExecution<'_> {
         let Some(effect) = self.exact_body(effect) else {
             return status("PENDING");
         };
+        // The page answers with one of these only before it sends anything, and the request gate saw nothing either.
+        // That is proof of no effect, so the object is not held by a request that never left.
+        if kind == WriteKind::ObjectChange
+            && effect["status"] == "NATIVE_EFFECT_QUIESCED"
+            && effect.as_object().is_some_and(|o| o.len() == 2)
+            && effect["data"].as_object().is_some_and(|o| o.len() == 2)
+            && effect["data"]["admitted"] == false
+        {
+            if let Some(
+                code @ ("REVISION_CHANGED" | "CONFLICT" | "NOT_OBSERVED" | "FORBIDDEN"
+                | "AUTH_REQUIRED" | "UPSTREAM_ERROR"),
+            ) = effect["data"]["evaluator_status"].as_str()
+            {
+                if matches!(
+                    self.ledger.cancel_native_unsent(self.key, &intent),
+                    Ok(true)
+                ) {
+                    return status(code);
+                }
+            }
+        }
         if effect["status"] != "NATIVE_EFFECT_QUIESCED"
             || effect.as_object().is_none_or(|o| o.len() != 2)
             || effect["data"]["admitted"] != true
@@ -1881,6 +1984,29 @@ impl ScheduleExecution<'_> {
                     ) =>
             {
                 None
+            }
+            WritePlan::ObjectChange(p)
+                if !object_change::creates(&p.parameters)
+                    && data.as_object().is_some_and(|o| o.len() == 2)
+                    && matches!(
+                        data["evaluator_status"].as_str(),
+                        Some("OK" | "OUTCOME_UNKNOWN")
+                    ) =>
+            {
+                None
+            }
+            WritePlan::ObjectChange(p)
+                if object_change::creates(&p.parameters)
+                    && data.as_object().is_some_and(|o| o.len() == 3)
+                    && data["evaluator_status"] == "NATIVE_CREATION_RECEIPT" =>
+            {
+                let Some(id) = data["assigned_id"]
+                    .as_str()
+                    .filter(|id| valid_id(id) && p.parameters["id"] != *id)
+                else {
+                    return status("PENDING");
+                };
+                Some(id)
             }
             WritePlan::CaseComment(_)
                 if data.as_object().is_some_and(|o| o.len() == 3)
@@ -2735,6 +2861,11 @@ impl PinnedDefinitionPlan {
                 },
                 traffic_config::valid_plan(site, parameters, result),
             ),
+            WriteKind::ObjectChange => (
+                object_change::EFFECT,
+                object_change::resource_kind(parameters),
+                object_change::valid_plan(site, parameters, result),
+            ),
             _ => return Err(denied()),
         };
         if result["status"] != "NATIVE_PLAN" || !valid {
@@ -2870,7 +3001,11 @@ impl PinnedDefinitionPlan {
             actor: field("identity_binding")?,
             partition: &[field("tenant_id")?],
             resource_kind: self.resource_kind,
-            resource_id: self.parameters["id"].as_str().ok_or_else(denied)?,
+            resource_id: if self.operation == object_change::EFFECT {
+                object_change::resource_id(&self.parameters).ok_or_else(denied)?
+            } else {
+                self.parameters["id"].as_str().ok_or_else(denied)?
+            },
             operation: self.operation,
             revisions: &[
                 field("build_revision")?,
@@ -2903,7 +3038,8 @@ impl PinnedDefinitionPlan {
         recovered: &RecoveredIntent,
     ) -> io::Result<Self> {
         if lease.site != site.site_id.to_string()
-            || (kind != WriteKind::CaseComment && recovered.assigned_id.is_some())
+            || (!matches!(kind, WriteKind::CaseComment | WriteKind::ObjectChange)
+                && recovered.assigned_id.is_some())
             || recovered
                 .assigned_id
                 .as_deref()
@@ -4579,6 +4715,13 @@ pub(crate) fn validate_inspection(
             exact_page() && valid_case_comment_reconcile(site, &input["parameters"], body)
         }
         (Some("internal.soc.case_comment.reconcile"), Some("UNCHANGED")) => false,
+        (Some(object_change::PLAN), Some("NATIVE_PLAN")) => {
+            exact_page() && object_change::valid_plan(site, &input["parameters"], body)
+        }
+        (Some(object_change::RECONCILE), Some("OK")) => {
+            exact_page() && object_change::valid_recovery(site, &input["parameters"], body)
+        }
+        (Some(object_change::PLAN | object_change::RECONCILE), Some("OK" | "NATIVE_PLAN")) => false,
         (Some("internal.config.traffic.inspect"), Some("OK")) => {
             let p = &input["parameters"];
             let d = &body["data"];

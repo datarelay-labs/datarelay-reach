@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 const PLAN: &str = "reach-case-comment-plan-v1";
 const ATH_PLAN: &str = "reach-ath-create-plan-v1";
+const CHANGE_PLAN: &str = "reach-object-change-plan-v1";
 
 impl Workers {
     pub(crate) async fn public_soc(
@@ -24,8 +25,11 @@ impl Workers {
         let page = args["page_id"].as_str().unwrap_or_default();
         let p = &args["parameters"];
         let tenant = p["selected_tenant_id"].as_str().unwrap_or_default();
-        let ath = matches!(op, "ath.create.plan" | "ath.create");
-        let write = matches!(op, "soc.case.comment.write" | "ath.create");
+        let ath = matches!(
+            op,
+            "ath.create.plan" | "ath.create" | "change.plan" | "change.apply"
+        );
+        let write = matches!(op, "soc.case.comment.write" | "ath.create" | "change.apply");
         if !self.settings.native_reads {
             return status("ROUTE_UNAVAILABLE");
         }
@@ -98,7 +102,9 @@ impl Workers {
             answer["data"]["readback"] = json!("VERIFIED");
         }
         if answer["status"] == "OK" {
-            if ath {
+            if op == "change.plan" {
+                answer["data"]["write_enabled"] = json!(enabled && self.change_enabled(p));
+            } else if ath {
                 answer["data"]["write_enabled"] = json!(enabled);
             } else {
                 answer["data"]["writeback"] = crate::native::writeback_capabilities();
@@ -115,7 +121,17 @@ impl Workers {
         self.finish_native_artifact(scope, answer)
     }
 
-    /// Plan first, then at most one creation from that exact plan.
+    /// A tenant alone never opens a change. Its exact `object.action` has to be listed too.
+    fn change_enabled(&self, p: &Value) -> bool {
+        let action = format!(
+            "{}.{}",
+            p["object"].as_str().unwrap_or_default(),
+            p["action"].as_str().unwrap_or_default()
+        );
+        self.settings.native_change_actions.contains(&action)
+    }
+
+    /// Plan first, then at most one request from that exact plan.
     async fn dispatch_ath(
         &self,
         pin: &PinnedNative<'_>,
@@ -143,13 +159,25 @@ impl Workers {
         };
         check()?;
         let artifacts = pin.artifacts().await.ok_or("ROUTE_UNAVAILABLE")?;
-        if args["operation_id"] == "ath.create.plan" {
+        let change = args["operation_id"]
+            .as_str()
+            .is_some_and(|op| op.starts_with("change."));
+        let format = if change { CHANGE_PLAN } else { ATH_PLAN };
+        if matches!(
+            args["operation_id"].as_str(),
+            Some("ath.create.plan" | "change.plan")
+        ) {
             let request = Uuid::new_v4();
-            let plan = execution(request, p.clone()).plan_selected_ath(pin).await;
+            let planner = execution(request, p.clone());
+            let plan = if change {
+                planner.plan_change(pin).await
+            } else {
+                planner.plan_selected_ath(pin).await
+            };
             if plan["status"] != "OK" {
                 return Ok(plan);
             }
-            let doc = json!({"format":ATH_PLAN,"request_id":request,"work_session":scope.work,"work_generation":scope.generation,
+            let doc = json!({"format":format,"request_id":request,"work_session":scope.work,"work_generation":scope.generation,
                 "allocation_sha256":allocation,"worker_generation":pin.generation,"control_epoch":pin.control_epoch,
                 "site_id":site,"page_id":page,"tenant":tenant,"parameters":p,"worker_plan":plan["data"]});
             check()?;
@@ -162,6 +190,12 @@ impl Workers {
                 .ok_or(reply.status)?;
             let receipt =
                 crate::pages::annotate(json!({"data":receipt}), site, Some(page))["data"].clone();
+            if change {
+                return Ok(
+                    json!({"status":"OK","data":{"plan":receipt,"request_id":request,"effect":"none",
+                    "preview":crate::native::change_preview(p,&plan["data"])}}),
+                );
+            }
             return Ok(
                 json!({"status":"OK","data":{"plan":receipt,"request_id":request,"effect":"none",
                 "preview":{"name":p["name"],"query_id":p["query_id"],"query_revision":plan["data"]["query_revision"],
@@ -173,7 +207,7 @@ impl Workers {
         let doc = tokio::task::block_in_place(|| {
             crate::native::read_admitted_analysis(&mut artifacts.lock().unwrap(), &receipt)
         })?;
-        if doc["format"] != ATH_PLAN
+        if doc["format"] != format
             || doc["allocation_sha256"] != allocation
             || doc["tenant"] != tenant
             || doc["parameters"]["selected_tenant_id"] != tenant
@@ -189,12 +223,19 @@ impl Workers {
         check()?;
         let execution = execution(request, doc["parameters"].clone());
         let mut answer = if p["recover_only"] == true {
-            execution.recover_planned_ath(pin).await
+            if change {
+                execution.recover_planned_change(pin).await
+            } else {
+                execution.recover_planned_ath(pin).await
+            }
         } else {
             if doc["worker_generation"] != pin.generation
                 || doc["control_epoch"] != pin.control_epoch
             {
                 return Err("FORBIDDEN");
+            }
+            if change && !self.change_enabled(&doc["parameters"]) {
+                return Err("WRITE_NOT_ENABLED");
             }
             match pin.ledger().native_receipt(&key, request) {
                 Ok(Some(_)) => return Err("REQUEST_ID_IN_USE"),
@@ -204,12 +245,26 @@ impl Workers {
             if !matches!(pin.ledger().recover_native(&key, request), Ok(None)) {
                 return Err("OUTCOME_UNKNOWN");
             }
-            execution.run_planned_ath(pin, &doc["worker_plan"]).await
+            if change {
+                execution.run_planned_change(pin, &doc["worker_plan"]).await
+            } else {
+                execution.run_planned_ath(pin, &doc["worker_plan"]).await
+            }
         };
         if answer["status"] == "PENDING" {
             return Err("OUTCOME_UNKNOWN");
         }
-        if answer["status"] == "VERIFIED" {
+        if answer["status"] == "VERIFIED" && change {
+            let done = &doc["parameters"];
+            let assigned = answer["data"]["id"].clone();
+            answer["data"] =
+                json!({"object":done["object"],"action":done["action"],"id":done["id"]});
+            if !assigned.is_null() {
+                // Creations report the logical ID the product assigned.
+                answer["data"]["assigned_id"] = assigned;
+                answer["data"]["name"] = done["name"].clone();
+            }
+        } else if answer["status"] == "VERIFIED" {
             answer["data"]["name"] = doc["parameters"]["name"].clone();
             answer["data"]["active"] = json!(false);
         }

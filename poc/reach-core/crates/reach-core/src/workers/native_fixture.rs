@@ -107,7 +107,7 @@ fn fixture_runtime(source: &Path, dest: &Path, build: &str) -> PathBuf {
     let mut value: Value = serde_json::from_slice(&fs::read(&catalog).unwrap()).unwrap();
     let original = value["build_sha256"].as_str().unwrap().to_owned();
     let digest = format!("{:x}", Sha256::digest(build.as_bytes()));
-    for name in ["build_policy.mjs", "read_catalog.mjs"] {
+    for name in ["build_policy.mjs", "read_catalog.mjs", "object_change.mjs"] {
         let path = dest.join("browser").join(name);
         let source = fs::read_to_string(&path).unwrap();
         fs::write(path, source.replace(&original, &digest)).unwrap();
@@ -741,7 +741,7 @@ async fn run_fixture(mode: Fault) {
     fs::write(&config, json!({
         "listen":"127.0.0.1:0","origin":"https://reach.example","state_dir":root.path().join("state"),
         "state_key_file":key_file,"members_file":roster,"node":node,"openssl":openssl,
-        "worker_script":worker,"native_reads":true,"native_write_tenants":(if public_soc && mode!=Fault::PublicSoc("disabled") {vec!["tenant-a"]}else{vec![]}),
+        "worker_script":worker,"native_reads":true,"native_change_actions":crate::native::CHANGE_ACTIONS,"native_write_tenants":(if public_soc && mode!=Fault::PublicSoc("disabled") {vec!["tenant-a"]}else{vec![]}),
         "network":{"allow_cidrs":["127.0.0.1/32"],"allow_hosts":["127.0.0.1"],"approved_pins":[{"address":format!("127.0.0.1:{port}"),"pin_file":pin_file}]}
     }).to_string()).unwrap();
     let app = crate::assemble(
@@ -8544,8 +8544,13 @@ async fn public_fixture(
         ("soc.case.comment.write", json!({"plan":dummy})),
         ("ath.create.plan", lab_ath.clone()),
         ("ath.create", json!({"plan":dummy})),
+        (
+            "change.plan",
+            json!({"object":"ath","action":"enable","id":"c".repeat(24)}),
+        ),
+        ("change.apply", json!({"plan":dummy})),
     ];
-    let writes = |op: &str| matches!(op, "soc.case.comment.write" | "ath.create");
+    let writes = |op: &str| matches!(op, "soc.case.comment.write" | "ath.create" | "change.apply");
     let registry = &workers.settings.works;
     let peer = registry.open(&scope.member, "other", "peer").unwrap();
     let closed = registry
@@ -8726,6 +8731,77 @@ async fn public_fixture(
         writeln!(stdin, "ath-create-count").unwrap();
         let sent = u64::from(!unwritable);
         assert_eq!(read(output), json!({"writes":sent,"rows":sent}));
+        if mode == "normal" {
+            // The created ATH through its whole life. Every step is one planned request and one positive readback.
+            let id = "c".repeat(24);
+            let change = |action: &str, more: Value| {
+                let mut p = json!({"object":"ath","action":action,"id":id});
+                p.as_object_mut()
+                    .unwrap()
+                    .extend(more.as_object().unwrap().clone());
+                p
+            };
+            for (n, (action, more, lost)) in [
+                (
+                    "edit",
+                    json!({"set":{"name":"Reach lab ATH 2","interval_minutes":30,"minimum_hits":5}}),
+                    false,
+                ),
+                ("run", json!({}), false),
+                ("clone", json!({"name":"Reach lab ATH copy"}), false),
+                // The answer of an applied change can be lost. The readback decides, nothing is sent again.
+                ("enable", json!({}), true),
+                ("disable", json!({}), false),
+                ("delete", json!({}), false),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let plan = execute("change.plan", change(action, more)).await;
+                assert_eq!(plan["status"], "OK", "{action} {plan}");
+                assert_eq!(plan["data"]["effect"], "none");
+                assert_eq!(plan["data"]["write_enabled"], true);
+                assert_eq!(plan["data"]["preview"]["action"], action);
+                writeln!(stdin, "ath-change-count {}", if lost { "lose" } else { "keep" }).unwrap();
+                assert_eq!(read(output)["changes"], n, "{action} planned only");
+                let apply = json!({"plan":pair(&plan["data"]["plan"])});
+                let v = execute("change.apply", apply.clone()).await;
+                assert_eq!(v["status"], "OK", "{action} {v}");
+                assert_eq!(v["data"]["readback"], "VERIFIED");
+                assert_eq!(v["data"]["action"], action);
+                if action == "clone" {
+                    assert_eq!(v["data"]["assigned_id"], "ath-clone");
+                }
+                assert_eq!(
+                    execute("change.apply", apply).await["status"],
+                    "REQUEST_ID_IN_USE"
+                );
+                writeln!(stdin, "ath-change-count keep").unwrap();
+                let now = read(output);
+                assert_eq!(now["changes"], n + 1, "{action} sent once");
+                assert_eq!(now["active"], json!(action == "enable"));
+                if action == "enable" {
+                    for refused in ["edit", "delete"] {
+                        let more = if refused == "edit" {
+                            json!({"set":{"minimum_hits":6}})
+                        } else {
+                            json!({})
+                        };
+                        assert_eq!(
+                            execute("change.plan", change(refused, more)).await["status"],
+                            "MUST_BE_INACTIVE"
+                        );
+                    }
+                }
+            }
+            assert_eq!(
+                execute("change.plan", change("enable", json!({}))).await["status"],
+                "NOT_OBSERVED"
+            );
+            // A creation receipt is never a change receipt and the other way round.
+            let cross = json!({"plan":pair(&plan["data"]["plan"])});
+            assert_eq!(execute("change.apply", cross).await["status"], "FORBIDDEN");
+        }
     }
     if mode == "normal" {
         for (op, p) in &operations[..3] {

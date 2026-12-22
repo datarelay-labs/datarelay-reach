@@ -55,6 +55,21 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+pub(crate) use intent::object_change::preview as change_preview;
+/// Every object change this build can plan. Each one is opened by its own name.
+pub(crate) const CHANGE_ACTIONS: [&str; 11] = [
+    "ath.edit",
+    "ath.enable",
+    "ath.disable",
+    "ath.clone",
+    "ath.delete",
+    "ath.run",
+    "query.create",
+    "query.edit",
+    "query.clone",
+    "query.delete",
+    "case.tags",
+];
 pub(super) fn valid_selected_tenant(id: &str) -> bool {
     valid_id(id)
         && !["all", "all-tenants", "all_tenants", "root"]
@@ -445,7 +460,8 @@ fn operation_input(args: &Value) -> Option<Value> {
             soc::original_input(tenant, p["id"].as_str()?, p["index"].as_str()?)
         }
         ("ath.create.plan", 6) if intent::valid_selected_ath(p) => Some(p.clone()),
-        ("ath.create", n)
+        ("change.plan", _) if intent::object_change::valid_input(p) => Some(p.clone()),
+        ("ath.create" | "change.apply", n)
             if n == 2 + usize::from(p.get("recover_only").is_some())
                 && p.get("recover_only").is_none_or(Value::is_boolean)
                 && receipt(&p["plan"]) =>
@@ -553,7 +569,10 @@ pub(crate) async fn public_read(
     if name == "execute_operation"
         && args["operation_id"].as_str().is_some_and(|op| {
             op.starts_with("soc.") && op != "soc.original_reference"
-                || matches!(op, "ath.create.plan" | "ath.create")
+                || matches!(
+                    op,
+                    "ath.create.plan" | "ath.create" | "change.plan" | "change.apply"
+                )
         })
     {
         return BindingReply::Status(plane.public_soc(scope, &args, input, bounds).await);

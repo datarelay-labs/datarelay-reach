@@ -204,7 +204,10 @@ pub fn error_contract(status: &str, data: &Value) -> Option<&'static Value> {
     }
     let special = &CATALOG.rest["special"];
     Some(match status {
-        "WRITE_NOT_ENABLED" | "REQUEST_ID_IN_USE" => &CATALOG.rest["statuses"]["FORBIDDEN"],
+        "WRITE_NOT_ENABLED" | "REQUEST_ID_IN_USE" | "DEFINITION_UNSUPPORTED" => {
+            &CATALOG.rest["statuses"]["FORBIDDEN"]
+        }
+        "IN_USE" | "MUST_BE_INACTIVE" => &CATALOG.rest["statuses"]["CONFLICT"],
         "AUTH_REQUIRED" if data["reason"] == "site_registration_required" => &special["register"],
         "FORBIDDEN"
             if data["credential_isolation"] == "unavailable"
@@ -547,6 +550,8 @@ mod tests {
                     "ath.lifecycle",
                     "ath.create.plan",
                     "ath.create",
+                    "change.plan",
+                    "change.apply",
                     "soc.original_reference",
                     "soc.case.list",
                     "soc.case.inventory",
@@ -642,7 +647,11 @@ mod tests {
         ))
         .unwrap();
         assert!(work_scoped("execute_operation"));
-        for code in ["WRITE_NOT_ENABLED", "REQUEST_ID_IN_USE"] {
+        for code in [
+            "WRITE_NOT_ENABLED",
+            "REQUEST_ID_IN_USE",
+            "DEFINITION_UNSUPPORTED",
+        ] {
             assert_eq!(error_contract(code, &json!({})).unwrap()["retry"], "never");
         }
         assert_eq!(CATALOG.rest["work_operation"], frozen["work_operation"]);
