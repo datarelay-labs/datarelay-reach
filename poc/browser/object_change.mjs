@@ -65,7 +65,8 @@ export function changeInput(p){
   else if(p.action==="edit"){
    const s=p.set;
    valid=id&&only(p,[...base,"id","set"])&&plain(s)&&Reflect.ownKeys(s).length>0&&(s.name===undefined||name(s.name))&&(p.object==="ath"?
-    only(s,[],["name","interval_minutes","minimum_hits","query_id","alert"])&&(s.interval_minutes===undefined||count(s.interval_minutes,10080))&&
+    // The product refuses a new name for an existing ATH. Its own editor has no field for it.
+    only(s,[],["interval_minutes","minimum_hits","query_id","alert"])&&(s.interval_minutes===undefined||count(s.interval_minutes,10080))&&
     (s.minimum_hits===undefined||count(s.minimum_hits))&&(s.query_id===undefined||identifier(s.query_id))&&
     (s.alert===undefined||only(s.alert,["type","fidelity","severity"])&&typeof s.alert.type==="string"&&/^[A-Za-z0-9_]{1,128}$/u.test(s.alert.type)&&
      count(s.alert.fidelity,100)&&count(s.alert.severity,100)):
@@ -95,7 +96,6 @@ function alertActions(conf){
 function editAth(before,set){
  const next=structuredClone(before),conf=next.conf;
  const actions=alertActions(conf);
- if(set.name!==undefined){next.name=set.name;conf.metadata.name=set.name;}
  if(set.interval_minutes!==undefined){
   const range=conf.input?.search?.time_range?.range?.write_time,old=conf.trigger?.schedule?.interval;
   if(typeof old!=="string"||Object.keys(conf.trigger.schedule).length!==1||range?.gte!==scheduled+"||-"+old||range.lte!==scheduled)refuse("DEFINITION_UNSUPPORTED");
@@ -214,7 +214,7 @@ export function deriveChange(p,snapshot,account){
    body={_id:p.id,id,name:before.name,description:before.description,cust_id:tenant,org_id:snapshot.organization_id,conf:aux.conf,active:before.active,created_user:before.created_user,
     ...(aux.last_modified_user===null?{}:{last_modified_user:aux.last_modified_user}),per_tenant:before.per_tenant,query_ids:before.query_ids,tenants:before.tenants,tenant_grps:[],
     recipients:before.recipients,custom_sec_events:before.custom_sec_events,data:JSON.parse(aux.conf),disp_status:before.active?"Active":"Inactive",last_checked:"",last_triggered:"",
-    query_id:query,query_name:context.query.name};
+    query_id:query,query_name:context.query.name,hiddenNameSort:"1"+before.name,tenant_names:[context.tenant_name]};
    // A run changes no definition. What it must leave behind is a manual run that was not there before.
    desired={run_after:context.run};
   }
@@ -260,7 +260,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
    const headers={...(body===null?{}:{"Content-Type":"application/json"}),...(marker===null?{}:{"X-ISOC-Native-Effect":marker})};
    const r=await fetch(path,{method,credentials:"same-origin",redirect:"error",cache:"no-store",signal:controller.signal,
     ...(Object.keys(headers).length?{headers}:{}),...(body===null?{}:{body})});
-   if(![200,201].includes(r.status)){try{await r.body?.cancel();}catch{}return {status:r.status};}
+   if(![200,201].includes(r.status)&&!(marker!==null&&[400,422].includes(r.status))){try{await r.body?.cancel();}catch{}return {status:r.status};}
    if(!r.headers.get("content-type")?.toLowerCase().includes("application/json"))return {status:r.status,body:null};
    const reader=r.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});let length=0,received="";
    for(;;){const {done,value}=await reader.read();if(done)break;length+=value.length;
@@ -280,7 +280,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
   origin==="https://poc-apac.stellarcyber.cloud"&&apac.origins.includes(origin);
  if(!all&&!known)deny("Unsupported product build");
  if(!all&&!(Array.isArray(apac.scoped_object_change)&&apac.scoped_object_change.includes(change.object+"."+change.action)))deny("OPERATION_UNAVAILABLE_ON_BUILD");
- let organization=null;
+ let organization=null,tenantName=null;
  const identity=async()=>{
   const signed=await request("/auth/is_authenticated"),r=await request("/auth/getcurrentuser"),d=r.body?.data;
   if(signed.status!==200||signed.body?.isAuthenticated!==true||r.status!==200||!d||d.name!==expected)return "AUTH_REQUIRED";
@@ -290,7 +290,9 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
   organization=d.org_id;
   const roster=await request("/api/tenants?fields=cust_name,cust_id"),rows=roster.body?.data;
   if(roster.status!==200||!Array.isArray(rows))return "UPSTREAM_ERROR";
-  if(!rows.some(row=>row?.cust_id===tenant))return "NOT_OBSERVED";
+  const listed=rows.find(row=>row?.cust_id===tenant);
+  if(!listed)return "NOT_OBSERVED";
+  tenantName=listed.cust_name;
   const owner=await request("/api/tenants/"+encodeURIComponent(tenant));
   if(owner.status!==200||owner.body?.data?.cust_id!==tenant)return "UPSTREAM_ERROR";
   return owner.body.data.org_id===organization?"OK":"FORBIDDEN";
@@ -431,7 +433,9 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
    if(!own(q))return {status:"FORBIDDEN"};
    context.query={id:q.id,name:q.name};
   }
-  if(needs.run&&aux){const r=await latestRun(aux.logical_id,before.name);if(r.status!=="OK")return r;context.run=r.run;}
+  if(needs.run&&aux){const r=await latestRun(aux.logical_id,before.name);if(r.status!=="OK")return r;context.run=r.run;
+   if(typeof tenantName!=="string"||!tenantName)return {status:"UPSTREAM_ERROR"};
+   context.tenant_name=tenantName;}
   return {status:"OK",before,aux,context,ids:rows?rows.map(r=>r.id):[]};
  };
  const start=await identity();
@@ -460,6 +464,14 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  if(last!=="OK")return answer(last);
  try{
   const r=await request(effect.path,{method:effect.method,body:effect.body_json,marker:effect.marker,timeout:change.action==="run"?65000:8000});
+  if([400,422].includes(r.status)&&r.body!==null){
+   // The product refused this exact request. That is final only when the object is read again and nothing changed.
+   const now=await observe(),kept=now.status==="OK"&&(change.action==="create"?now.before===null:now.before!==null&&await digest(now.before)===scope.definition_revision)&&
+    (change.action!=="run"||await digest({run_after:now.context.run})===scope.desired_revision);
+   if(!kept||await identity()!=="OK")return answer("OUTCOME_UNKNOWN");
+   const said=[r.body.message,r.body.error,r.body.errors,r.body.data].find(v=>v!==undefined&&v!==null&&v!=="")??"";
+   return answer("UPSTREAM_REFUSED",{reason:(typeof said==="string"?said:JSON.stringify(said)).replace(/[\x00-\x1f\x7f-\x9f]+/gu," ").slice(0,300)});
+  }
   if(![200,201].includes(r.status))return answer("OUTCOME_UNKNOWN");
   // The bulk reply is 200 even when the one record in it was refused.
   if(change.action==="run"&&Number(r.body?.data?.status)>=400||alert&&r.body?.data?.errors)return answer("OUTCOME_UNKNOWN");

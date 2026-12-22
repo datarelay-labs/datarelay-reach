@@ -54,7 +54,11 @@ async function world(t,{build="1d34e22e",origin=aio}={}){
   if(options.method!=="GET"){
    const body=options.body===undefined?null:JSON.parse(options.body);
    w.sent.push({method:options.method,url,body,headers:options.headers});
-   if(w.status!==200)return Response.json({error:"x"},{status:w.status});
+   if(w.applyFirst)w.applyFirst();
+   if(w.status!==200)return Response.json(w.refusal??{error:"x"},{status:w.status});
+   // The product's own list sends these two with a run and refuses a row without them.
+   if(path.startsWith("/api/alert_watchers/run_playbook/")&&(body.hiddenNameSort!=="1"+body.name||JSON.stringify(body.tenant_names)!=='["Lab"]'))
+    return Response.json({error:"row"},{status:422});
    let reply={ok:true};
    if(path==="/api/events/update_batch"){
     if(w.refused)return Response.json({data:{errors:true,items:[{update:{status:429}}]}});
@@ -131,7 +135,7 @@ const done={status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status
 const made=id=>({status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"NATIVE_CREATION_RECEIPT",assigned_id:id}});
 
 const cases={
- "edit an ATH":[ath("edit",{set:{name:"Renamed",interval_minutes:15,minimum_hits:7,query_id:"query-2",alert:{type:"custom_other",fidelity:20,severity:30}}}),"PUT","/api/alert_watchers/logical%201?cust_id="+tenant],
+ "edit an ATH":[ath("edit",{set:{interval_minutes:15,minimum_hits:7,query_id:"query-2",alert:{type:"custom_other",fidelity:20,severity:30}}}),"PUT","/api/alert_watchers/logical%201?cust_id="+tenant],
  "enable an ATH":[ath("enable"),"PUT","/api/alert_watchers/logical%201?cust_id="+tenant],
  "clone an ATH":[ath("clone",{name:"Copy"}),"POST","/api/alert_watchers"],
  "clone a shared ATH into the tenant":[ath("clone",{id:sharedId,name:"Copy"}),"POST","/api/alert_watchers"],
@@ -191,15 +195,14 @@ test("refusals come before any request",async t=>{
  const refuse=async(parameters,status,change=()=>{})=>{const w=await world(t);change(w);
   assert.deepEqual(await w.plan(parameters),{status},JSON.stringify(parameters));assert.deepEqual(w.sent,[]);};
  const active=w=>{w.rows[0]={...w.rows[0],active:true};};
- await refuse(ath("edit",{set:{name:"X"}}),"MUST_BE_INACTIVE",active);
+ await refuse(ath("edit",{set:{minimum_hits:9}}),"MUST_BE_INACTIVE",active);
  await refuse(ath("delete"),"MUST_BE_INACTIVE",active);
  await refuse(ath("disable"),"UNCHANGED");
  await refuse(ath("edit",{set:{minimum_hits:2}}),"UNCHANGED");
  for(const action of ["enable","run"])await refuse(ath(action,{id:mailId}),"DEFINITION_UNSUPPORTED");
  await refuse(ath("clone",{id:mailId,name:"Copy"}),"DEFINITION_UNSUPPORTED");
- for(const [action,more] of [["enable",{}],["delete",{}],["run",{}],["edit",{set:{name:"X"}}]])await refuse(ath(action,{id:sharedId,...more}),"FORBIDDEN");
+ for(const [action,more] of [["enable",{}],["delete",{}],["run",{}],["edit",{set:{minimum_hits:9}}]])await refuse(ath(action,{id:sharedId,...more}),"FORBIDDEN");
  await refuse(ath("clone",{name:"Shared playbook"}),"CONFLICT");
- await refuse(ath("edit",{set:{name:"Shared playbook"}}),"CONFLICT");
  await refuse(ath("edit",{set:{query_id:"missing"}}),"NOT_OBSERVED");
  await refuse(ath("enable",{id:"f".repeat(24)}),"NOT_OBSERVED");
  await refuse(query("delete"),"IN_USE");
@@ -235,7 +238,7 @@ test("another identity than the attached one is never planned for",async t=>{
 test("a change of the object, or a run, after the plan stops the request",async t=>{
  for(const [parameters,drift] of [
   [ath("enable"),w=>{w.rows[0]={...w.rows[0],name:"Drifted"};}],
-  [ath("edit",{set:{name:"X"}}),w=>{w.rows[0]={...w.rows[0],active:true};}],
+  [ath("edit",{set:{minimum_hits:9}}),w=>{w.rows[0]={...w.rows[0],active:true};}],
   [ath("run"),w=>{w.history={run_id:"someone",start_ts:5};}],
   [query("edit",{set:{name:"X"}}),w=>{w.queries[0]={...w.queries[0],conditions:{...conditions,modifier:"or"}};}],
   [query("delete",{id:"query-2"}),w=>{w.queries[1]={...w.queries[1],in_use_report:[{name:"r"}]};}],
@@ -257,9 +260,26 @@ test("a refused or lost answer stays unknown and is sent once",async t=>{
  }
 });
 
+test("a refusal is final only while the object is unchanged",async t=>{
+ for(const parameters of [ath("edit",{set:{minimum_hits:9}}),ath("run"),ath("clone",{name:"Copy"}),query("edit",{set:{name:"X"}}),newType,alert("status",{status:"Closed"})]){
+  const w=await world(t),plan=await w.plan(parameters);w.status=422;w.refusal={error:"name\u0000 "+"y".repeat(400)};
+  const {data}=await w.effect(parameters,plan);
+  assert.deepEqual([data.admitted,data.evaluator_status,data.reason],[true,"UPSTREAM_REFUSED","name  "+"y".repeat(294)],JSON.stringify(parameters));
+  assert.equal(w.sent.length,1);
+ }
+ const p=ath("enable"),unknown={status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"OUTCOME_UNKNOWN"}};
+ // It says no, but the object moved: nobody knows.
+ const w=await world(t),plan=await w.plan(p);w.status=422;w.applyFirst=()=>{w.rows[0]={...w.rows[0],active:true};};
+ assert.deepEqual(await w.effect(p,plan),unknown);
+ for(const status of [401,403,409,429,500,503]){
+  const x=await world(t),plan=await x.plan(p);x.status=status;
+  assert.deepEqual(await x.effect(p,plan),unknown,String(status));
+ }
+});
+
 test("a readback that differs in anything is not a success",async t=>{
  for(const [parameters,change] of [
-  [ath("enable"),x=>({...x,active:false})],[ath("edit",{set:{name:"X"}}),x=>({...x,active:true})],
+  [ath("enable"),x=>({...x,active:false})],[ath("edit",{set:{minimum_hits:9}}),x=>({...x,active:true})],
   [ath("clone",{name:"Copy"}),x=>({...x,active:true})],[ath("clone",{name:"Copy"}),x=>({...x,tenants:[tenant,other]})],
   [query("edit",{set:{name:"X"}}),x=>({...x,data:{description:"changed"}})],
   [{...scope,object:"case",action:"tags",id:caseId,add:["x"]},x=>({...x,tags:["x"]})]]){
@@ -349,7 +369,7 @@ test("PoC APAC refuses every object change until its build approval lists it",as
 });
 
 test("inputs are closed",()=>{
- for(const bad of [{},{...ath("enable"),extra:1},ath("enable",{id:"logical 1"}),ath("edit",{set:{}}),ath("edit",{set:{active:true}}),ath("edit",{set:{interval_minutes:0}}),
+ for(const bad of [{},{...ath("enable"),extra:1},ath("enable",{id:"logical 1"}),ath("edit",{set:{}}),ath("edit",{set:{active:true}}),ath("edit",{set:{name:"New"}}),ath("edit",{set:{interval_minutes:0}}),
   ath("edit",{set:{alert:{type:"a-b",fidelity:1,severity:1}}}),ath("clone",{name:" x"}),ath("create"),query("run"),query("enable"),{...ath("enable"),selected_tenant_id:"all-tenants"},
   {...scope,object:"case",action:"tags",id:caseId},{...scope,object:"case",action:"tags",id:caseId,add:["a"],remove:["a"]},{...scope,object:"case",action:"tags",id:caseId,add:[" a"]},
   {...scope,object:"case",action:"delete",id:caseId},

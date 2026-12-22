@@ -8744,10 +8744,21 @@ async fn public_fixture(
                     .extend(more.as_object().unwrap().clone());
                 p
             };
+            // The product refuses one request. The caller reads why, and the unchanged object is free for the next plan.
+            let plan = execute(
+                "change.plan",
+                change("edit", json!({"set":{"minimum_hits":4}})),
+            )
+            .await;
+            writeln!(stdin, "ath-change-count refuse").unwrap();
+            read(output);
+            let v = execute("change.apply", json!({"plan":pair(&plan["data"]["plan"])})).await;
+            assert_eq!(v["status"], "UPSTREAM_REFUSED", "{v}");
+            assert_eq!(v["data"]["product_message"], "lab refusal");
             for (n, (action, more, lost)) in [
                 (
                     "edit",
-                    json!({"set":{"name":"Reach lab ATH 2","interval_minutes":30,"minimum_hits":5}}),
+                    json!({"set":{"interval_minutes":30,"minimum_hits":5}}),
                     false,
                 ),
                 ("run", json!({}), false),
@@ -8765,7 +8776,12 @@ async fn public_fixture(
                 assert_eq!(plan["data"]["effect"], "none");
                 assert_eq!(plan["data"]["write_enabled"], true);
                 assert_eq!(plan["data"]["preview"]["action"], action);
-                writeln!(stdin, "ath-change-count {}", if lost { "lose" } else { "keep" }).unwrap();
+                writeln!(
+                    stdin,
+                    "ath-change-count {}",
+                    if lost { "lose" } else { "keep" }
+                )
+                .unwrap();
                 assert_eq!(read(output)["changes"], n, "{action} planned only");
                 let apply = json!({"plan":pair(&plan["data"]["plan"])});
                 let v = execute("change.apply", apply.clone()).await;

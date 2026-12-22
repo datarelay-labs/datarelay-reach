@@ -39,7 +39,7 @@ const evidenceRefs=tenant=>Array.from({length:caseEvidenceFault==="empty"||caseE
 // explicit tenant-detail organization witness. All other selected fixtures remain read-only.
 let commentFixture=false,commentWrites=0,commentFault="normal";
 const labAlert={_id:"lab-alert",_index:"aella-ser-2026.12.22-tenant-a",_source:{tenantid:"tenant-a",event_status:"New",event_tags:[{tag:"keep"}]}};let alertChanges=0,alertLate=null,labType=null,typeChanges=0;
-const athRows=[];let athWrites=0,athChanges=0,athChangeLost=false,athRun=null;
+const athRows=[];let athWrites=0,athChanges=0,athChangeLost=false,athRefuse=false,athRun=null;
 let alertReadbackComments;
 const analystNote={_id:"analyst-note",case_id:"case-tenant-a",user:"fixture-analyst",comment:"Existing analyst note"};
 const fixtureComments=[analystNote];
@@ -236,10 +236,14 @@ const server=https.createServer({key,cert},async(req,res)=>{
        ...(athRun?{last_manual:{...athRun,track_rule_id:row.id,run_type:"manual"}}:{})}))}});
    if(commentFixture&&athRows.length&&(["PUT","DELETE"].includes(req.method)&&req.url==="/api/alert_watchers/ath-created?cust_id=tenant-a"||
       req.method==="POST"&&req.url==="/api/alert_watchers/run_playbook/ath-created")){
+     if(athRefuse){athRefuse=false;for await(const _ of req);return json({error:"lab refusal"},422);}
      selectedEffects++;athChanges++;
      const chunks=[];for await(const chunk of req)chunks.push(chunk);
      const text=Buffer.concat(chunks).toString();
      if(req.headers["x-isoc-native-effect"]!==undefined||(req.method==="DELETE")!==(text===""))return json({},400);
+     // As the product does: a new name, or a run without the two fields its own list adds, is refused.
+     const said=text===""?{}:JSON.parse(text);
+     if(req.method==="PUT"&&said.name!==athRows[0].name||req.method==="POST"&&(said.hiddenNameSort!=="1"+said.name||!Array.isArray(said.tenant_names)))return json({error:"refused"},422);
      if(req.method==="DELETE")athRows.shift();
      else if(req.method==="POST")athRun={run_id:"run-"+athChanges,start_ts:athChanges};
      else{const body=JSON.parse(text);if(body.cust_id!=="tenant-a")return json({},400);athRows[0]={...athRows[0],...body};}
@@ -678,7 +682,7 @@ commands.on("line",line=>{
    process.stdout.write(JSON.stringify({ready:true})+"\n");
  }
  if(line==="case-comment-fixture"){commentFixture=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
- if(line.startsWith("ath-change-count ")){athChangeLost=line.endsWith("lose");
+ if(line.startsWith("ath-change-count ")){athChangeLost=line.endsWith("lose");athRefuse=line.endsWith("refuse");
   process.stdout.write(JSON.stringify({changes:athChanges,active:athRows[0]?.active??false})+"\n");}
  if(line==="type-change-count")process.stdout.write(JSON.stringify({changes:typeChanges,present:labType!==null})+"\n");
  if(line==="alert-change-count")process.stdout.write(JSON.stringify({changes:alertChanges,status:labAlert._source.event_status,

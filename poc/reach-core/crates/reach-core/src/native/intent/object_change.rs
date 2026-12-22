@@ -243,13 +243,7 @@ pub(crate) fn valid_input(p: &Value) -> bool {
                             only(
                                 s,
                                 &[],
-                                &[
-                                    "name",
-                                    "interval_minutes",
-                                    "minimum_hits",
-                                    "query_id",
-                                    "alert",
-                                ],
+                                &["interval_minutes", "minimum_hits", "query_id", "alert"],
                             ) && each(s.get("interval_minutes"), |v| count(v, 10_080))
                                 && each(s.get("minimum_hits"), |v| count(v, MAX_SAFE))
                                 && each(s.get("query_id"), query_id)
@@ -373,10 +367,6 @@ fn edit_ath(before: &Value, set: &Value) -> Option<Value> {
         event["name"] = alert["type"].clone();
         event["event_fidelity"] = alert["fidelity"].clone();
         event["event_severity"] = alert["severity"].clone();
-    }
-    if let Some(value) = set.get("name") {
-        conf["metadata"]["name"] = value.clone();
-        next["name"] = value.clone();
     }
     if let Some(query) = set.get("query_id") {
         next["query_ids"] = json!([query]);
@@ -648,7 +638,8 @@ fn derive(p: &Value, d: &Value, account: &str) -> Option<Derived> {
                 "conf":before["conf"],"active":before["active"],"created_user":before["created_user"],"per_tenant":before["per_tenant"],"query_ids":before["query_ids"],
                 "tenants":before["tenants"],"tenant_grps":[],"recipients":before["recipients"],"custom_sec_events":before["custom_sec_events"],
                 "data":serde_json::from_str::<Value>(aux["conf"].as_str()?).ok()?,"disp_status":if inactive {"Inactive"} else {"Active"},
-                "last_checked":"","last_triggered":"","query_id":query,"query_name":context["query"]["name"]}),
+                "last_checked":"","last_triggered":"","query_id":query,"query_name":context["query"]["name"],
+                "hiddenNameSort":format!("1{}", before["name"].as_str()?),"tenant_names":[context["tenant_name"]]}),
             );
             (
                 "POST",
@@ -734,7 +725,13 @@ pub(super) fn valid_plan(site: &Site, p: &Value, result: &Value) -> bool {
         || !only(d, &keys, &[])
         || !valid_scope(d, &p["selected_tenant_id"])
         || !valid_chain(p, d["context"].get("chain"))
-        || !only(&d["context"], &["in_use", "query", "run"], &["chain"])
+        || !only(&d["context"], &["in_use", "query", "run"], &["chain", "tenant_name"])
+        // Only a run repeats the tenant's display name, as the product's list does.
+        || (p["action"] == "run")
+            != d["context"]
+                .get("tenant_name")
+                .is_some_and(|n| text(n, 256) && *n != "")
+        || p["action"] != "run" && d["context"].get("tenant_name").is_some()
         || !d["context"]["in_use"].is_boolean()
         || !valid_aux(p, &d["aux"])
         || !(d["context"]["query"].is_null()
@@ -945,6 +942,7 @@ mod tests {
             json!({"object":"ath","action":"create","name":"x"}),
             json!({"object":"ath","action":"edit","id":id,"set":{}}),
             json!({"object":"ath","action":"edit","id":id,"set":{"active":true}}),
+            json!({"object":"ath","action":"edit","id":id,"set":{"name":"New"}}),
             json!({"object":"ath","action":"edit","id":id,"set":{"interval_minutes":10081}}),
             json!({"object":"ath","action":"clone","id":id,"name":"trail "}),
             json!({"object":"query","action":"run","id":"q"}),
@@ -1124,6 +1122,21 @@ mod tests {
                     None,
                     "REVISION_CHANGED",
                     "VERIFIED",
+                ),
+                // The product refused it and the object was read again unchanged: free as well.
+                (
+                    quiesced(
+                        json!({"admitted":true,"evaluator_status":"UPSTREAM_REFUSED","reason":"no"}),
+                    ),
+                    None,
+                    "UPSTREAM_REFUSED",
+                    "VERIFIED",
+                ),
+                (
+                    quiesced(json!({"admitted":true,"evaluator_status":"UPSTREAM_REFUSED"})),
+                    unread.clone(),
+                    "PENDING",
+                    "TARGET_BUSY",
                 ),
                 // Neither an unknown outcome nor a refusal without the gate's word is that proof.
                 (

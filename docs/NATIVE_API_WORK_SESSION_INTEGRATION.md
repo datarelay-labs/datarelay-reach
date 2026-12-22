@@ -155,7 +155,7 @@ the Automation list before anything else, because the playbook may exist.
 
 | Object | Actions |
 |---|---|
-| `ath` | `edit` (name, interval, minimum hits, query, alert), `enable`, `disable`, `clone`, `delete`, `run` |
+| `ath` | `edit` (interval, minimum hits, query, alert), `enable`, `disable`, `clone`, `delete`, `run` |
 | `query` | `create`, `edit`, `clone`, `delete` |
 | `case` | `tags` (add, remove) |
 | `alert` | `status` (`New`, `In Progress`, `Ignored`, `Closed`), `tag` (add or remove one) |
@@ -182,6 +182,14 @@ the Core from starting. A closed change can still be planned, with
 - Success means a readback of the whole expected definition, a confirmed
   absence, or a manual run recorded after the request. A lost reply is settled by
   that readback and is never sent again.
+- `UPSTREAM_REFUSED` means the product answered this request with 400 or 422 and
+  the object was read again unchanged. The answer carries the product's own
+  words in `product_message`, and the object is free for a corrected plan. Any
+  other answer without a matching readback stays `OUTCOME_UNKNOWN`.
+- The product refuses a new name for an existing ATH. Clone it under the new
+  name instead.
+- After an ATH is deleted, the product can list it as a user of its query for a
+  short while. `IN_USE` right after that is worth one more plan.
 - A run is attributed by order only: it is the next manual run recorded for that
   ATH. The product does not return a run ID with its answer. Read `hits` and
   `emitted_events` with `ath.lifecycle`.

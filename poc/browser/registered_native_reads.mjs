@@ -524,6 +524,9 @@ async function runExactEffect(page,{url,method="PUT",bodyJson,live,signal,run}){
    return {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:status,assigned_id:outcome.data.id}};
  if(method==="POST"&&admitted&&forwarded&&status==="NATIVE_MANUAL_ACK"&&plain(outcome)&&Reflect.ownKeys(outcome).length===2&&plain(outcome.data)&&Reflect.ownKeys(outcome.data).length===1&&Number.isInteger(outcome.data.response_code)&&outcome.data.response_code>=200&&outcome.data.response_code<=299)
    return {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:status,response_code:outcome.data.response_code}};
+ // Only an object change answers this, after it read the object again and found it unchanged.
+ if(admitted&&forwarded&&status==="UPSTREAM_REFUSED"&&plain(outcome.data)&&Reflect.ownKeys(outcome.data).length===1&&typeof outcome.data.reason==="string"&&outcome.data.reason.length<=300)
+  return {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:status,reason:outcome.data.reason}};
  const evaluator_status=["OK","FORBIDDEN","AUTH_REQUIRED","CONFLICT","REVISION_CHANGED","NOT_OBSERVED",
    "UNCHANGED","INVALID_INPUT","OUTCOME_UNKNOWN","UPSTREAM_ERROR"].includes(status)?status:"OUTCOME_UNKNOWN";
  // This describes local evaluator/route quiescence only, not a remote commit
