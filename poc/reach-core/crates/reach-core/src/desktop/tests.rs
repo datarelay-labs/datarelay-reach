@@ -5074,3 +5074,57 @@ async fn portal_desktop_files_belong_to_the_work_that_opened_the_session() {
     stale.generation += 1;
     assert_eq!(listed(&stale, &scope_a).err(), Some("DENIED"));
 }
+
+#[tokio::test]
+async fn team_removal_closes_active_desktop_and_pending_ticket() {
+    use member::team::{Action, Directory};
+    let h = harness(4, 2);
+    let tmp = tempfile::tempdir().unwrap();
+    let store = reach_state::StateStore::open(tmp.path().join("metadata")).unwrap();
+    let roster = records(&["rick", "tester2"]);
+    for (id, team, add) in [
+        ("tester2", "red", false),
+        ("rick", "red", true),
+        ("rick", "blue", false),
+    ] {
+        Directory::bootstrap(&store, &roster, team, id, add)
+            .unwrap()
+            .unwrap();
+    }
+    h.auth.attach(store).unwrap();
+    let cookie = sign_in(&h, "rick");
+    active(&h, "Jump").await;
+    let path = link_of(&h, "Lab").await;
+    let (status, page) = login_call(&h, "GET", &path, &cookie, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let form = format!("csrf={}&username=alice&password=pw", csrf_of(&page));
+    assert_eq!(h.login("tester2", "Lab").await.status, "AUTH_REQUIRED");
+    assert_eq!(
+        h.submit("tester2", "Lab", b"other", b"pw").await.status,
+        "ACTIVE"
+    );
+    let ended = h
+        .auth
+        .apply_membership_change("tester2", "red", "rick", Action::Remove)
+        .unwrap()
+        .ended
+        .unwrap();
+    assert!(h.desktop.login.revoke_member(&ended).await);
+    assert_eq!(h.state("rick", "Jump").0, "disconnected");
+    assert_eq!(h.state("tester2", "Lab").0, "active");
+    // A signed-out GET is a 200 sign-in redirect. Check the authenticated
+    // ticket and the old form submission at the actual authorization boundary.
+    let (_, bounce) = login_call(&h, "GET", &path, &cookie, None).await;
+    assert!(bounce.contains("Opening the sign-in") && !bounce.contains("name=\"csrf\""));
+    assert_eq!(
+        login_call(&h, "POST", &path, &cookie, Some(&form)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let blue = sign_in(&h, "rick");
+    assert_eq!(
+        login_call(&h, "GET", &path, &blue, None).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 2);
+    assert!(h.auth.access("rick", Some("blue")).is_some());
+}

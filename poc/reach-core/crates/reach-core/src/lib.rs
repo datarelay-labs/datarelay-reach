@@ -395,13 +395,9 @@ fn assemble_with(
         },
     );
     // Saved sign-ins of members who left and of sites that are gone can never be used again.
-    let member_ids: Vec<String> = roster
-        .members
-        .iter()
-        .map(|member| member.id.clone())
-        .collect();
+    let owners = auth.active_owners();
     migrate::retire_registrations(&store)?;
-    let _ = workers::sweep_saved_sign_ins(&store, &registry, &member_ids);
+    let _ = workers::sweep_saved_sign_ins(&store, &registry, &owners);
     let workers = Workers::new(
         Settings {
             // The proxy of every worker asks the same address policy a worker's parked decisions ask.

@@ -78,14 +78,13 @@ export const genericLoginHtml=loginHtml
   .replace(/<title>.*?<\/title>/,"<title>DataRelay Reach · Browser sign-in</title>")
   .replace("<h1>Stellar Cyber sign-in</h1>","<h1>DataRelay Reach · Browser sign-in</h1>")
   .replace('<span id="brand-name">DataRelay Reach</span>',"")
-  .replace('<main id="work">','<main id="work"><p id="guidance" lang="ko">대상 사이트 화면에서 직접 로그인하세요. 비밀번호나 인증 코드는 AI 채팅에 입력하지 마세요. 로그인 후 Return control을 누르세요.</p>')
+  .replace('<span id="readiness" role="status">Waiting for Stellar Cyber to confirm sign-in.</span>','<span id="readiness" role="status"><span id="ready-text">Waiting for the approved page to load.</span> <span id="guidance" lang="ko">대상 사이트 화면에서 직접 로그인하세요. 비밀번호나 인증 코드는 AI 채팅에 입력하지 마세요. 로그인 후 Return control을 누르세요.</span></span>')
   .replaceAll("Stellar Cyber sign-in","Web application sign-in")
   .replace("This is the Web application sign-in page.","Check the sign-in tab\u2019s origin before entering credentials.")
-  .replace("Waiting for Stellar Cyber to confirm sign-in.","Waiting for the approved page to load.")
   .replace("Stellar Cyber browser","Web application browser")
   .replace('id="target"','id="tab-origin"')
   .replace('aria-controls="target"','aria-controls="tab-origin"')
-  .replace('<span id="state">','<label id="tab-choices" hidden>Sign-in tab <select id="tabs"></select></label><span id="state">');
+  .replace('<span id="state">','<label id="tab-choices" hidden>Sign-in tab <select id="tabs"></select></label><span id="state" class="stacked">');
 
 export const loginCss=`
 :root { color-scheme: light dark; font-family: system-ui,sans-serif; }
@@ -96,7 +95,15 @@ body { margin: 0; display: flex; flex-direction: column; }
 #brand { display: inline-flex; align-items: center; gap: .4rem; font-weight: 700; font-size: .95rem; white-space: nowrap; padding-right: .75rem; border-right: 1px solid #8886; }
 #brand svg { width: 26px; height: auto; flex: none; display: block; }
 @media (prefers-color-scheme: dark) { .reach-mark { stroke: #2dd4bf; } }
-#guidance { flex: none; margin: .4rem .75rem; font-size: .85rem; line-height: 1.4; }
+/* Generic sign-in: the English readiness and the Korean guidance share one line; the reserved heights never change with the status text. */
+#state.stacked { display: contents; }
+#state.stacked > #readiness { order: 5; flex: 1 1 100%; min-width: 0; block-size: 2lh; }
+#state.stacked > #status { flex: 1 1 12rem; min-width: 0; }
+@media (min-width: 1240px) { #state.stacked > #readiness { block-size: 1lh; font-size: .75rem; } }
+@media (max-width: 760px) {
+  #state.stacked > #readiness { block-size: 4lh; font-size: .78rem; }
+  #state.stacked > #status { flex: 1 1 7rem; block-size: 3lh; font-size: .78rem; }
+}
 #notice { overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   #brand-name { display: none; }
@@ -173,6 +180,7 @@ const sending = "Sending your input to the sign-in page…";
 const submit = document.getElementById("return");
 const cancel = document.getElementById("cancel");
 const readiness = document.getElementById("readiness");
+const readyText = document.getElementById("ready-text") ?? readiness;
 let stopped = false, returning = false, pumping = false, composing = false, frameUrl, frameRequest, geometry;
 const tabs = GENERIC ? document.getElementById("tabs") : null;
 const tabOrigin = GENERIC ? document.getElementById("tab-origin") : null;
@@ -600,12 +608,12 @@ function setReady(ready,loadIssue=false,retry=0) {
   submit.disabled = !ready || switching || returning || stopped;
   const retrying = retry > 0 ? "A page resource returned a server error. Reloading the sign-in page automatically (attempt " + retry + " of 3)." : null;
   if (GENERIC) {
-    readiness.textContent = ready ? "The approved page is loaded. Complete any sign-in before returning control." :
+    readyText.textContent = ready ? "The approved page is loaded. Complete any sign-in before returning control." :
       retrying ? retrying :
       loadIssue ? "A web application resource returned a server error." : "Waiting for the approved page to load.";
     return;
   }
-  readiness.textContent = ready ? "Stellar Cyber confirmed sign-in. You can return control. Application data readiness is checked separately." :
+  readyText.textContent = ready ? "Stellar Cyber confirmed sign-in. You can return control. Application data readiness is checked separately." :
     retrying ? retrying :
     loadIssue ? "A DP page resource returned a server error. If the sign-in screen remains incomplete, cancel sign-in and reconnect." :
     "Waiting for Stellar Cyber to confirm sign-in.";

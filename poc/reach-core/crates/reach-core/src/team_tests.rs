@@ -308,3 +308,48 @@ fn team_history_records_actions_and_stays_bounded() {
         start
     );
 }
+
+#[test]
+fn team_cross_team_admin_actions_are_refused_and_audited() {
+    use reach_gateway::member::team::Engine;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = StateStore::open(tmp.path().join("metadata")).unwrap();
+    bootstrap(&store, "admin", "a", false).unwrap();
+    bootstrap(&store, "second", "a", true).unwrap();
+    bootstrap(&store, "second", "b", false).unwrap();
+    let a = auth(&store);
+    a.apply_membership_change("admin", "a", "second", Action::Role(Role::Member))
+        .unwrap();
+    let d = Directory::load(&store).unwrap();
+    let other = &d.active("second", "b").unwrap().owner;
+    assert!(a.admin(other));
+    for actor in ["second", other.as_str()] {
+        for action in [
+            Action::Read,
+            Action::Invite,
+            Action::Cancel,
+            Action::Remove,
+            Action::Role(Role::Member),
+            Action::Role(Role::TeamAdmin),
+            Action::EndWork,
+            Action::Disconnect,
+            Action::Engine(Engine::Browser, false),
+            Action::Engine(Engine::Api, false),
+            Action::Engine(Engine::Rdp, false),
+        ] {
+            let before = Directory::load(&store).unwrap().audit.len();
+            assert!(matches!(
+                a.apply_membership_change(actor, "a", "admin", action),
+                Err(Refusal::Forbidden)
+            ));
+            let after = Directory::load(&store).unwrap();
+            assert_eq!(after.audit.len(), before + 1);
+            let event = after.audit.last().unwrap();
+            assert_eq!(event.actor, "second");
+            assert_eq!(event.team, "a");
+            assert_eq!(event.target, "admin");
+            assert_eq!(event.outcome, "refused:Forbidden");
+            assert_eq!(event.before, event.after);
+        }
+    }
+}

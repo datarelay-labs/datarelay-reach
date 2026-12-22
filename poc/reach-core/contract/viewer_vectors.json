@@ -1522,10 +1522,10 @@
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
       "content-type": "text/javascript; charset=utf-8",
-      "content-length": "28228",
-      "etag": "W/\"6e44-acNYFQa5tFYve1zU60UghY2LWIQ\""
+      "content-length": "28298",
+      "etag": "W/\"6e8a-K7q1zqvaowSWNesR2Xl7j7sgr1o\""
     },
-    "bodySha256": "fdb3f0f4136338ed429091565685af30bc3a14ffda468745e0c2ab3caef1e204"
+    "bodySha256": "febc99a401cbf9f5e82359cedee3c4a9bbd1e3c8f55ff419fa0be80b7bc1299d"
   },
   {
     "method": "GET",
@@ -1544,10 +1544,10 @@
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
       "content-type": "text/css; charset=utf-8",
-      "content-length": "4618",
-      "etag": "W/\"120a-PiIWohaHOdn6oefRL5yemhlIzdY\""
+      "content-length": "5143",
+      "etag": "W/\"1417-Rw/1hw15/b2JveNATuwczUpiNu4\""
     },
-    "bodySha256": "129b7cfb3c9cba3672909c1ceb62be6c960b02733a08d01215a43580c0a9c6df"
+    "bodySha256": "91b6c6a54ced4f89b5d35b45cc1d4b36765fc98748cf016a1b363c38dbc0a778"
   },
   {
     "method": "GET",

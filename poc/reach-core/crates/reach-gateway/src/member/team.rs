@@ -597,6 +597,11 @@ impl MemberAuth {
                     .is_some_and(|t| !t.disabled.contains(&e))
             })
     }
+    /// Storage owners for the startup sweep, including invitees and secondary teams.
+    pub fn active_owners(&self) -> Vec<String> {
+        let s = self.state.lock().unwrap();
+        s.roster.keys().flat_map(|id| s.keys(id)).collect()
+    }
     pub fn global_keys(&self, key: &str) -> Vec<String> {
         let s = self.state.lock().unwrap();
         s.keys(s.directory.owner(key).map_or(key, |x| &x.member))

@@ -342,6 +342,8 @@ pub(crate) struct Workers {
 
 mod allocation;
 struct Live {
+    // Only an ordinary first sign-in can be shared by sibling Works.
+    forced_login: bool,
     work: String,
     lease: Lease,
     site: Site,
@@ -851,7 +853,7 @@ impl Workers {
         member: &str,
         work: &str,
         site: &str,
-    ) -> Option<(String, String)> {
+    ) -> Option<(String, SiteActivation)> {
         let live = self.live.lock().await;
         live.iter()
             .find(|((owner, other, id), entry)| {
@@ -862,7 +864,14 @@ impl Workers {
                     && !entry.control.ready.load(Ordering::Acquire)
                     && !entry.control.handoff.load(Ordering::Acquire)
             })
-            .map(|((_, other, _), entry)| (other.clone(), entry.viewer_url.clone()))
+            .map(|((_, other, _), entry)| {
+                let outcome = if entry.forced_login {
+                    SiteActivation::SiteBusy
+                } else {
+                    SiteActivation::Login(entry.viewer_url.clone())
+                };
+                (other.clone(), outcome)
+            })
     }
 
     pub(crate) async fn fresh_login(&self, member: &str, work: &str, id: &str) -> SiteActivation {
@@ -965,7 +974,8 @@ impl Workers {
             return SiteActivation::SiteBusy;
         };
         match self.launch(lease.clone(), work, site, target).await {
-            Ok(entry) => {
+            Ok(mut entry) => {
+                entry.forced_login = fresh;
                 let mut live = self.live.lock().await;
                 if !current()
                     || !settings
@@ -1009,12 +1019,12 @@ impl Workers {
 
     /// The sign-in another work session of the member is waiting for on the site, as the answer for this one.
     async fn held_login(&self, member: &str, work: &str, id: &str) -> Option<SiteActivation> {
-        let (holder, viewer) = self.login_elsewhere(member, work, id).await?;
+        let (holder, outcome) = self.login_elsewhere(member, work, id).await?;
         crate::observe::event(
             "login_held_by_other_work",
             &[("site", &id), ("work", &work), ("holder", &holder)],
         );
-        Some(SiteActivation::Login(viewer))
+        Some(outcome)
     }
 
     /// Takes a seat for one more browser of the work session, closing what may be closed to have one (see `admit`: the
@@ -1371,6 +1381,7 @@ impl Workers {
         ));
         self.events(worker.clone(), control.clone(), lease.clone(), site.clone());
         Ok(Live {
+            forced_login: false,
             work: work.to_owned(),
             lease,
             site,
@@ -1718,6 +1729,7 @@ impl Workers {
             .filter(|((owner, own, _), entry)| {
                 owner == member
                     && own != work
+                    && !entry.forced_login
                     && !entry.control.closed.load(Ordering::Acquire)
                     && !entry.control.ready.load(Ordering::Acquire)
                     && !entry.control.handoff.load(Ordering::Acquire)

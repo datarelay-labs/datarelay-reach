@@ -791,6 +791,9 @@ async function viewer_isolation() {
   const urlB = await control(right), viewerB = await resolve(urlB);
   if (!check("both Works have distinct viewers", viewerA && viewerB && viewerA !== viewerB)) return;
   check("B cannot redirect A's handoff link", await resolve(urlA) === viewerA);
+  const scope = link => new URL(link).searchParams.get("workspace");
+  check("distinct handoff UUIDs", [urlA, urlB].every(link => /^[a-f0-9-]{36}$/u.test(scope(link))) &&
+    scope(urlA) !== scope(urlB));
   const unknown = new URL(urlA);
   unknown.searchParams.set("workspace", crypto.randomUUID());
   check("an unknown handoff never falls back to the active browser", !await resolve(unknown));
@@ -818,18 +821,51 @@ async function viewer_isolation() {
   check("A's handoff link still opens A after B returns control", await resolve(urlA) === viewerA);
   check("B closes only its own site", succeeded(await call(right, "site_close")) && (await get(viewerA)).status === 200);
   check("A can still return control", [200, 204].includes((await post(viewerA + "return")).status));
+  check("handback immediately invalidates both scopes", !await resolve(urlA) && !await resolve(urlB));
   check("A keeps its page and tenant", holds(await sees(left, a, page), "alpha"));
   check("A keeps its artifact", Boolean(artifact) && textOf(await call(left, "artifact_list")).includes(artifact));
   const nextA = await control(left), nextViewer = await resolve(nextA);
   check("a new takeover invalidates earlier handoffs", nextViewer && nextViewer !== viewerA &&
     !await resolve(urlA) && !await resolve(urlB));
   if (nextViewer) check("A returns the new viewer", [200, 204].includes((await post(nextViewer + "return")).status));
+  const survivor = browsers();
+  check("A alone before B restores", survivor.length === 1);
   check("B can restore after site_close", (await readySite(right, b)).ok);
+  const oldPids = browsers().map(browser => browser.pid);
+  const before = (await call(left, "auth_status")).data;
+  const retained = (await observe(left, a, page, "interactive")).data.data;
+  const button = retained.items.find(item => item.role === "button").ref;
   const fresh = await call(right, "site_login", { force: true });
   const freshViewer = await resolve(fresh.data.login_url);
   check("forced sign-in starts a new viewer and leaves A's browser open", freshViewer &&
-    browsers().length === 2 && holds(await sees(left, a, page), "alpha"));
+    browsers().length === 2);
+  const newPids = browsers().map(browser => browser.pid);
+  check("only the forcing browser process was replaced", oldPids.length === 2 &&
+    oldPids.includes(survivor[0].pid) && newPids.includes(survivor[0].pid) &&
+    newPids.filter(pid => !oldPids.includes(pid)).length === 1);
+  const after = (await call(left, "auth_status")).data;
+  check("force preserves sibling page ids, control and usable reference",
+    before.page_ids.includes(page) && JSON.stringify(before.page_ids) === JSON.stringify(after.page_ids) &&
+    before.control === after.control && succeeded(await action(left, page, retained, button)));
+  check("sibling retains tenant content", holds(await sees(left, a, page), "alpha"));
+  const third = await connect("third"), c = (await openWork(third, "c")).id;
+  check("expired workspace URLs cannot select the forced viewer or open a browser for C",
+    !await resolve(urlA) && !await resolve(urlB) && !await resolve(nextA) && browsers().length === 2);
+  const idle = await tool(third, "auth_status", { site_id: SITE, work_session: c });
+  check("C has no active viewer or saved sign-in", !idle.data.login_url &&
+    idle.data.active === false && idle.data.restorable === false && idle.data.saved_sign_in === false);
+  const guidance = await tool(third, "site_login", { site_id: SITE, work_session: c });
+  check("C is busy without a login URL during forced reauthentication",
+    guidance.data.status === "SITE_BUSY" && !guidance.data.login_url &&
+    !textOf(guidance).includes(fresh.data.login_url) && browsers().length === 2 &&
+    await resolve(fresh.data.login_url) === freshViewer,
+    { shared: guidance.data.login_url === fresh.data.login_url, busy: textOf(guidance).includes("SITE_BUSY") });
+  check("older sibling closes and attempts its final save", succeeded(await call(left, "site_close")));
+  const closed = await tool(third, "auth_status", { site_id: SITE, work_session: c });
+  check("older browser cannot restore reset sign-in on close", closed.data.restorable === false &&
+    closed.data.saved_sign_in === false && !closed.data.login_url && await resolve(fresh.data.login_url) === freshViewer);
   if (freshViewer) check("the person completes B's fresh sign-in", [200, 204].includes((await post(freshViewer + "return")).status));
+  check("sibling reopens from new sign-in", (await readySite(left, a)).ok && browsers().length === 2);
   check("member logout ends both browsers", succeeded(await tool(right, "logout", { site_id: SITE })) &&
     await eventually(() => browsers().length === 0));
   const pending = (await call(left, "site_login")).data.login_url;
@@ -840,7 +876,33 @@ async function viewer_isolation() {
     await resolve(pending) === original && (await get(original)).status === 200);
 }
 
-const scenarios = { viewer_isolation, sibling_interference, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
+async function team_stop() {
+  const chat = await connect("red");
+  const work = (await openWork(chat, "red")).id;
+  const manage = action => request("POST", "/native-login/member/portal", {
+    headers: formHeaders({ cookie: env.REACH_TEST_ADMIN }),
+    body: form({ action, member: "alice", surface: "red" }),
+  });
+  check("red admin demotes dual member", (await manage("team_demote")).status === 303);
+  check("red sign-in", (await signInAsThePerson(chat, work)).ok && (await readySite(chat, work)).ok);
+  const state = await tool(chat, "site_request_control", { site_id: SITE, work_session: work });
+  const url = new URL(state.data.control_url);
+  const get = path => request("GET", path, { headers: { cookie: COOKIE } });
+  const viewer = (await get(url.pathname + url.search)).headers.location;
+  check("live red handoff", viewer && (await get(new URL(viewer, ORIGIN).pathname)).status === 200 && browsers().length === 1);
+  const stop = await manage("team_remove");
+  check("stop access completes", stop.status === 303, stop.status);
+  check("browser ends", await eventually(() => browsers().length === 0));
+  check("old console cannot read team", (await get("/native-login/member/portal/team")).status !== 200);
+  check("old viewer cannot reopen", (await get(new URL(viewer, ORIGIN).pathname)).status !== 200);
+  check("old grant denied", (await rpc(chat, "tools/list", {})).status === 401);
+  const refresh = await request("POST", "/token", { headers: formHeaders(), body: form({
+    grant_type: "refresh_token", client_id: chat.clientId, refresh_token: chat.refresh, resource: ORIGIN + "/mcp",
+  }) });
+  check("old refresh denied", refresh.status === 400 && JSON.parse(refresh.text).error === "invalid_grant");
+}
+
+const scenarios = { team_stop, viewer_isolation, sibling_interference, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
 const scenario = scenarios[env.REACH_SCENARIO];
 if (!scenario) { log(`unknown scenario ${env.REACH_SCENARIO}`); process.exit(2); }
 try {

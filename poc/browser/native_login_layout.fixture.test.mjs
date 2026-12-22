@@ -97,6 +97,18 @@ test("the viewer keeps working after the window is resized",{timeout:40000},asyn
  assert.ok(screen.height>=500*0.7,"the resized screen still uses most of the height, got "+screen.height);
 });
 
+test("generic sign-in keeps the readiness and the guidance on one line on a desktop window",{timeout:40000},async t=>{
+ const {view}=await viewerFixture(t,{width:1280,height:800,generic:true});
+ const line=await view.evaluate(()=>{
+  document.getElementById("ready-text").textContent="The approved page is loaded. Complete any sign-in before returning control.";
+  const row=document.getElementById("readiness");
+  return {fits:row.scrollHeight<=row.clientHeight,
+   guidance:row.contains(document.getElementById("guidance")),stage:document.getElementById("stage").getBoundingClientRect().y};
+ });
+ assert.deepEqual({fits:line.fits,guidance:line.guidance},{fits:true,guidance:true},JSON.stringify(line));
+ assert.ok(line.stage<=72,"the guidance takes one short line: "+JSON.stringify(line));
+});
+
 const shortOrigin="https://docs.example";
 const longOrigin="https://very-long-subdomain-name.regional-department.example-organization.internal.example.com:8443";
 const worstOrigin="https://"+Array(4).fill("a".repeat(62)).join(".");
