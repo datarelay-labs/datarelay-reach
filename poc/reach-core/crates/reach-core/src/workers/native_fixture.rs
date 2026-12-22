@@ -8525,6 +8525,8 @@ async fn public_fixture(
     let analysis = json!({"tenant_id":"tenant-a","target":{"kind":"case","id":"case-tenant-a"},"analysis_timestamp_ms":now(),"model":"fixture","model_version":"1","assessment":assessment,"alerts":[{"alert":reference,"assessment":assessment}],"proposed_tags":["review"]});
     let case = json!({"id":"case-tenant-a"});
     let dummy = json!({"id":Uuid::new_v4(),"sha256":"a".repeat(64)});
+    let lab_ath = json!({"name":"Reach lab ATH","query_id":"q-ath","interval_minutes":60,"minimum_hits":2,
+        "alert":{"type":"custom_lab","fidelity":1,"severity":1}});
     let operations = [
         ("soc.case.list", json!({})),
         ("soc.case.inventory", case.clone()),
@@ -8536,7 +8538,10 @@ async fn public_fixture(
         ),
         ("soc.case.comment.plan", json!({"analysis":dummy})),
         ("soc.case.comment.write", json!({"plan":dummy})),
+        ("ath.create.plan", lab_ath.clone()),
+        ("ath.create", json!({"plan":dummy})),
     ];
+    let writes = |op: &str| matches!(op, "soc.case.comment.write" | "ath.create");
     let registry = &workers.settings.works;
     let peer = registry.open(&scope.member, "other", "peer").unwrap();
     let closed = registry
@@ -8612,7 +8617,7 @@ async fn public_fixture(
         let denied = execute(op, p.clone()).await;
         assert_eq!(
             denied["status"],
-            if mode == "disabled" && op.ends_with(".write") {
+            if mode == "disabled" && writes(op) {
                 "WRITE_NOT_ENABLED"
             } else {
                 "FORBIDDEN"
@@ -8641,7 +8646,7 @@ async fn public_fixture(
         };
         assert_eq!(
             v["status"],
-            if op.ends_with(".write") {
+            if writes(op) {
                 "WRITE_NOT_ENABLED"
             } else {
                 "FORBIDDEN"
@@ -8662,6 +8667,60 @@ async fn public_fixture(
     let stdin = fixture.0.stdin.as_mut().unwrap();
     writeln!(stdin, "public-comment {mode}").unwrap();
     assert_eq!(read(output)["ready"], true);
+    if mode != "close" {
+        // A person sees the plan first. Planning alone changes nothing.
+        let plan = execute("ath.create.plan", lab_ath.clone()).await;
+        assert_eq!(plan["status"], "OK", "{plan}");
+        assert_eq!(plan["data"]["effect"], "none");
+        assert_eq!(plan["data"]["preview"]["active"], false);
+        assert_eq!(plan["data"]["preview"]["tenants"], json!(["tenant-a"]));
+        assert_eq!(plan["data"]["write_enabled"], mode != "disabled");
+        writeln!(stdin, "ath-create-count").unwrap();
+        assert_eq!(read(output), json!({"writes":0,"rows":0}));
+        let create = json!({"plan":pair(&plan["data"]["plan"])});
+        let mut wrong = create.clone();
+        wrong["plan"]["sha256"] = json!("0".repeat(64));
+        if mode != "disabled" {
+            assert_eq!(
+                execute("ath.create", wrong).await["status"],
+                "ARTIFACT_UNAVAILABLE"
+            );
+        }
+        let answer = execute("ath.create", create.clone()).await;
+        let mut recover = create.clone();
+        recover["recover_only"] = json!(true);
+        match mode {
+            "normal" => {
+                assert_eq!(answer["status"], "OK", "{answer}");
+                assert_eq!(answer["data"]["id"], "ath-created");
+                assert_eq!(answer["data"]["active"], false);
+                assert_eq!(answer["data"]["readback"], "VERIFIED");
+                assert_eq!(
+                    execute("ath.create", create).await["status"],
+                    "REQUEST_ID_IN_USE"
+                );
+                assert_eq!(
+                    execute("ath.create.plan", lab_ath.clone()).await["status"],
+                    "CONFLICT"
+                );
+            }
+            "disabled" => assert_eq!(answer["status"], "WRITE_NOT_ENABLED"),
+            _ => {
+                assert_eq!(answer["status"], "OUTCOME_UNKNOWN", "{answer}");
+                assert_eq!(
+                    execute("ath.create", create).await["status"],
+                    "OUTCOME_UNKNOWN"
+                );
+                assert_eq!(
+                    execute("ath.create", recover).await["status"],
+                    "OUTCOME_UNKNOWN"
+                );
+            }
+        }
+        writeln!(stdin, "ath-create-count").unwrap();
+        let sent = u64::from(mode != "disabled");
+        assert_eq!(read(output), json!({"writes":sent,"rows":sent}));
+    }
     if mode == "normal" {
         for (op, p) in &operations[..3] {
             let v = execute(op, p.clone()).await;

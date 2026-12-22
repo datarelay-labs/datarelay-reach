@@ -1670,7 +1670,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
       }else if(["ath.definition.create","ath.definition.schedule"].includes(op.id)){
         const p=parameters,update=op.id==="ath.definition.schedule";
         const clone=!update&&p&&Object.hasOwn(p,"clone_source")&&(nativeCreationInspection||nativeCreation!==null);
-        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(update?(nativeAthEdit?7:6):clone?5:4)||
+        // A Root-selected creation is private-only and always carries its one Custom Alert action.
+        const chosen=!update&&!clone&&p&&Object.hasOwn(p,"selected_tenant_id")&&(nativeCreationInspection||nativeCreation!==null);
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(update?(nativeAthEdit?7:6):chosen?6:clone?5:4)||
            !["name","query_id","interval_minutes","minimum_hits"].every(k=>Object.hasOwn(p,k))||
            typeof p.name!=="string"||!p.name.trim()||new TextEncoder().encode(p.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(p.name)||
            typeof p.query_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.query_id)||
@@ -1693,6 +1695,14 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
            new TextEncoder().encode(baseline.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(baseline.name)||
            !Number.isSafeInteger(baseline.minimum_hits)||baseline.minimum_hits<1||
            typeof baseline.revision!=="string"||!/^[a-f0-9]{64}$/.test(baseline.revision)))return {status:"INVALID_INPUT"};
+        const alert=chosen?p.alert:null,score=v=>Number.isSafeInteger(v)&&v>=1&&v<=100;
+        if(chosen&&(typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
+           ["all","all-tenants","all_tenants","root","root_tenant"].includes(p.selected_tenant_id.toLowerCase())||
+           !/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$/.test(p.name)||p.name!==p.name.trim()||p.interval_minutes>10080||
+           !alert||Object.getPrototypeOf(alert)!==Object.prototype||Reflect.ownKeys(alert).length!==3||
+           !["type","fidelity","severity"].every(k=>Object.hasOwn(alert,k))||
+           typeof alert.type!=="string"||!/^[A-Za-z0-9_]{1,128}$/.test(alert.type)||!score(alert.fidelity)||!score(alert.severity)))
+          return {status:"INVALID_INPUT"};
         const source=clone?p.clone_source:null;
         if(clone&&(!source||Object.getPrototypeOf(source)!==Object.prototype||Reflect.ownKeys(source).length!==3||
            !["id","name","revision"].every(k=>Object.hasOwn(source,k))||typeof source.id!=="string"||
@@ -1700,7 +1710,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
            typeof source.name!=="string"||!source.name.trim()||source.name!==source.name.trim()||source.name===p.name.trim()||
            new TextEncoder().encode(source.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(source.name)))return {status:"INVALID_INPUT"};
         athCreate={name:p.name.trim(),queryId:p.query_id,minutes:p.interval_minutes,hits:p.minimum_hits,
-          id:update?p.id:null,expectedMinutes:update?p.expected_minutes:null,baseline,source};
+          id:update?p.id:null,expectedMinutes:update?p.expected_minutes:null,baseline,source,
+          selected:chosen?p.selected_tenant_id:null,alert:alert?{...alert}:null};
       }else if(["alert.view_filter.clone","alert.view_filter.rename"].includes(op.id)){
         const p=parameters,rename=op.id==="alert.view_filter.rename";
         const name=x=>typeof x==="string"&&x.trim().length>0&&new TextEncoder().encode(x).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
@@ -1864,6 +1875,18 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           index.slice(prefix.length+11)===parameters.selected_tenant_id;
       };
       const fetch=(url,options,ref,expectedPath)=>{
+        if(restrictedBuild&&allowScopedAth){
+          const tenant=parameters.selected_tenant_id,write=options.method==="POST";
+          const allowed=write?nativeCreation?.mode==="effect"&&url==="/api/alert_watchers"&&
+              typeof nativeEffect==="string"&&nativeEffect.length>0&&options.headers?.["X-ISOC-Native-Effect"]===nativeEffect:
+            options.method==="GET"&&!("body" in options)&&!("headers" in options)&&
+            (["/auth/is_authenticated","/auth/getcurrentuser","/auth/build_hash","/api/tenants?fields=cust_name,cust_id",
+              "/api/tenants/"+tenant,"/api/queries/"+parameters.query_id,"/api/alert_watchers?cust_id="+tenant].includes(url)||
+             nativeCreation?.mode==="reconcile"&&url==="/api/alert_watchers/"+nativeCreation.assigned_id);
+          if(!allowed||location.origin!==origin||options.redirect!=="error"||options.credentials!=="same-origin")
+            throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
+          return globalThis.fetch(url,options);
+        }
         if(restrictedBuild&&options.method!=="GET")throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
         if(restrictedBuild&&(allowScopedAlert||ref||url.startsWith("/api/getRecord/"))){
           const tenant=parameters?.selected_tenant_id;
@@ -1964,13 +1987,21 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
       const approvedReadBuild=hash==="0bd0de6307f4144c20579350d78f8d0b3bf2f3da13858aefca7cf8a21bd7bdfc"&&
         apac?.build_sha256===hash&&origin==="https://poc-apac.stellarcyber.cloud"&&
         apac.origins.includes(location.origin)&&apac.effects.includes("read");
+      // One exact effect: create an inactive ATH with one Custom Alert action in the
+      // selected tenant. The request shape is the one the product UI of this build sends.
+      const athPolicy=apac?.scoped_ath_create;
+      const allowScopedAth=approvedReadBuild&&op.id==="ath.definition.create"&&op.method==="POST"&&op.path==="/api/alert_watchers"&&
+        field==="trusted_binding"&&athPolicy?.path==="/api/alert_watchers"&&athPolicy.method==="POST"&&
+        Object.hasOwn(parameters??{},"selected_tenant_id")&&Object.hasOwn(parameters,"alert")&&
+        (nativeCreationInspection===true&&nativePlan===true&&!nativeEffect||nativeCreation!==null)&&!nativeManualInspection&&
+        !nativeManualEffect&&!nativeCaseCommentPlan&&!nativeAthReconcile;
       const readOnly=approvedReadBuild&&
         !requiresAllEffects&&(op.method==="GET"||allowScopedAlert)&&op.id!=="connector.ad.test"&&
         !Object.hasOwn(parameters??{},"desired_active")&&!nativePlan&&!nativeEffect&&!nativeCreationInspection&&
         !nativeManualInspection&&!nativeManualEffect&&!nativeCaseCommentPlan&&!nativeAthReconcile;
       if(!unrestricted&&!approvedReadBuild)throw new Error("Unsupported product build");
-      if(approvedReadBuild&&!readOnly)throw new Error("OPERATION_UNAVAILABLE_ON_BUILD");
-      restrictedBuild=readOnly;
+      if(approvedReadBuild&&!readOnly&&!allowScopedAth)throw new Error("OPERATION_UNAVAILABLE_ON_BUILD");
+      restrictedBuild=readOnly||allowScopedAth;
       if(restrictedBuild&&allowScopedAlert&&(op.id==="case.detail"?
         !/^[0-9a-f]{24}$/.test(parameters.id):!recordRef(parameters.id,parameters.index,"ser")))
         return {status:"INVALID_INPUT"};
@@ -2476,7 +2507,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           return {status:"FORBIDDEN"};
         if(strictSocInventory&&["case.list","case.detail","alert.detail","event.search","event.count_by_minute"].includes(op.id)&&(!scopedTenant||scopedTenant==="all-tenants")&&!selectedCase&&!selectedEvent)
           return {status:"FORBIDDEN"};
-        if(nativeCreation&&(nativeCreation.build_revision!==hash||nativeCreation.tenant_id!==scopedTenant||
+        if(nativeCreation&&(nativeCreation.build_revision!==hash||nativeCreation.tenant_id!==(athCreate?.selected??scopedTenant)||
            nativeCreation.organization_id!==scopedOrganization))return {status:"REVISION_CHANGED"};
         if(customGeo){
           const tenant=scopedTenant,configMode=nativeEnrichmentConfig;
@@ -5672,6 +5703,110 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             trigger:{schedule:{interval}},condition:{compare:{"ctx.payload.hits.total.value":{gte:hits}}},
             actions:{},metadata:{name,query_id:queryId,interval:{type:"m",value:minutes},actions:{}}
           };
+        }
+        if(athCreate?.selected){
+          const {name,queryId,minutes,hits,selected:tenant,alert}=athCreate,org=scopedOrganization;
+          if(nativeRole!=="root"||!explicitOrganization)return {status:"FORBIDDEN"};
+          const description="Created by DataRelay Reach. Inactive until a person enables it.";
+          const confirmed=async()=>{
+            const auth=await read("/auth/is_authenticated",65536);
+            if(auth.status!==200||auth.body?.isAuthenticated!==true||!await sameIdentity())return {status:"AUTH_REQUIRED"};
+            return selectedRoster(tenant,true);
+          };
+          const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?
+            Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+          const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest(
+            "SHA-256",new TextEncoder().encode(JSON.stringify(canonical(value))))))
+            .map(byte=>byte.toString(16).padStart(2,"0")).join("");
+          const query=async()=>{
+            const r=await read("/api/queries/"+encodeURIComponent(queryId),262144),q=r.body?.data;
+            if(r.status===403)return {status:"FORBIDDEN"};
+            if(r.status===404)return {status:"NOT_OBSERVED"};
+            if(r.status!==200||q?.id!==queryId||q.type!=="query")return {status:"UPSTREAM_ERROR"};
+            // Its own query or a shared definition, never another tenant's.
+            if(![tenant,"all-tenants"].includes(q.cust_id)||(q.org_id!==undefined&&q.org_id!==org))return {status:"FORBIDDEN"};
+            return {status:"OK",revision:await digest(q)};
+          };
+          const start=await confirmed();
+          if(start.status!=="OK")return start;
+          const first=await query();
+          if(first.status!=="OK")return first;
+          if(nativeAthQueryRevision!==null&&nativeAthQueryRevision!==first.revision)return {status:"REVISION_CHANGED"};
+          // Field for field what the reviewed product UI submits for a single
+          // query, one total-hits condition and one Create Alert action.
+          const interval=minutes+"m",scheduled="{{ctx.trigger.scheduled_time}}",conditionId="ReachCondition00000000001",
+            actionId="ReachAction00000000000001",label="TotalHits",
+            script="def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];";
+          const conf={
+            metadata:{name,aggs:"[]",additionalExtractedFields:{},conditions:JSON.stringify({[conditionId]:{name:label,type:"compare_value",
+              condition_list_key:null,condition_list_name:"",condition_list_path_root:"",condition_list_path_branch:"",
+              condition_value_path:"hits.total.value",condition_transform:script,input_value:hits,input_list_type:"some",
+              input_comparator:"gte",input_value_type:"long"}}),actions:{[actionId]:label},firewall:"[]",slack:"[]",
+              interval:{type:"m",value:minutes},query_id:queryId},
+            trigger:{schedule:{interval},timezone:"UTC"},
+            input:{search:{reference:queryId,time_range:{range:{write_time:{gte:scheduled+"||-"+interval,lte:scheduled}}},
+              indices:["aella-ser-*"],aggs:{}}},
+            condition:{always:{}},
+            actions:{[actionId]:{condition:{compare:{"ctx.payload.hits.total.value":{gte:hits}}},
+              event:{name:alert.type,event_combine:false,event_fidelity:alert.fidelity,event_severity:alert.severity,event_source:"playbook"},
+              deduplication:{deduplicate:true,default_config:true,time_window:"5m",add_to_incident:false,whitelist_fields:[]},
+              transform:{script:{source:script}}}}};
+          const body={active:false,name,description,cust_id:tenant,tenants:[tenant],tenant_grps:[],per_tenant:false,
+            conf:JSON.stringify(conf),created_user:expected};
+          const matches=(saved,id)=>{
+            const only=(list,value)=>Array.isArray(list)&&list.length===1&&list[0]===value;
+            if(!saved||saved.id!==id||saved.name!==name||saved.description!==description||saved.cust_id!==tenant||saved.org_id!==org||
+               saved.active!==false||saved.per_tenant!==false||saved.default===true||saved.created_user!==expected||
+               !only(saved.tenants,tenant)||!Array.isArray(saved.tenant_grps)||saved.tenant_grps.length||
+               !only(saved.query_ids,queryId)||!only(saved.custom_sec_events,alert.type)||
+               (saved.recipients!==undefined&&(!Array.isArray(saved.recipients)||saved.recipients.length))||typeof saved.conf!=="string")return false;
+            try{return JSON.stringify(canonical(JSON.parse(saved.conf)))===JSON.stringify(canonical(conf));}
+            catch{return false;}
+          };
+          const inventory=async()=>{
+            const r=await read(path+"?cust_id="+encodeURIComponent(tenant),1048576),rows=r.body?.data;
+            if(r.status===403)return {status:"FORBIDDEN"};
+            if(r.status!==200||!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
+            if(rows.length>1000)return {status:"LIMIT_EXCEEDED"};
+            if(rows.some(row=>!row||typeof row.name!=="string"||typeof row.id!=="string"||![tenant,"all-tenants"].includes(row.cust_id)))
+              return {status:"FORBIDDEN"};
+            return {status:"OK",rows};
+          };
+          if(nativeCreation?.mode==="reconcile"){
+            const id=nativeCreation.assigned_id,after=await read(path+"/"+encodeURIComponent(id),262144);
+            const end=await confirmed();
+            if(end.status!=="OK")return end;
+            const last=await query();
+            if(after.status!==200||!matches(after.body?.data,id)||last.revision!==first.revision)return {status:"NOT_OBSERVED"};
+            return {status:"OK",data:{id,query_revision:first.revision,build_revision:hash,tenant_id:tenant,organization_id:org}};
+          }
+          const before=await inventory();
+          if(before.status!=="OK")return before;
+          if(before.rows.some(row=>row.name===name))return {status:"CONFLICT"};
+          const last=await query(),end=await confirmed();
+          if(end.status!=="OK")return end;
+          if(last.revision!==first.revision)return {status:"REVISION_CHANGED"};
+          if(nativePlan)return {status:"NATIVE_PLAN",data:{body,query_revision:first.revision,
+            build_revision:hash,tenant_id:tenant,organization_id:org}};
+          if(nativeCreation?.mode!=="effect")return {status:"INVALID_INPUT"};
+          try{
+            const response=await read(path,262144,body);
+            if(![200,201].includes(response.status))return {status:"OUTCOME_UNKNOWN"};
+            const valid=id=>typeof id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(id);
+            let id=response.body?.data?.id;
+            if(!valid(id)){
+              // The accepted request may answer without the logical ID. The name was
+              // absent before it, so exactly one new row of this account names it.
+              // The separate readback still has to match the whole definition.
+              const known=new Set(before.rows.map(row=>row.id)),now=await inventory();
+              const fresh=now.status==="OK"?now.rows.filter(row=>row.name===name&&!known.has(row.id)):[];
+              if(fresh.length!==1||fresh[0].cust_id!==tenant||fresh[0].created_user!==expected||!valid(fresh[0].id))
+                return {status:"OUTCOME_UNKNOWN"};
+              id=fresh[0].id;
+            }
+            if((await confirmed()).status!=="OK")return {status:"OUTCOME_UNKNOWN"};
+            return {status:"NATIVE_CREATION_RECEIPT",data:{id}};
+          }catch{return {status:"OUTCOME_UNKNOWN"};}
         }
         if(athCreate){
           const {name,queryId,minutes,hits,id:targetId,expectedMinutes,baseline,source}=athCreate,tenant=scopedTenant,org=scopedOrganization;

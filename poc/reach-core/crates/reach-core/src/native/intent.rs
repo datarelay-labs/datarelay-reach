@@ -753,6 +753,12 @@ impl WritePlan {
             Self::Schedule(p) => {
                 json!({"operation":SCHEDULE,"parameters":p.parameters,"plan":p.evidence})
             }
+            // One worker message holds 4096 bytes. The Worker already caches this
+            // exact plan, so name it by digest instead of sending its body twice.
+            Self::Creation(p) if p.parameters.get("selected_tenant_id").is_some() => {
+                json!({"operation":p.operation,"parameters":p.parameters,
+                    "plan":{"sha256":watchlist_digest(&json!(p.evidence))}})
+            }
             Self::Creation(p) => {
                 json!({"operation":p.operation,"parameters":p.parameters,"plan":p.evidence})
             }
@@ -1641,6 +1647,58 @@ impl ScheduleExecution<'_> {
         self.run_kind_scoped(transport, kind, None, None).await
     }
 
+    /// Read-only Worker plan for one Root-selected creation. No ledger entry.
+    pub(crate) async fn plan_selected_ath(&self, transport: &dyn NativeScheduleTransport) -> Value {
+        if !valid_id(self.page) || !eligible(self.site) || !valid_selected_ath(&self.parameters) {
+            return tools::status("INVALID_INPUT");
+        }
+        let input = json!({"operation":CREATE_ATH_PLAN,"parameters":self.parameters});
+        let result = self.call(transport, "native_read", input.clone()).await;
+        let Some(body) = self.exact_body(validate_inspection(self.site, self.page, &input, result))
+        else {
+            return tools::status("ROUTE_UNAVAILABLE");
+        };
+        match body["status"].as_str() {
+            Some("NATIVE_PLAN") => json!({"status":"OK","data":body["data"]}),
+            Some(code) if code != "OK" && code != "UNCHANGED" => tools::status(code),
+            _ => tools::status("UPSTREAM_ERROR"),
+        }
+    }
+
+    /// Dispatch at most once, and only the plan the caller was shown.
+    pub(crate) async fn run_planned_ath(
+        self,
+        transport: &dyn NativeScheduleTransport,
+        expected: &Value,
+    ) -> Value {
+        if !valid_selected_ath(&self.parameters) {
+            return tools::status("INVALID_INPUT");
+        }
+        self.run_kind_scoped(transport, WriteKind::AthCreate, None, Some(expected))
+            .await
+    }
+
+    /// Recovery names the original request and its unchanged input. Never a write.
+    pub(crate) async fn recover_planned_ath(
+        self,
+        transport: &dyn NativeScheduleTransport,
+    ) -> Value {
+        let pending = match self.ledger.recover_native(self.key, self.request) {
+            Ok(Some(pending)) => pending,
+            Ok(None) => return tools::status("NOT_OBSERVED"),
+            Err(_) => return tools::status("OUTCOME_UNKNOWN"),
+        };
+        match WritePlan::restore(self.site, self.lease, &pending) {
+            Ok(plan)
+                if valid_selected_ath(&self.parameters)
+                    && plan.matches(WriteKind::AthCreate, &self.parameters) =>
+            {
+                self.recover(transport).await
+            }
+            _ => tools::status("FORBIDDEN"),
+        }
+    }
+
     pub(crate) async fn run_planned_comment(
         self,
         transport: &dyn NativeScheduleTransport,
@@ -1654,7 +1712,7 @@ impl ScheduleExecution<'_> {
         transport: &dyn NativeScheduleTransport,
         kind: WriteKind,
         workflow: Option<(Uuid, &Value)>,
-        expected_comment: Option<&Value>,
+        expected_plan: Option<&Value>,
     ) -> Value {
         let status = tools::status;
         if self.request.is_nil()
@@ -1733,7 +1791,7 @@ impl ScheduleExecution<'_> {
         if !self.current(transport).await {
             return status("ROUTE_UNAVAILABLE");
         }
-        if expected_comment.is_some_and(|expected| expected != &body["data"]) {
+        if expected_plan.is_some_and(|expected| expected != &body["data"]) {
             return status("REVISION_CHANGED");
         }
         let reservation = match workflow {
@@ -2055,6 +2113,8 @@ struct CreateAth {
     interval_minutes: u64,
     minimum_hits: u64,
     clone_source: Option<CloneSource>,
+    selected_tenant_id: Option<String>,
+    alert: Option<AthAlert>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2217,6 +2277,87 @@ fn compound_query(parameters: &Value, build: Option<&str>) -> Option<Value> {
 fn valid_name(value: &str) -> bool {
     bounded(value, 256) && value.trim() == value
 }
+/// One Custom Alert action. The product UI refuses an ATH without an action.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AthAlert {
+    #[serde(rename = "type")]
+    kind: String,
+    fidelity: u64,
+    severity: u64,
+}
+impl CreateAth {
+    /// `Some` only for a complete, bounded Root-selected request.
+    fn selected(&self) -> Option<(&str, &AthAlert)> {
+        let (tenant, alert) = (self.selected_tenant_id.as_deref()?, self.alert.as_ref()?);
+        let score = 1..=100;
+        (super::valid_selected_tenant(tenant)
+            && self.clone_source.is_none()
+            && self.interval_minutes <= 10_080
+            && self.name.len() <= 128
+            && self.name.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && self
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" _.-".contains(&b))
+            && (1..=128).contains(&alert.kind.len())
+            && alert
+                .kind
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && score.contains(&alert.fidelity)
+            && score.contains(&alert.severity))
+        .then_some((tenant, alert))
+    }
+}
+
+/// The exact inactive body the reviewed product UI submits for one query, one
+/// total-hits condition and one Create Alert action. Built here independently
+/// of the Worker so that a different plan is never admitted.
+fn selected_ath_body(p: &CreateAth, owner: &str, conf: &str) -> Option<Value> {
+    let (tenant, alert) = p.selected()?;
+    let (condition, action, label) = (
+        "ReachCondition00000000001",
+        "ReachAction00000000000001",
+        "TotalHits",
+    );
+    let script = "def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];";
+    let scheduled = "{{ctx.trigger.scheduled_time}}";
+    let interval = format!("{}m", p.interval_minutes);
+    let mut observed: Value = serde_json::from_str(conf).ok()?;
+    // The UI nests its condition form as JSON text. Compare it as data.
+    let conditions: Value =
+        serde_json::from_str(observed["metadata"]["conditions"].as_str()?).ok()?;
+    observed["metadata"]["conditions"] = conditions;
+    let expected = json!({
+        "metadata":{"name":p.name,"aggs":"[]","additionalExtractedFields":{},
+            "conditions":{condition:{"name":label,"type":"compare_value","condition_list_key":null,"condition_list_name":"",
+                "condition_list_path_root":"","condition_list_path_branch":"","condition_value_path":"hits.total.value",
+                "condition_transform":script,"input_value":p.minimum_hits,"input_list_type":"some",
+                "input_comparator":"gte","input_value_type":"long"}},
+            "actions":{action:label},"firewall":"[]","slack":"[]",
+            "interval":{"type":"m","value":p.interval_minutes},"query_id":p.query_id},
+        "trigger":{"schedule":{"interval":interval},"timezone":"UTC"},
+        "input":{"search":{"reference":p.query_id,"indices":["aella-ser-*"],"aggs":{},
+            "time_range":{"range":{"write_time":{"gte":format!("{scheduled}||-{interval}"),"lte":scheduled}}}}},
+        "condition":{"always":{}},
+        "actions":{action:{"condition":{"compare":{"ctx.payload.hits.total.value":{"gte":p.minimum_hits}}},
+            "event":{"name":alert.kind,"event_combine":false,"event_fidelity":alert.fidelity,
+                "event_severity":alert.severity,"event_source":"playbook"},
+            "deduplication":{"deduplicate":true,"default_config":true,"time_window":"5m","add_to_incident":false,"whitelist_fields":[]},
+            "transform":{"script":{"source":script}}}}
+    });
+    (observed == expected).then(|| {
+        json!({"active":false,"name":p.name,"description":"Created by DataRelay Reach. Inactive until a person enables it.",
+            "cust_id":tenant,"tenants":[tenant],"tenant_grps":[],"per_tenant":false,"conf":conf,"created_user":owner})
+    })
+}
+
+/// Public `ath.create.plan` parameters are the private creation input itself.
+pub(super) fn valid_selected_ath(value: &Value) -> bool {
+    value.as_object().is_some_and(|o| o.len() == 6) && valid_creation_input(CREATE_ATH_PLAN, value)
+}
+
 pub(super) fn valid_creation_input(operation: &str, value: &Value) -> bool {
     match operation {
         CREATE_DETECTION_PLAN => {
@@ -2233,6 +2374,9 @@ pub(super) fn valid_creation_input(operation: &str, value: &Value) -> bool {
                 && valid_id(&p.query_id)
                 && (1..=MAX_SAFE).contains(&p.interval_minutes)
                 && (1..=MAX_SAFE).contains(&p.minimum_hits)
+                && (!value.as_object().is_some_and(|o| {
+                    o.contains_key("selected_tenant_id") || o.contains_key("alert")
+                }) || p.selected().is_some())
                 && (!value
                     .as_object()
                     .is_some_and(|o| o.contains_key("clone_source"))
@@ -2319,6 +2463,10 @@ fn validate_creation_plan(
             let Some(conf) = e.body["conf"].as_str() else {
                 return false;
             };
+            if let Some((tenant, _)) = p.selected() {
+                return e.tenant_id.as_deref() == Some(tenant)
+                    && selected_ath_body(&p, owner, conf).as_ref() == Some(&e.body);
+            }
             // Reuse the schedule's exact actionless body constructor, not a second definition.
             let Some(mut expected) = inactive_ath_body(
                 &p.name,
@@ -5535,6 +5683,110 @@ mod tests {
             CREATE_QUERY_PLAN,
             &json!({"name":"Fixture query","event_type":"dns","cust_id":"tenant-1"})
         ));
+    }
+
+    #[test]
+    fn selected_ath_plan_matches_the_worker_body_and_refuses_every_change() {
+        let example: Value =
+            serde_json::from_str(include_str!("../../tests/support/selected_ath_body.json"))
+                .unwrap();
+        let (p, body) = (&example["parameters"], &example["body"]);
+        let tenant = p["selected_tenant_id"].as_str().unwrap();
+        let dp = site(
+            "DP",
+            "https://dp.example",
+            Kind::Dp,
+            Some(example["owner"].as_str().unwrap()),
+        );
+        let with = |body: &Value, tenant: &str| {
+            let mut e = plan();
+            e["data"]["tenant_id"] = json!(tenant);
+            e["data"]["body"] = body.clone();
+            e["data"]["body_json"] = json!(body.to_string());
+            e
+        };
+        assert!(valid_selected_ath(p));
+        let good = with(body, tenant);
+        let parsed = CreationPlan::parse(&dp, CREATE_ATH_PLAN, p, &good).unwrap();
+        parsed
+            .with_material(|m| {
+                assert_eq!(m.partition, &[tenant]);
+                assert_eq!(m.resource_id, p["name"]);
+                Ok(())
+            })
+            .unwrap();
+        // The whole effect request must fit one worker message.
+        let digest = watchlist_digest(&good["data"]).unwrap();
+        let effect = WritePlan::Creation(parsed).effect();
+        assert_eq!(effect["plan"], json!({"sha256":digest}));
+        assert!(effect.to_string().len() < 2048);
+        assert!(!validate_creation_plan(
+            &dp,
+            CREATE_ATH_PLAN,
+            p,
+            &with(body, "other")
+        ));
+        for (key, value) in [
+            ("active", json!(true)),
+            ("cust_id", json!("all-tenants")),
+            ("tenants", json!([tenant, "other"])),
+            ("tenant_grps", json!(["g"])),
+            ("per_tenant", json!(true)),
+            ("created_user", json!("other")),
+            ("description", json!("")),
+            ("name", json!("other")),
+            ("extra", json!(1)),
+        ] {
+            let mut bad = body.clone();
+            bad[key] = value;
+            assert!(
+                !validate_creation_plan(&dp, CREATE_ATH_PLAN, p, &with(&bad, tenant)),
+                "{key}"
+            );
+        }
+        let conf: Value = serde_json::from_str(body["conf"].as_str().unwrap()).unwrap();
+        for pointer in [
+            "/actions/ReachAction00000000000001/event/name",
+            "/actions/ReachAction00000000000001/event/event_severity",
+            "/actions/ReachAction00000000000001/transform/script/source",
+            "/actions/ReachAction00000000000001/deduplication/add_to_incident",
+            "/actions/ReachAction00000000000001/condition/compare",
+            "/input/search/reference",
+            "/input/search/indices",
+            "/trigger/schedule/interval",
+            "/metadata/query_id",
+            "/metadata/conditions",
+            "/condition",
+        ] {
+            let mut changed = conf.clone();
+            *changed.pointer_mut(pointer).unwrap() = json!("other");
+            let mut bad = body.clone();
+            bad["conf"] = json!(changed.to_string());
+            assert!(
+                !validate_creation_plan(&dp, CREATE_ATH_PLAN, p, &with(&bad, tenant)),
+                "{pointer}"
+            );
+        }
+        let mut second = conf.clone();
+        second["actions"]["Email"] = json!({"email":{}});
+        let mut bad = body.clone();
+        bad["conf"] = json!(second.to_string());
+        assert!(!validate_creation_plan(
+            &dp,
+            CREATE_ATH_PLAN,
+            p,
+            &with(&bad, tenant)
+        ));
+        // The two halves of a Root-selected request are never separable.
+        for key in ["selected_tenant_id", "alert"] {
+            let mut half = p.clone();
+            half.as_object_mut().unwrap().remove(key);
+            assert!(!valid_creation_input(CREATE_ATH_PLAN, &half));
+            assert!(!valid_selected_ath(&half));
+        }
+        let mut clone = p.clone();
+        clone["clone_source"] = json!({"id":"w","name":"Source","revision":"a".repeat(64)});
+        assert!(!valid_creation_input(CREATE_ATH_PLAN, &clone));
     }
 
     #[test]

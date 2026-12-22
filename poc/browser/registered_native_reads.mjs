@@ -9,7 +9,7 @@ import {composeReadEngines} from "../native-api/read_engines.mjs";
 import {collectNativeEvents} from "../native-api/collector.mjs";
 import {socReadRegistry,reportWindows,splitReportWindow,summarizeEventWindows,retainedTimeline,summarizeCasePages} from "../native-api/soc_reads.mjs";
 import {athReadRegistry} from "../native-api/ath_reads.mjs";
-import {inactiveAthBody,savedQueryCreateBody} from "./planned_body_permit.mjs";
+import {inactiveAthBody,savedQueryCreateBody,selectedAthAlert,selectedAthBody} from "./planned_body_permit.mjs";
 import {compileCreationQuery,verifyCreationQuery,compileHistoricalQuery} from "../native-api/query_creation_profiles.mjs";
 
 const {createAthReadEngine,createQueryReadEngine,createSocReadEngine}=composeReadEngines(Ajv);
@@ -45,12 +45,16 @@ function creationInput(id,value){
  if(!ath&&plain(value)&&Object.hasOwn(value,"expression"))
   return compileCreationQuery(value,buildDigest)?Object.freeze(structuredClone(value)):null;
  const clone=ath&&plain(value)&&Object.hasOwn(value,"clone_source");
- const keys=ath?["name","query_id","interval_minutes","minimum_hits",...(clone?["clone_source"]:[])]:["name","event_type"];
+ // A Root-selected tenant and its one Custom Alert action are admitted only together.
+ const selected=ath&&!clone&&plain(value)&&(Object.hasOwn(value,"selected_tenant_id")||Object.hasOwn(value,"alert"));
+ const keys=ath?["name","query_id","interval_minutes","minimum_hits",...(clone?["clone_source"]:selected?["selected_tenant_id","alert"]:[])]:["name","event_type"];
  if(!plain(value)||Reflect.ownKeys(value).length!==keys.length||!keys.every(k=>Object.hasOwn(value,k))||
     typeof value.name!=="string"||!value.name.trim()||value.name!==value.name.trim()||
     Buffer.byteLength(value.name)>256||/[\x00-\x1f\x7f-\x9f]/u.test(value.name))return null;
  if(ath){
   if(!identifier(value.query_id)||![value.interval_minutes,value.minimum_hits].every(n=>Number.isSafeInteger(n)&&n>0))return null;
+  if(selected&&(!receiverTenant(value.selected_tenant_id)||!selectedAthAlert(value.alert)||value.interval_minutes>10080||
+     !/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$/u.test(value.name)))return null;
   if(clone){
    const s=value.clone_source;
    if(!plain(s)||Reflect.ownKeys(s).length!==3||!["id","name","revision"].every(k=>Object.hasOwn(s,k))||
@@ -1409,7 +1413,9 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
         !isDeepStrictEqual(data.body,{name:creationParameters.name}))return fail("UPSTREAM_ERROR");
     }else if(!plain(data)||Reflect.ownKeys(data).length!==(ath?5:4)||!nativeScope(data)||!plain(data.body)||
        data.tenant_id!==data.body.cust_id||
-       !(ath?hex(data.query_revision)&&inactiveAthBody(data.body,creationParameters,account):
+       !(ath?hex(data.query_revision)&&(Object.hasOwn(creationParameters,"selected_tenant_id")?
+          data.tenant_id===creationParameters.selected_tenant_id&&selectedAthBody(data.body,creationParameters,account):
+          inactiveAthBody(data.body,creationParameters,account)):
         compiled?isDeepStrictEqual(data.body,{name:creationParameters.name,cust_id:data.tenant_id,conditions:compiled.conditions}):
         savedQueryCreateBody(data.body,creationParameters)))return fail("UPSTREAM_ERROR");
     // Exact private evidence is cached only for a subsequent fenced effect.
@@ -1505,7 +1511,11 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   if(busy)return fail("BROWSER_BUSY");
   const planned=active.plan;
   if(!planned||planned.operation!==input.operation||!isDeepStrictEqual(planned.parameters,parametersInput)||
-     !isDeepStrictEqual(planned.data,input.plan))return fail("CONFLICT");
+     // An ATH with an action does not fit the worker channel twice, so Core names
+     // the exact cached plan by digest. Every other effect still repeats its plan.
+     !(input.operation==="ath.definition.create"&&Object.hasOwn(parametersInput,"selected_tenant_id")?
+       Reflect.ownKeys(input.plan).length===1&&input.plan.sha256===inventoryDigest(planned.data):
+       isDeepStrictEqual(planned.data,input.plan)))return fail("CONFLICT");
   active.plan=null;busy=true;
   try{
    if((await active.bound.status()).authenticated!==true||!live()||signal?.aborted)return fail("AUTH_REQUIRED");
