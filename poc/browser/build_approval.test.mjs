@@ -111,20 +111,24 @@ test("APAC selected case inventory refuses nested SER POST and keeps the next GE
  assert.ok(requests.every(([method])=>method==="GET"));
 });
 
-test("APAC public SOC provenance permits only selected single-alert searches",async t=>{
+test("APAC scoped GET binds case membership and verified original records and refuses POST",async t=>{
  const {createRegisteredNativeReads}=await import("./registered_native_reads.mjs");
  const previous=globalThis.location,posts=[];
  globalThis.location={origin:apac};
  t.after(()=>{globalThis.location=previous;});
- const tenant="tenant-a",id="case-1",index="aella-ser-fixture",alert={id:"a",index};
+ const tenant="tenant-a",id="a".repeat(24),index="aella-ser-2026.12.22-tenant-a",alert={id:"a",index};
  let phase="VERIFYING",build="72c8920",mutate=null,wireBody;
+ const record="/api/getRecord/"+index+"/a",orig_index="aella-syslog-2026.12.22-tenant-a",orig_id="raw_1=";
+ const raw="/api/getRecord/"+orig_index+"/"+orig_id,gets=[];
  const bodies={
+  [record]:{data:{_id:"a",_index:"backing",found:true,_source:{tenantid:tenant,timestamp:1000,orig_index,orig_id}}},
+  [raw]:{data:{_id:orig_id,_index:"backing",found:true,_source:{tenantid:tenant,stellar_index_id:orig_index,private:"raw-body"}}},
   "/auth/is_authenticated":{isAuthenticated:true},
   "/auth/getcurrentuser":{data:{name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"}},
   "/api/tenants?fields=cust_name,cust_id":{data:[{cust_id:tenant,cust_name:"Lab"}]},
   "/api/tenants/tenant-a":{data:{cust_id:tenant,org_id:"org-a"}},
-  "/api/cases/case-1":{data:{_id:id,cust_id:tenant,org_id:"org-a",status:"New",severity:"Low",size:1}},
-  "/api/cases/case-1/alerts":{data:[{_id:"a",_index:index}]}
+  ["/api/cases/"+id]:{data:{_id:id,cust_id:tenant,org_id:"org-a",status:"New",severity:"Low",size:1}},
+  ["/api/cases/"+id+"/alerts"]:{data:[{_id:"a",_index:index}]}
  };
  t.mock.method(globalThis,"fetch",async(path,options)=>{
   if(options.method!=="GET"){
@@ -135,6 +139,7 @@ test("APAC public SOC provenance permits only selected single-alert searches",as
    ]}}});
   }
   if(path==="/auth/build_hash")return Response.json({data:build});
+  gets.push(path);
   assert.ok(Object.hasOwn(bodies,path),path);
   return Response.json(bodies[path]);
  });
@@ -150,35 +155,99 @@ test("APAC public SOC provenance permits only selected single-alert searches",as
  phase="AI";
  const run=(scoped_alert_read="soc.alert.detail",operation="internal.soc.selected_alert",p=alert)=>
   carrier.execute(page,{operation,scoped_alert_read,parameters:{selected_tenant_id:tenant,...p}});
- const policy=catalog.approvedBuilds[1].scoped_alert_post;
+ const policy=catalog.approvedBuilds[1].scoped_alert_get;
  assert.ok(Object.isFrozen(policy)&&Object.isFrozen(policy.operations));
  for(const args of [[],["soc.alert.detail",undefined,{...alert,include_source:true}],
   ["soc.case.inventory","internal.soc.selected_case_inventory",{id}],
   ["soc.case.evidence","internal.soc.selected_case_inventory",{id}]]){
   const result=await run(...args);
   assert.equal(result.status,"OK",JSON.stringify(result));
-  assert.equal(posts.length,1);
-  const [method,path,{query}]=posts.pop();
-  assert.deepEqual([method,path],["POST","/api/asset_events"]);
-  assert.deepEqual(query._source,args[2]?.include_source?true:["tenantid","timestamp","score","severity"]);
-  assert.deepEqual(query.query.constant_score.filter.bool.must,[
-   {term:{"tenantid.keyword":tenant}},{term:{_index:index}},{ids:{values:["a"]}}]);
+  assert.deepEqual(posts,[]);
+  assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record]);
+  gets.length=0;
   if(args[0]==="soc.case.evidence"){
    const source=await run(args[0],"internal.soc.selected_case_alerts",
     {id,include_source:true,offset:0,expected_revision:result.data.relation_revision});
    assert.equal(source.status,"OK",JSON.stringify(source));
-   assert.equal(posts.pop()[2].query._source,true);
+   assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record,raw]);
+   assert.deepEqual(source.data.associated_alerts[0].original_record,{orig_index,orig_id,tenantid:tenant,found:true});
+   assert.ok(!JSON.stringify(source).includes("raw-body"));
+   const evidence=()=>run(args[0],"internal.soc.selected_case_alerts",
+     {id,include_source:true,offset:0,expected_revision:result.data.relation_revision});
+   for(const path of [record,raw]){
+    for(const [obj,key,bad] of [[bodies[path].data,"found",undefined],[bodies[path].data,"found",false],
+      [bodies[path].data,"_id","other"],[bodies[path].data._source,"tenantid","tenant-b"],
+      [bodies[path].data._source,"tenantid",undefined],[bodies[raw].data._source,"stellar_index_id",index]]){
+     const old=obj[key];obj[key]=bad;
+     const rejected=await evidence();
+     assert.notEqual(rejected.status,"OK");assert.equal(rejected.data,undefined);
+     obj[key]=old;
+    }
+   }
+   for(const bad of ["a/b","a?","a#","a%","..","a b","x".repeat(231)]){
+    bodies[record].data._source.orig_id=bad;
+    assert.notEqual((await evidence()).status,"OK");
+   }
+   bodies[record].data._source.orig_id=orig_id;
+   for(const adr of ["aella-adr-2026.12.22-tenant-a","aella-maltrace-2026.12.22-tenant-a"]){
+   const adrPath="/api/getRecord/"+adr+"/"+orig_id;
+   bodies[adrPath]={data:{_id:orig_id,_index:"backing",found:true,_source:{tenantid:tenant,stellar_index_id:adr,private:"raw-body"}}};
+   bodies[record].data._source.orig_index=adr;gets.length=0;
+   const network=await evidence();
+   assert.equal(network.status,"OK",JSON.stringify(network));
+   assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record,adrPath]);
+   assert.deepEqual(network.data.associated_alerts[0].original_record,{orig_index:adr,orig_id,tenantid:tenant,found:true});
+   assert.ok(!JSON.stringify(network).includes("raw-body"));
+   for(const [obj,key,bad] of [[bodies[adrPath].data,"found",false],[bodies[adrPath].data,"_id","other"],
+     [bodies[adrPath].data._source,"tenantid","tenant-b"],[bodies[adrPath].data._source,"stellar_index_id",orig_index]]){
+    const old=obj[key];obj[key]=bad;
+    assert.notEqual((await evidence()).status,"OK");
+    obj[key]=old;
+   }
+   }
+   for(const other of ["aella-ser-2026.12.22-tenant-a","aella-other-2026.12.22-tenant-a","stellar-index-v1-adr-backing-000949"]){
+    bodies[record].data._source.orig_index=other;gets.length=0;
+    const unproven=await evidence();
+    assert.equal(unproven.status,"OK",JSON.stringify(unproven));
+    assert.ok(!Object.hasOwn(unproven.data.associated_alerts[0],"original_record"));
+    assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record]);
+   }
+   for(const bad of ["aella-adr-2026.12.22-tenant-b","aella-maltrace-2026.12.22-tenant-b","aella-syslog-2026.12.22-tenant-b","aella-adr-1619481633025-",null]){
+    bodies[record].data._source.orig_index=bad;gets.length=0;
+    assert.notEqual((await evidence()).status,"OK");
+    assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record]);
+   }
+   bodies[record].data._source.orig_index=orig_index;
+   const detail="/api/cases/"+id,refs=bodies[detail+"/alerts"];
+   bodies[detail].data.cust_id="tenant-b";
+   assert.equal((await evidence()).status,"FORBIDDEN");
+   bodies[detail].data.cust_id=tenant;
+   gets.length=0;
+   refs.data[0]._id="not-associated";
+   assert.equal((await evidence()).status,"REVISION_CHANGED");
+   assert.ok(!gets.includes(record));
+   refs.data[0]._index=index+"-other";
+   assert.notEqual((await run(args[0],args[1],{id})).status,"OK");
+   refs.data=[];bodies[detail].data.size=0;
+   const empty=await run(args[0],args[1],{id});
+   assert.equal(empty.data.verified_alert_count,0);
+   assert.equal(empty.data.association_coverage,"count_matched");
   }
  }
- const apacWire=(await run()).status==="OK"?wireBody:null;
- assert.ok(apacWire);
- posts.pop();
+ for(const bad of ["case-1","A".repeat(24),"a".repeat(23),"a".repeat(25)])
+  assert.notEqual((await run("soc.case.inventory","internal.soc.selected_case_inventory",{id:bad})).status,"OK");
+ for(const bad of [index+"-extra",index.replace("tenant-a","tenant-b"),index.replace(".12.",".1."),orig_index])
+  assert.notEqual((await run(undefined,undefined,{...alert,index:bad})).status,"OK");
  build="1d34e22e";
  assert.equal((await carrier.execute(page,{operation:"internal.soc.selected_alert",
   parameters:{selected_tenant_id:tenant,...alert}})).status,"OK");
- assert.equal(wireBody,apacWire);
- assert.equal(posts.length,1);
- posts.pop();
+  assert.equal(posts.length,1);
+  const [method,path,{query}]=posts.pop();
+  assert.deepEqual([method,path],["POST","/api/asset_events"]);
+  assert.deepEqual(query._source,["tenantid","timestamp","score","severity"]);
+  assert.deepEqual(query.query.constant_score.filter.bool.must,[
+   {term:{"tenantid.keyword":tenant}},{term:{_index:index}},{ids:{values:["a"]}}]);
+ assert.deepEqual(JSON.parse(wireBody),{query});
  build="72c8920";
  for(const op of ["soc.case.list","soc.case.comment.write","unknown","soc.case.inventory"])
   assert.equal((await run(op)).status,"INVALID_INPUT");
@@ -192,7 +261,10 @@ test("APAC public SOC provenance permits only selected single-alert searches",as
  };
  for(const path of ["/api/asset_events/x","/api/asset_events?x=1","/api/cases","/api/Asset_events",
   "/api/other/../asset_events","/api/%61sset_events"])await deny((_,o)=>[path,o]);
- for(const method of ["PUT","DELETE","post"])await deny((url,o)=>[url,{...o,method}]);
+ await deny((_,o)=>["/api/asset_events",{...o,method:"POST",body:wireBody}]);
+ await deny((url,o)=>[url,{...o,headers:{"x-test":"x"}}]);
+ for(const suffix of ["?x=1","#","/other","%2f"])await deny((url,o)=>[url+suffix,o]);
+ for(const method of ["POST","PUT","DELETE","post"])await deny((url,o)=>[url,{...o,method}]);
  for(const change of [
   b=>b.extra=true,(_,q)=>q.size=2,(_,q)=>q.aggs={},(_,q)=>q.script="x",(_,q)=>q.from=0,
   (_,q)=>q.sort=[],(_,q)=>q.timeout="3s",(_,q)=>q.track_total_hits=true,(_,q)=>q._source=true,
@@ -200,17 +272,17 @@ test("APAC public SOC provenance permits only selected single-alert searches",as
   (_,q,b)=>b.must.push({}),(_,q,b)=>b.must[0].term["tenantid.keyword"]="foreign",
   (_,q,b)=>b.must[1].term._index="aella-ser-other",(_,q,b)=>b.must[2].ids.values.push("b")
  ])await deny((url,o)=>{
-  const body=JSON.parse(o.body);
+  const body=JSON.parse(wireBody);
   change(body,body.query,body.query.query.constant_score.filter.bool);
   return [url,{...o,body:JSON.stringify(body)}];
  });
 });
 
-test("APAC scoped POST approval cannot be extended by catalog data",async()=>{
+test("APAC scoped GET approval cannot be extended by catalog data",async()=>{
  const {validateBuilds}=await import("./build_policy.mjs");
- for(const change of [p=>p.operations.push("soc.case.list"),p=>p.path="/api/cases",p=>p.extra=true]){
+ for(const change of [p=>p.operations.push("soc.case.list"),p=>p.paths[0]="/api/cases",p=>p.paths.push("/api/asset_events"),p=>p.extra=true]){
   const approved_builds=structuredClone(catalog.approvedBuilds);
-  change(approved_builds[1].scoped_alert_post);
+  change(approved_builds[1].scoped_alert_get);
   assert.throws(()=>validateBuilds({approved_builds,build_sha256:catalog.buildDigest}),/Invalid read catalog/);
  }
 });
@@ -269,5 +341,57 @@ test("an unreadable build reply is not reported as a build verdict",async t=>{
   response=reply;
   await assert.rejects(run(),{message:"Build unavailable"});
   assert.deepEqual(paths,["/auth/build_hash"]);
+ }
+});
+
+test("APAC synthetic two-tenant inventory validates the whole list and 20+1 continuation",async t=>{
+ const {apacReply}=await import("../reach-core/crates/reach-core/tests/support/apac_dp.mjs");
+ const {createRegisteredNativeReads}=await import("./registered_native_reads.mjs");
+ const previous=globalThis.location;
+ globalThis.location={origin:apac};
+ t.after(()=>{globalThis.location=previous;});
+ let phase="VERIFYING",build="72c8920",rosterReads=0,drift=null,recordReads=0;
+ const json=(data,status=200)=>Response.json(data,{status});
+ assert.equal(apacReply("POST","/api/asset_events",json).status,404);
+ assert.deepEqual(await apacReply("GET","/api/cases/"+"c".repeat(24)+"/evidence",json).json(),{data:[]});
+ t.mock.method(globalThis,"fetch",async(path,{method})=>{
+  assert.equal(method,"GET");
+  if(path==="/auth/build_hash")return json({data:build});
+  if(path==="/auth/is_authenticated")return json({isAuthenticated:true});
+  if(path==="/auth/getcurrentuser")return json({data:{name:"fixture",user_id:"u1",user_role:"root",org_id:"org-fixture"}});
+  if(path.startsWith("/api/getRecord/")){
+   recordReads++;
+   if(drift==="build")build="72c8921";
+  }
+  if(path.startsWith("/api/tenants?")&&++rosterReads>1&&drift==="roster")return json({data:[]});
+  return apacReply(method,path,json);
+ });
+ const page={url:()=>apac,evaluate:(fn,input)=>fn(structuredClone(input))};
+ const carrier=createRegisteredNativeReads({origin:apac,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page});
+ assert.equal(await carrier.attach(page),true);
+ phase="AI";
+ const inventory=(key,selected_tenant_id="tenant-a")=>carrier.execute(page,{
+  operation:"internal.soc.selected_case_inventory",scoped_alert_read:"soc.case.inventory",
+  parameters:{id:key.repeat(24),selected_tenant_id}});
+ const result=await inventory("d");
+ assert.equal(result.status,"OK",JSON.stringify(result));
+ const [first,last]=result.data.pages;
+ assert.deepEqual([first.offset,first.associated_alerts.length,first.next_offset,last.offset,last.associated_alerts.length,last.next_offset],[0,20,20,20,1,null]);
+ assert.equal(first.association_coverage,"partial");
+ assert.match(first.relation_revision,/^[a-f0-9]{64}$/);
+ assert.equal(first.relation_revision,last.relation_revision);
+ assert.equal(recordReads,21);
+ assert.equal((await inventory("c")).data.verified_alert_count,0);
+ assert.equal((await inventory("b","tenant-b")).status,"OK");
+ for(const key of ["b","e","f","1","2","3"]){
+  recordReads=0;
+  const rejected=await inventory(key);
+  assert.notEqual(rejected.status,"OK",key);
+  assert.equal(rejected.data,undefined);
+  assert.equal(recordReads,["b","2","3"].includes(key)?0:2);
+ }
+ for(drift of ["roster","build"]){
+  rosterReads=0;
+  assert.notEqual((await inventory("a")).status,"OK");
  }
 });

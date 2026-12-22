@@ -645,6 +645,48 @@ fn alert(p: &Value, d: &Value) -> bool {
             .iter()
             .all(|k| d.get(*k).is_none_or(num))
 }
+// Only case source pages may carry a verified original. Keep the native
+// source byte-for-byte separate from the browser's verification projection.
+fn valid_original_record(row: &Value, tenant: &str) -> bool {
+    let proof = &row["original_record"];
+    let source = &row["source"];
+    let path_id = |id: &Value| {
+        id.as_str().is_some_and(|s| {
+            (1..=230).contains(&s.len())
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'='))
+        })
+    };
+    let alias = |v: &Value, prefix: &str| {
+        v.as_str()
+            .and_then(|s| s.strip_prefix(prefix))
+            .and_then(|s| s.split_once('-'))
+            .is_some_and(|(date, scope)| {
+                scope == tenant
+                    && date.len() == 10
+                    && date.bytes().enumerate().all(|(i, b)| {
+                        if matches!(i, 4 | 7) {
+                            b == b'.'
+                        } else {
+                            b.is_ascii_digit()
+                        }
+                    })
+            })
+    };
+    fields(proof, &["orig_id", "orig_index", "found", "tenantid"], &[])
+        && proof["found"] == true
+        && proof["tenantid"] == tenant
+        && source["tenantid"] == tenant
+        && proof["orig_id"] == source["orig_id"]
+        && proof["orig_index"] == source["orig_index"]
+        && path_id(&proof["orig_id"])
+        && path_id(&row["id"])
+        && alias(&row["index"], "aella-ser-")
+        && ["aella-syslog-", "aella-adr-", "aella-maltrace-"]
+            .iter()
+            .any(|prefix| alias(&proof["orig_index"], prefix))
+}
+
 fn selected_alert_source(p: &Value, d: &Value) -> bool {
     if p["include_source"] != true {
         return d.get("source").is_none() && d.get("source_fidelity").is_none();
@@ -1199,7 +1241,14 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
             rows.iter().all(|row| {
                 let mut input = json!({"id":row["id"],"index":row["index"],"selected_tenant_id":p["selected_tenant_id"]});
                 if p["include_source"]==true{input["include_source"]=json!(true);}
-                if !valid_result("internal.soc.selected_alert", &input, &json!({"status":"OK","data":row})) { return false; }
+                let mut alert = row.clone();
+                if row.get("original_record").is_some() {
+                    if p["include_source"] != true || !valid_original_record(row, p["selected_tenant_id"].as_str().unwrap_or_default()) {
+                        return false;
+                    }
+                    alert.as_object_mut().unwrap().remove("original_record");
+                }
+                if !valid_result("internal.soc.selected_alert", &input, &json!({"status":"OK","data":alert})) { return false; }
                 let key = format!("{}/{}",row["index"].as_str().unwrap(),row["id"].as_str().unwrap());
                 if key <= previous { return false; }
                 previous = key;
