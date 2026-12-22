@@ -40,6 +40,22 @@ impl Workers {
         if write && !enabled {
             return status("WRITE_NOT_ENABLED");
         }
+        // A write is sent only after its intent is recorded. Without any provisioned history nothing can be sent, so
+        // say that instead of an unknown outcome. Recovery keeps the unknown answer: a lost history proves nothing.
+        let provisioned = !enabled
+            || tokio::task::block_in_place(|| {
+                self.settings.store.begin_read().map_or(true, |txn| {
+                    reach_state::native_intent::NativeIntentKey::provisioned(&txn)
+                })
+            });
+        if write && !provisioned {
+            return status(if p["recover_only"] == true {
+                "OUTCOME_UNKNOWN"
+            } else {
+                "WRITE_NOT_ENABLED"
+            });
+        }
+        let enabled = enabled && provisioned;
         let Some(mut pin) = self.pin_native(scope, site).await else {
             return self.finish_native_scope(scope, status("ROUTE_UNAVAILABLE"));
         };

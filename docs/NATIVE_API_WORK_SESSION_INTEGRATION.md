@@ -133,6 +133,13 @@ recovery only. Never automatically submit a replacement. A missing assigned ID
 or mismatched readback cannot establish success. Closing Work mid-call returns
 `work_session_ended` with unknown effect.
 
+A write also needs the native intent history, which records every write before it
+is sent. A Core that never had one answers `WRITE_NOT_ENABLED` and sends nothing,
+and `write_enabled` in a plan is false. `deploy/provision-native-history.sh
+--first-use` creates it once, with the Core stopped and backed up. That is an
+Owner decision: the Node fallback is refused afterwards. It enables no tenant.
+A lost or damaged history is never replaced this way.
+
 `ath.create` needs a Root session with an explicit organization and a tenant of
 that organization. The query must belong to the selected tenant or be shared.
 The playbook holds that one query, one total-hits condition and one Create

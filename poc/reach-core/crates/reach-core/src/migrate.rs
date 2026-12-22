@@ -115,6 +115,34 @@ pub fn backup_state(config: &Config, backup: &Path) -> io::Result<()> {
         })
 }
 
+/// First use only: creates the empty native intent history that every native write needs before it may be sent.
+/// The Core must be stopped (its instance lock is taken here). A verified backup is taken into `backup` first.
+/// Any existing namespace entry, valid or damaged, and a configuration that already declares initialized history
+/// are refused: a lost history is evidence to investigate, never a reason to start an empty one.
+pub fn provision_native_history(config: &Config, backup: &Path) -> io::Result<()> {
+    if config.state_startup == StateStartup::ExistingNative {
+        return Err(invalid(
+            "configuration declares existing native intent history; refusing to create an empty one",
+        ));
+    }
+    require_private_dir(&config.state_dir)?;
+    let instance = lock_state(&config.state_dir)?;
+    let metadata = config.state_dir.join("metadata");
+    require_private_dir(&metadata)?;
+    let key = maintenance_key(config)?;
+    check_session_key(&metadata.join("session-state"), &key_bytes(config)?)?;
+    let store = instance.open_metadata(false)?;
+    store.snapshot_backup_checked(backup, |txn| {
+        if NativeIntentKey::provisioned(txn) {
+            return Err(invalid("native intent namespace already exists"));
+        }
+        verify_startup_history(&config.state_startup, &key, txn)
+    })?;
+    key.provision_new(&store)?;
+    let txn = store.begin_read()?;
+    key.verify(&txn)
+}
+
 pub(crate) fn verify_startup_history(
     mode: &StateStartup,
     key: &NativeIntentKey,
@@ -128,8 +156,12 @@ pub(crate) fn verify_startup_history(
     }
 }
 
+fn key_bytes(config: &Config) -> io::Result<Zeroizing<Vec<u8>>> {
+    secret_bytes(&config.state_key_file, 32)
+}
+
 pub(crate) fn maintenance_key(config: &Config) -> io::Result<NativeIntentKey> {
-    let bytes = secret_bytes(&config.state_key_file, 32)?;
+    let bytes = key_bytes(config)?;
     let mut key = Zeroizing::new([0u8; 32]);
     if bytes.len() != key.len() {
         return Err(invalid("invalid state key length"));
@@ -529,6 +561,47 @@ mod tests {
             assert_eq!(fs::read(&ledger).unwrap(), before);
         }
         assert!(metadata.join("continuity-candidate").is_dir());
+        assert!(lock_state(state).is_ok());
+    }
+
+    #[test]
+    fn native_history_is_provisioned_once_after_a_backup_and_never_over_evidence() {
+        let fixture = fixture([7; 32], Some([7; 32]));
+        let state = &fixture.config.state_dir;
+        let metadata = state.join("metadata");
+        let at = |name: &str| fixture.root.path().join(name);
+        // No state at all is not first use of an existing Core.
+        assert!(provision_native_history(&fixture.config, &at("none")).is_err());
+        assert!(!at("none").exists());
+        migrate_state(&fixture.config, &fixture.legacy, &at("initial")).unwrap();
+        let namespace = metadata.join("native-intents");
+        let grants = metadata.join("oauth");
+        assert!(crate::check_native_history(&fixture.config).is_err());
+
+        // A running Core, a declared history and an entry of any kind are all refused without a change.
+        let running = lock_state(state).unwrap();
+        assert!(provision_native_history(&fixture.config, &at("running")).is_err());
+        drop(running);
+        let mut declared = Config::load(&fixture.path).unwrap();
+        declared.state_startup = StateStartup::ExistingNative;
+        assert!(provision_native_history(&declared, &at("declared")).is_err());
+        private_dir(&namespace).unwrap();
+        assert!(provision_native_history(&fixture.config, &at("damaged")).is_err());
+        assert_eq!(fs::read_dir(&namespace).unwrap().count(), 0);
+        fs::remove_dir(&namespace).unwrap();
+        for name in ["running", "declared", "damaged"] {
+            assert!(!at(name).exists(), "{name}");
+        }
+        assert!(!namespace.exists());
+
+        provision_native_history(&fixture.config, &at("first")).unwrap();
+        crate::check_native_history(&fixture.config).unwrap();
+        assert!(!at("first").join("native-intents").exists());
+        assert!(grants.exists());
+        let ledger = fs::read(namespace.join("ledger.json")).unwrap();
+        assert!(provision_native_history(&fixture.config, &at("second")).is_err());
+        assert!(!at("second").exists());
+        assert_eq!(fs::read(namespace.join("ledger.json")).unwrap(), ledger);
         assert!(lock_state(state).is_ok());
     }
 

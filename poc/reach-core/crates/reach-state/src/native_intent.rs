@@ -1172,6 +1172,11 @@ impl NativeIntentKey {
         )
     }
 
+    /// Whether any native namespace entry exists. Presence is not validity.
+    pub fn provisioned(txn: &Txn) -> bool {
+        namespace_present(txn)
+    }
+
     /// Call inside the same transaction as the lease and ledger check. Missing
     /// history, missing anchor, invalid history, or a changed key is denial.
     pub fn verify(&self, txn: &Txn) -> io::Result<()> {
