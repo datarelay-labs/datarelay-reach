@@ -547,6 +547,8 @@ mod tests {
                     "ath.lifecycle",
                     "ath.create.plan",
                     "ath.create",
+                    "change.plan",
+                    "change.apply",
                     "soc.original_reference",
                     "soc.case.list",
                     "soc.case.inventory",
@@ -642,7 +644,11 @@ mod tests {
         ))
         .unwrap();
         assert!(work_scoped("execute_operation"));
-        for code in ["WRITE_NOT_ENABLED", "REQUEST_ID_IN_USE"] {
+        for code in [
+            "WRITE_NOT_ENABLED",
+            "REQUEST_ID_IN_USE",
+            "DEFINITION_UNSUPPORTED",
+        ] {
             assert_eq!(error_contract(code, &json!({})).unwrap()["retry"], "never");
         }
         assert_eq!(CATALOG.rest["work_operation"], frozen["work_operation"]);

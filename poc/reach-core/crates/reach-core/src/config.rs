@@ -56,6 +56,10 @@ pub struct Config {
     pub(crate) native_reads: bool,
     #[serde(default)]
     pub(crate) native_write_tenants: Vec<String>,
+    /// Object changes opened on those tenants, one exact `object.action` each. Closed by default: a tenant alone
+    /// opens the inactive ATH creation and Case comments only.
+    #[serde(default)]
+    pub(crate) native_change_actions: Vec<String>,
     pub(crate) openssl: PathBuf,
     /// The single-owner channel. Central deployments, which serve members only, leave it out.
     #[serde(default)]
@@ -434,6 +438,13 @@ impl Config {
         {
             return Err(invalid("native_write_tenants requires exact tenant IDs"));
         }
+        if self
+            .native_change_actions
+            .iter()
+            .any(|a| !crate::native::CHANGE_ACTIONS.contains(&a.as_str()))
+        {
+            return Err(invalid("native_change_actions names an unknown change"));
+        }
         if !self.listen.ip().is_loopback()
             || !(1..=2_147_483_647).contains(&self.idle_ms)
             || self
@@ -714,6 +725,29 @@ mod tests {
             .unwrap()
             .client_metadata
             .is_none());
+    }
+
+    #[test]
+    fn native_change_actions_are_exact_and_default_closed() {
+        assert!(serde_json::from_value::<Config>(base())
+            .unwrap()
+            .native_change_actions
+            .is_empty());
+        for (actions, valid) in [
+            (json!([]), true),
+            (json!(["ath.edit", "case.tags"]), true),
+            (json!(["ath.*"]), false),
+            (json!(["ath"]), false),
+            (json!(["query.run"]), false),
+            (json!("ath.edit"), false),
+        ] {
+            let mut v = base();
+            v["native_change_actions"] = actions;
+            assert_eq!(
+                serde_json::from_value::<Config>(v).is_ok_and(|c| c.validate().is_ok()),
+                valid
+            );
+        }
     }
 
     #[test]

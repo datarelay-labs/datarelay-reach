@@ -99,6 +99,7 @@ pub(crate) struct Settings {
     pub headless: bool,
     pub native_reads: bool,
     pub native_write_tenants: Vec<String>,
+    pub native_change_actions: Vec<String>,
     /// Saved sign-ins older than this are dropped (the Node `sessionState.maxAgeMs`).
     pub session_max_age_ms: u64,
     /// An open, signed-in session is saved this often while it runs (the Node `sessionState.periodicMs`).
@@ -1648,6 +1649,14 @@ impl Workers {
             })
         };
         let operation = call.operation;
+        // Core names this operation itself. It is never text from a caller or a page.
+        let native = matches!(operation.as_str(), "native_read" | "native_effect").then(|| {
+            call.input["operation"]
+                .as_str()
+                .unwrap_or("unknown")
+                .to_owned()
+        });
+        let page = call.page.clone();
         let args = json!({"pageId": call.page, "input": call.input});
         let deadline_ms = call.deadline_ms;
         let outcome = tokio::task::spawn_blocking(move || {
@@ -1679,6 +1688,17 @@ impl Workers {
         .unwrap_or(PageOutcome::Gone);
         forward.abort();
         control.touch();
+        // The browser can still look signed in here: a refused native identity stays refused until the next sign-in.
+        if let (Some(native), PageOutcome::Done { body, .. } | PageOutcome::Bare(body)) =
+            (native, &outcome)
+        {
+            if body["status"] == "AUTH_REQUIRED" {
+                crate::observe::event(
+                    "native_sign_in_refused",
+                    &[("operation", &native), ("page", &page)],
+                );
+            }
+        }
         outcome
     }
 

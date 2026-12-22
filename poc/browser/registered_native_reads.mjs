@@ -10,6 +10,7 @@ import {collectNativeEvents} from "../native-api/collector.mjs";
 import {socReadRegistry,reportWindows,splitReportWindow,summarizeEventWindows,retainedTimeline,summarizeCasePages} from "../native-api/soc_reads.mjs";
 import {athReadRegistry} from "../native-api/ath_reads.mjs";
 import {inactiveAthBody,savedQueryCreateBody,selectedAthAlert,selectedAthBody} from "./planned_body_permit.mjs";
+import {changeInput,changeNeeds,changeOperation,changePlan,changeReconcile,changeRecovery,changeWitnessed,deriveChange,objectChangePage} from "./object_change.mjs";
 import {compileCreationQuery,verifyCreationQuery,compileHistoricalQuery} from "../native-api/query_creation_profiles.mjs";
 
 const {createAthReadEngine,createQueryReadEngine,createSocReadEngine}=composeReadEngines(Ajv);
@@ -428,6 +429,7 @@ function manualInput(m){
  return plain(m)&&Reflect.ownKeys(m).length===3&&identifier(m.id)&&hex(m.definition_revision)&&typeof m.expected_name==="string"&&m.expected_name.trim()&&m.expected_name===m.expected_name.trim()&&Buffer.byteLength(m.expected_name)<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(m.expected_name)?Object.freeze(structuredClone(m)):null;
 }
 const failure=new Set(["AUTH_REQUIRED","UNSUPPORTED_BUILD","OPERATION_UNAVAILABLE_ON_BUILD","FORBIDDEN","CONFLICT","NOT_OBSERVED","REVISION_CHANGED","INVALID_INPUT","UPSTREAM_ERROR"]);
+const changeFailure=new Set([...failure,"LIMIT_EXCEEDED","UNCHANGED","IN_USE","MUST_BE_INACTIVE","DEFINITION_UNSUPPORTED"]);
 function scheduleInput(value,recovery){
  const edit=plain(value)&&Object.hasOwn(value,"expected_definition");
  const keys=["id","name","query_id","interval_minutes","minimum_hits","expected_minutes",...(edit?["expected_definition"]:[]),...(recovery?["query_revision"]:[])];
@@ -483,8 +485,9 @@ async function runExactEffect(page,{url,method="PUT",bodyJson,live,signal,run}){
   // Consume synchronously before any await. Never grant a second attempt.
   let exact=false;
   try{exact=armed&&!admitted&&!signal?.aborted&&live()&&target&&requestMethod===method&&
-    headers[markerHeader]===marker&&headers["content-type"]==="application/json"&&
-    request.frame()===page.mainFrame()&&request.postDataBuffer()?.equals(Buffer.from(bodyJson));}catch{}
+    headers[markerHeader]===marker&&request.frame()===page.mainFrame()&&(bodyJson===null?
+     headers["content-type"]===undefined&&request.postDataBuffer()===null:
+     headers["content-type"]==="application/json"&&request.postDataBuffer()?.equals(Buffer.from(bodyJson)));}catch{}
   if(!exact){await route.abort().catch(()=>{});return;}
   admitted=true;
   try{
@@ -1013,6 +1016,10 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
      !watchlistName(wp.name)||!watchlistType(wp.type)||!Number.isSafeInteger(wp.value_count)||wp.value_count<1||wp.value_count>2000||
      ![wp.desired_revision,wp.identity_binding,wp.registry_revision].every(hex)||!nativeScope(wp)))return fail("INVALID_INPUT");
   }
+  // Object changes: Node derives the request from the observed object, Core derives it once more.
+  const change=input.operation===changePlan?changeInput(input.parameters):null;
+  const changed=input.operation===changeReconcile?changeRecovery(input.parameters):null;
+  if([changePlan,changeReconcile].includes(input.operation)&&!change&&!changed)return fail("INVALID_INPUT");
   const internal=input.operation===planOperation||input.operation===recoveryOperation;
   const admission=input.operation==="internal.soc.admission.verify";
   const workTenant=admission||input.operation==="internal.work.tenant.verify";
@@ -1047,7 +1054,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const manual=input.operation===manualPlanOperation;
   const m=input.parameters;
   if(manual&&!manualInput(m))return fail("INVALID_INPUT");
-  if(!workTenant&&!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!sensor&&!logSource&&!profile&&!connector&&!receiver&&!detection&&!enrichment&&!traffic&&!ingestion&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  if(!change&&!changed&&!workTenant&&!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!sensor&&!logSource&&!profile&&!connector&&!receiver&&!detection&&!enrichment&&!traffic&&!ingestion&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
@@ -1061,12 +1068,35 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const selectedAth=creation==="ath.definition.create"&&Object.hasOwn(creationParameters,"selected_tenant_id")||
     reconcile==="ath.definition.create"&&Object.hasOwn(reconciliation.parameters,"selected_tenant_id");
   const request=active.request={denied:null,scopedAlertRead,requiresAllEffects:admission||
-    !(workTenant||athRead||socRead||selectedAth||input.operation===profileInspect)||
+    !(workTenant||athRead||socRead||selectedAth||change||changed||input.operation===profileInspect)||
     ["internal.ath.lifecycle","internal.ath.selected_lifecycle"].includes(input.operation)};
-  if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan||input.operation===logSourcePlan||input.operation===profilePlan||input.operation===connectorPlan||input.operation===receiverPlan||input.operation===detectionPlan||input.operation===enrichmentPlan||input.operation===trafficPlan)active.plan=null;
+  if(change||input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan||input.operation===logSourcePlan||input.operation===profilePlan||input.operation===connectorPlan||input.operation===receiverPlan||input.operation===detectionPlan||input.operation===enrichmentPlan||input.operation===trafficPlan)active.plan=null;
   try{
    let result;
-   if(workTenant)result=await active.bound.inspectTenantCandidate(input.parameters);
+   if(change||changed){
+    if(changed&&(changed.scope.identity_binding!==active.pin||changed.scope.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const p=change??changed.change,id=changed?.assigned_id??p.id;
+    const value=await page.evaluate(objectChangePage,{origin,expected:account,binding:active.pin,approvedBuilds,change:p,effect:null,
+      needs:change?changeNeeds(p):{name:null,query_id:null,run:p.action==="run",...(p.action==="run"?{after:changed.run}:{})},
+      lookup:id===undefined?null:{id,assigned:changed?.assigned_id!=null}});
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    const d=value?.data;
+    if(value?.status!=="OK")return fail(changeFailure.has(value?.status)?value.status:"UPSTREAM_ERROR");
+    if(!nativeScope(d)||d.tenant_id!==p.selected_tenant_id||changed&&(d.build_revision!==changed.scope.build_revision||d.organization_id!==changed.scope.organization_id))
+     return fail("REVISION_CHANGED");
+    if(changed)result=changeWitnessed(changed,d)?{status:"OK",data:structuredClone(input.parameters)}:fail("NOT_OBSERVED");
+    else{
+     const derived=deriveChange(p,d,account);
+     if(derived.status!=="OK")return fail(changeFailure.has(derived.status)?derived.status:"UPSTREAM_ERROR");
+     const {status:_,...plan}=derived,{absent:__,...context}=d.context;
+     const data={...plan,body_json:JSON.stringify(plan.body),before:d.before,aux:d.aux,context,build_revision:d.build_revision,tenant_id:d.tenant_id,
+      organization_id:d.organization_id,identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision};
+     if(Buffer.byteLength(JSON.stringify({parameters:p,evidence:data}))>65536)return fail("LIMIT_EXCEEDED");
+     result={status:"NATIVE_PLAN",data};
+    }
+   }
+   else if(workTenant)result=await active.bound.inspectTenantCandidate(input.parameters);
    else if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
    else if(socRead)result=await active.socReads.execute(input.operation,input.parameters,socReadRegistry.revision);
    else if(sensor){
@@ -1469,6 +1499,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     // supersedes it; recovery and public previews never create a grant.
     active.plan={operation:scheduleOperation,parameters:structuredClone(inspection.parameters),data:structuredClone(result.data)};
    }
+   if(change&&result.status==="NATIVE_PLAN")active.plan={operation:changeOperation,parameters:structuredClone(change),data:structuredClone(result.data)};
    if(input.operation===trafficPlan&&result.status==="NATIVE_PLAN")active.plan={operation:trafficOperation,parameters:structuredClone(tp),data:structuredClone(result.data)};
    if(input.operation===enrichmentPlan&&result.status==="NATIVE_PLAN")active.plan={operation:enrichmentOperation,parameters:structuredClone(ep),data:structuredClone(result.data)};
    if(input.operation===detectionPlan&&result.status==="NATIVE_PLAN")active.plan={operation:detectionOperation,parameters:structuredClone(dp),data:structuredClone(result.data)};
@@ -1491,7 +1522,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
  }
  // Private Core IPC only; never reachable from execute()/native_read.
  async function executeEffect(page,input,signal){
-  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===scheduleOperation||input.operation===manualOperation||input.operation===renameOperation||input.operation===commentOperation||input.operation===watchlistOperation||input.operation===sensorOperation||input.operation===logSourceOperation||input.operation===profileOperation||input.operation===connectorOperation||input.operation===receiverOperation||input.operation===detectionOperation||input.operation===enrichmentOperation||input.operation===trafficOperation||creationPath(input.operation))||
+  if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===changeOperation||input.operation===scheduleOperation||input.operation===manualOperation||input.operation===renameOperation||input.operation===commentOperation||input.operation===watchlistOperation||input.operation===sensorOperation||input.operation===logSourceOperation||input.operation===profileOperation||input.operation===connectorOperation||input.operation===receiverOperation||input.operation===detectionOperation||input.operation===enrichmentOperation||input.operation===trafficOperation||creationPath(input.operation))||
      !Object.hasOwn(input,"parameters")||!Object.hasOwn(input,"plan"))return fail("INVALID_INPUT");
   const creation=creationPath(input.operation);
   const manual=input.operation===manualOperation;
@@ -1506,7 +1537,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const detection=input.operation===detectionOperation;
   const enrichment=input.operation===enrichmentOperation;
   const traffic=input.operation===trafficOperation;
-  const parametersInput=traffic?trafficInput(input.parameters):enrichment?enrichmentInput(input.parameters):detection?detectionInput(input.parameters):receiver?receiverInput(input.parameters):connector?connectorInput(input.parameters):profile?profileInput(input.parameters):logSource?logSourceInput(input.parameters):sensor?(sensorInput(input.parameters)?structuredClone(input.parameters):null):watchlist?watchlistInput(input.parameters):comment?commentInput(input.parameters):rename?renameInput(input.parameters):manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
+  const change=input.operation===changeOperation;
+  const parametersInput=change?changeInput(input.parameters):traffic?trafficInput(input.parameters):enrichment?enrichmentInput(input.parameters):detection?detectionInput(input.parameters):receiver?receiverInput(input.parameters):connector?connectorInput(input.parameters):profile?profileInput(input.parameters):logSource?logSourceInput(input.parameters):sensor?(sensorInput(input.parameters)?structuredClone(input.parameters):null):watchlist?watchlistInput(input.parameters):comment?commentInput(input.parameters):rename?renameInput(input.parameters):manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
   if(!parametersInput||!plain(input.plan))return fail("INVALID_INPUT");
   const active=current;
   const live=()=>current===active&&active?.page===page&&active.live()&&phase()==="AI";
@@ -1517,13 +1549,20 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   if(!planned||planned.operation!==input.operation||!isDeepStrictEqual(planned.parameters,parametersInput)||
      // An ATH with an action does not fit the worker channel twice, so Core names
      // the exact cached plan by digest. Every other effect still repeats its plan.
-     !(input.operation==="ath.definition.create"&&Object.hasOwn(parametersInput,"selected_tenant_id")?
+     !(change||input.operation==="ath.definition.create"&&Object.hasOwn(parametersInput,"selected_tenant_id")?
        Reflect.ownKeys(input.plan).length===1&&input.plan.sha256===inventoryDigest(planned.data):
        isDeepStrictEqual(planned.data,input.plan)))return fail("CONFLICT");
   active.plan=null;busy=true;
   try{
    if((await active.bound.status()).authenticated!==true||!live()||signal?.aborted)return fail("AUTH_REQUIRED");
    const data=planned.data,parameters=planned.parameters;
+   if(change){
+    const {method,path,definition_revision,desired_revision,build_revision,tenant_id,organization_id}=data,body_json=data.body===null?null:data.body_json;
+    return await runExactEffect(page,{url:origin+path,method,bodyJson:body_json,live,signal,
+      run:marker=>page.evaluate(objectChangePage,{origin,expected:account,binding:active.pin,approvedBuilds,change:parameters,needs:changeNeeds(parameters),
+        lookup:parameters.id===undefined?null:{id:parameters.id,assigned:false},
+        effect:{marker,method,path,body_json,scope:{definition_revision,desired_revision,build_revision,tenant_id,organization_id}}})});
+   }
    if(traffic){
     const {definition_revision,desired_revision,build_revision,tenant_id,organization_id}=data;
     const scope={definition_revision,desired_revision,build_revision,tenant_id,organization_id};
