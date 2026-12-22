@@ -8732,6 +8732,9 @@ async fn public_fixture(
         let sent = u64::from(!unwritable);
         assert_eq!(read(output), json!({"writes":sent,"rows":sent}));
         if mode == "normal" {
+            // A creation receipt is never a change receipt and the other way round.
+            let cross = json!({"plan":pair(&plan["data"]["plan"])});
+            assert_eq!(execute("change.apply", cross).await["status"], "FORBIDDEN");
             // The created ATH through its whole life. Every step is one planned request and one positive readback.
             let id = "c".repeat(24);
             let change = |action: &str, more: Value| {
@@ -8860,9 +8863,49 @@ async fn public_fixture(
                 .await["status"],
                 "UNCHANGED"
             );
-            // A creation receipt is never a change receipt and the other way round.
-            let cross = json!({"plan":pair(&plan["data"]["plan"])});
-            assert_eq!(execute("change.apply", cross).await["status"], "FORBIDDEN");
+            // A new Alert type is named by the product's reply, and one nothing uses can go again.
+            for (n, (p, present)) in [
+                (
+                    json!({"object":"alert_type","action":"create","name":"Reach lab type","stage":"Exploration",
+                        "tactic":"Discovery","technique":"Application Window Discovery"}),
+                    true,
+                ),
+                (
+                    json!({"object":"alert_type","action":"delete","id":"custom_reach_lab"}),
+                    false,
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let plan = execute("change.plan", p.clone()).await;
+                assert_eq!(plan["status"], "OK", "{p} {plan}");
+                let v = execute(
+                    "change.apply",
+                    json!({"plan":pair(&plan["data"]["plan"])}),
+                )
+                .await;
+                assert_eq!(v["status"], "OK", "{p} {v}");
+                assert_eq!(v["data"]["readback"], "VERIFIED");
+                if present {
+                    assert_eq!(v["data"]["assigned_id"], "custom_reach_lab");
+                    assert_eq!(execute("change.plan", p).await["status"], "CONFLICT");
+                }
+                writeln!(stdin, "type-change-count").unwrap();
+                assert_eq!(read(output), json!({"changes":n + 1,"present":present}));
+            }
+            // Confirmed plans give their slots back: one session applies more changes than it can hold files.
+            for n in 0..18 {
+                let status = if n % 2 == 0 { "Ignored" } else { "New" };
+                let plan = execute(
+                    "change.plan",
+                    alert(json!({"action":"status","status":status})),
+                )
+                .await;
+                assert_eq!(plan["status"], "OK", "{n} {plan}");
+                let v = execute("change.apply", json!({"plan":pair(&plan["data"]["plan"])})).await;
+                assert_eq!(v["status"], "OK", "{n} {v}");
+            }
         }
     }
     if mode == "normal" {

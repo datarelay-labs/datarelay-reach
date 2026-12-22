@@ -107,7 +107,7 @@ ATH inventory, detail and lifecycle and `soc.original_reference` remain availabl
 |---|---|
 | `ath.create.plan` | `name`, `query_id`, `interval_minutes`, `minimum_hits` and `alert` (`type`, `fidelity`, `severity`). Returns a plan receipt and preview. No POST |
 | `ath.create` | A `plan` receipt creates one inactive ATH playbook at most once and reads it back. Only `recover_only: true` requests read-only reconciliation |
-| `change.plan` | `object` (`ath`, `query`, `case`, `alert`), `action` and their fields. Returns a plan receipt with the object before and after. No write |
+| `change.plan` | `object` (`ath`, `query`, `case`, `alert`, `alert_type`), `action` and their fields. Returns a plan receipt with the object before and after. No write |
 | `change.apply` | A `plan` receipt sends that one request at most once and reads the object back. `recover_only: true` only reads |
 | `soc.case.list` | Bounded selected Case list |
 | `soc.case.inventory` | Case `id`, associated Alerts and relation revision |
@@ -159,6 +159,7 @@ the Automation list before anything else, because the playbook may exist.
 | `query` | `create`, `edit`, `clone`, `delete` |
 | `case` | `tags` (add, remove) |
 | `alert` | `status` (`New`, `In Progress`, `Ignored`, `Closed`), `tag` (add or remove one) |
+| `alert_type` | `create`, `delete` |
 
 `native_write_tenants` alone never opens a change. The Core setting
 `native_change_actions` lists each one by its exact name, for example
@@ -189,6 +190,12 @@ the Core from starting. A closed change can still be planned, with
   product's bulk route, never the whole record, so another analyst's change to
   another field stays. The product can show the change a moment later. The
   readback looks again for about eight seconds and never sends again.
+- A new Custom Alert Type belongs to the one selected tenant. Its stage, tactic
+  and technique have to belong together in the product's own list, and its name
+  has to be free. The answer's `assigned_id` is the type name that an ATH uses.
+  It has no key fields. When the product deletes a type it also edits or
+  deletes the playbooks that use it, so Reach deletes only an unused one
+  (`IN_USE`).
 - PoC APAC admits none of these until its build approval lists them. There
   `ath.create` is the only admitted effect.
 

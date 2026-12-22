@@ -16,6 +16,8 @@ const ath=(action,more={})=>({...scope,object:"ath",action,id:athId,...more});
 const query=(action,more={})=>({...scope,object:"query",action,id:"query-1",...more});
 const alertIndex="aella-ser-2026.12.22-"+tenant,alertId="0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-"+Buffer.from(alertIndex).toString("base64");
 const alert=(action,more={})=>({...scope,object:"alert",action,id:alertId,index:alertIndex,...more});
+const newType={...scope,object:"alert_type",action:"create",name:"Reach lab type",stage:"Exploration",tactic:"Discovery",technique:"Application Window Discovery",description:"lab"};
+const dropType={...scope,object:"alert_type",action:"delete",id:"custom_old"};
 const vectors=new Map();
 
 async function world(t,{build="1d34e22e",origin=aio}={}){
@@ -29,6 +31,8 @@ async function world(t,{build="1d34e22e",origin=aio}={}){
   queries:["query-1","query-2"].map(id=>({id,type:"query",cust_id:tenant,name:"Q "+id,conditions,data:{description:"d"},
    metadata:{lookups:[],data_source:["aella-ser-*"],is_expensive:false,time_range:{type:"relative",period:"24h"},query:"{cached}"},
    in_use_ath:id==="query-1"?[{name:own.name}]:[],in_use_chart:[],in_use_correlation:[],in_use_report:[]})),
+  types:{custom_old:{name:"custom_old",display_name:"Old type",cust_id:tenant,tenants:[tenant],tenant_grps:[],key_fields:[],
+   xdr_event:{xdr_killchain_stage:"Exploration",tactic:{name:"Discovery",id:"TA0007"},technique:{name:"Application Window Discovery",id:"T1010"},scope:"",tags:["Custom"],description:""}}},usedBy:{delete:[],edit:[]},
   // `lag` reads still answer from before a write, as a search index does.
   alert:{tenantid:tenant,event_status:"New",event_tags:[{tag:"keep"},{tag:"old"}],comments:[{comment:"an analyst's note"}],event_score:61},stale:null,lag:0,refused:false,
   kase:{_id:caseId,cust_id:tenant,name:"Case 1",tags:["old","keep"],score:10,size:2}};
@@ -41,6 +45,12 @@ async function world(t,{build="1d34e22e",origin=aio}={}){
    assert.deepEqual(must,[{term:{"tenantid.keyword":tenant}},{term:{_index:alertIndex}},{ids:{values:[must[2].ids.values[0]]}}]);
    return Response.json({data:{timed_out:false,_shards:{failed:0},hits:{hits:must[2].ids.values[0]===alertId?[{_id:alertId,_index:alertIndex,_source:source}]:[]}}});
   }
+  if(options.method==="GET"&&path==="/api/custom_security_event_name_check")
+   return Response.json({data:{exists:Object.values(w.types).some(x=>x.display_name===decodeURIComponent(url.split("=")[1]))}});
+  if(url==="/api/xdr/killchains")return Response.json({data:{mitre_version:"v8",xdr_version:"v1",killchain:{Exploration:{tactics:{Discovery:{id:"TA0007",techniques:{"Application Window Discovery":{id:"T1010"}}},
+   "Recon":{id:"XTA1",scope:"XDR",techniques:{"Lab":{id:"XT1"}}}}},Propagation:{tactics:{}}}}});
+  if(options.method==="GET"&&path.startsWith("/api/custom_security_events/delete_check/"))return Response.json({data:w.usedBy});
+  if(options.method==="GET"&&path.startsWith("/api/custom_security_events/")){const d=w.types[path.split("/").at(-1)];return d?Response.json({data:d}):Response.json({},{status:404});}
   if(options.method!=="GET"){
    const body=options.body===undefined?null:JSON.parse(options.body);
    w.sent.push({method:options.method,url,body,headers:options.headers});
@@ -54,6 +64,8 @@ async function world(t,{build="1d34e22e",origin=aio}={}){
     return Response.json({data:{errors:false,items:[{update:{status:200}}]}});
    }
    const row=w.rows.find(r=>path==="/api/alert_watchers/"+encodeURIComponent(r.id)),q=w.queries.find(r=>path==="/api/queries/"+r.id);
+   if(path==="/api/custom_security_events"){const d=w.afterWrite({...body,name:"custom_reach_lab_type"});w.types[d.name]=d;return Response.json({data:w.answerId?d:{}});}
+   if(path.startsWith("/api/custom_security_events/")&&scoped){delete w.types[path.split("/").at(-1)];return Response.json({data:reply});}
    if(options.method==="DELETE"){if(row)w.rows=w.rows.filter(r=>r!==row);if(q)w.queries=w.queries.filter(r=>r!==q);}
    else if(path.startsWith("/api/alert_watchers/run_playbook/")){
     w.history={run_id:"run-"+w.sent.length,start_ts:(w.history?.start_ts??0)+w.runAfter};reply={status:200,response:"Rule triggered successfully."};
@@ -132,13 +144,15 @@ const cases={
  "tag a Case":[{...scope,object:"case",action:"tags",id:caseId,add:["new"],remove:["old"]},"PUT","/api/cases/"+caseId],
  "set an Alert status":[alert("status",{status:"Closed"}),"POST","/api/events/update_batch"],
  "tag an Alert":[alert("tag",{add:"a new tag"}),"POST","/api/events/update_batch"],
+ "create an Alert type":[newType,"POST","/api/custom_security_events"],
+ "delete an unused Alert type":[dropType,"DELETE","/api/custom_security_events/custom_old?cust_id="+tenant],
  "untag an Alert":[alert("tag",{remove:"old"}),"POST","/api/events/update_batch"],
 };
 for(const [label,[parameters,method,url]] of Object.entries(cases))
 test("one exact request and a matching readback: "+label,async t=>{
  const w=await world(t),creates=["create","clone"].includes(parameters.action);
  const {plan,effect,back}=await w.apply(parameters);
- assert.deepEqual(effect,creates?made(parameters.object==="ath"?"new-ath":"new-query"):done);
+ assert.deepEqual(effect,creates?made({ath:"new-ath",query:"new-query",alert_type:"custom_reach_lab_type"}[parameters.object]):done);
  assert.equal(back.status,"OK",JSON.stringify(back));
  assert.deepEqual(w.sent.map(s=>[s.method,s.url]),[[method,url]]);
  assert.deepEqual(w.sent[0].body,plan.data.body);
@@ -194,6 +208,14 @@ test("refusals come before any request",async t=>{
  await refuse({...scope,object:"case",action:"tags",id:caseId,remove:["absent"]},"NOT_OBSERVED");
  await refuse({...scope,object:"case",action:"tags",id:caseId,add:["keep"]},"UNCHANGED");
  await refuse({...scope,object:"case",action:"tags",id:caseId,add:["x"]},"FORBIDDEN",w=>{w.kase.cust_id=other;});
+ await refuse({...newType,name:"Old type"},"CONFLICT");
+ await refuse({...newType,stage:"Propagation"},"NOT_OBSERVED");
+ await refuse({...newType,technique:"constructor"},"NOT_OBSERVED");
+ for(const list of ["delete","edit"])await refuse(dropType,"IN_USE",w=>{w.usedBy={delete:[],edit:[],[list]:[{name:"p"}]};});
+ await refuse(dropType,"FORBIDDEN",w=>{w.types.custom_old.cust_id="all-tenants";});
+ await refuse(dropType,"FORBIDDEN",w=>{w.types.custom_old.cust_id=other;});
+ await refuse(dropType,"DEFINITION_UNSUPPORTED",w=>{w.types.custom_old.built_in=true;});
+ await refuse({...dropType,id:"custom_gone"},"NOT_OBSERVED");
  await refuse(alert("status",{status:"New"}),"UNCHANGED");
  await refuse(alert("tag",{add:"keep"}),"UNCHANGED");
  await refuse(alert("tag",{remove:"absent"}),"NOT_OBSERVED");
@@ -219,6 +241,7 @@ test("a change of the object, or a run, after the plan stops the request",async 
   [query("delete",{id:"query-2"}),w=>{w.queries[1]={...w.queries[1],in_use_report:[{name:"r"}]};}],
   [{...scope,object:"case",action:"tags",id:caseId,add:["x"]},w=>{w.kase={...w.kase,tags:["other"]};}],
   [alert("status",{status:"Closed"}),w=>{w.alert={...w.alert,event_status:"Ignored"};}],
+  [dropType,w=>{w.usedBy={delete:[{name:"p"}],edit:[]};}],
   [alert("tag",{add:"x"}),w=>{w.alert={...w.alert,event_tags:[]};}]]){
   const w=await world(t),plan=await w.plan(parameters);drift(w);
   assert.deepEqual(await w.effect(parameters,plan),{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:"REVISION_CHANGED"}},JSON.stringify(parameters));
@@ -273,6 +296,17 @@ test("a record refused inside an accepted Alert reply stays unknown",async t=>{
  assert.deepEqual([w.sent.length,w.alert.event_status],[1,"New"]);
 });
 
+test("a new Alert type goes out as the product's own form sends it and is named by the reply only",async t=>{
+ const w=await world(t),p={...newType,tactic:"Recon",technique:"Lab"};
+ assert.equal((await w.apply(p)).back.status,"OK");
+ assert.deepEqual(w.sent[0].body,{display_name:p.name,name:"",cust_id:tenant,tenants:[tenant],tenant_grps:[],key_fields:[],xdr_event:{xdr_killchain_stage:"Exploration",
+  tactic:{name:"Recon",id:"XTA1"},technique:{name:"Lab",id:"XT1"},scope:"XDR",tags:["Custom"],framework_version:"v8",xdr_killchain_version:"v1",description:"lab"}});
+ const x=await world(t);x.answerId=false;
+ assert.equal((await x.effect(newType,await x.plan(newType))).data.evaluator_status,"OUTCOME_UNKNOWN");
+ const y=await world(t);y.afterWrite=d=>({...d,cust_id:"all-tenants"});
+ assert.equal((await y.apply(newType)).back.status,"NOT_OBSERVED");
+});
+
 test("PoC APAC would read the Alert through the route its own page uses, once its approval lists the change",async t=>{
  const w=await world(t,{build:"72c8920",origin:apac});
  const {approved_builds:builds}=JSON.parse(readFileSync(new URL("./operation_catalog.json",import.meta.url),"utf8"));
@@ -319,6 +353,7 @@ test("inputs are closed",()=>{
   ath("edit",{set:{alert:{type:"a-b",fidelity:1,severity:1}}}),ath("clone",{name:" x"}),ath("create"),query("run"),query("enable"),{...ath("enable"),selected_tenant_id:"all-tenants"},
   {...scope,object:"case",action:"tags",id:caseId},{...scope,object:"case",action:"tags",id:caseId,add:["a"],remove:["a"]},{...scope,object:"case",action:"tags",id:caseId,add:[" a"]},
   {...scope,object:"case",action:"delete",id:caseId},
+  {...newType,name:"a-b"},{...newType,name:"x".repeat(76)},{...newType,stage:""},{...newType,description:"x".repeat(251)},{...dropType,id:"brute_force"},{...dropType,action:"edit"},
   alert("status"),alert("status",{status:"Resolved"}),alert("tag"),alert("tag",{add:"x",remove:"y"}),alert("tag",{add:["x"]}),alert("tag",{add:""}),alert("delete"),
   alert("status",{status:"Closed",index:"aella-ser-fixture"}),alert("status",{status:"Closed",index:"aella-ser-2026.12.22-"+other}),alert("status",{status:"Closed",id:"a/b"}),
   alert("status",{status:"Closed",id:alertId.slice(0,-4)+"AAAA"}),query("edit",{set:{conditions:{modifier:"and",conditions:[]}}})])assert.equal(changeInput(bad),null,JSON.stringify(bad));

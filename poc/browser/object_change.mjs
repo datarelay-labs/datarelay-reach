@@ -5,7 +5,7 @@ import {isDeepStrictEqual} from "node:util";
 
 export const changePlan="internal.object.change.plan",changeReconcile="internal.object.change.reconcile",changeOperation="object.definition.change";
 export const changeActions=Object.freeze({ath:Object.freeze(["edit","enable","disable","clone","delete","run"]),
- query:Object.freeze(["create","edit","clone","delete"]),case:Object.freeze(["tags"]),alert:Object.freeze(["status","tag"])});
+ query:Object.freeze(["create","edit","clone","delete"]),case:Object.freeze(["tags"]),alert:Object.freeze(["status","tag"]),alert_type:Object.freeze(["create","delete"])});
 export const alertStatuses=Object.freeze(["New","In Progress","Ignored","Closed"]);
 const creating=p=>p.action==="clone"||p.action==="create";
 
@@ -54,6 +54,9 @@ export function changeInput(p){
  else if(p.object==="alert")valid=alertReference(p.id,p.index,p.selected_tenant_id)&&(p.action==="status"?
   only(p,[...base,"id","index","status"])&&alertStatuses.includes(p.status):
   only(p,[...base,"id","index"],["add","remove"])&&(p.add===undefined)!==(p.remove===undefined)&&tagList([p.add??p.remove]));
+ else if(p.object==="alert_type")valid=p.action==="delete"?only(p,[...base,"id"])&&typeof p.id==="string"&&/^custom_[A-Za-z0-9_-]{1,121}$/u.test(p.id):
+  only(p,[...base,"name","stage","tactic","technique"],["description"])&&typeof p.name==="string"&&/^[A-Za-z0-9][A-Za-z0-9 ]{0,74}$/u.test(p.name)&&p.name===p.name.trim()&&
+  [p.stage,p.tactic,p.technique].every(v=>text(v,128)&&v&&v===v.trim())&&(p.description===undefined||text(p.description,250));
  else if(p.action==="create")valid=only(p,[...base,"name","conditions"],["description"])&&name(p.name)&&changeConditions(p.conditions)&&
   (p.description===undefined||text(p.description,512));
  else{
@@ -134,7 +137,7 @@ const queryBody=(q,tenant)=>({name:q.name,metadata:{lookups:q.lookups,data_sourc
 export function deriveChange(p,snapshot,account){
  try{
   const {before,aux,context}=snapshot,tenant=p.selected_tenant_id,ath=p.object==="ath";
-  const root=ath?"/api/alert_watchers":p.object==="query"?"/api/queries":"/api/cases";
+  const root=ath?"/api/alert_watchers":p.object==="query"?"/api/queries":p.object==="alert_type"?"/api/custom_security_events":"/api/cases";
   const own=before&&before.cust_id===tenant&&(!ath||isDeepStrictEqual(before.tenants,[tenant])&&!before.tenant_grps.length);
   if(p.action!=="create"&&!before)refuse("NOT_OBSERVED");
   // A shared definition can be copied into the tenant. Every other change needs the tenant's own object.
@@ -159,6 +162,18 @@ export function deriveChange(p,snapshot,account){
    }
    if(isDeepStrictEqual(desired,before))refuse("UNCHANGED");
    method="POST";path="/api/events/update_batch";body={action,bulk:"selected-items",data,events:[p.index+"/_doc/"+p.id]};
+  }else if(p.object==="alert_type"){
+   if(p.action==="create"){
+    const c=context.chain,tactic={name:p.tactic,id:c.tactic_id},technique={name:p.technique,id:c.technique_id},description=p.description??"";
+    desired={display_name:p.name,cust_id:tenant,tenants:[tenant],tenant_grps:[],stage:p.stage,tactic,technique,description};
+    method="POST";path=root;
+    body={display_name:p.name,name:"",cust_id:tenant,tenants:[tenant],tenant_grps:[],xdr_event:{xdr_killchain_stage:p.stage,tactic,technique,scope:c.scope,tags:["Custom"],
+     framework_version:c.framework_version,xdr_killchain_version:c.xdr_killchain_version,description},key_fields:[]};
+   }else{
+    // The product edits or deletes every playbook that uses a type it deletes.
+    if(context.in_use)refuse("IN_USE");
+    method="DELETE";path=scoped;desired={deleted:p.id};
+   }
   }else if(p.object==="query"){
    if(p.action==="create"){
     method="POST";path=root;
@@ -207,7 +222,7 @@ export function deriveChange(p,snapshot,account){
  }catch(error){if(error instanceof Refused)return {status:error.status};throw error;}
 }
 // What the page has to look up besides the object itself.
-export const changeNeeds=p=>({name:p.name??p.set?.name??null,query_id:p.set?.query_id??null,run:p.action==="run"});
+export const changeNeeds=p=>({name:p.object==="alert_type"?null:p.name??p.set?.name??null,query_id:p.set?.query_id??null,run:p.action==="run"});
 
 const scopeKeys=["definition_revision","desired_revision","build_revision","tenant_id","organization_id","identity_binding","registry_revision"];
 const validRun=v=>v===null||only(v,["run_id_sha256","start_ts"])&&hex(v.run_id_sha256)&&count(v.start_ts);
@@ -237,8 +252,8 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  const deny=reason=>{throw new Error(reason);};
  const answer=(status,data)=>data===undefined?{status}:{status,data};
  if(location.origin!==origin)return answer("AUTH_REQUIRED");
- const tenant=change.selected_tenant_id,ath=change.object==="ath",kase=change.object==="case",alert=change.object==="alert";
- const root=ath?"/api/alert_watchers":kase?"/api/cases":"/api/queries";
+ const tenant=change.selected_tenant_id,ath=change.object==="ath",kase=change.object==="case",alert=change.object==="alert",type=change.object==="alert_type";
+ const root=ath?"/api/alert_watchers":kase?"/api/cases":type?"/api/custom_security_events":"/api/queries";
  const request=async(path,{method="GET",body=null,marker=null,timeout=8000,max=262144}={})=>{
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
   try{
@@ -344,9 +359,44 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
   const before=alertView(source);
   return before?{status:"OK",before}:{status:"DEFINITION_UNSUPPORTED"};
  };
+ const word=(v,max=128)=>typeof v==="string"&&v.length<=max;
+ const typeView=d=>{
+  const e=d.xdr_event,pair=v=>word(v?.name)&&word(v.id)?{name:v.name,id:v.id}:null,tactic=pair(e?.tactic),technique=pair(e?.technique);
+  if(d.built_in===true||!word(d.display_name)||typeof d.cust_id!=="string"||!strings(d.tenants)||!strings(d.tenant_grps??[])||!word(e?.xdr_killchain_stage)||!tactic||!technique||
+     !word(e.description??"",1024))return null;
+  return {display_name:d.display_name,cust_id:d.cust_id,tenants:d.tenants,tenant_grps:d.tenant_grps??[],stage:e.xdr_killchain_stage,tactic,technique,description:e.description??""};
+ };
+ // A new type needs a free name and a stage, tactic and technique that belong together. An existing one is read by its internal name.
+ const alertType=async context=>{
+  if(lookup===null){
+   const taken=await request("/api/custom_security_event_name_check?display_name="+encodeURIComponent(change.name));
+   if(taken.status!==200||typeof taken.body?.data!=="object"||taken.body.data===null)return {status:taken.status===200?"UPSTREAM_ERROR":failed(taken)};
+   if(taken.body.data.exists)return {status:"CONFLICT"};
+   const r=await request("/api/xdr/killchains",{max:1048576}),d=r.body?.data,at=(o,k)=>o&&typeof o==="object"&&Object.hasOwn(o,k)?o[k]:undefined;
+   if(r.status!==200||!word(d?.mitre_version)||!word(d.xdr_version))return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
+   const tactic=at(at(at(d.killchain,change.stage),"tactics"),change.tactic),technique=at(tactic?.techniques,change.technique);
+   if(!technique)return {status:"NOT_OBSERVED"};
+   if(!word(tactic.id)||!word(technique.id)||!word(tactic.scope??""))return {status:"UPSTREAM_ERROR"};
+   context.chain={tactic_id:tactic.id,technique_id:technique.id,scope:tactic.scope??"",framework_version:d.mitre_version,xdr_killchain_version:d.xdr_version};
+   return {status:"OK",before:null};
+  }
+  const path=root+"/"+encodeURIComponent(lookup.id),r=await request(path),d=r.body?.data;
+  if(r.status===404||r.status===200&&d===null){context.absent=true;return {status:"OK",before:null};}
+  if(r.status!==200||d?.name!==lookup.id)return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
+  if(![tenant,"all-tenants"].includes(d.cust_id)||d.org_id!==undefined&&d.org_id!==organization)return {status:"FORBIDDEN"};
+  const before=typeView(d);
+  if(!before)return {status:"DEFINITION_UNSUPPORTED"};
+  if(change.action==="delete"){
+   const used=await request(root+"/delete_check/"+encodeURIComponent(lookup.id)),u=used.body?.data;
+   if(used.status!==200||![u?.delete??[],u?.edit??[]].every(Array.isArray)||!u)return {status:used.status===200?"UPSTREAM_ERROR":failed(used)};
+   context.in_use=[u.delete,u.edit].some(l=>l?.length>0);
+  }
+  return {status:"OK",before};
+ };
  const observe=async()=>{
   const context={in_use:false,query:null,run:null,absent:false};
   let before=null,aux=null,rows=null;
+  if(type){const r=await alertType(context);return r.status==="OK"?{status:"OK",before:r.before,aux,context,ids:[]}:r;}
   if(!kase&&!alert){const r=await list();if(r.status!=="OK")return r;rows=r.rows;}
   // A creation assigns the logical ID, an existing ATH is named by its storage ID.
   const row=rows&&lookup!==null?rows.find(r=>ath&&!lookup.assigned?r._id===lookup.id:r.id===lookup.id):null;
@@ -416,7 +466,8 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
   if(await identity()!=="OK")return answer("OUTCOME_UNKNOWN");
   if(!["create","clone"].includes(change.action))return answer("OK");
   const valid=id=>typeof id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(id);
-  let id=r.body?.data?.id;
+  let id=type?r.body?.data?.name:r.body?.data?.id;
+  if(type&&!valid(id))return answer("OUTCOME_UNKNOWN");
   if(!valid(id)){
    // The reply may omit the logical ID. The name was absent before, so exactly one new row of this tenant carries it.
    const now=await list(),fresh=now.status==="OK"?now.rows.filter(row=>row.name===change.name&&row.cust_id===tenant&&!seen.ids.includes(row.id)):[];

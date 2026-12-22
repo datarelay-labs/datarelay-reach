@@ -57,7 +57,7 @@ fn valid_id(id: &str) -> bool {
 
 pub(crate) use intent::object_change::preview as change_preview;
 /// Every object change this build can plan. Each one is opened by its own name.
-pub(crate) const CHANGE_ACTIONS: [&str; 13] = [
+pub(crate) const CHANGE_ACTIONS: [&str; 15] = [
     "ath.edit",
     "ath.enable",
     "ath.disable",
@@ -71,6 +71,8 @@ pub(crate) const CHANGE_ACTIONS: [&str; 13] = [
     "case.tags",
     "alert.status",
     "alert.tag",
+    "alert_type.create",
+    "alert_type.delete",
 ];
 pub(super) fn valid_selected_tenant(id: &str) -> bool {
     valid_id(id)

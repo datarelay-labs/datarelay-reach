@@ -1459,6 +1459,117 @@
     "registry_revision": "0075aa0fead0dcae3562191732c9ea6b51d2e538f4fa020db2d9fa65e4ad1a55"
    }
   },
+  "create an Alert type": {
+   "parameters": {
+    "selected_tenant_id": "11111111111111111111111111111111",
+    "object": "alert_type",
+    "action": "create",
+    "name": "Reach lab type",
+    "stage": "Exploration",
+    "tactic": "Discovery",
+    "technique": "Application Window Discovery",
+    "description": "lab"
+   },
+   "data": {
+    "method": "POST",
+    "path": "/api/custom_security_events",
+    "body": {
+     "display_name": "Reach lab type",
+     "name": "",
+     "cust_id": "11111111111111111111111111111111",
+     "tenants": [
+      "11111111111111111111111111111111"
+     ],
+     "tenant_grps": [],
+     "xdr_event": {
+      "xdr_killchain_stage": "Exploration",
+      "tactic": {
+       "name": "Discovery",
+       "id": "TA0007"
+      },
+      "technique": {
+       "name": "Application Window Discovery",
+       "id": "T1010"
+      },
+      "scope": "",
+      "tags": [
+       "Custom"
+      ],
+      "framework_version": "v8",
+      "xdr_killchain_version": "v1",
+      "description": "lab"
+     },
+     "key_fields": []
+    },
+    "definition_revision": "1360f63e667203444ee0230b12584a70c4aab9ee21eeff56f89cb2117ec08c9f",
+    "desired_revision": "1efa2f0778f90e506c29c0e597180ad8275a19cdad83be887ef2cc5bb4db3257",
+    "body_json": "{\"display_name\":\"Reach lab type\",\"name\":\"\",\"cust_id\":\"11111111111111111111111111111111\",\"tenants\":[\"11111111111111111111111111111111\"],\"tenant_grps\":[],\"xdr_event\":{\"xdr_killchain_stage\":\"Exploration\",\"tactic\":{\"name\":\"Discovery\",\"id\":\"TA0007\"},\"technique\":{\"name\":\"Application Window Discovery\",\"id\":\"T1010\"},\"scope\":\"\",\"tags\":[\"Custom\"],\"framework_version\":\"v8\",\"xdr_killchain_version\":\"v1\",\"description\":\"lab\"},\"key_fields\":[]}",
+    "before": null,
+    "aux": null,
+    "context": {
+     "in_use": false,
+     "query": null,
+     "run": null,
+     "chain": {
+      "tactic_id": "TA0007",
+      "technique_id": "T1010",
+      "scope": "",
+      "framework_version": "v8",
+      "xdr_killchain_version": "v1"
+     }
+    },
+    "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
+    "tenant_id": "11111111111111111111111111111111",
+    "organization_id": "org-1",
+    "identity_binding": "a487b4816d343293c8dc2f6ce83bae2cbcff1b669b871857e5fb1d51569dcc76",
+    "registry_revision": "0075aa0fead0dcae3562191732c9ea6b51d2e538f4fa020db2d9fa65e4ad1a55"
+   }
+  },
+  "delete an unused Alert type": {
+   "parameters": {
+    "selected_tenant_id": "11111111111111111111111111111111",
+    "object": "alert_type",
+    "action": "delete",
+    "id": "custom_old"
+   },
+   "data": {
+    "method": "DELETE",
+    "path": "/api/custom_security_events/custom_old?cust_id=11111111111111111111111111111111",
+    "body": null,
+    "definition_revision": "e8a8c5c45b3867a467d8aedfab466206b7901ed8e5b0f09f42555dc7057c3e78",
+    "desired_revision": "ef80669c78f7a3f99a0f0d19f946717fcefcfbebaed42ae3f1cf86a1a9aefd22",
+    "body_json": "null",
+    "before": {
+     "display_name": "Old type",
+     "cust_id": "11111111111111111111111111111111",
+     "tenants": [
+      "11111111111111111111111111111111"
+     ],
+     "tenant_grps": [],
+     "stage": "Exploration",
+     "tactic": {
+      "name": "Discovery",
+      "id": "TA0007"
+     },
+     "technique": {
+      "name": "Application Window Discovery",
+      "id": "T1010"
+     },
+     "description": ""
+    },
+    "aux": null,
+    "context": {
+     "in_use": false,
+     "query": null,
+     "run": null
+    },
+    "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
+    "tenant_id": "11111111111111111111111111111111",
+    "organization_id": "org-1",
+    "identity_binding": "a487b4816d343293c8dc2f6ce83bae2cbcff1b669b871857e5fb1d51569dcc76",
+    "registry_revision": "0075aa0fead0dcae3562191732c9ea6b51d2e538f4fa020db2d9fa65e4ad1a55"
+   }
+  },
   "untag an Alert": {
    "parameters": {
     "selected_tenant_id": "11111111111111111111111111111111",

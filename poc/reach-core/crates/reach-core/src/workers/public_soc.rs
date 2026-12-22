@@ -254,6 +254,20 @@ impl Workers {
         if answer["status"] == "PENDING" {
             return Err("OUTCOME_UNKNOWN");
         }
+        if answer["status"] == "VERIFIED" {
+            // A confirmed plan has served, so its slot may go to a later one. An unknown outcome keeps its plan for
+            // `recover_only`.
+            tokio::task::block_in_place(|| {
+                artifacts.lock().unwrap().read(
+                    receipt.id,
+                    &reach_artifact::ReadOptions {
+                        offset: Some(0),
+                        limit: Some(4 * 1024 * 1024),
+                        defer_delivery: false,
+                    },
+                )
+            });
+        }
         if answer["status"] == "VERIFIED" && change {
             let done = &doc["parameters"];
             let assigned = answer["data"]["id"].clone();

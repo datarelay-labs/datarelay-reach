@@ -38,7 +38,7 @@ const evidenceRefs=tenant=>Array.from({length:caseEvidenceFault==="empty"||caseE
 // Only the explicitly enabled loopback test has a writable Case and an
 // explicit tenant-detail organization witness. All other selected fixtures remain read-only.
 let commentFixture=false,commentWrites=0,commentFault="normal";
-const labAlert={_id:"lab-alert",_index:"aella-ser-2026.12.22-tenant-a",_source:{tenantid:"tenant-a",event_status:"New",event_tags:[{tag:"keep"}]}};let alertChanges=0,alertLate=null;
+const labAlert={_id:"lab-alert",_index:"aella-ser-2026.12.22-tenant-a",_source:{tenantid:"tenant-a",event_status:"New",event_tags:[{tag:"keep"}]}};let alertChanges=0,alertLate=null,labType=null,typeChanges=0;
 const athRows=[];let athWrites=0,athChanges=0,athChangeLost=false,athRun=null;
 let alertReadbackComments;
 const analystNote={_id:"analyst-note",case_id:"case-tenant-a",user:"fixture-analyst",comment:"Existing analyst note"};
@@ -245,6 +245,19 @@ const server=https.createServer({key,cert},async(req,res)=>{
      else{const body=JSON.parse(text);if(body.cust_id!=="tenant-a")return json({},400);athRows[0]={...athRows[0],...body};}
      if(athChangeLost){athChangeLost=false;return json({},503);}
      return json({data:{status:200}});
+   }
+   const types="/api/custom_security_events";
+   if(commentFixture&&req.method==="GET"&&req.url==="/api/custom_security_event_name_check?display_name=Reach%20lab%20type")return json({data:{exists:labType!==null}});
+   if(commentFixture&&req.method==="GET"&&req.url==="/api/xdr/killchains")return json({data:{mitre_version:"v8",xdr_version:"v1",
+     killchain:{Exploration:{tactics:{Discovery:{id:"TA0007",scope:"",techniques:{"Application Window Discovery":{id:"T1010"}}}}}}}});
+   if(commentFixture&&req.method==="GET"&&req.url===types+"/custom_reach_lab")return labType?json({data:labType}):json({},404);
+   if(commentFixture&&req.method==="GET"&&req.url===types+"/delete_check/custom_reach_lab")return json({data:{delete:[],edit:[]}});
+   if(commentFixture&&(req.method==="POST"&&req.url===types||req.method==="DELETE"&&req.url===types+"/custom_reach_lab?cust_id=tenant-a")){
+     selectedEffects++;typeChanges++;
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     if(req.headers["x-isoc-native-effect"]!==undefined)return json({},400);
+     labType=req.method==="DELETE"?null:{...JSON.parse(Buffer.concat(chunks)),name:"custom_reach_lab"};
+     return json({data:labType??{}});
    }
    if(commentFixture&&req.method==="POST"&&req.url==="/api/events/update_batch"){
      selectedEffects++;alertChanges++;
@@ -667,6 +680,7 @@ commands.on("line",line=>{
  if(line==="case-comment-fixture"){commentFixture=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line.startsWith("ath-change-count ")){athChangeLost=line.endsWith("lose");
   process.stdout.write(JSON.stringify({changes:athChanges,active:athRows[0]?.active??false})+"\n");}
+ if(line==="type-change-count")process.stdout.write(JSON.stringify({changes:typeChanges,present:labType!==null})+"\n");
  if(line==="alert-change-count")process.stdout.write(JSON.stringify({changes:alertChanges,status:labAlert._source.event_status,
   tags:labAlert._source.event_tags.map(t=>t.tag)})+"\n");
  if(line==="ath-create-count")process.stdout.write(JSON.stringify({writes:athWrites,rows:athRows.length})+"\n");

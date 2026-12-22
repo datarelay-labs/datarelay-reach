@@ -1993,7 +1993,7 @@ impl NativeIntentKey {
             // A change that makes a new object excludes others by its name, every other change by its object.
             "object.definition.change" => matches!(
                 field(&material, "resource_kind")?,
-                "ath.creation-name" | "query.creation-name"
+                "ath.creation-name" | "query.creation-name" | "alert_type.creation-name"
             ),
             _ => false,
         })

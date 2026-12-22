@@ -196,6 +196,29 @@ pub(crate) fn valid_input(p: &Value) -> bool {
                     _ => false,
                 }
         }
+        (Some("alert_type"), Some("delete")) => {
+            only(p, &with(&["id"]), &[])
+                && p["id"]
+                    .as_str()
+                    .is_some_and(|s| s.len() > 7 && s.starts_with("custom_") && valid_id(s))
+        }
+        (Some("alert_type"), Some("create")) => {
+            only(
+                p,
+                &with(&["name", "stage", "tactic", "technique"]),
+                &["description"],
+            ) && name(&p["name"])
+                && p["name"].as_str().is_some_and(|s| {
+                    s.len() <= 75 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ')
+                })
+                && ["stage", "tactic", "technique"].iter().all(|k| {
+                    text(&p[*k], 128)
+                        && p[*k]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty() && s.trim() == s)
+                })
+                && each(p.get("description"), |v| text(v, 250))
+        }
         (Some("query"), Some("create")) => {
             only(p, &with(&["name", "conditions"]), &["description"])
                 && name(&p["name"])
@@ -262,6 +285,8 @@ pub(super) fn resource_kind(p: &Value) -> &'static str {
         (Some("query"), true) => "query.creation-name",
         (Some("query"), false) => "query.definition",
         (Some("alert"), _) => "alert",
+        (Some("alert_type"), true) => "alert_type.creation-name",
+        (Some("alert_type"), false) => "alert_type.definition",
         _ => "case",
     }
 }
@@ -445,11 +470,29 @@ fn derive(p: &Value, d: &Value, account: &str) -> Option<Derived> {
         "ath" => "/api/alert_watchers",
         "query" => "/api/queries",
         "alert" => "/api/events/update_batch",
+        "alert_type" => "/api/custom_security_events",
         _ => "/api/cases",
     };
     if action == "create" {
         if !before.is_null() || !aux.is_null() {
             return None;
+        }
+        if object == "alert_type" {
+            let c = &context["chain"];
+            let tactic = json!({"name":p["tactic"],"id":c["tactic_id"]});
+            let technique = json!({"name":p["technique"],"id":c["technique_id"]});
+            let description = p.get("description").cloned().unwrap_or(json!(""));
+            return Some(Derived {
+                method: "POST",
+                path: root.into(),
+                body: json!({"display_name":p["name"],"name":"","cust_id":tenant,"tenants":[tenant],"tenant_grps":[],"key_fields":[],
+                    "xdr_event":{"xdr_killchain_stage":p["stage"],"tactic":tactic,"technique":technique,"scope":c["scope"],"tags":["Custom"],
+                        "framework_version":c["framework_version"],"xdr_killchain_version":c["xdr_killchain_version"],"description":description}}),
+                raw_conf: false,
+                before: json!({"absent":p["name"]}),
+                desired: json!({"display_name":p["name"],"cust_id":tenant,"tenants":[tenant],"tenant_grps":[],"stage":p["stage"],
+                    "tactic":tactic,"technique":technique,"description":description}),
+            });
         }
         let desired = json!({"name":p["name"],"cust_id":tenant,"conditions":p["conditions"],"description":p.get("description").cloned().unwrap_or(json!("")),
             "data_source":["aella-ser-*"],"lookups":[],"is_expensive":false,"time_range":{"type":"relative","period":"24h"}});
@@ -554,6 +597,9 @@ fn derive(p: &Value, d: &Value, account: &str) -> Option<Derived> {
             }
             ("PUT", route, query_body(&desired, tenant), desired)
         }
+        ("alert_type", "delete") if context["in_use"] == false => {
+            ("DELETE", scoped, Value::Null, deleted)
+        }
         ("query", "delete") if context["in_use"] == false => {
             ("DELETE", route, Value::Null, deleted)
         }
@@ -628,6 +674,20 @@ fn valid_run(v: &Value) -> bool {
             && v["run_id_sha256"].as_str().is_some_and(revision)
             && count(&v["start_ts"], MAX_SAFE)
 }
+/// Product IDs of the chosen stage, tactic and technique. Only a new Alert type has them.
+fn valid_chain(p: &Value, chain: Option<&Value>) -> bool {
+    const KEYS: [&str; 5] = [
+        "tactic_id",
+        "technique_id",
+        "scope",
+        "framework_version",
+        "xdr_killchain_version",
+    ];
+    if p["object"] != "alert_type" || p["action"] != "create" {
+        return chain.is_none();
+    }
+    chain.is_some_and(|c| only(c, &KEYS, &[]) && KEYS.iter().all(|k| text(&c[*k], 128)))
+}
 /// Fields a request repeats but that never decide what changed.
 fn valid_aux(p: &Value, aux: &Value) -> bool {
     if p["object"] != "ath" {
@@ -673,7 +733,8 @@ pub(super) fn valid_plan(site: &Site, p: &Value, result: &Value) -> bool {
         || result["status"] != "NATIVE_PLAN"
         || !only(d, &keys, &[])
         || !valid_scope(d, &p["selected_tenant_id"])
-        || !only(&d["context"], &["in_use", "query", "run"], &[])
+        || !valid_chain(p, d["context"].get("chain"))
+        || !only(&d["context"], &["in_use", "query", "run"], &["chain"])
         || !d["context"]["in_use"].is_boolean()
         || !valid_aux(p, &d["aux"])
         || !(d["context"]["query"].is_null()
@@ -767,7 +828,7 @@ pub(crate) fn preview(p: &Value, d: &Value) -> Value {
             json!({"name":v["name"],"active":v["active"],"tenants":v["tenants"],"query_ids":v["query_ids"],"schedule":c["trigger"]["schedule"],
                 "alert_types":v["custom_sec_events"],"thresholds":c["actions"].as_object().map(|a| a.values().map(|a| a["condition"].clone()).collect::<Vec<_>>())})
         }
-        Some("case" | "query" | "alert") => v.clone(),
+        Some("case" | "query" | "alert" | "alert_type") => v.clone(),
         _ => Value::Null,
     };
     json!({"object":p["object"],"action":p["action"],"id":p["id"],"method":d["method"],"before":view(&d["before"]),
@@ -900,6 +961,10 @@ mod tests {
             json!({"object":"alert","action":"tag","id":"a","index":"aella-ser-2026.12.22-tenant-a","add":"x","remove":"y"}),
             json!({"object":"alert","action":"tag","id":"a","index":"aella-ser-2026.12.22-tenant-a","add":["x"]}),
             json!({"object":"alert","action":"delete","id":"a","index":"aella-ser-2026.12.22-tenant-a"}),
+            json!({"object":"alert_type","action":"delete","id":"brute_force"}),
+            json!({"object":"alert_type","action":"create","name":"no-dash","stage":"a","tactic":"b","technique":"c"}),
+            json!({"object":"alert_type","action":"create","name":"Lab","stage":"a","tactic":"b"}),
+            json!({"object":"alert_type","action":"edit","id":"custom_lab"}),
         ] {
             assert!(!valid_input(&base(bad.clone())), "{bad}");
         }
