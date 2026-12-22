@@ -190,7 +190,9 @@ test("native and generic login viewers expose the Reach product brand",()=>{
  assert.match(loginHtml,/<span id="brand-name">DataRelay Reach<\/span>/);
  assert.ok(genericLoginHtml.includes("<title>DataRelay Reach · Browser sign-in</title>"));
  assert.ok(genericLoginHtml.includes("<h1>DataRelay Reach · Browser sign-in</h1>"));
- assert.ok(genericLoginHtml.includes('<p id="guidance" lang="ko">대상 사이트 화면에서 직접 로그인하세요. 비밀번호나 인증 코드는 AI 채팅에 입력하지 마세요. 로그인 후 Return control을 누르세요.</p>'));
+ assert.ok(genericLoginHtml.includes('<span id="readiness" role="status"><span id="ready-text">Waiting for the approved page to load.</span> <span id="guidance" lang="ko">대상 사이트 화면에서 직접 로그인하세요. 비밀번호나 인증 코드는 AI 채팅에 입력하지 마세요. 로그인 후 Return control을 누르세요.</span></span>'));
+ assert.doesNotMatch(genericLoginHtml,/<p id="guidance"/);
+ assert.doesNotMatch(loginHtml,/id="guidance"|id="ready-text"/);
  assert.doesNotMatch(loginScriptFor(null,true),/innerHTML/);
 });
 
