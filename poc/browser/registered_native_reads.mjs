@@ -1056,8 +1056,12 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   busy=true;
   // Outer plans and lifecycle inspections may start with ordinary GET leaves.
   // Preserve the build rejection even when a nested engine redacts exceptions.
+  // The selected-tenant ATH has a build approval of its own. The evaluator checks that approval on every step, so the
+  // sign-in checks around it must not ask for a build that admits all effects.
+  const selectedAth=creation==="ath.definition.create"&&Object.hasOwn(creationParameters,"selected_tenant_id")||
+    reconcile==="ath.definition.create"&&Object.hasOwn(reconciliation.parameters,"selected_tenant_id");
   const request=active.request={denied:null,scopedAlertRead,requiresAllEffects:admission||
-    !(workTenant||athRead||socRead||input.operation===profileInspect)||
+    !(workTenant||athRead||socRead||selectedAth||input.operation===profileInspect)||
     ["internal.ath.lifecycle","internal.ath.selected_lifecycle"].includes(input.operation)};
   if(input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan||input.operation===logSourcePlan||input.operation===profilePlan||input.operation===connectorPlan||input.operation===receiverPlan||input.operation===detectionPlan||input.operation===enrichmentPlan||input.operation===trafficPlan)active.plan=null;
   try{

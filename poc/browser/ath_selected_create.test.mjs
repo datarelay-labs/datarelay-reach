@@ -169,6 +169,50 @@ test("PoC APAC admits this one effect and nothing next to it",async t=>{
  assert.equal(globalThis.fetch,actual);
 });
 
+// The whole carrier the Worker uses, not only its last step: every build check it makes on the way counts.
+for(const [build,origin] of [["1d34e22e",aio],["72c8920",apac]])
+test("the carrier plans, creates once and reads back on "+build,async t=>{
+ const {createRegisteredNativeReads}=await import("./registered_native_reads.mjs");
+ const w=world(t,{build,origin}),wire=globalThis.fetch,main={};
+ let handler=null,phase="VERIFYING";
+ t.mock.method(globalThis,"fetch",async(url,options)=>{
+  if(options.method==="GET"||!handler)return wire(url,options);
+  const headers=Object.fromEntries(Object.entries(options.headers).map(([k,v])=>[k.toLowerCase(),v]));
+  let sent=null;
+  await handler({request:()=>({method:()=>options.method,url:()=>origin+url,headers:()=>headers,frame:()=>main,
+    postDataBuffer:()=>Buffer.from(options.body),allHeaders:async()=>({...headers})}),
+   abort:async()=>{},fallback:async change=>{sent=change?.headers??headers;}});
+  if(!sent)throw TypeError("Failed to fetch");
+  return wire(url,{...options,headers:sent});
+ });
+ const page={url:()=>origin,mainFrame:()=>main,evaluate:(fn,input)=>fn(structuredClone(input)),
+  route:async(_,run)=>{handler=run;},unroute:async()=>{handler=null;}};
+ const carrier=createRegisteredNativeReads({origin,account:owner,phase:()=>phase,epoch:()=>1,isPage:p=>p===page});
+ assert.equal(await carrier.attach(page),true);
+ phase="AI";
+ const plan=await carrier.execute(page,{operation:"internal.ath.create.plan",parameters});
+ assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+ assert.deepEqual(w.posts,[]);
+ const sha256=createHash("sha256").update(JSON.stringify(plan.data,(_,v)=>v&&typeof v==="object"&&!Array.isArray(v)?
+  Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)).digest("hex");
+ const effect={operation:"ath.definition.create",parameters,plan:{sha256}};
+ assert.deepEqual(await carrier.executeEffect(page,effect),
+  {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"NATIVE_CREATION_RECEIPT",assigned_id:"new-1"}});
+ assert.deepEqual(await carrier.executeEffect(page,effect),{status:"CONFLICT"});
+ assert.equal(w.posts.length,1);
+ assert.ok(!Object.keys(w.posts[0].headers).some(k=>k.toLowerCase()==="x-isoc-native-effect"));
+ const {body:_,body_json:__,...scope}=plan.data;
+ const back=await carrier.execute(page,{operation:"internal.ath.create.reconcile",parameters:{...parameters,...scope,assigned_id:"new-1"}});
+ assert.equal(back.status,"OK",JSON.stringify(back));
+ // The neighbours stay closed on the read-only build, and nothing else was ever sent.
+ if(build==="72c8920"){
+  const {selected_tenant_id:_a,alert:_b,...plain}=parameters;
+  for(const [operation,p] of [["internal.ath.create.plan",plain],["internal.query.create.plan",{name:"Q",event_type:"x"}]])
+   assert.deepEqual(await carrier.execute(page,{operation,parameters:p}),{status:"OPERATION_UNAVAILABLE_ON_BUILD"},operation);
+ }
+ assert.equal(w.posts.length,1);
+});
+
 test("Node permits only the exact body it can rebuild",()=>{
  const base=JSON.parse(JSON.stringify(parameters));
  assert.equal(selectedAthBody({},base,owner),false);
