@@ -189,6 +189,35 @@ test("APAC scoped GET binds case membership and verified original records and re
     assert.notEqual((await evidence()).status,"OK");
    }
    bodies[record].data._source.orig_id=orig_id;
+   for(const adr of ["aella-adr-2026.12.22-tenant-a","aella-maltrace-2026.12.22-tenant-a"]){
+   const adrPath="/api/getRecord/"+adr+"/"+orig_id;
+   bodies[adrPath]={data:{_id:orig_id,_index:"backing",found:true,_source:{tenantid:tenant,stellar_index_id:adr,private:"raw-body"}}};
+   bodies[record].data._source.orig_index=adr;gets.length=0;
+   const network=await evidence();
+   assert.equal(network.status,"OK",JSON.stringify(network));
+   assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record,adrPath]);
+   assert.deepEqual(network.data.associated_alerts[0].original_record,{orig_index:adr,orig_id,tenantid:tenant,found:true});
+   assert.ok(!JSON.stringify(network).includes("raw-body"));
+   for(const [obj,key,bad] of [[bodies[adrPath].data,"found",false],[bodies[adrPath].data,"_id","other"],
+     [bodies[adrPath].data._source,"tenantid","tenant-b"],[bodies[adrPath].data._source,"stellar_index_id",orig_index]]){
+    const old=obj[key];obj[key]=bad;
+    assert.notEqual((await evidence()).status,"OK");
+    obj[key]=old;
+   }
+   }
+   for(const other of ["aella-ser-2026.12.22-tenant-a","aella-other-2026.12.22-tenant-a","stellar-index-v1-adr-backing-000949"]){
+    bodies[record].data._source.orig_index=other;gets.length=0;
+    const unproven=await evidence();
+    assert.equal(unproven.status,"OK",JSON.stringify(unproven));
+    assert.ok(!Object.hasOwn(unproven.data.associated_alerts[0],"original_record"));
+    assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record]);
+   }
+   for(const bad of ["aella-adr-2026.12.22-tenant-b","aella-maltrace-2026.12.22-tenant-b","aella-syslog-2026.12.22-tenant-b","aella-adr-1619481633025-",null]){
+    bodies[record].data._source.orig_index=bad;gets.length=0;
+    assert.notEqual((await evidence()).status,"OK");
+    assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record]);
+   }
+   bodies[record].data._source.orig_index=orig_index;
    const detail="/api/cases/"+id,refs=bodies[detail+"/alerts"];
    bodies[detail].data.cust_id="tenant-b";
    assert.equal((await evidence()).status,"FORBIDDEN");

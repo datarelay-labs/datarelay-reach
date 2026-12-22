@@ -1088,8 +1088,12 @@ fn original_locator(row: &Value, tenant: &str) -> Value {
             return json!({"alert":alert,"reference_state":"scope_mismatch"});
         }
         let proof = &row["original_record"];
+        let family = proof["orig_index"]
+            .as_str()
+            .and_then(original_index_family)
+            .map_or("syslog", |(family, _)| family);
         return json!({"alert":alert,"reference_state":"observed_locator",
-            "original":{"id":proof["orig_id"],"index":proof["orig_index"],"record_family":"syslog",
+            "original":{"id":proof["orig_id"],"index":proof["orig_index"],"record_family":family,
                         "found":true,"tenantid":tenant}});
     }
     if source.get("correlation_info").is_some() {
@@ -3707,6 +3711,9 @@ mod tests {
         for (key, bad) in [
             ("orig_index", "aella-syslog-2026.12.22-tenant-b"),
             ("orig_index", "aella-syslog-2026.1.01-tenant-a"),
+            ("orig_index", "aella-adr-2026.12.22-tenant-b"),
+            ("orig_index", "aella-ser-2026.12.22-tenant-a"),
+            ("orig_index", "aella-other-2026.12.22-tenant-a"),
             ("orig_id", "../log"),
         ] {
             let mut changed = row.clone();
@@ -3714,6 +3721,25 @@ mod tests {
             changed["original_record"][key] = json!(bad);
             assert!(!super::super::valid_original_record(&changed, tenant));
         }
+        for (prefix, family) in [("adr", "traffic"), ("maltrace", "idps")] {
+            let mut other = row.clone();
+            let index = json!(format!("aella-{prefix}-2026.12.22-tenant-a"));
+            other["source"]["orig_index"] = index.clone();
+            other["original_record"]["orig_index"] = index;
+            let locator = original_locator(&other, tenant);
+            assert_eq!(locator["reference_state"], "observed_locator");
+            assert_eq!(locator["original"]["record_family"], family);
+        }
+        let mut unverified = row.clone();
+        unverified
+            .as_object_mut()
+            .unwrap()
+            .remove("original_record");
+        unverified["source"]["orig_index"] = json!("stellar-index-v1-adr-backing-000949");
+        assert_eq!(
+            original_locator(&unverified, tenant)["reference_state"],
+            "unsupported"
+        );
     }
 
     #[test]

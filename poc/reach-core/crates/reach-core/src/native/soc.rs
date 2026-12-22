@@ -682,7 +682,9 @@ fn valid_original_record(row: &Value, tenant: &str) -> bool {
         && path_id(&proof["orig_id"])
         && path_id(&row["id"])
         && alias(&row["index"], "aella-ser-")
-        && alias(&proof["orig_index"], "aella-syslog-")
+        && ["aella-syslog-", "aella-adr-", "aella-maltrace-"]
+            .iter()
+            .any(|prefix| alias(&proof["orig_index"], prefix))
 }
 
 fn selected_alert_source(p: &Value, d: &Value) -> bool {

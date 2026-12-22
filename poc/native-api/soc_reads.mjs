@@ -68,7 +68,7 @@ const selectedAlertDetail=obj({...alertDetail.properties,selected_tenant_id:id,t
  ["id","index","timestamp","selected_tenant_id","tenantid","execution_authority"]);
 const caseAlert=obj({...selectedAlertDetail.properties,original_record:obj({
  orig_id:{type:"string",pattern:"^[A-Za-z0-9_=-]{1,230}$"},
- orig_index:{type:"string",pattern:"^aella-syslog-[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}-[A-Za-z0-9_-]{1,128}$"},
+ orig_index:{type:"string",pattern:"^aella-(syslog|adr|maltrace)-[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}-[A-Za-z0-9_-]{1,128}$"},
  found:{const:true},tenantid:id})},selectedAlertDetail.required);
 const selectedCaseAlerts=obj({...selectedCaseDetail.properties,
  associated_alerts:{type:"array",maxItems:20,items:caseAlert},
@@ -283,7 +283,7 @@ export function selectedCaseAlertsValid(a,d){
       proof.orig_id!==r.source?.orig_id||proof.orig_index!==r.source?.orig_index||
       ![r.id,proof.orig_id].every(v=>typeof v==="string"&&/^[A-Za-z0-9_=-]{1,230}$/.test(v))||
       /^aella-ser-\d{4}\.\d{2}\.\d{2}-([a-z0-9_-]+)$/.exec(r.index)?.[1]!==tenant||
-      /^aella-syslog-\d{4}\.\d{2}\.\d{2}-([A-Za-z0-9_-]+)$/.exec(proof.orig_index)?.[1]!==tenant)return false;
+      /^aella-(?:syslog|adr|maltrace)-\d{4}\.\d{2}\.\d{2}-([A-Za-z0-9_-]+)$/.exec(proof.orig_index)?.[1]!==tenant)return false;
   }
   const key=r.index+"/"+r.id;
   if(key<=prior||!selectedAlertValid({id:r.id,index:r.index,selected_tenant_id:a.selected_tenant_id,...(a.include_source===true?{include_source:true}:{})},r))return false;
