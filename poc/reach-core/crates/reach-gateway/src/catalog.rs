@@ -204,10 +204,7 @@ pub fn error_contract(status: &str, data: &Value) -> Option<&'static Value> {
     }
     let special = &CATALOG.rest["special"];
     Some(match status {
-        "WRITE_NOT_ENABLED" | "REQUEST_ID_IN_USE" | "DEFINITION_UNSUPPORTED" => {
-            &CATALOG.rest["statuses"]["FORBIDDEN"]
-        }
-        "IN_USE" | "MUST_BE_INACTIVE" => &CATALOG.rest["statuses"]["CONFLICT"],
+        "WRITE_NOT_ENABLED" | "REQUEST_ID_IN_USE" => &CATALOG.rest["statuses"]["FORBIDDEN"],
         "AUTH_REQUIRED" if data["reason"] == "site_registration_required" => &special["register"],
         "FORBIDDEN"
             if data["credential_isolation"] == "unavailable"

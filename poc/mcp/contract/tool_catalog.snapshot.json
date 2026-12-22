@@ -1142,6 +1142,7 @@
       "CONTROL_NOT_READY",
       "CONTROL_UNAVAILABLE",
       "DEADLINE_REACHED",
+      "DEFINITION_UNSUPPORTED",
       "DIALOG_NOT_PENDING",
       "DIALOG_PENDING",
       "DIALOG_UNAVAILABLE",
@@ -1163,9 +1164,11 @@
       "INVALID_DOWNLOAD",
       "INVALID_INPUT",
       "INVALID_OFFSET",
+      "IN_USE",
       "LIMIT_EXCEEDED",
       "LIST_UNAVAILABLE",
       "MISSING",
+      "MUST_BE_INACTIVE",
       "NATIVE_CREATION_RECEIPT",
       "NATIVE_EFFECT_QUIESCED",
       "NATIVE_MANUAL_ACK",
@@ -1244,7 +1247,7 @@
       "UNCHANGED",
       "active"
     ],
-    "contracts_sha256": "b7b32164696ac5cc2e6ef587bc64479cce38780612333471154168dfc1358624"
+    "contracts_sha256": "dd6a8c6d6593c33a66f4143bc941daab115ea4a93e81f58da99ccc1341ac1db4"
   },
   "state_files": {
     "oauth-grants.enc": {
