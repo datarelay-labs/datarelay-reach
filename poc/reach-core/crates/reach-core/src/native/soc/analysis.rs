@@ -1083,6 +1083,19 @@ fn correlation_locator(row: &Value, tenant: &str) -> Value {
 fn original_locator(row: &Value, tenant: &str) -> Value {
     let alert = json!({"id":row["id"],"index":row["index"]});
     let source = &row["source"];
+    if row.get("original_record").is_some() {
+        if !super::valid_original_record(row, tenant) {
+            return json!({"alert":alert,"reference_state":"scope_mismatch"});
+        }
+        let proof = &row["original_record"];
+        let family = proof["orig_index"]
+            .as_str()
+            .and_then(original_index_family)
+            .map_or("syslog", |(family, _)| family);
+        return json!({"alert":alert,"reference_state":"observed_locator",
+            "original":{"id":proof["orig_id"],"index":proof["orig_index"],"record_family":family,
+                        "found":true,"tenantid":tenant}});
+    }
     if source.get("correlation_info").is_some() {
         return correlation_locator(row, tenant);
     }
@@ -3669,6 +3682,66 @@ mod tests {
             .contains("0 of 1 key findings included"));
         assert!(comment["parameters"]["comment"].as_str().unwrap().len() <= 4000);
     }
+    #[test]
+    fn apac_original_record_binds_both_aliases_id_found_and_tenant() {
+        let tenant = "tenant-a";
+        let row = json!({"id":"a","index":"aella-ser-2026.12.22-tenant-a",
+            "source":{"tenantid":tenant,"orig_index":"aella-syslog-2026.12.22-tenant-a","orig_id":"log_1="},
+            "original_record":{"orig_index":"aella-syslog-2026.12.22-tenant-a","orig_id":"log_1=","tenantid":tenant,"found":true}});
+        let locator = original_locator(&row, tenant);
+        assert_eq!(
+            locator["original"],
+            json!({"id":"log_1=","index":"aella-syslog-2026.12.22-tenant-a","record_family":"syslog","found":true,"tenantid":tenant})
+        );
+        for (path, bad) in [
+            ("/original_record/found", json!(false)),
+            ("/original_record/tenantid", json!("tenant-b")),
+            ("/original_record/orig_id", json!("different")),
+            ("/source/tenantid", Value::Null),
+            ("/index", json!("aella-ser-2026.12.22-tenant-b")),
+            ("/id", json!("a/b")),
+        ] {
+            let mut changed = row.clone();
+            *changed.pointer_mut(path).unwrap() = bad;
+            assert_eq!(
+                original_locator(&changed, tenant)["reference_state"],
+                "scope_mismatch"
+            );
+        }
+        for (key, bad) in [
+            ("orig_index", "aella-syslog-2026.12.22-tenant-b"),
+            ("orig_index", "aella-syslog-2026.1.01-tenant-a"),
+            ("orig_index", "aella-adr-2026.12.22-tenant-b"),
+            ("orig_index", "aella-ser-2026.12.22-tenant-a"),
+            ("orig_index", "aella-other-2026.12.22-tenant-a"),
+            ("orig_id", "../log"),
+        ] {
+            let mut changed = row.clone();
+            changed["source"][key] = json!(bad);
+            changed["original_record"][key] = json!(bad);
+            assert!(!super::super::valid_original_record(&changed, tenant));
+        }
+        for (prefix, family) in [("adr", "traffic"), ("maltrace", "idps")] {
+            let mut other = row.clone();
+            let index = json!(format!("aella-{prefix}-2026.12.22-tenant-a"));
+            other["source"]["orig_index"] = index.clone();
+            other["original_record"]["orig_index"] = index;
+            let locator = original_locator(&other, tenant);
+            assert_eq!(locator["reference_state"], "observed_locator");
+            assert_eq!(locator["original"]["record_family"], family);
+        }
+        let mut unverified = row.clone();
+        unverified
+            .as_object_mut()
+            .unwrap()
+            .remove("original_record");
+        unverified["source"]["orig_index"] = json!("stellar-index-v1-adr-backing-000949");
+        assert_eq!(
+            original_locator(&unverified, tenant)["reference_state"],
+            "unsupported"
+        );
+    }
+
     #[test]
     fn original_locator_uses_verified_logical_ser_and_exact_tenant_suffix() {
         let tenant = "11111111111111111111111111111111";
