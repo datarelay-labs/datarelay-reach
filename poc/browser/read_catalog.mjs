@@ -5725,7 +5725,10 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             if(r.status!==200||q?.id!==queryId||q.type!=="query")return {status:"UPSTREAM_ERROR"};
             // Its own query or a shared definition, never another tenant's.
             if(![tenant,"all-tenants"].includes(q.cust_id)||(q.org_id!==undefined&&q.org_id!==org))return {status:"FORBIDDEN"};
-            return {status:"OK",revision:await digest(q)};
+            // The product lists every user of a query inside it, so creating this playbook changes that list. Only what
+            // the query selects may not change between plan, creation and readback.
+            const {in_use_ath,in_use_chart,in_use_correlation,in_use_report,...definition}=q;
+            return {status:"OK",revision:await digest(definition)};
           };
           const start=await confirmed();
           if(start.status!=="OK")return start;

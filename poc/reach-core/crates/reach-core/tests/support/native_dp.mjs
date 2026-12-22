@@ -217,7 +217,8 @@ const server=https.createServer({key,cert},async(req,res)=>{
      return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[row]}}});
    }
    if(commentFixture&&req.method==="GET"&&req.url==="/api/queries/q-ath")
-     return json({data:{id:"q-ath",type:"query",name:"Lab query",cust_id:"tenant-a",conditions:{modifier:"and",conditions:[]}}});
+     return json({data:{id:"q-ath",type:"query",name:"Lab query",cust_id:"tenant-a",conditions:{modifier:"and",conditions:[]},
+       in_use_ath:athRows.map(row=>({name:row.name})),in_use_chart:[],in_use_correlation:[],in_use_report:[]}});
    if(commentFixture&&req.method==="GET"&&req.url==="/api/alert_watchers?cust_id=tenant-a")
      return json({data:[{id:"Shared ATH definition",name:"Shared ATH definition",cust_id:"all-tenants",tenants:["all-tenants"]},...athRows]});
    if(commentFixture&&req.method==="GET"&&req.url==="/api/alert_watchers/ath-created")

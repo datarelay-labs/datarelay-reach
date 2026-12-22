@@ -15,7 +15,8 @@ const op={id:"ath.definition.create",path:"/api/alert_watchers",method:"POST"};
 
 function world(t,{build="1d34e22e",origin=aio}={}){
  const w={build,origin,user,posts:[],paths:[],ownerOrg:org,answerId:true,status:200,mutateSaved:x=>x,
-  query:{id:"query-1",type:"query",cust_id:tenant,name:"Q",conditions:{modifier:"and",conditions:[]}},
+  query:{id:"query-1",type:"query",cust_id:tenant,name:"Q",conditions:{modifier:"and",conditions:[]},
+   in_use_ath:[{name:"Older playbook"}],in_use_chart:[],in_use_correlation:[],in_use_report:[]},
   rows:[{id:"Shared default playbook",name:"Shared default playbook",cust_id:"all-tenants",tenants:["all-tenants"]}]};
  const previous=globalThis.location;
  t.after(()=>{globalThis.location=previous;});
@@ -29,6 +30,8 @@ function world(t,{build="1d34e22e",origin=aio}={}){
    const saved={...b,id:"new-1",_id:"a".repeat(24),org_id:org,recipients:[],custom_sec_events:[alert.type],query_ids:["query-1"],
     created_timestamp:1};
    w.rows.push(w.mutateSaved(saved));
+   // Witnessed on AIO: the product lists the new playbook in its query at once.
+   w.query={...w.query,in_use_ath:[...w.query.in_use_ath,{name:b.name}]};
    return Response.json({data:w.answerId?{id:"new-1"}:{ok:true}});
   }
   if(url==="/auth/build_hash")return Response.json({data:w.build});
@@ -126,6 +129,12 @@ test("tenant, role, organization, query and name evidence come before any plan",
  const drift=world(t),plan=await drift.plan();drift.query={...drift.query,name:"changed"};
  assert.equal((await drift.create(plan)).status,"REVISION_CHANGED");
  assert.deepEqual(drift.posts,[]);
+ // Another user of the query is no change of the query. A changed condition after the creation is.
+ const used=world(t),before=await used.plan();used.query={...used.query,in_use_chart:[{name:"C"}]};
+ assert.equal((await used.create(before)).status,"NATIVE_CREATION_RECEIPT");
+ assert.equal((await used.readback(before)).status,"OK");
+ used.query={...used.query,conditions:{modifier:"or",conditions:[]}};
+ assert.notEqual((await used.readback(before)).status,"OK");
 });
 
 test("input stays closed",async t=>{
