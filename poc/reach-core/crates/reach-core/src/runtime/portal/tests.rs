@@ -420,3 +420,319 @@ async fn team_legacy_and_second_grant_are_bound_to_distinct_epochs() {
     assert!(runtime.member_of(&old).is_none());
     assert_eq!(runtime.member_of(&extra).as_ref(), Some(blue));
 }
+
+#[tokio::test]
+async fn team_upgrade_removal_and_process_restart() {
+    use crate::workers::Saved;
+    use reach_gateway::member::{
+        console::Workspace,
+        team::{Action as Change, Directory, Engine, Role},
+        SignIn,
+    };
+    use std::fs;
+    let refresh_fixture = "x".repeat(43);
+    const CHILD: &str = "REACH_TEAM_RESTART_FIXTURE";
+    let Some(path) = std::env::var_os(CHILD) else {
+        let tmp = tempfile::tempdir().unwrap();
+        for phase in ["legacy", "upgrade", "restart"] {
+            assert!(std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "runtime::portal::tests::team_upgrade_removal_and_process_restart",
+                    "--nocapture"
+                ])
+                .env(CHILD, tmp.path())
+                .env("REACH_TEAM_PHASE", phase)
+                .status()
+                .unwrap()
+                .success());
+        }
+        assert!(tmp.path().join("verified").exists());
+        return;
+    };
+    let root = std::path::Path::new(&path);
+    let phase = std::env::var("REACH_TEAM_PHASE").unwrap();
+    let config = || crate::Config::load(&root.join("core.json")).unwrap();
+    let manifest = root.join("fixture.json");
+    if phase == "legacy" {
+        let p = fixture(root);
+        let settings = &p.workers.settings;
+        assert!(Directory::load(&settings.store).unwrap().teams.is_empty());
+        let grants = GrantStore::new(settings.store.clone(), "portal-test".into())
+            .load()
+            .unwrap()
+            .unwrap();
+        GrantStore::new(settings.store.clone(), "oauth".into())
+            .change(|s| {
+                *s = grants.clone();
+                Ok(())
+            })
+            .unwrap();
+        let grant = &grants.grants[0].id;
+        let w = settings.works.open("alice", grant, "legacy").unwrap();
+        let site = Site {
+            site_id: uuid::Uuid::new_v4(),
+            alias: "fixture".into(),
+            origin: "https://site.example".into(),
+            kind: Kind::Generic,
+            account: None,
+            created: String::new(),
+            updated: String::new(),
+        };
+        settings.registry.add("alice", vec![site.clone()]).unwrap();
+        let id = site.site_id.to_string();
+        save_fixture_login(settings, "alice", &site);
+        let mut live = crate::evidence::tests::session(&Default::default(), "alice");
+        let file = crate::evidence::tests::take(&mut live, 1);
+        assert_eq!(
+            p.workers
+                .evidence()
+                .keep_for(&mut live, "alice", &id, &w.id, &file)
+                .status,
+            "OK"
+        );
+        fs::write(
+            manifest,
+            json!({"grant":grant,"work":w.id,"site":id,"file":file}).to_string(),
+        )
+        .unwrap();
+        return;
+    }
+    let mut data: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    if phase == "upgrade" {
+        let backup = root.join("before");
+        crate::backup_state(&config(), &backup).unwrap();
+        fs::write(
+            root.join("state/metadata/oauth/oauth-grants.enc"),
+            b"damaged",
+        )
+        .unwrap();
+        assert!(crate::assemble(config(), "127.0.0.1:0".parse().unwrap()).is_err());
+        crate::restore_state(&config(), &backup).unwrap();
+    }
+    let app = crate::assemble(config(), "127.0.0.1:0".parse().unwrap()).unwrap();
+    let settings = &app.workers.settings;
+    let store = &settings.store;
+    let auth = &app.auth;
+    let works = &settings.works;
+    let id = data["site"].as_str().unwrap().to_owned();
+    let first = data["work"].as_str().unwrap().to_owned();
+    let grant = data["grant"].as_str().unwrap().to_owned();
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("origin", "https://reach.example".parse().unwrap());
+    let SignIn::Accepted(cookie) =
+        auth.sign_in(&headers, "alice", "fixture-invitation-a-1234567890123456")
+    else {
+        panic!("sign-in")
+    };
+    headers.insert(
+        "cookie",
+        cookie
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
+    let grants = GrantStore::new(store.clone(), "oauth".into());
+    if phase == "upgrade" {
+        assert!(Directory::load(store).unwrap().teams.is_empty());
+        assert!(!auth.admin("alice"));
+        assert_eq!(auth.identify(&headers).as_deref(), Some("alice"));
+        assert_eq!(app.workers.saved_standing("alice", &id), Saved::Usable);
+        assert!(works.peek("alice", &grant, &first).is_ok());
+        let p = MemberPortal {
+            runtime: app.runtime.clone(),
+            workers: app.workers.clone(),
+            enrollment: app.enrollment.clone(),
+        };
+        let actor = Actor {
+            member: "alice".into(),
+            fingerprint: auth.scope_access("alice").unwrap(),
+            cancelled: CancellationToken::new(),
+        };
+        assert_eq!(p.summary(&actor).await.unwrap().grants.len(), 2);
+        let files = p.files(&actor).await.unwrap();
+        assert_eq!(files[0].scope.id, data["file"]);
+        assert_eq!(
+            p.acquire(&actor, &files[0].scope, 0).await.unwrap().mime,
+            "image/png"
+        );
+        let roster = config().roster().unwrap().members;
+        for (m, t, add) in [
+            ("bob", "red", false),
+            ("alice", "red", true),
+            ("alice", "blue", false),
+        ] {
+            Directory::bootstrap(store, &roster, t, m, add)
+                .unwrap()
+                .unwrap();
+        }
+        auth.attach(store.clone()).unwrap();
+        auth.apply_membership_change("bob", "red", "alice", Change::Role(Role::Member))
+            .unwrap();
+        auth.apply_membership_change("bob", "red", "bob", Change::Engine(Engine::Api, false))
+            .unwrap();
+        let blue = auth
+            .global_keys("alice")
+            .into_iter()
+            .find(|k| auth.team_of(k).is_some_and(|x| x.team == "blue"))
+            .unwrap();
+        assert!(!auth.admin("alice") && auth.admin(&blue));
+        assert!(!auth.allows("alice", Engine::Api) && auth.allows(&blue, Engine::Api));
+        let site = settings.registry.list("alice").unwrap().remove(0);
+        settings.registry.add(&blue, vec![site.clone()]).unwrap();
+        save_fixture_login(settings, &blue, &site);
+        let extra =
+            json!({"m":blue,"f":auth.scope_access(&blue).unwrap(),"team":"blue"}).to_string();
+        let second = grants
+            .change(|s| {
+                use sha2::{Digest, Sha256};
+                s.grants[1].extra = Some(extra);
+                let refresh = s
+                    .refresh
+                    .iter_mut()
+                    .find(|r| r.owner == s.grants[1].id)
+                    .unwrap();
+                refresh.digest = format!("{:x}", Sha256::digest(refresh_fixture.as_bytes()));
+                Ok(s.grants[1].id.clone())
+            })
+            .unwrap();
+        let w = works.open(&blue, &second, "blue").unwrap();
+        data["second"] = json!(second);
+        data["other"] = json!(w.id);
+        data["blue"] = json!(blue);
+        // Reload enrollment from the sealed store containing both scopes.
+        let p = MemberPortal {
+            enrollment: Enrollment::new(
+                EnrollmentConfig::new(
+                    Discovery::new("https://reach.example/mcp", false).unwrap(),
+                    CallbackPolicy::new(&[]).unwrap(),
+                ),
+                app.runtime.clone(),
+                Some(grants.clone()),
+            )
+            .unwrap(),
+            ..p
+        };
+        auth.apply_membership_change("bob", "red", "alice", Change::Remove)
+            .unwrap();
+        assert!(app.workers.revoke_scope("alice").await);
+        assert!(p.end_scope("alice").await);
+        assert!(auth.identify(&headers).is_none());
+        assert_eq!(
+            p.acquire(&actor, &files[0].scope, 0).await.err(),
+            Some("EXPIRED")
+        );
+        data["audit"] = json!(Directory::load(store).unwrap().audit);
+        fs::write(&manifest, data.to_string()).unwrap();
+    }
+    let blue = data["blue"].as_str().unwrap();
+    let second = data["second"].as_str().unwrap();
+    if phase == "restart" {
+        assert_eq!(auth.identify(&headers).as_deref(), Some(blue));
+    }
+    assert!(auth.scope_access("alice").is_none());
+    assert!(auth.admin(blue) && auth.allows(blue, Engine::Api));
+    assert!(works.peek("alice", &grant, &first).is_err());
+    assert!(works
+        .peek(blue, second, data["other"].as_str().unwrap())
+        .is_ok());
+    assert_eq!(app.workers.saved_standing("alice", &id), Saved::Absent);
+    assert_eq!(app.workers.saved_standing(blue, &id), Saved::Usable);
+    let snapshot = grants.load().unwrap().unwrap();
+    assert!(!snapshot.grants.iter().any(|g| g.id == grant));
+    let kept = snapshot.grants.iter().find(|g| g.id == second).unwrap();
+    assert_eq!(
+        app.runtime
+            .member_of(kept.extra.as_ref().unwrap())
+            .as_deref(),
+        Some(blue)
+    );
+    assert!(snapshot.refresh.iter().any(|r| r.owner == second));
+    assert_eq!(json!(Directory::load(store).unwrap().audit), data["audit"]);
+    let vault = app.workers.evidence();
+    assert_eq!(vault.owner_items("alice", &id, &first).len(), 1);
+    assert!(vault.owner_items(blue, &id, &first).is_empty());
+    // Storage readability is independent of authorization. An expired console never gets a download.
+    assert!(matches!(
+        vault
+            .peek("alice")
+            .unwrap()
+            .lock()
+            .unwrap()
+            .read(data["file"].as_str().unwrap(), &ReadOptions::default()),
+        ReadOutcome::Data { .. }
+    ));
+    if phase == "restart" {
+        use tower::ServiceExt;
+        // A legitimate red admin supplies valid blue resource IDs under a
+        // legitimate red target. Both refusals must reach the durable audit.
+        let SignIn::Accepted(admin) =
+            auth.sign_in(&headers, "bob", "fixture-invitation-b-1234567890123456")
+        else {
+            panic!("admin sign-in")
+        };
+        let other = works
+            .peek(blue, second, data["other"].as_str().unwrap())
+            .unwrap();
+        for (action, resource, label) in [
+            ("team_end", other.id.as_str(), "end_work"),
+            ("team_disconnect", second, "disconnect"),
+        ] {
+            let request = axum::http::Request::post("/native-login/member/portal")
+                .header("host", "127.0.0.1:0")
+                .header("origin", "https://reach.example")
+                .header("cookie", admin.to_str().unwrap().split(';').next().unwrap())
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(format!(
+                    "action={action}&surface=red&member=bob&id={resource}&generation={}",
+                    other.generation
+                )))
+                .unwrap();
+            let response = app.router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+            let directory = Directory::load(store).unwrap();
+            let last = directory.audit.last().unwrap();
+            assert_eq!(last.team, "red");
+            assert_eq!(last.actor, "bob");
+            assert_eq!(last.action, label);
+            assert_eq!(last.outcome, "refused:Forbidden");
+        }
+        let request=axum::http::Request::post("/token")
+            .header("content-type","application/x-www-form-urlencoded")
+            .body(axum::body::Body::from(format!("grant_type=refresh_token&client_id={}&refresh_token={refresh_fixture}&resource=https%3A%2F%2Freach.example%2Fmcp",kept.client))).unwrap();
+        let response = app.enrollment.router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 65536)
+            .await
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let principal = app
+            .enrollment
+            .authorize_token(payload["access_token"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(principal, second);
+        assert!(works
+            .peek(blue, &principal, data["other"].as_str().unwrap())
+            .is_ok());
+        fs::write(root.join("verified"), b"ok").unwrap();
+    }
+}
+
+fn save_fixture_login(settings: &crate::workers::Settings, owner: &str, site: &Site) {
+    assert!(crate::workers::persist(
+        &settings.store,
+        &settings.state_key,
+        owner,
+        site,
+        json!({
+            "state":{"cookies":[{"name":"session","value":owner,"expires":-1}],"origins":[]},
+            "sessionExpiresAt":crate::now()+3600000
+        })
+    )
+    .unwrap());
+}

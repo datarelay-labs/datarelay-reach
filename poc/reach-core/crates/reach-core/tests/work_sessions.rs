@@ -560,3 +560,38 @@ fn work_sessions_survive_a_reconnect_and_a_core_restart_without_mixing() {
     }
     assert!(after.success(), "scenario after_restart failed");
 }
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn team_stop_access_retires_live_browser_and_grant() {
+    let mut world = boot_members(json!({}), 2);
+    drop(world.core.take());
+    for (team, member, add) in [
+        ("red", "m1", false),
+        ("red", "alice", true),
+        ("blue", "alice", false),
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_reach-core"));
+        cmd.args(["team", "bootstrap", "--config"])
+            .arg(&world.config)
+            .args(["--team", team, "--member", member]);
+        if add {
+            cmd.arg("--add-admin");
+        }
+        assert!(cmd.status().unwrap().success());
+    }
+    world.restart();
+    let admin = sign_in(world.address, "m1");
+    let result = world.driver("team_stop", &[("REACH_TEST_ADMIN", admin)]);
+    assert!(result.success());
+    world.restart();
+    let list = send(
+        world.address,
+        "GET",
+        "/native-login/member/",
+        &world.cookie,
+        "",
+    );
+    status(&list, "200");
+    assert!(!list.contains(&world.site_id));
+}

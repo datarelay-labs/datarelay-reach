@@ -33,13 +33,23 @@ test("status, readiness and stream reconnects preserve the picture and remote vi
   await page.evaluate(()=>window.feed());
   await page.waitForFunction(()=>document.querySelector("#screen").naturalWidth && sizes.length);
   const initial=await page.locator("#screen").boundingBox();
-  await page.evaluate(()=>window.disconnect());
+  await page.evaluate(()=>{
+   window.transitions=[];
+   new MutationObserver(()=>{
+    const {x,y,width,height}=document.querySelector("#screen").getBoundingClientRect();
+    transitions.push({x,y,width,height});
+   }).observe(document.querySelector("#status"),{childList:true,subtree:true,characterData:true});
+   window.disconnect();
+  });
   await page.waitForFunction(()=>document.querySelector("#status").textContent.startsWith("Reconnecting"));
   await page.waitForFunction(()=>document.querySelector("#status").textContent.startsWith("Viewer connected"));
   await page.waitForTimeout(350);
   await page.evaluate(()=>window.feed());
   await page.waitForFunction(()=>!document.querySelector("#status").textContent);
   await page.waitForTimeout(350);
+  const cycle=await page.evaluate(()=>transitions);
+  assert.ok(cycle.length>=3);
+  for(const box of cycle)assert.deepEqual(box,initial);
   const result=await page.evaluate(source=>{
    // Include both branches of the hand-back message and literals from the
    // input, tab, cancel and return handlers, without firing user actions.
@@ -57,7 +67,9 @@ test("status, readiness and stream reconnects preserve the picture and remote vi
      const {x,y,width,height}=document.querySelector("#screen").getBoundingClientRect();
      rects.add(JSON.stringify({x,y,width,height}));ys.push(y);heights.push(stage.clientHeight);
      for(const node of document.querySelectorAll("#state > *")){
-      readable &&= node.getAttribute("role")==="status" && node.clientWidth>=90 &&
+      readable &&= node.getAttribute("role")==="status" &&
+       (node.getAttribute("aria-live")??"polite")==="polite" &&
+       getComputedStyle(node).visibility==="visible" && node.clientHeight>0 && node.clientWidth>=90 &&
        node.scrollWidth<=node.clientWidth && (node.scrollHeight<=node.clientHeight || getComputedStyle(node).overflowY==="auto");
      }
     }
