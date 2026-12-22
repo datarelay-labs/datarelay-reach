@@ -1869,7 +1869,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           const tenant=parameters?.selected_tenant_id;
           const detail="/api/cases/"+parameters?.id;
           const allowed=ref?
-            (ref.family==="ser"||ref.family==="syslog"&&scopedAlertRead==="soc.case.evidence"&&parameters.include_source===true)&&
+            (ref.family==="ser"||["syslog","adr","maltrace"].includes(ref.family)&&scopedAlertRead==="soc.case.evidence"&&parameters.include_source===true)&&
             recordRef(ref.id,ref.index,ref.family)&&url==="/api/getRecord/"+ref.index+"/"+ref.id:
             ["/auth/is_authenticated","/auth/getcurrentuser","/auth/build_hash","/api/tenants?fields=cust_name,cust_id",
              "/api/tenants/"+tenant].includes(url)||op.id==="case.detail"&&(url===detail||url===detail+"/alerts");
@@ -4003,15 +4003,18 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               // The response _index is a backing index, not the requested alias.
               if(result.status!==200||hit?.found!==true||hit._id!==id)return {status:"UPSTREAM_ERROR"};
               if(source?.tenantid!==tenant)return {status:"FORBIDDEN"};
-              if(family==="syslog"&&source.stellar_index_id!==index)return {status:"UPSTREAM_ERROR"};
+              if(family!=="ser"&&source.stellar_index_id!==index)return {status:"UPSTREAM_ERROR"};
               return {status:"OK",source};
             };
             const alert=await getRecord(id,index,"ser");
             if(alert.status!=="OK")return alert;
             row=alert.source;
             if(!Number.isSafeInteger(row.timestamp)||row.timestamp<0)return {status:"UPSTREAM_ERROR"};
-            if(selectedCase&&include_source&&("orig_index" in row||"orig_id" in row)){
-              const original=await getRecord(row.orig_id,row.orig_index,"syslog");
+            // Only the original families proven on this build are looked up. An index
+            // of another form is never requested and carries no original_record proof.
+            const family=/^aella-(syslog|adr|maltrace)-/.exec(row.orig_index)?.[1];
+            if(selectedCase&&include_source&&(family||("orig_index" in row||"orig_id" in row)&&typeof row.orig_index!=="string")){
+              const original=await getRecord(row.orig_id,row.orig_index,family);
               if(original.status!=="OK")return original;
               original_record={orig_index:row.orig_index,orig_id:row.orig_id,found:true,tenantid:tenant};
             }
