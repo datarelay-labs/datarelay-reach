@@ -109,6 +109,22 @@ test("generic sign-in keeps the readiness and the guidance on one line on a desk
  assert.ok(line.stage<=72,"the guidance takes one short line: "+JSON.stringify(line));
 });
 
+// The fixture also shows the tab chooser row.
+for(const [width,height,start,least] of [[393,660,200,300],[393,390,170,170],[360,360,170,140]]){
+ test(`generic sign-in leaves the target screen room at ${width}x${height}`,{timeout:40000},async t=>{
+  const {view}=await viewerFixture(t,{width,height,generic:true,isMobile:true,deviceScaleFactor:2,hasTouch:true});
+  const got=await view.evaluate(()=>{
+   const rect=s=>document.querySelector(s).getBoundingClientRect(),stage=rect("#stage");
+   return {start:stage.y,height:stage.height,title:document.querySelector("#bar h1").textContent,titleWidth:rect("#bar h1").width,
+    inside:["#return","#text","#cancel"].every(s=>rect(s).left>=0&&rect(s).right<=innerWidth&&rect(s).bottom<=innerHeight+1),
+    fits:document.documentElement.scrollWidth<=innerWidth};
+  });
+  console.log("room",width,height,JSON.stringify(got));
+  assert.ok(got.start<=start&&got.height>=least,JSON.stringify(got));
+  assert.deepEqual([got.title,got.inside,got.fits,got.titleWidth<=1],["DataRelay Reach \u00b7 Browser sign-in",true,true,true]);
+ });
+}
+
 const shortOrigin="https://docs.example";
 const longOrigin="https://very-long-subdomain-name.regional-department.example-organization.internal.example.com:8443";
 const worstOrigin="https://"+Array(4).fill("a".repeat(62)).join(".");

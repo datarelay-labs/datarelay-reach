@@ -151,7 +151,8 @@ button, input { font: inherit; padding: .35rem .65rem; }
   #address-toggle { max-width: 6rem; }
   #bar #address-toggle { white-space: normal; }
   #bar h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  #bar:has(#tab-origin) h1 { white-space: normal; }
+  /* The generic title wrapped to four lines on phones. Keep it for screen readers only. */
+  #bar:has(#tab-origin) h1 { position: absolute; width: 1px; height: 1px; flex: none; clip-path: inset(50%); white-space: nowrap; }
   #return { flex: none; margin-left: auto; min-height: 44px; }
   #address { order: 1; flex: 0 0 100%; }
   #target, #tab-origin {
@@ -160,6 +161,15 @@ button, input { font: inherit; padding: .35rem .65rem; }
   }
   #state { order: 2; flex: 0 0 100%; grid-template-columns: minmax(0, 1fr); gap: .2rem; }
   #tab-choices { order: 3; max-width: 100%; }
+}
+/* An open on-screen keyboard leaves a short window: give the target screen what the fixed rows can spare. */
+@media (max-width: 760px) and (max-height: 560px) {
+  #hint { display: none; }
+  #state.stacked > #readiness { block-size: 2lh; }
+  #input { flex-wrap: nowrap; }
+  #input label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #input #text { flex: 1 1 4rem; }
+  #input button { flex: none; white-space: nowrap; }
 }
 `;
 
