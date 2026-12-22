@@ -99,6 +99,7 @@ body { margin: 0; display: flex; flex-direction: column; }
 #state.stacked { display: contents; }
 #state.stacked > #readiness { order: 5; flex: 1 1 100%; min-width: 0; block-size: 2lh; }
 #state.stacked > #status { flex: 1 1 12rem; min-width: 0; }
+@media (min-width: 1240px) { #state.stacked > #readiness { block-size: 1lh; font-size: .75rem; } }
 @media (max-width: 760px) {
   #state.stacked > #readiness { block-size: 4lh; font-size: .78rem; }
   #state.stacked > #status { flex: 1 1 7rem; block-size: 3lh; font-size: .78rem; }
