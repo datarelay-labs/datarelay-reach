@@ -66,8 +66,12 @@ const selectedEventPage=obj({...eventPage.properties,items:{type:"array",maxItem
 const selectedAlertDetail=obj({...alertDetail.properties,selected_tenant_id:id,tenantid:id,execution_authority:unknown,
  source:{type:"object"},source_fidelity:{const:"native_json"}},
  ["id","index","timestamp","selected_tenant_id","tenantid","execution_authority"]);
+const caseAlert=obj({...selectedAlertDetail.properties,original_record:obj({
+ orig_id:{type:"string",pattern:"^[A-Za-z0-9_=-]{1,230}$"},
+ orig_index:{type:"string",pattern:"^aella-syslog-[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}-[A-Za-z0-9_-]{1,128}$"},
+ found:{const:true},tenantid:id})},selectedAlertDetail.required);
 const selectedCaseAlerts=obj({...selectedCaseDetail.properties,
- associated_alerts:{type:"array",maxItems:20,items:selectedAlertDetail},
+ associated_alerts:{type:"array",maxItems:20,items:caseAlert},
  observed_association_count:{...time,maximum:1000},
  association_coverage:{enum:["count_matched","partial"]},offset:{...time,maximum:999},relation_revision:relationRevision,next_offset:{type:["integer","null"],minimum:1,maximum:999},
  snapshot:{const:"non_atomic"},completeness:unknown},
@@ -269,10 +273,18 @@ export function selectedCaseAlertsValid(a,d){
     d.association_coverage!==(d.alert_count===d.associated_alerts.length?"count_matched":"partial"))return false;
  let prior="";
  return d.associated_alerts.every(r=>{
-  if(!exact(r,["id","index","timestamp","selected_tenant_id","tenantid","execution_authority"],["score","severity",...(a.include_source===true?["source","source_fidelity"]:[])])||
+  if(!exact(r,["id","index","timestamp","selected_tenant_id","tenantid","execution_authority"],["score","severity",...(a.include_source===true?["source","source_fidelity","original_record"]:[])])||
      !validSerReference(r.id,r.index)||!Number.isSafeInteger(r.timestamp)||r.timestamp<0||
      r.execution_authority!=="unverified"||["score","severity"].some(k=>Object.hasOwn(r,k)&&
        (!Number.isFinite(r[k])||Math.abs(r[k])>Number.MAX_SAFE_INTEGER)))return false;
+  if(Object.hasOwn(r,"original_record")){
+   const proof=r.original_record,tenant=a.selected_tenant_id;
+   if(!exact(proof,["orig_id","orig_index","found","tenantid"],[])||proof.found!==true||proof.tenantid!==tenant||
+      proof.orig_id!==r.source?.orig_id||proof.orig_index!==r.source?.orig_index||
+      ![r.id,proof.orig_id].every(v=>typeof v==="string"&&/^[A-Za-z0-9_=-]{1,230}$/.test(v))||
+      /^aella-ser-\d{4}\.\d{2}\.\d{2}-([a-z0-9_-]+)$/.exec(r.index)?.[1]!==tenant||
+      /^aella-syslog-\d{4}\.\d{2}\.\d{2}-([A-Za-z0-9_-]+)$/.exec(proof.orig_index)?.[1]!==tenant)return false;
+  }
   const key=r.index+"/"+r.id;
   if(key<=prior||!selectedAlertValid({id:r.id,index:r.index,selected_tenant_id:a.selected_tenant_id,...(a.include_source===true?{include_source:true}:{})},r))return false;
   prior=key;return true;

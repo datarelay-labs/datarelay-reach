@@ -1856,26 +1856,27 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
       }else if(op.id!=="data.enrichment"&&parameters!==null)return {status:"INVALID_INPUT"};
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       let restrictedBuild=false;
-      // Protect nested requests too (e.g. case.detail can resolve alerts via POST).
-      // Compare the actual serialized wire body with an independent, closed
-      // representation. Only readScopedAlert supplies the verified reference.
-      const scopedPost=(url,options,ref)=>{
-        if(!ref||!allowScopedAlert||options.method!=="POST"||url!=="/api/asset_events"||
-           location.origin!==origin||!validSerReference(ref.id,ref.index))return false;
-        const expected={query:{size:1,timeout:"2s",track_total_hits:false,
-          _source:parameters.include_source===true?true:["tenantid","timestamp","score","severity"],
-          query:{constant_score:{filter:{bool:{must:[
-            {term:{"tenantid.keyword":parameters.selected_tenant_id}},
-            {term:{_index:ref.index}},{ids:{values:[ref.id]}}
-          ]}}}}}};
-        const exact=(actual,want)=>actual===want||(
-          want!==null&&typeof want==="object"&&actual!==null&&typeof actual==="object"&&
-          Array.isArray(actual)===Array.isArray(want)&&Object.keys(actual).length===Object.keys(want).length&&
-          Object.keys(want).every(key=>Object.hasOwn(actual,key)&&exact(actual[key],want[key])));
-        try{return exact(JSON.parse(options.body),expected);}catch{return false;}
+      // Keep the final wire check independent of catalog-supplied paths.
+      const recordRef=(id,index,family)=>{
+        if(typeof id!=="string"||!/^[A-Za-z0-9_=-]{1,230}$/.test(id)||typeof index!=="string")return false;
+        const prefix="aella-"+family+"-";
+        return index.startsWith(prefix)&&/^\d{4}\.\d{2}\.\d{2}-/.test(index.slice(prefix.length))&&
+          index.slice(prefix.length+11)===parameters.selected_tenant_id;
       };
-      const fetch=(url,options,ref)=>{
-        if(restrictedBuild&&options.method!=="GET"&&!scopedPost(url,options,ref))throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
+      const fetch=(url,options,ref,expectedPath)=>{
+        if(restrictedBuild&&options.method!=="GET")throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
+        if(restrictedBuild&&(allowScopedAlert||ref||url.startsWith("/api/getRecord/"))){
+          const tenant=parameters?.selected_tenant_id;
+          const detail="/api/cases/"+parameters?.id;
+          const allowed=ref?
+            (ref.family==="ser"||ref.family==="syslog"&&scopedAlertRead==="soc.case.evidence"&&parameters.include_source===true)&&
+            recordRef(ref.id,ref.index,ref.family)&&url==="/api/getRecord/"+ref.index+"/"+ref.id:
+            ["/auth/is_authenticated","/auth/getcurrentuser","/auth/build_hash","/api/tenants?fields=cust_name,cust_id",
+             "/api/tenants/"+tenant].includes(url)||op.id==="case.detail"&&(url===detail||url===detail+"/alerts");
+          if(!allowScopedAlert||!allowed||url!==expectedPath||location.origin!==origin||
+             "body" in options||"headers" in options||options.redirect!=="error"||options.credentials!=="same-origin")
+            throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
+        }
         return globalThis.fetch(url,options);
       };
       const read=async(path,max,body=null,probe=false,ref=null)=>{
@@ -1909,7 +1910,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             (queryCreate!==null&&path==="/api/queries")||
             (caseCreate!==null&&path==="/api/cases")||
             (viewClone!==null&&!viewClone.rename&&path==="/api/view_configs"))?
-            {"X-ISOC-Native-Effect":nativeEffect}:{})},body:JSON.stringify(body)})},ref).catch(error=>{if(probe)throw new Error("Native upstream unavailable");throw error;});
+            {"X-ISOC-Native-Effect":nativeEffect}:{})},body:JSON.stringify(body)})},ref,path).catch(error=>{if(probe)throw new Error("Native upstream unavailable");throw error;});
           if(r.status!==200&&!(createObject&&r.status===201)){
             // Once a status is known, a broken response body cannot change that verdict.
             try{await r.body?.cancel();}catch(error){if(!probe)throw error;}
@@ -1951,9 +1952,10 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
       const [aio,apac]=approvedBuilds??[];
       const unrestricted=hash==="13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72"&&
         aio?.build_sha256===hash&&aio.effects==="all"&&aio.origins.length===0;
-      const policy=apac?.scoped_alert_post;
+      const policy=apac?.scoped_alert_get;
       const allowScopedAlert=strictSocInventory===true&&field==="trusted_binding"&&
-        Object.hasOwn(parameters??{},"selected_tenant_id")&&policy?.path==="/api/asset_events"&&
+        Object.hasOwn(parameters??{},"selected_tenant_id")&&policy?.paths?.length===2&&policy.paths[0]==="/api/cases/{caseId}/alerts"&&
+        policy.paths[1]==="/api/getRecord/{index}/{id}"&&
         policy.operations.includes(scopedAlertRead)&&(
           (scopedAlertRead==="soc.alert.detail"&&op.id==="alert.detail"&&op.method==="POST")||
           (["soc.case.inventory","soc.case.evidence"].includes(scopedAlertRead)&&op.id==="case.detail"&&
@@ -1969,6 +1971,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
       if(!unrestricted&&!approvedReadBuild)throw new Error("Unsupported product build");
       if(approvedReadBuild&&!readOnly)throw new Error("OPERATION_UNAVAILABLE_ON_BUILD");
       restrictedBuild=readOnly;
+      if(restrictedBuild&&allowScopedAlert&&(op.id==="case.detail"?
+        !/^[0-9a-f]{24}$/.test(parameters.id):!recordRef(parameters.id,parameters.index,"ser")))
+        return {status:"INVALID_INPUT"};
       const auth=await read("/auth/is_authenticated",65536,null,identityProbe);
       if(auth.status>=500) throw new Error("Native upstream unavailable");
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
@@ -2038,6 +2043,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           return {status:"OK",rows,seen};
         };
         const selectedRoster=async(tenant=selected,verifyOwner=selectedCase||selectedEvent)=>{
+          if(restrictedBuild&&allowScopedAlert&&(await read("/auth/build_hash",65536)).body?.data!==value)
+            return {status:"UNSUPPORTED_BUILD"};
           const roster=parseRoster(await read("/api/tenants?fields=cust_name,cust_id",262144));
           if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
           if(roster.status!=="OK")return {status:roster.status};
@@ -3892,7 +3899,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           if(rows.length>row.size)return {status:"REVISION_CHANGED"};
           const refs=[],seen=new Set();
           for(const r of rows){
-            if(!validSerReference(r?._id,r?._index))return {status:"UPSTREAM_ERROR"};
+            if(!validSerReference(r?._id,r?._index)||restrictedBuild&&allowScopedAlert&&!recordRef(r._id,r._index,"ser"))return {status:"UPSTREAM_ERROR"};
             if((r.tenantid!==undefined&&r.tenantid!==tenant)||(r.cust_id!==undefined&&r.cust_id!==tenant)||
                (r.org_id!==undefined&&r.org_id!==scopedOrganization))return {status:"FORBIDDEN"};
             const key=r._index+"/"+r._id;
@@ -3983,19 +3990,47 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             return {status:"INVALID_INPUT"};
           const tenant=selectedRead?selected:scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
-          const query={size:1,timeout:"2s",track_total_hits:false,_source:include_source?true:["tenantid","timestamp","score","severity"],
-            query:{constant_score:{filter:{bool:{must:[
-              {term:{"tenantid.keyword":tenant}},{term:{_index:index}},{ids:{values:[id]}}]}}}}};
-          const result=await read("/api/asset_events",262144,{query},false,selectedRead?{id,index}:null),data=result.body?.data,hits=data?.hits?.hits;
-          if(!await sameIdentity()||result.status===401)return {status:"AUTH_REQUIRED"};
-          if(result.status===403)return {status:"FORBIDDEN"};
-          if(result.status!==200||data?.timed_out!==false||data?._shards?.failed!==0||!Array.isArray(hits))
-            return {status:"UPSTREAM_ERROR"};
-          if(hits.length===0)return {status:"NOT_OBSERVED"};
-          const hit=hits[0],row=hit?._source;
-          if(hits.length!==1||hit?._id!==id||hit?._index!==index||!row||
-             !Number.isSafeInteger(row.timestamp)||row.timestamp<0)return {status:"UPSTREAM_ERROR"};
-          if(row.tenantid!==tenant)return {status:"FORBIDDEN"};
+          let row,original_record;
+          if(restrictedBuild){
+            if(!allowScopedAlert||!selectedRead)throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
+            const getRecord=async(id,index,family)=>{
+              if(!recordRef(id,index,family))return {status:"UPSTREAM_ERROR"};
+              const result=await read("/api/getRecord/"+index+"/"+id,262144,null,false,{id,index,family});
+              if(!await sameIdentity()||result.status===401)return {status:"AUTH_REQUIRED"};
+              if(result.status===403)return {status:"FORBIDDEN"};
+              if(result.status===404)return {status:"NOT_OBSERVED"};
+              const hit=result.body?.data,source=hit?._source;
+              // The response _index is a backing index, not the requested alias.
+              if(result.status!==200||hit?.found!==true||hit._id!==id)return {status:"UPSTREAM_ERROR"};
+              if(source?.tenantid!==tenant)return {status:"FORBIDDEN"};
+              if(family==="syslog"&&source.stellar_index_id!==index)return {status:"UPSTREAM_ERROR"};
+              return {status:"OK",source};
+            };
+            const alert=await getRecord(id,index,"ser");
+            if(alert.status!=="OK")return alert;
+            row=alert.source;
+            if(!Number.isSafeInteger(row.timestamp)||row.timestamp<0)return {status:"UPSTREAM_ERROR"};
+            if(selectedCase&&include_source&&("orig_index" in row||"orig_id" in row)){
+              const original=await getRecord(row.orig_id,row.orig_index,"syslog");
+              if(original.status!=="OK")return original;
+              original_record={orig_index:row.orig_index,orig_id:row.orig_id,found:true,tenantid:tenant};
+            }
+          }else{
+            const query={size:1,timeout:"2s",track_total_hits:false,_source:include_source?true:["tenantid","timestamp","score","severity"],
+              query:{constant_score:{filter:{bool:{must:[
+                {term:{"tenantid.keyword":tenant}},{term:{_index:index}},{ids:{values:[id]}}]}}}}};
+            const result=await read("/api/asset_events",262144,{query}),data=result.body?.data,hits=data?.hits?.hits;
+            if(!await sameIdentity()||result.status===401)return {status:"AUTH_REQUIRED"};
+            if(result.status===403)return {status:"FORBIDDEN"};
+            if(result.status!==200||data?.timed_out!==false||data?._shards?.failed!==0||!Array.isArray(hits))
+              return {status:"UPSTREAM_ERROR"};
+            if(hits.length===0)return {status:"NOT_OBSERVED"};
+            const hit=hits[0];
+            row=hit?._source;
+            if(hits.length!==1||hit?._id!==id||hit?._index!==index||!row||
+               !Number.isSafeInteger(row.timestamp)||row.timestamp<0)return {status:"UPSTREAM_ERROR"};
+            if(row.tenantid!==tenant)return {status:"FORBIDDEN"};
+          }
           if(selectedRead){
             const after=await read("/auth/is_authenticated",65536);
             if(after.status!==200||after.body?.isAuthenticated!==true)return {status:"AUTH_REQUIRED"};
@@ -4022,6 +4057,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             };
             if(Object.getPrototypeOf(row)!==Object.prototype||!bounded(row)||
               new TextEncoder().encode(JSON.stringify(row)).length>131072)return {status:"LIMIT_EXCEEDED"};
+            if(original_record)projected.original_record=original_record;
             projected.source=row;
             projected.source_fidelity="native_json";
           }
