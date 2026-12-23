@@ -204,8 +204,9 @@ the Core from starting. A closed change can still be planned, with
   It has no key fields. When the product deletes a type it also edits or
   deletes the playbooks that use it, so Reach deletes only an unused one
   (`IN_USE`).
-- PoC APAC admits none of these until its build approval lists them. There
-  `ath.create` is the only admitted effect.
+- PoC APAC admits only what its build approval lists: `ath.create`, `case.tags`,
+  `alert.status` and `alert.tag`. Every other change answers
+  `OPERATION_UNAVAILABLE_ON_BUILD` there.
 
 | DP field | Case | Alert |
 |---|---|---|

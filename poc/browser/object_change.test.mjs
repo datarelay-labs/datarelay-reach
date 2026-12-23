@@ -362,10 +362,19 @@ test("an accepted creation without an ID is named by the one new row only",async
  }
 });
 
-test("PoC APAC refuses every object change until its build approval lists it",async t=>{
- const w=await world(t,{build:"72c8920",origin:apac});
- for(const [parameters] of Object.values(cases))assert.deepEqual(await w.plan(parameters),{status:"OPERATION_UNAVAILABLE_ON_BUILD"});
- assert.deepEqual(w.sent,[]);
+test("PoC APAC admits the Case tag, Alert status and Alert tag changes and no other",async t=>{
+ const listed=new Set(["case.tags","alert.status","alert.tag"]);
+ for(const [label,[parameters,method,url]] of Object.entries(cases)){
+  const w=await world(t,{build:"72c8920",origin:apac});
+  if(!listed.has(parameters.object+"."+parameters.action)){
+   assert.deepEqual(await w.plan(parameters),{status:"OPERATION_UNAVAILABLE_ON_BUILD"},label);
+   assert.deepEqual(w.sent,[]);
+   continue;
+  }
+  const {plan,effect,back}=await w.apply(parameters);
+  assert.deepEqual([effect,back.status],[done,"OK"],label);
+  assert.deepEqual(w.sent.map(s=>[s.method,s.url,s.body]),[[method,url,plan.data.body]]);
+ }
 });
 
 test("inputs are closed",()=>{
