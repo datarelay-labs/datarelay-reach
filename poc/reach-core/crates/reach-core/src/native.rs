@@ -20,7 +20,7 @@ pub(crate) use soc::{
     load_source_followup, package_from_receipts, read_admitted_analysis, valid_ser_source_batch,
     valid_source_bundle, verify_soc_handoff, writeback_capabilities, AlertCommentObservation,
     AnalysisSource, NativeSourceWitness, SocRead, SourceFollowup, DURABLE_ANALYSIS_REVIEW_LIMIT,
-    INLINE_ANALYSIS_REVIEW_LIMIT, MAX_SER_SOURCE_BATCH,
+    INLINE_ANALYSIS_REVIEW_LIMIT, MAX_SER_SOURCE_BATCH, SOURCES_AT_ONCE,
 };
 
 use crate::{
@@ -379,6 +379,13 @@ pub(crate) fn source(v: &Value) -> Option<AnalysisSource<'_>> {
         sha256: v["sha256"].as_str().filter(|s| valid_revision(s))?,
     })
 }
+/// The ID a plan answered with, in its one canonical spelling.
+pub(crate) fn request_id(v: &Value) -> Option<Uuid> {
+    let text = v.as_str()?;
+    Uuid::parse_str(text)
+        .ok()
+        .filter(|id| !id.is_nil() && id.to_string() == text)
+}
 fn receipt(v: &Value) -> bool {
     v.as_object().is_some_and(|o| o.len() == 2) && source(v).is_some()
 }
@@ -456,7 +463,10 @@ fn operation_input(args: &Value) -> Option<Value> {
         ("soc.case.comment.write", n)
             if n == 2 + usize::from(p.get("recover_only").is_some())
                 && p.get("recover_only").is_none_or(Value::is_boolean)
-                && receipt(&p["plan"]) =>
+                && receipt(&p["plan"])
+                || n == 3
+                    && p["recover_only"] == true
+                    && request_id(&p["request_id"]).is_some() =>
         {
             Some(p.clone())
         }
@@ -468,7 +478,10 @@ fn operation_input(args: &Value) -> Option<Value> {
         ("ath.create" | "change.apply", n)
             if n == 2 + usize::from(p.get("recover_only").is_some())
                 && p.get("recover_only").is_none_or(Value::is_boolean)
-                && receipt(&p["plan"]) =>
+                && receipt(&p["plan"])
+                || n == 3
+                    && p["recover_only"] == true
+                    && request_id(&p["request_id"]).is_some() =>
         {
             Some(p.clone())
         }

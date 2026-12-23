@@ -191,9 +191,43 @@ test("an Alert that joins or changes between the plan and the send stops the sen
   const w=await world(t),p=await w.parameters(),plan=await w.read("internal.soc.case_comment.plan",p);
   assert.equal(plan.status,"NATIVE_PLAN");
   w.change=change;
-  assert.equal((await w.effect(p,plan.data)).status,"REVISION_CHANGED");
+  // Said as proof that nothing left, so the Case is not held by a request that never was.
+  assert.deepEqual(await w.effect(p,plan.data),{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:"REVISION_CHANGED"}});
   assert.deepEqual(w.posts,[]);
  }
+});
+
+test("the sources an analysis cites are read side by side, each with all of its own checks",async t=>{
+ // One after the other, the sources of one analysis took longer than a whole call may.
+ const w=await world(t,{alerts:8,pace:20}),refs=n=>Array.from({length:n},(_,i)=>({id:"alert"+(i+1),index}));
+ const read=(alerts,scoped="soc.alert.detail")=>w.read("internal.soc.selected_alert_sources",{selected_tenant_id:tenant,alerts},scoped);
+ const answer=await read(refs(6));
+ assert.equal(answer.status,"OK",JSON.stringify(answer));
+ assert.equal(w.most,6);
+ assert.deepEqual(answer.data.items.map(row=>row.id),refs(6).map(r=>r.id));
+ const asked=url=>w.paths.filter(([,u])=>u===url).length;
+ const group={open:asked("/auth/is_authenticated"),person:asked("/auth/getcurrentuser"),roster:asked("/api/tenants?fields=cust_name,cust_id")};
+ // The same rows as six single reads, and never fewer checks than those make.
+ w.paths.length=0;
+ for(const [i,ref] of refs(6).entries()){
+  const one=await w.read("internal.soc.selected_alert",{selected_tenant_id:tenant,...ref,include_source:true},"soc.alert.detail");
+  assert.deepEqual(one.data,answer.data.items[i]);
+ }
+ assert.ok(group.person>=asked("/auth/getcurrentuser")&&group.roster>=asked("/api/tenants?fields=cust_name,cust_id"),JSON.stringify(group));
+ // More than six, none, a repeated one, another purpose: refused before anything is read.
+ w.paths.length=0;
+ assert.equal((await read(refs(7))).status,"INVALID_INPUT");
+ assert.equal((await read([])).status,"INVALID_INPUT");
+ assert.equal((await read([refs(1)[0],refs(1)[0]])).status,"INVALID_INPUT");
+ assert.equal((await read(refs(2),"soc.case.inventory")).status,"INVALID_INPUT");
+ assert.ok(!w.paths.some(([,url])=>url.startsWith("/api/getRecord/")));
+ // One of another tenant refuses them all, and nothing is still being read afterwards.
+ w.change=url=>url==="/api/getRecord/"+index+"/alert3"?{data:{_id:"alert3",_index:"backing",found:true,_source:{tenantid:"2".repeat(32),timestamp:1000}}}:null;
+ const refused=await read(refs(6));
+ assert.notEqual(refused.status,"OK");assert.equal(refused.data,undefined);
+ w.done=true;
+ await new Promise(resolve=>setTimeout(resolve,80));
+ assert.equal(w.late,0);assert.equal(w.open,0);
 });
 
 test("one Alert that cannot be read refuses the whole inventory, and nothing is still being read afterwards",async t=>{

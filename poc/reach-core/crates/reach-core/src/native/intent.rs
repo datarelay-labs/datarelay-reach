@@ -838,7 +838,10 @@ impl WritePlan {
                 json!({"operation":"internal.config.watchlist.reconcile","parameters":p.watchlist_witness()?}),
             ),
             Self::CaseComment(p) => {
-                let id = assigned_id.filter(|id| valid_id(id)).ok_or_else(denied)?;
+                // Without an ID the comment is looked for by its author and its exact text.
+                if assigned_id.is_some_and(|id| !valid_id(id)) {
+                    return Err(denied());
+                }
                 let mut parameters = p.parameters.clone();
                 let map = parameters.as_object_mut().ok_or_else(denied)?;
                 for k in [
@@ -851,7 +854,7 @@ impl WritePlan {
                 ] {
                     map.insert(k.into(), p.evidence[k].clone());
                 }
-                map.insert("assigned_id".into(), json!(id));
+                map.insert("assigned_id".into(), json!(assigned_id));
                 Ok(
                     json!({"operation":"internal.soc.case_comment.reconcile","parameters":parameters}),
                 )
@@ -969,13 +972,8 @@ impl WritePlan {
                 Ok(result["data"].clone())
             }
             Self::CaseComment(p) => {
-                let id = assigned_id.filter(|id| valid_id(id)).ok_or_else(denied)?;
                 let d = &p.evidence;
-                let expected = json!({"id":p.parameters["id"],"assigned_id":id,"tenant_id":d["tenant_id"],
-                    "organization_id":d["organization_id"],"build_revision":d["build_revision"],
-                    "analysis_sha256":d["analysis_sha256"],"comments_revision":d["comments_revision"],
-                    "identity_binding":d["identity_binding"],"registry_revision":d["registry_revision"]});
-                if *result != json!({"status":"OK","data":expected}) {
+                if !comment_witness(&p.parameters, d, assigned_id, result) {
                     return Err(denied());
                 }
                 Ok(result["data"].clone())
@@ -1020,6 +1018,10 @@ pub(crate) trait NativeScheduleTransport: Sync {
 /// The time a Case comment needs from its last plan to its readback, on the slowest product witnessed: on PoC APAC, with
 /// 20 Alerts, 20 s were not enough to read the Case, send and hear back (2026-12-23).
 const COMMENT_FINISH: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// How long a request that has been sent may still be followed, whatever is left of the call that sent it. The caller of a
+/// call that runs out is answered in time all the same: this only lets Core learn the outcome instead of dropping it.
+const SENT_FINISH: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// The trusted Core supplies the current site/lease and its existing state key.
 /// A transport failure after the durable boundary must leave the intent pending.
@@ -1790,7 +1792,7 @@ impl ScheduleExecution<'_> {
             .await
     }
     async fn run_kind_scoped(
-        self,
+        mut self,
         transport: &dyn NativeScheduleTransport,
         kind: WriteKind,
         workflow: Option<(Uuid, &Value)>,
@@ -1925,13 +1927,17 @@ impl ScheduleExecution<'_> {
         ) {
             return status("OUTCOME_UNKNOWN");
         }
+        // From here on the request may be with the product. Neither a caller that left nor the rest of its time decides
+        // whether the outcome is learned: what was sent is followed to its end, within a limit of its own.
+        self.bounds.cancellation = tokio_util::sync::CancellationToken::new();
+        self.bounds.deadline = self.bounds.deadline.max(Instant::now() + SENT_FINISH);
         let effect = self.call(transport, "native_effect", plan.effect()).await;
         let Some(effect) = self.exact_body(effect) else {
             return status("PENDING");
         };
         // The page answers with one of these only before it sends anything, and the request gate saw nothing either.
         // That is proof of no effect, so the object is not held by a request that never left.
-        if kind == WriteKind::ObjectChange
+        if matches!(kind, WriteKind::ObjectChange | WriteKind::CaseComment)
             && effect["status"] == "NATIVE_EFFECT_QUIESCED"
             && effect.as_object().is_some_and(|o| o.len() == 2)
             && effect["data"].as_object().is_some_and(|o| o.len() == 2)
@@ -2041,6 +2047,13 @@ impl ScheduleExecution<'_> {
                 };
                 Some(id)
             }
+            // It left, and no usable answer came back. The Case itself is asked whether the comment is there.
+            WritePlan::CaseComment(_)
+                if data.as_object().is_some_and(|o| o.len() == 2)
+                    && data["evaluator_status"] == "OUTCOME_UNKNOWN" =>
+            {
+                None
+            }
             WritePlan::CaseComment(_)
                 if data.as_object().is_some_and(|o| o.len() == 3)
                     && data["evaluator_status"] == "NATIVE_CREATION_RECEIPT" =>
@@ -2106,6 +2119,51 @@ impl ScheduleExecution<'_> {
         self.recover(transport).await
     }
 
+    /// Settle a request by its ID alone. Its plan, its browser and even its Work may be gone: the sealed history still
+    /// holds what was sent. The operation and the tenant the caller names have to be the recorded ones. Never a write.
+    pub(crate) async fn recover_request(
+        self,
+        transport: &dyn NativeScheduleTransport,
+        operation: &str,
+        tenant: &str,
+    ) -> Value {
+        let status = tools::status;
+        match self.ledger.native_receipt(self.key, self.request) {
+            Ok(None) => {}
+            Ok(Some(reach_state::native_intent::TerminalReceipt::Cancelled)) => {
+                return status("CANCELLED")
+            }
+            // Confirmed before. This is that record, not a new look at the product.
+            Ok(Some(reach_state::native_intent::TerminalReceipt::Verified)) => {
+                return match self.ledger.native_creation_receipt(self.key, self.request) {
+                    Ok(Some(id)) => {
+                        json!({"status":"VERIFIED","data":{"id":id,"confirmed":"earlier"}})
+                    }
+                    Ok(None) => json!({"status":"VERIFIED","data":{"confirmed":"earlier"}}),
+                    Err(_) => status("OUTCOME_UNKNOWN"),
+                }
+            }
+            Err(_) => return status("OUTCOME_UNKNOWN"),
+        }
+        let pending = match self.ledger.recover_native(self.key, self.request) {
+            Ok(Some(pending)) => pending,
+            Ok(None) => return status("NOT_OBSERVED"),
+            Err(_) => return status("OUTCOME_UNKNOWN"),
+        };
+        let recorded = match WritePlan::restore(self.site, self.lease, &pending) {
+            Ok(WritePlan::CaseComment(p)) => ("soc.case.comment.write", p.parameters),
+            Ok(WritePlan::ObjectChange(p)) => ("change.apply", p.parameters),
+            Ok(WritePlan::Creation(p)) if valid_selected_ath(&p.parameters) => {
+                ("ath.create", p.parameters)
+            }
+            _ => return status("FORBIDDEN"),
+        };
+        if recorded.0 != operation || recorded.1["selected_tenant_id"] != tenant {
+            return status("FORBIDDEN");
+        }
+        self.recover(transport).await
+    }
+
     /// A separate private recovery path takes only a discovered request ID.
     /// The durable original plan, not new input or a new preflight, is used.
     pub(crate) async fn recover(self, transport: &dyn NativeScheduleTransport) -> Value {
@@ -2141,12 +2199,13 @@ impl ScheduleExecution<'_> {
                 _ => status("PENDING"),
             };
         }
-        if !recovered.quiesced {
-            return status("PENDING");
-        }
         let Ok(plan) = WritePlan::restore(self.site, self.lease, &recovered) else {
             return status("PENDING");
         };
+        // A comment that is there is there, however its browser ended: the ledger still refuses while that browser lives.
+        if !recovered.quiesced && !matches!(&plan, WritePlan::CaseComment(_)) {
+            return status("PENDING");
+        }
         if matches!(&plan, WritePlan::Manual(_)) {
             return manual_ack_status(recovered.manual_ack);
         }
@@ -2181,6 +2240,16 @@ impl ScheduleExecution<'_> {
         let Ok(witness) = plan.witness(&witness, assigned_id) else {
             return status("PENDING");
         };
+        let comment = matches!(plan, WritePlan::CaseComment(_));
+        let found = witness["assigned_id"].as_str().filter(|_| comment);
+        if let (None, Some(id)) = (assigned_id, found) {
+            if !matches!(
+                self.ledger.mark_native_creation_found(self.key, intent, id),
+                Ok(true)
+            ) {
+                return status("PENDING");
+            }
+        }
         let Ok(digest) = self.ledger.evidence_digest(self.key, intent, &witness) else {
             return status("PENDING");
         };
@@ -2188,6 +2257,10 @@ impl ScheduleExecution<'_> {
             return status("PENDING");
         }
         match self.ledger.confirm_native(self.key, intent, &digest) {
+            Ok(Settlement::Verified | Settlement::AlreadyVerified) if comment => {
+                json!({"status":"VERIFIED","data":{"id":found,
+                    "other_comments_unchanged":witness["other_comments_unchanged"]}})
+            }
             Ok(Settlement::Verified | Settlement::AlreadyVerified) => match assigned_id {
                 Some(id) => json!({"status":"VERIFIED","data":{"id":id}}),
                 None => match observed_run {
@@ -4441,6 +4514,19 @@ fn valid_selected_query_review(p: &Value, body: &Value) -> bool {
 
 // Private, exact Case comment input; only trusted Artifact admission can
 // enter the effect executor. This parser alone confers no authority.
+/// The comment as the product shows it: this Case, tenant and person, this analysis, one ID.
+fn comment_witness(p: &Value, d: &Value, assigned_id: Option<&str>, result: &Value) -> bool {
+    let found = &result["data"];
+    found["assigned_id"].as_str().is_some_and(valid_id)
+        && assigned_id.is_none_or(|id| found["assigned_id"] == id)
+        && found["other_comments_unchanged"].is_boolean()
+        && *result
+            == json!({"status":"OK","data":{"id":p["id"],"assigned_id":found["assigned_id"],
+                "tenant_id":p["selected_tenant_id"],"organization_id":d["organization_id"],
+                "analysis_sha256":p["analysis_sha256"],"identity_binding":d["identity_binding"],
+                "other_comments_unchanged":found["other_comments_unchanged"]}})
+}
+
 fn valid_case_comment_input(p: &Value) -> bool {
     let Some(comment) = p["comment"].as_str() else {
         return false;
@@ -4505,7 +4591,7 @@ fn valid_case_comment_reconcile(site: &Site, p: &Value, result: &Value) -> bool 
     eligible(site)
         && valid_case_comment_input(&input)
         && p.as_object().is_some_and(|o| o.len() == 13)
-        && p["assigned_id"].as_str().is_some_and(valid_id)
+        && (p["assigned_id"].is_null() || p["assigned_id"].as_str().is_some_and(valid_id))
         && p["organization_id"]
             .as_str()
             .is_some_and(|s| bounded(s, 256))
@@ -4518,10 +4604,7 @@ fn valid_case_comment_reconcile(site: &Site, p: &Value, result: &Value) -> bool 
         ]
         .iter()
         .all(|k| p[*k].as_str().is_some_and(revision))
-        && *result
-            == json!({"status":"OK","data":{"id":p["id"],"assigned_id":p["assigned_id"],"tenant_id":p["selected_tenant_id"],
-         "organization_id":p["organization_id"],"build_revision":p["build_revision"],"analysis_sha256":p["analysis_sha256"],
-         "comments_revision":p["comments_revision"],"identity_binding":p["identity_binding"],"registry_revision":p["registry_revision"]}})
+        && comment_witness(p, p, p["assigned_id"].as_str(), result)
 }
 
 pub(crate) fn validate_inspection(
@@ -4548,6 +4631,7 @@ pub(crate) fn validate_inspection(
                 | "internal.soc.selected_cases"
                 | "internal.soc.selected_case_inventory"
                 | "internal.soc.selected_alert"
+                | "internal.soc.selected_alert_sources"
                 | "internal.ath.selected_lifecycle"
         )
     ) && body["status"] == "OK"

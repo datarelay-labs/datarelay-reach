@@ -8471,7 +8471,16 @@ async fn public_soc_workflow() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "synthetic loopback DP and Chromium"]
 async fn public_soc_faults() {
-    for mode in ["disabled", "unprovisioned", "mismatch", "lost", "close"] {
+    for mode in ["disabled", "unprovisioned", "mismatch", "lost"] {
+        run_fixture(Fault::PublicSoc(mode)).await;
+    }
+}
+
+/// The browser, or the whole Work, ends while the product still holds the answer to a sent comment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "synthetic loopback DP and Chromium"]
+async fn public_soc_interrupted() {
+    for mode in ["close", "browser"] {
         run_fixture(Fault::PublicSoc(mode)).await;
     }
 }
@@ -8676,7 +8685,7 @@ async fn public_fixture(
     let stdin = fixture.0.stdin.as_mut().unwrap();
     writeln!(stdin, "public-comment {mode}").unwrap();
     assert_eq!(read(output)["ready"], true);
-    if mode != "close" {
+    if !matches!(mode, "close" | "browser") {
         // A person sees the plan first. Planning alone changes nothing.
         let plan = execute("ath.create.plan", lab_ath.clone()).await;
         assert_eq!(plan["status"], "OK", "{plan}");
@@ -9072,7 +9081,7 @@ async fn public_fixture(
     }
     let submit = || execute("soc.case.comment.write", write.clone());
     let (sent, cited) = (dispatches(), 1);
-    let answer = if mode == "close" {
+    let answer = if matches!(mode, "close" | "browser") {
         let runtime = app.runtime.clone();
         let arguments = args("soc.case.comment.write", write.clone());
         let pending = async move {
@@ -9098,9 +9107,23 @@ async fn public_fixture(
         };
         let close = async {
             tokio::task::block_in_place(|| assert_eq!(read(output)["posted"], true));
-            registry
-                .close(&scope.member, &identity.connection, &scope.work)
-                .unwrap();
+            if mode == "close" {
+                registry
+                    .close(&scope.member, &identity.connection, &scope.work)
+                    .unwrap();
+            } else {
+                let worker = workers
+                    .pin_native(scope, site)
+                    .await
+                    .unwrap()
+                    .worker
+                    .clone();
+                assert!(
+                    tokio::task::spawn_blocking(move || worker.close(CloseMode::Immediate))
+                        .await
+                        .unwrap()
+                );
+            }
             writeln!(stdin, "release-comment").unwrap();
         };
         let handle = tokio::spawn(pending);
@@ -9121,14 +9144,156 @@ async fn public_fixture(
         "disabled" | "unprovisioned" => {
             assert_eq!(answer["status"], "WRITE_NOT_ENABLED", "{answer}")
         }
-        "close" => assert_eq!(answer["data"]["reason"], "work_session_ended"),
+        "close" | "browser" => Box::pin(async {
+            let request = plan["data"]["request_id"].clone();
+            if mode == "close" {
+                assert_eq!(answer["data"]["reason"], "work_session_ended");
+            } else {
+                assert_eq!(answer["status"], "OUTCOME_UNKNOWN", "{answer}");
+                assert_eq!(answer["data"]["request_id"], request, "{answer}");
+            }
+            let mut by_id = json!({"request_id":request,"recover_only":true});
+            // Another Work of the same person, as after a new chat. The first one is still open in one of the two cases.
+            let next = registry
+                .open(&scope.member, &identity.connection, "after")
+                .unwrap();
+            assert!(matches!(
+                workers
+                    .open_for_connection(&scope.member, &next.id, site)
+                    .await,
+                SiteActivation::Ready
+            ));
+            let next_page = workers
+                .pages(&scope.member, &next.id, site)
+                .await
+                .unwrap()
+                .remove(0);
+            let elsewhere = |op: &str, mut p: Value| {
+                p["selected_tenant_id"] = json!("tenant-a");
+                let pending = call(
+                    "execute_operation",
+                    json!({"work_session":next.id,"site_id":site,"page_id":next_page,"operation_id":op,"parameters":p}),
+                );
+                async move {
+                    let BindingReply::Status(body) = pending.await else {
+                        panic!("expected status")
+                    };
+                    body
+                }
+            };
+            assert_eq!(
+                elsewhere("work.tenant.verify", json!({})).await["status"],
+                "OK"
+            );
+            if mode == "browser" {
+                // The Work that sent it is open, so it settles its own request. Its browser is opened again first.
+                let refused = elsewhere("soc.case.comment.write", by_id.clone()).await;
+                assert_eq!(refused["status"], "FORBIDDEN", "{refused}");
+                workers
+                    .close_work_site(&scope.member, &scope.work, site)
+                    .await;
+                assert!(matches!(
+                    workers
+                        .open_for_connection(&scope.member, &scope.work, site)
+                        .await,
+                    SiteActivation::Ready
+                ));
+            } else {
+                workers.close_work(&scope.member, &scope.work).await;
+            }
+            let page = if mode == "browser" {
+                workers
+                    .pages(&scope.member, &scope.work, site)
+                    .await
+                    .unwrap()
+                    .remove(0)
+            } else {
+                String::new()
+            };
+            let again = |op: &'static str, mut p: Value| {
+                let next = &elsewhere;
+                let (page, call, scope) = (&page, &call, &scope);
+                async move {
+                    if mode == "close" {
+                        return next(op, p).await;
+                    }
+                    p["selected_tenant_id"] = json!("tenant-a");
+                    let BindingReply::Status(body) = call(
+                        "execute_operation",
+                        json!({"work_session":scope.work,"site_id":site,"page_id":page,"operation_id":op,"parameters":p}),
+                    )
+                    .await
+                    else {
+                        panic!("expected status")
+                    };
+                    body
+                }
+            };
+            if mode == "browser" {
+                assert_eq!(again("work.tenant.verify", json!({})).await["status"], "OK");
+            }
+            // The plan went with the browser that made it. The request ID did not.
+            let mut old = write.clone();
+            old["recover_only"] = json!(true);
+            let gone = again("soc.case.comment.write", old).await;
+            assert_eq!(gone["status"], "ARTIFACT_UNAVAILABLE", "{gone}");
+            // Not there, or there twice: neither is an answer.
+            for (fault, back) in [
+                ("hide-comment", "show-comment"),
+                ("duplicate-comment", "single-comment"),
+            ] {
+                writeln!(stdin, "{fault}").unwrap();
+                read(output);
+                let v = again("soc.case.comment.write", by_id.clone()).await;
+                assert_eq!(v["status"], "OUTCOME_UNKNOWN", "{fault} {v}");
+                assert_eq!(v["data"]["request_id"], request, "{v}");
+                writeln!(stdin, "{back}").unwrap();
+                read(output);
+                if fault == "hide-comment" {
+                    // `show-comment` also adds a later note. Keep the pair under test at its fixed places.
+                    writeln!(stdin, "case-comment-count").unwrap();
+                    assert_eq!(read(output)["comments"].as_array().unwrap().len(), 3);
+                    writeln!(stdin, "single-comment").unwrap();
+                    read(output);
+                }
+            }
+            // The operation has to be the recorded one, and a foreign ID says nothing.
+            let v = again("change.apply", by_id.clone()).await;
+            assert_eq!(v["status"], "FORBIDDEN", "{v}");
+            by_id["request_id"] = json!(Uuid::new_v4());
+            let v = again("soc.case.comment.write", by_id.clone()).await;
+            assert_eq!(v["status"], "NOT_OBSERVED", "{v}");
+            by_id["request_id"] = request;
+            for confirmed in [Value::Null, json!("earlier")] {
+                let v = again("soc.case.comment.write", by_id.clone()).await;
+                assert_eq!(v["status"], "OK", "{v}");
+                assert_eq!(v["data"]["id"], "fixture-ai-comment", "{v}");
+                assert_eq!(v["data"]["readback"], "VERIFIED", "{v}");
+                assert_eq!(v["data"]["confirmed"], confirmed, "{v}");
+            }
+        }).await,
+        // The product answered with an error although it had saved the comment. The Case itself settles it.
+        "lost" => {
+            assert_eq!(answer["status"], "OK", "{answer}");
+            assert_eq!(answer["data"]["id"], "fixture-ai-comment");
+            assert_eq!(answer["data"]["other_comments_unchanged"], true);
+            assert_eq!(submit().await["status"], "REQUEST_ID_IN_USE");
+        }
         _ => {
             assert_eq!(answer["status"], "OUTCOME_UNKNOWN", "{answer}");
+            assert_eq!(answer["data"]["request_id"], plan["data"]["request_id"]);
             assert_eq!(submit().await["status"], "OUTCOME_UNKNOWN");
             let mut recover = write.clone();
             recover["recover_only"] = json!(true);
             let v = execute("soc.case.comment.write", recover).await;
             assert_eq!(v["status"], "OUTCOME_UNKNOWN", "{v}");
+            let by_id = json!({"request_id":plan["data"]["request_id"],"recover_only":true});
+            let v = execute("soc.case.comment.write", by_id.clone()).await;
+            assert_eq!(v["status"], "OUTCOME_UNKNOWN", "{v}");
+            let mut posting = by_id;
+            posting["recover_only"] = json!(false);
+            let v = execute("soc.case.comment.write", posting).await;
+            assert_eq!(v["status"], "INVALID_INPUT", "{v}");
         }
     }
     writeln!(stdin, "case-comment-count").unwrap();

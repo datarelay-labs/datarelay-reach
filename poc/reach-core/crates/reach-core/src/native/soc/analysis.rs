@@ -2062,6 +2062,24 @@ impl NativeSourceWitness {
         json!({"operation":"internal.soc.selected_alert","parameters":{
             "selected_tenant_id":tenant,"id":self.reference.id,"index":self.reference.index,"include_source":true}})
     }
+    /// One read for a few witnesses. The answer is checked for each of them on its own.
+    pub(crate) fn group_input(group: &[Self], tenant: &str) -> Value {
+        let alerts: Vec<Value> = group
+            .iter()
+            .map(|w| json!({"id":w.reference.id,"index":w.reference.index}))
+            .collect();
+        json!({"operation":"internal.soc.selected_alert_sources","parameters":{
+            "selected_tenant_id":tenant,"alerts":alerts}})
+    }
+    pub(crate) fn group_matches(group: &[Self], tenant: &str, result: &Value) -> bool {
+        result["data"]["items"].as_array().is_some_and(|rows| {
+            rows.len() == group.len()
+                && group
+                    .iter()
+                    .zip(rows)
+                    .all(|(w, row)| w.matches(tenant, &json!({"status":"OK","data":row})))
+        })
+    }
     pub(crate) fn matches(&self, tenant: &str, result: &Value) -> bool {
         let input = self.input(tenant);
         valid_result("internal.soc.selected_alert", &input["parameters"], result)

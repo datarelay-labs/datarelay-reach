@@ -125,6 +125,10 @@ export const socReadRegistry=createNativeRegistry([
  spec("internal.soc.selected_case_alerts","Collect bounded verified associated alerts from an exact selected case",caseAlertsInput,selectedCaseAlerts),
  spec("internal.soc.selected_events","Read bounded events using explicit roster selection and row scope",obj({...page,selected_tenant_id:id},["start","end","limit","offset","selected_tenant_id"]),selectedEventPage),
  spec("internal.soc.selected_alert","Read exact SER reference in an explicit selected tenant, optionally including its bounded native JSON source",obj({id:serId,index,selected_tenant_id:id,include_source:{const:true}},["id","index","selected_tenant_id"]),selectedAlertDetail),
+ // The sources an analysis cites are read again before anything is written about them. Six exact references per read.
+ spec("internal.soc.selected_alert_sources","Read a few exact SER references with their bounded native JSON source in an explicit selected tenant",
+   obj({selected_tenant_id:id,alerts:{type:"array",minItems:1,maxItems:6,items:ref}}),
+   obj({selected_tenant_id:id,items:{type:"array",minItems:1,maxItems:6,items:selectedAlertDetail}})),
  spec("internal.soc.selected_asset_context","Read exact asset tags within verified tenant scope, without claiming an event relationship",obj({id:assetId,selected_tenant_id:id}),assetContext),
  spec("internal.soc.selected_collection","Collect bounded selected event pages and derive a retained-row timeline",obj({...window,selected_tenant_id:id},["start","end","selected_tenant_id"]),selectedCollection),
  spec("internal.soc.selected_investigation","Investigate an observed selected case-alert relationship with bounded event evidence",
@@ -338,6 +342,9 @@ export const socReadHandlers=Object.freeze({
  "internal.soc.selected_events":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&events(a,d)&&d.items.every(r=>r.tenantid===a.selected_tenant_id),
    a=>validSelection(a)&&validWindow(a)&&a.offset+a.limit<=500),
  "internal.soc.selected_alert":rule(selectedAlertValid,a=>validSelection(a)&&validSerReference(a.id,a.index)),
+ "internal.soc.selected_alert_sources":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.items.length===a.alerts.length&&
+   d.items.every((row,i)=>selectedAlertValid({...a.alerts[i],selected_tenant_id:a.selected_tenant_id,include_source:true},row)),
+   a=>validSelection(a)&&a.alerts.every(r=>validSerReference(r.id,r.index))&&new Set(a.alerts.map(r=>r.index+"/"+r.id)).size===a.alerts.length),
  "internal.soc.selected_asset_context":rule((a,d)=>d.id===a.id&&d.selected_tenant_id===a.selected_tenant_id&&
    d.tenantid===a.selected_tenant_id&&new Set(d.tags).size===d.tags.length&&d.tags.every(t=>t.trim()&&safeText(t)),
    a=>validSelection(a)&&![".",".."].includes(a.id)),

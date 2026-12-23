@@ -6825,7 +6825,7 @@ for(const role of ["tenant","root"])test("private SOC comment plan validates sco
    return response({data:{cust_id:"tenant-a",org_id:mode==="owner-foreign"||mode==="owner-drift"&&ownerReads>1?"org-b":"org-a"}});
   }
   if(url===detail){caseReads++;return response({data:mode==="foreign"?{...row,cust_id:"tenant-b"}:
-    mode==="foreign-org"?{...row,org_id:"org-b"}:(mode==="no-org"||mode.startsWith("owner-")||role==="root"&&["effect","effect-relation-late","analyst-changed","wrong-author","roster-drift","roster-missing","reconcile-relation-drift","reconcile-relation-late"].includes(mode))?{_id:row._id,cust_id:row.cust_id,status:row.status,severity:row.severity,size:row.size}:
+    mode==="foreign-org"?{...row,org_id:"org-b"}:(mode==="no-org"||mode.startsWith("owner-")||role==="root"&&["effect","effect-relation-late","analyst-changed","wrong-author","roster-drift","roster-missing","reconcile-relation-drift","reconcile-relation-late","twice","missing"].includes(mode))?{_id:row._id,cust_id:row.cust_id,status:row.status,severity:row.severity,size:row.size}:
     mode==="case-drift"&&caseReads>1?{...row,status:"Resolved"}:row});}
   if(url===detail+"/alerts"){
    relationReads++;
@@ -6835,7 +6835,7 @@ for(const role of ["tenant","root"])test("private SOC comment plan validates sco
   if(mode==="hidden")return response({},403);
   if(mode==="duplicate")return response({data:[{...item,comment}]});
   if(mode==="malformed")return response({data:[item,item]});
-  return response({data:[mode==="comment-drift"&&commentReads>1||mode==="analyst-changed"?{...item,comment:"changed"}:item,...(created?[mode==="wrong-author"?{...created,user:"other-user"}:created]:[])]});
+  return response({data:[mode==="comment-drift"&&commentReads>1||mode==="analyst-changed"?{...item,comment:"changed"}:item,...(created&&mode!=="missing"?[mode==="wrong-author"?{...created,user:"other-user"}:created,...(mode==="twice"?[{...created,_id:"second-comment"}]:[])]:[])]});
  };
  try{
   for(const [scenario,status] of [["ok","NATIVE_PLAN"],["foreign","FORBIDDEN"],["hidden","FORBIDDEN"],
@@ -6880,13 +6880,29 @@ for(const role of ["tenant","root"])test("private SOC comment plan validates sco
   assert.deepEqual(await browserRead(effect),{status:"CONFLICT"});assert.equal(writes,1);
   const reconcile={...request,nativeCaseCommentPlan:{...scope,mode:"reconcile",assigned_id:"assigned-comment"}};
   const witness=await browserRead(reconcile);
-  assert.equal(witness.status,"OK");assert.equal(witness.data.assigned_id,"assigned-comment");
+  const sent={id:"case-1",assigned_id:"assigned-comment",tenant_id:"tenant-a",organization_id:"org-a",analysis_sha256:artifact,other_comments_unchanged:true};
+  assert.deepEqual(witness,{status:"OK",data:sent});
+  // The answer to the send was lost, so no ID is known: the comment itself is the evidence, and it names its ID.
+  const located={...reconcile,nativeCaseCommentPlan:{...reconcile.nativeCaseCommentPlan,assigned_id:null}};
+  assert.deepEqual(await browserRead(located),{status:"OK",data:sent});
+  // A later build of the product does not make it unconfirmable.
+  assert.equal((await browserRead({...located,nativeCaseCommentPlan:{...located.nativeCaseCommentPlan,build_revision:"e".repeat(64)}})).status,"OK");
+  // What others did to the Case since is no doubt about the comment. No Alert is read again for it.
   for(const scenario of ["reconcile-relation-drift","reconcile-relation-late"]){
     mode=scenario;relationReads=0;
-    assert.equal((await browserRead(reconcile)).status,"REVISION_CHANGED",scenario);
+    assert.deepEqual(await browserRead(reconcile),{status:"OK",data:sent},scenario);
+    assert.equal(relationReads,0);
     assert.equal(writes,1,"reconcile must not dispatch another write");
   }
-  mode="analyst-changed";assert.equal((await browserRead(reconcile)).status,"REVISION_CHANGED");
+  mode="analyst-changed";
+  assert.deepEqual(await browserRead(reconcile),{status:"OK",data:{...sent,other_comments_unchanged:false}});
+  // Another ID, another text, another author, none at all, or two of them: never a confirmation.
+  mode="effect";
+  assert.equal((await browserRead({...reconcile,nativeCaseCommentPlan:{...reconcile.nativeCaseCommentPlan,assigned_id:"other-comment"}})).status,"CONFLICT");
+  mode="twice";assert.equal((await browserRead(located)).status,"CONFLICT");
+  mode="missing";assert.equal((await browserRead(located)).status,"NOT_OBSERVED");
+  assert.equal((await browserRead({...located,nativeCaseCommentPlan:{...located.nativeCaseCommentPlan,assigned_id:undefined}})).status,"INVALID_INPUT");
+  mode="wrong-author";assert.notEqual((await browserRead(located)).status,"OK");
   mode="wrong-author";assert.notEqual((await browserRead(reconcile)).status,"OK");
   if(role==="root"){
    mode="roster-missing";assert.equal((await browserRead(reconcile)).status,"NOT_OBSERVED");

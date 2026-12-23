@@ -125,6 +125,9 @@ pub(crate) enum SocRead<'a> {
         min_score: Option<f64>,
     },
 }
+/// How many cited sources one read asks for. Matches the Worker's own bound.
+pub(crate) const SOURCES_AT_ONCE: usize = 6;
+
 fn fields(v: &Value, required: &[&str], optional: &[&str]) -> bool {
     v.as_object().is_some_and(|o| {
         required.iter().all(|k| o.contains_key(*k))
@@ -378,6 +381,19 @@ fn input_ok(op: &str, p: &Value) -> bool {
                     .is_some_and(valid_selected_tenant)
                 && ser_reference(&p["id"], &p["index"])
         }
+        "internal.soc.selected_alert_sources" => {
+            let mut seen = std::collections::HashSet::new();
+            fields(p, &["selected_tenant_id", "alerts"], &[])
+                && p["selected_tenant_id"]
+                    .as_str()
+                    .is_some_and(valid_selected_tenant)
+                && p["alerts"].as_array().is_some_and(|rows| {
+                    (1..=SOURCES_AT_ONCE).contains(&rows.len())
+                        && rows
+                            .iter()
+                            .all(|r| reference(r) && seen.insert(r.to_string()))
+                })
+        }
         "case.list" => fields(p, &[], &[]),
         "case.detail" => {
             fields(p, &["id"], &["alert"]) && id(&p["id"]) && p.get("alert").is_none_or(reference)
@@ -431,6 +447,7 @@ pub(super) fn operation(op: &str) -> bool {
             | "internal.soc.selected_case_inventory"
             | "internal.soc.selected_events"
             | "internal.soc.selected_alert"
+            | "internal.soc.selected_alert_sources"
             | "internal.soc.selected_asset_context"
             | "internal.soc.selected_collection"
             | "internal.soc.selected_report"
@@ -1359,6 +1376,22 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
             }
             alert(p, &projected) && selected_alert_source(p, d)
         }
+        "internal.soc.selected_alert_sources" => {
+            let (Some(asked), Some(rows)) = (p["alerts"].as_array(), d["items"].as_array()) else {
+                return false;
+            };
+            fields(d, &["selected_tenant_id", "items"], &[])
+                && d["selected_tenant_id"] == p["selected_tenant_id"]
+                && asked.len() == rows.len()
+                && asked.iter().zip(rows).all(|(r, row)| {
+                    valid_result(
+                        "internal.soc.selected_alert",
+                        &json!({"selected_tenant_id":p["selected_tenant_id"],"id":r["id"],"index":r["index"],
+                            "include_source":true}),
+                        &json!({"status":"OK","data":row}),
+                    )
+                })
+        }
         "case.detail" => detail(p, d),
         "alert.detail" => alert(p, d),
         "event.search" => events(p, d),
@@ -1520,6 +1553,47 @@ mod tests {
         let mut bad = good.clone();
         bad["data"]["summary"]["rows_retained"] = json!(3);
         assert!(!valid_result(op, &p, &bad));
+    }
+
+    #[test]
+    fn a_group_of_sources_is_checked_row_by_row_against_what_was_asked() {
+        let op = "internal.soc.selected_alert_sources";
+        let ask = |ids: &[&str]| {
+            let alerts: Vec<Value> = ids
+                .iter()
+                .map(|id| json!({"id":id,"index":"aella-ser-fixture"}))
+                .collect();
+            json!({"selected_tenant_id":"tenant-a","alerts":alerts})
+        };
+        let row = |id: &str| {
+            json!({"id":id,"index":"aella-ser-fixture","timestamp":1000,"selected_tenant_id":"tenant-a",
+                "tenantid":"tenant-a","execution_authority":"unverified","source_fidelity":"native_json",
+                "source":{"tenantid":"tenant-a","timestamp":1000}})
+        };
+        let answer = |rows: Vec<Value>| json!({"status":"OK","data":{"selected_tenant_id":"tenant-a","items":rows}});
+        let p = ask(&["a", "b"]);
+        assert!(input_ok(op, &p));
+        assert!(valid_result(op, &p, &answer(vec![row("a"), row("b")])));
+        // Swapped, missing, foreign or without the source it was asked for.
+        let mut foreign = row("b");
+        foreign["tenantid"] = json!("tenant-b");
+        let mut bare = row("b");
+        bare.as_object_mut().unwrap().remove("source");
+        for rows in [
+            vec![row("b"), row("a")],
+            vec![row("a")],
+            vec![row("a"), foreign],
+            vec![row("a"), bare],
+        ] {
+            assert!(!valid_result(op, &p, &answer(rows)));
+        }
+        for bad in [
+            ask(&[]),
+            ask(&["a", "a"]),
+            ask(&["a", "b", "c", "d", "e", "f", "g"]),
+        ] {
+            assert!(!input_ok(op, &bad), "{bad}");
+        }
     }
 
     #[test]

@@ -545,6 +545,26 @@ impl WorkRegistry {
             .collect())
     }
 
+    /// The member's work sessions that have ended and are still remembered, whoever opened them.
+    pub fn closed_of(&self, member: &str) -> Result<Vec<WorkId>, Error> {
+        Ok(self
+            .book()?
+            .works
+            .values()
+            .filter(|record| record.member == member && record.state == State::Closed)
+            .map(|record| record.id.clone())
+            .collect())
+    }
+
+    /// Whether this is an open work session of the member. A forgotten one is not.
+    pub fn is_open(&self, member: &str, id: &str) -> Result<bool, Error> {
+        Ok(self
+            .book()?
+            .works
+            .get(id)
+            .is_some_and(|record| record.member == member && record.state == State::Open))
+    }
+
     /// Every open work session of the member, whoever opened it: what ending the member's access walks through.
     pub fn open_of(&self, member: &str) -> Result<Vec<Record>, Error> {
         Ok(self

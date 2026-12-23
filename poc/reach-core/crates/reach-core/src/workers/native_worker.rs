@@ -79,7 +79,9 @@ fn reviewed_read(origin: &str, input: &Value) -> Option<&'static str> {
         return None;
     }
     match input["operation"].as_str()? {
-        "internal.soc.selected_alert" => Some("soc.alert.detail"),
+        "internal.soc.selected_alert" | "internal.soc.selected_alert_sources" => {
+            Some("soc.alert.detail")
+        }
         "internal.soc.selected_case_inventory" => Some("soc.case.inventory"),
         _ => None,
     }
@@ -2956,6 +2958,10 @@ mod reviewed_read_tests {
         let read = |operation: &str| json!({"operation": operation, "parameters": {}});
         for (operation, name) in [
             ("internal.soc.selected_alert", Some("soc.alert.detail")),
+            (
+                "internal.soc.selected_alert_sources",
+                Some("soc.alert.detail"),
+            ),
             (
                 "internal.soc.selected_case_inventory",
                 Some("soc.case.inventory"),
