@@ -44,7 +44,7 @@ async function world(t,{build="72c8920",origin=apac,change=x=>x,alerts=1,pace=0,
    await new Promise(resolve=>setTimeout(resolve,pace));
    w.open--;
   }
-  return Response.json(bodies[url]);
+  return Response.json(w.change?.(url)??bodies[url]);
  });
  // Playwright's part: one routed request with the headers and the body the page sent.
  let handler=null,phase="VERIFYING";
@@ -156,7 +156,16 @@ test("PoC APAC reads the Alerts of a Case side by side, a few at a time, and kee
  assert.equal(answer.status,"OK",JSON.stringify(answer));
  assert.equal(w.most,6);
  assert.deepEqual(answer.data.pages[0].associated_alerts.map(a=>a.id),Array.from({length:17},(_,i)=>"alert"+(i+1)).sort());
+ const asked=(url,paths=w.paths)=>paths.filter(([,u])=>u===url).length;
  assert.equal(w.paths.filter(([,url])=>url.startsWith("/api/getRecord/")).length,17);
+ // The person is checked after every record. Session, build and tenant are checked on the way in and out, not per Alert.
+ assert.ok(asked("/auth/getcurrentuser")>=17);
+ const one=await world(t);
+ assert.equal((await one.read("internal.soc.selected_case_inventory",{selected_tenant_id:tenant,id},"soc.case.inventory")).status,"OK");
+ for(const url of ["/auth/is_authenticated","/auth/build_hash","/api/tenants?fields=cust_name,cust_id","/api/tenants/"+tenant]){
+  assert.ok(asked(url)>0,url);
+  assert.equal(asked(url),asked(url,one.paths),url);
+ }
  assert.ok(w.paths.every(([method])=>method==="GET"));
 });
 
@@ -170,4 +179,18 @@ test("one Alert that cannot be read refuses the whole inventory, and nothing is 
  assert.equal(w.late,0);assert.equal(w.open,0);
  // The groups after the refusal were never asked for.
  assert.ok(w.paths.filter(([,url])=>url.startsWith("/api/getRecord/")).length<17);
+});
+
+test("a session, tenant or person that changes while the Alerts are read refuses the inventory",async t=>{
+ for(const [label,status,url,answer] of [["signed out","AUTH_REQUIRED","/auth/is_authenticated",{isAuthenticated:false}],
+  ["another person","AUTH_REQUIRED","/auth/getcurrentuser",{data:{...user,user_id:"u2"}}],
+  ["another build","UNSUPPORTED_BUILD","/auth/build_hash",{data:"other"}],
+  ["tenant gone","NOT_OBSERVED","/api/tenants?fields=cust_name,cust_id",{data:[{cust_id:"2".repeat(32),cust_name:"Other"}]}],
+  ["tenant moved","FORBIDDEN","/api/tenants/"+tenant,{data:{cust_id:tenant,org_id:"org-2"}}]]){
+  const w=await world(t,{alerts:7});
+  w.change=path=>w.paths.some(([,u])=>u.startsWith("/api/getRecord/"))&&path===url?answer:null;
+  const result=await w.read("internal.soc.selected_case_inventory",{selected_tenant_id:tenant,id},"soc.case.inventory");
+  assert.notEqual(result.status,"OK",label);assert.equal(result.data,undefined,label);
+  assert.equal(result.status,status,label);
+ }
 });

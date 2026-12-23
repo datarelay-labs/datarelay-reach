@@ -4001,6 +4001,10 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                 associated_alerts.push(verified.data);
               }
             }
+            if(restrictedBuild){
+              const signed=await read("/auth/is_authenticated",65536);
+              if(signed.status!==200||signed.body?.isAuthenticated!==true)return {status:"AUTH_REQUIRED"};
+            }
             const after=await read(detail,262144),last=after.body?.data;
             if(!await sameIdentity()||after.status===401)return {status:"AUTH_REQUIRED"};
             if(after.status===403)return {status:"FORBIDDEN"};
@@ -4091,7 +4095,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                !Number.isSafeInteger(row.timestamp)||row.timestamp<0)return {status:"UPSTREAM_ERROR"};
             if(row.tenantid!==tenant)return {status:"FORBIDDEN"};
           }
-          if(selectedRead){
+          // On PoC APAC a Case page asks for session, build, roster and owner once, after
+          // its last Alert and before it answers. The person is still checked per record.
+          if(selectedRead&&!(restrictedBuild&&selectedCase&&parameters.include_alerts===true)){
             const after=await read("/auth/is_authenticated",65536);
             if(after.status!==200||after.body?.isAuthenticated!==true)return {status:"AUTH_REQUIRED"};
             // A nested Case page already checks exact ownership on entry
