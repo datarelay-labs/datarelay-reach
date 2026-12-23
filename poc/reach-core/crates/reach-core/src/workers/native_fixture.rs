@@ -4228,7 +4228,7 @@ async fn run_fixture(mode: Fault) {
                 .await;
             assert_eq!(
                 answer,
-                json!({"status":"VERIFIED","data":{"id":"fixture-ai-comment"}})
+                json!({"status":"VERIFIED","data":{"id":"fixture-ai-comment","other_comments_unchanged":true}})
             );
             assert!(workers
                 .native_schedule_receipt(&scope, &id, comment_request)
@@ -8154,8 +8154,10 @@ async fn run_fixture(mode: Fault) {
                 .unwrap();
             assert_eq!(inventory.len(), 1);
             // A caller that left, or whose time ran out, no longer decides whether the outcome of a sent request is
-            // learned: its answer was waited for and the exchange is over. A Worker that is gone leaves it open.
-            let followed = matches!(mode, Fault::Cancellation | Fault::Deadline);
+            // learned: its answer was waited for and the exchange is over. A Worker that is gone leaves it open,
+            // and so does a creation whose answer never came: only that answer names what was created.
+            let followed =
+                creation.is_none() && matches!(mode, Fault::Cancellation | Fault::Deadline);
             assert!(inventory[0].dispatched && inventory[0].quiesced == followed);
             if worker_loss {
                 assert!(workers.discover_native_pending(&scope, &id).await.is_none());
