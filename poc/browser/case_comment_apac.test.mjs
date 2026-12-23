@@ -34,7 +34,9 @@ async function world(t,{build="72c8920",origin=apac,change=x=>x,alerts=1,pace=0,
   }
   const bodies={"/auth/build_hash":{data:build},"/auth/is_authenticated":{isAuthenticated:true},"/auth/getcurrentuser":{data:user},
    "/api/tenants?fields=cust_name,cust_id":{data:[{cust_id:tenant,cust_name:"Lab"}]},["/api/tenants/"+tenant]:{data:{cust_id:tenant,org_id:org}},
-   ["/api/cases/"+id]:{data:{_id:id,cust_id:tenant,status:"New",severity:"Low",size:alerts}},
+   ["/api/cases/"+id]:{data:{_id:id,cust_id:tenant,status:"New",severity:"Low",size:alerts,
+    // As PoC APAC returned it on 2026-12-23: a running metric counts on with every read.
+    metrics:{m1:{name:"Time to Acknowledge",version:1,state:"in_progress",started_at:1000,stopped_at:null,elapsed_ms:w.paths.length,as_of:1000+w.paths.length,...w.metric}}}},
    ["/api/cases/"+id+"/alerts"]:{data:names.map(_id=>({_id,_index:index}))},[target]:{data:w.comments},
    ...Object.fromEntries(names.map(_id=>["/api/getRecord/"+index+"/"+_id,{data:{_id,_index:"backing",found:_id!==broken,_source:{tenantid:tenant,timestamp:1000}}}]))};
   assert.ok(Object.hasOwn(bodies,url),url);
@@ -192,5 +194,16 @@ test("a session, tenant or person that changes while the Alerts are read refuses
   const result=await w.read("internal.soc.selected_case_inventory",{selected_tenant_id:tenant,id},"soc.case.inventory");
   assert.notEqual(result.status,"OK",label);assert.equal(result.data,undefined,label);
   assert.equal(result.status,status,label);
+ }
+});
+
+test("a metric that starts, stops or is replaced is a change of the Case, its running clock is not",async t=>{
+ for(const metric of [{state:"done"},{stopped_at:2000},{started_at:1001},{name:"Time to Resolve"}]){
+  const w=await world(t),p=await w.parameters(),plan=await w.read("internal.soc.case_comment.plan",p);
+  assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+  w.metric=metric;
+  const answer=await w.effect(p,plan.data);
+  assert.deepEqual([answer.data?.admitted,answer.data?.evaluator_status],[false,"REVISION_CHANGED"],JSON.stringify(metric));
+  assert.deepEqual(w.posts,[]);
  }
 });

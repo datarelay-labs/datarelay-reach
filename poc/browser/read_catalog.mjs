@@ -4234,7 +4234,15 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               new TextEncoder().encode(JSON.stringify(canonical(v)))))).map(x=>x.toString(16).padStart(2,"0")).join("");
             // Bind the fallback proof into the existing durable revision.
             // Keep the original revision format for explicit Case org_id.
-            const caseDigest=row=>digest(owner.proof===null?row:{case:row,tenant_ownership:owner.proof});
+            // The product computes the clock of a running metric on every read. Only
+            // those two values are left out; its state, start, stop and name still count.
+            const still=row=>row.metrics===null||typeof row.metrics!=="object"||Array.isArray(row.metrics)?row:
+              {...row,metrics:Object.fromEntries(Object.entries(row.metrics).map(([key,metric])=>{
+                if(metric===null||typeof metric!=="object"||Array.isArray(metric))return [key,metric];
+                const {elapsed_ms:_,as_of:__,...rest}=metric;
+                return [key,rest];
+              }))};
+            const caseDigest=row=>digest(owner.proof===null?still(row):{case:still(row),tenant_ownership:owner.proof});
             const confirmOwnership=async row=>{
               const check=await ownership(row);
               if(check.status!=="OK")return check;
@@ -4274,7 +4282,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               if(last.status===403||lastComments.status===403)return {status:"FORBIDDEN"};
               if(last.status!==200||lastComments.status!==200||!sameCase(last.body?.data)||
                  !Array.isArray(lastComments.body?.data)||
-                 await digest(last.body.data)!==await digest(before.body.data)||
+                 await digest(still(last.body.data))!==await digest(still(before.body.data))||
                  await digest(order(lastComments.body.data))!==await digest(order(rows)))return {status:"REVISION_CHANGED"};
               const finalOwner=await confirmOwnership(last.body.data);
               if(finalOwner.status!=="OK")return finalOwner;
