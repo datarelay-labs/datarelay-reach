@@ -551,10 +551,13 @@ test("SOC comment plan binds inventory and rejects an unbound effect",async()=>{
  const tenant="tenant-a",id="case-1",artifact="b".repeat(64);
  const comment="DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: "+artifact+"\nSummary";
  const p={id,comment,selected_tenant_id:tenant,relation_revision:pin,analysis_sha256:artifact,inventory_sha256:"c".repeat(64)};
- let phase="VERIFYING",mode="ok",reads=0,plans=0;
+ let phase="VERIFYING",mode="ok",reads=0,plans=0,drifted=false;
  const page={url:()=>origin,evaluate:async(_fn,args)=>{
    if(mode==="restricted")throw Error("page.evaluate: Error: OPERATION_UNAVAILABLE_ON_BUILD\n    at browserRead");
    plans++;assert.equal(args.op.id,"case.comment.create");
+   // As the page itself answers for a relation that is not the Case's own.
+   if(args.nativeCaseCommentPlan.relation_revision!==pin)return {status:"REVISION_CHANGED"};
+   if(mode==="drift")drifted=true; // The Case changes while its plan is being made.
    assert.deepEqual(args.nativeCaseCommentPlan,{tenant_id:tenant,analysis_sha256:artifact,relation_revision:pin});
    assert.deepEqual(args.parameters,{id,comment});assert.equal(args.nativeEffect,undefined);
    return {status:"NATIVE_PLAN",data:{body:{comment},case_revision:pin,comments_revision:pin,
@@ -564,7 +567,7 @@ test("SOC comment plan binds inventory and rejects an unbound effect",async()=>{
   makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
   bindIdentity:()=>({status:async()=>({authenticated:true}),inspectInventoryCandidate:async(op,args)=>{
    reads++;assert.equal(op,"case.detail");assert.equal(args.include_alerts,true);
-   const alert={id:"alert-1",index:"aella-ser-fixture",timestamp:mode==="drift"&&reads===2?1001:1000,tenantid:tenant,selected_tenant_id:tenant,execution_authority:"unverified"};
+   const alert={id:"alert-1",index:"aella-ser-fixture",timestamp:drifted?1001:1000,tenantid:tenant,selected_tenant_id:tenant,execution_authority:"unverified"};
    return {status:"OK",data:{id,cust_id:tenant,status:"New",severity:"High",alert_count:1,selected_tenant_id:tenant,
      organization_evidence:"matched",execution_authority:"unverified",associated_alerts:[alert],observed_association_count:1,
      association_coverage:"count_matched",offset:0,relation_revision:pin,next_offset:null,snapshot:"non_atomic",completeness:"unverified"}};
@@ -579,7 +582,7 @@ test("SOC comment plan binds inventory and rejects an unbound effect",async()=>{
  const run=(parameters=p)=>carrier.execute(page,{operation:"internal.soc.case_comment.plan",parameters});
  const good=await run();assert.equal(good.status,"NATIVE_PLAN",JSON.stringify(good));
  assert.equal(good.data.analysis_sha256,artifact);assert.equal(good.data.identity_binding,pin);
- assert.equal(good.data.inventory_sha256,p.inventory_sha256);assert.equal(reads,2);assert.equal(plans,1);
+ assert.equal(good.data.inventory_sha256,p.inventory_sha256);assert.equal(reads,1);assert.equal(plans,1);
  assert.equal((await carrier.executeEffect(page,{operation:"case.comment.create",parameters:p,plan:{...good.data,comments_revision:"f".repeat(64)}})).status,"CONFLICT");
  assert.equal((await carrier.execute(page,{operation:"case.comment.create",parameters:p})).status,"UNVERIFIED_OPERATION");
  mode="restricted";
@@ -590,7 +593,9 @@ test("SOC comment plan binds inventory and rejects an unbound effect",async()=>{
  assert.deepEqual(await run(),{status:"OPERATION_UNAVAILABLE_ON_BUILD"});
  for(const [m,status] of [["drift","REVISION_CHANGED"],["foreign","UPSTREAM_ERROR"]]){
    mode=m;reads=0;assert.equal((await run()).status,status,m);
+   drifted=false;
  }
+ mode="ok";assert.equal((await run()).status,"NATIVE_PLAN");
  assert.equal((await run({...p,relation_revision:"d".repeat(64)})).status,"REVISION_CHANGED");
  assert.equal((await run({...p,inventory_sha256:"d".repeat(64)})).status,"REVISION_CHANGED");
  assert.equal((await run({...p,analysis_sha256:"d".repeat(64)})).status,"INVALID_INPUT");

@@ -270,6 +270,32 @@ impl Workers {
         {
             return crate::tools::status(code);
         }
+        if let Some((request, Some(approved))) = execute {
+            let parameters = match plan.approved_parameters(approved) {
+                Ok(parameters) => parameters,
+                Err(code) => return crate::tools::status(code),
+            };
+            if let Err(code) = check() {
+                return crate::tools::status(code);
+            }
+            let key = reach_state::native_intent::NativeIntentKey::from_state_key(
+                &self.settings.state_key,
+            );
+            let answer = crate::native::ScheduleExecution {
+                store: &self.settings.store,
+                ledger: transport.ledger(),
+                key: &key,
+                lease: &transport.lease,
+                site: &transport.record,
+                page,
+                request,
+                parameters,
+                bounds,
+            }
+            .run_planned_comment(transport, approved)
+            .await;
+            return self.finish_native_scope(scope, answer);
+        }
         let Some(input) = (SocRead::SelectedCaseInventory {
             tenant: &plan.tenant,
             id: &plan.case_id,
@@ -314,7 +340,7 @@ impl Workers {
                         let key = reach_state::native_intent::NativeIntentKey::from_state_key(
                             &self.settings.state_key,
                         );
-                        let (request, expected) = execute.expect("checked");
+                        let (request, _) = execute.expect("checked");
                         let execution = crate::native::ScheduleExecution {
                             store: &self.settings.store,
                             ledger: transport.ledger(),
@@ -326,11 +352,7 @@ impl Workers {
                             parameters,
                             bounds,
                         };
-                        let answer = match expected {
-                            Some(plan) => execution.run_planned_comment(transport, plan).await,
-                            None => execution.run_case_comment(transport).await,
-                        };
-                        self.finish_native_scope(scope, answer)
+                        self.finish_native_scope(scope, execution.run_case_comment(transport).await)
                     }
                     Ok(data) if worker_plan => {
                         let request = json!({"operation":"internal.soc.case_comment.plan","parameters":{

@@ -171,6 +171,31 @@ test("PoC APAC reads the Alerts of a Case side by side, a few at a time, and kee
  assert.ok(w.paths.every(([method])=>method==="GET"));
 });
 
+test("a plan reads the Alerts of the Case once, and the send reads them once more before it writes",async t=>{
+ // PoC APAC, 2026-12-23: a Case of 20 Alerts was read four times in one write, 426 requests, and the 60 s ran out.
+ const w=await world(t,{alerts:20}),p=await w.parameters();
+ const records=()=>w.paths.filter(([,url])=>url.startsWith("/api/getRecord/")).length;
+ let before=records();
+ const plan=await w.read("internal.soc.case_comment.plan",p);
+ assert.equal(plan.status,"NATIVE_PLAN");
+ assert.equal(records()-before,20);
+ before=records();
+ assert.equal((await w.effect(p,plan.data)).data.assigned_id,"new1");
+ assert.equal(records()-before,20);
+ assert.ok(w.paths.findLastIndex(([,url])=>url.startsWith("/api/getRecord/"))<w.paths.findIndex(([method])=>method==="POST"));
+});
+
+test("an Alert that joins or changes between the plan and the send stops the send",async t=>{
+ for(const change of [url=>url==="/api/cases/"+id+"/alerts"?{data:[{_id:"alert1",_index:index},{_id:"alert2",_index:index}]}:null,
+  url=>url.startsWith("/api/getRecord/")?{data:{_id:"alert1",_index:"backing",found:true,_source:{tenantid:tenant,timestamp:1000,severity:9}}}:null]){
+  const w=await world(t),p=await w.parameters(),plan=await w.read("internal.soc.case_comment.plan",p);
+  assert.equal(plan.status,"NATIVE_PLAN");
+  w.change=change;
+  assert.equal((await w.effect(p,plan.data)).status,"REVISION_CHANGED");
+  assert.deepEqual(w.posts,[]);
+ }
+});
+
 test("one Alert that cannot be read refuses the whole inventory, and nothing is still being read afterwards",async t=>{
  const w=await world(t,{alerts:17,pace:20,broken:"alert3"});
  const answer=await w.read("internal.soc.selected_case_inventory",{selected_tenant_id:tenant,id},"soc.case.inventory");

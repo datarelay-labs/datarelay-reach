@@ -9071,6 +9071,7 @@ async fn public_fixture(
         assert_eq!(dispatches(), before);
     }
     let submit = || execute("soc.case.comment.write", write.clone());
+    let (sent, cited) = (dispatches(), 1);
     let answer = if mode == "close" {
         let runtime = app.runtime.clone();
         let arguments = args("soc.case.comment.write", write.clone());
@@ -9111,6 +9112,9 @@ async fn public_fixture(
     match mode {
         "normal" => {
             assert_eq!(answer["status"], "OK", "{answer}");
+            // Admission, each cited source, the plan, the send and the readback. The Case is not read on top of that:
+            // the plan and the send both compare it with the approved one.
+            assert_eq!(dispatches() - sent, 4 + cited, "{answer}");
             assert_eq!(answer["data"]["id"], "fixture-ai-comment");
             assert_eq!(submit().await["status"], "REQUEST_ID_IN_USE");
         }

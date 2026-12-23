@@ -1366,11 +1366,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     // A fresh relation witness on the exact registered allocation is
     // independent of the raw evaluator's case and comment-list revisions.
     const p=commentParameters,scope={selected_tenant_id:p.selected_tenant_id,id:p.id};
-    const inventory=()=>active.socReads.execute("internal.soc.selected_case_inventory",scope,socReadRegistry.revision);
-    const first=await inventory();
-    if(first?.status!=="OK")return request.denied?fail(request.denied):readFailure(first);
-    if(first.data.relation_revision!==p.relation_revision||inventoryDigest(first)!==p.inventory_sha256)return fail("REVISION_CHANGED");
-    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    if((await active.bound.status()).authenticated!==true)return request.denied?fail(request.denied):fail("AUTH_REQUIRED");
     const value=await page.evaluate(browserRead,{origin,op:{id:"case.comment.create",path:"/api/cases",method:"POST"},
       field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,
       parameters:{id:p.id,comment:p.comment},nativeCaseCommentPlan:{tenant_id:p.selected_tenant_id,analysis_sha256:p.analysis_sha256,relation_revision:p.relation_revision}});
@@ -1379,9 +1375,11 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const d=value.data;
     if(!plain(d)||Reflect.ownKeys(d).length!==6||!nativeScope(d)||d.tenant_id!==p.selected_tenant_id||
        ![d.case_revision,d.comments_revision].every(hex)||!isDeepStrictEqual(d.body,{comment:p.comment}))return fail("UPSTREAM_ERROR");
-    const last=await inventory();
-    if(last?.status!=="OK")return readFailure(last);
-    if(!isDeepStrictEqual(first,last))return fail("REVISION_CHANGED");
+    // Read last, so a Case that changed before or during the plan is refused. One reading is enough for a plan:
+    // the effect reads every Alert again right before it sends.
+    const inventory=await active.socReads.execute("internal.soc.selected_case_inventory",scope,socReadRegistry.revision);
+    if(inventory?.status!=="OK")return request.denied?fail(request.denied):readFailure(inventory);
+    if(inventory.data.relation_revision!==p.relation_revision||inventoryDigest(inventory)!==p.inventory_sha256)return fail("REVISION_CHANGED");
     // Only the exact fenced private effect may consume this plan.
     result={status:"NATIVE_PLAN",data:{...d,body_json:JSON.stringify(d.body),identity_binding:active.pin,
       registry_revision:nativeOperationRegistry.revision,relation_revision:p.relation_revision,
