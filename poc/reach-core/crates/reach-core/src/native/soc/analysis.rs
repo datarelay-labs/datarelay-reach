@@ -2137,6 +2137,26 @@ pub(crate) struct CaseCommentPlan {
     pub(crate) source_witnesses: Vec<NativeSourceWitness>,
 }
 impl CaseCommentPlan {
+    /// The parameters of a comment whose plan was already approved. `verify_current` compared the Case with this
+    /// analysis when the plan was made, and the Worker compares it with the same digest twice more, in the fresh plan
+    /// and right before it sends. Reading it here as well would only spend the time those two need.
+    pub(crate) fn approved_parameters(&self, approved: &Value) -> Result<Value, &'static str> {
+        if approved["inventory_sha256"] != self.expected_result
+            || approved["analysis_sha256"] != self.source_sha256
+            || approved["tenant_id"] != self.tenant
+            || approved["body"] != json!({"comment":self.comment})
+            || !approved["relation_revision"]
+                .as_str()
+                .is_some_and(super::super::valid_revision)
+        {
+            return Err("FORBIDDEN");
+        }
+        Ok(
+            json!({"id":self.case_id,"comment":self.comment,"selected_tenant_id":self.tenant,
+            "relation_revision":approved["relation_revision"],"analysis_sha256":self.source_sha256,
+            "inventory_sha256":self.expected_result}),
+        )
+    }
     pub(crate) fn verify_current(self, result: &Value) -> Result<Value, &'static str> {
         let input = json!({"selected_tenant_id":self.tenant,"id":self.case_id});
         if !valid_result("internal.soc.selected_case_inventory", &input, result)

@@ -1017,8 +1017,9 @@ pub(crate) trait NativeScheduleTransport: Sync {
     fn call(&self, call: PageCall) -> BoxFuture<'_, PageOutcome>;
 }
 
-/// The time a Case comment needs from its last plan to its readback, on the slowest product witnessed.
-const COMMENT_FINISH: std::time::Duration = std::time::Duration::from_secs(20);
+/// The time a Case comment needs from its last plan to its readback, on the slowest product witnessed: on PoC APAC, with
+/// 20 Alerts, 20 s were not enough to read the Case, send and hear back (2026-12-23).
+const COMMENT_FINISH: std::time::Duration = std::time::Duration::from_secs(25);
 
 /// The trusted Core supplies the current site/lease and its existing state key.
 /// A transport failure after the durable boundary must leave the intent pending.
