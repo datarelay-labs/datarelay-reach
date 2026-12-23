@@ -1017,6 +1017,9 @@ pub(crate) trait NativeScheduleTransport: Sync {
     fn call(&self, call: PageCall) -> BoxFuture<'_, PageOutcome>;
 }
 
+/// The time a Case comment needs from its last plan to its readback, on the slowest product witnessed.
+const COMMENT_FINISH: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// The trusted Core supplies the current site/lease and its existing state key.
 /// A transport failure after the durable boundary must leave the intent pending.
 pub(crate) struct ScheduleExecution<'a> {
@@ -1875,6 +1878,17 @@ impl ScheduleExecution<'_> {
         }
         if expected_plan.is_some_and(|expected| expected != &body["data"]) {
             return status("REVISION_CHANGED");
+        }
+        // The effect reads the whole Case once more, sends, and the comment is then read back. With less time than
+        // that left the answer could only be an unknown outcome, so nothing is put on record and nothing is sent.
+        if kind == WriteKind::CaseComment
+            && self
+                .bounds
+                .deadline
+                .saturating_duration_since(Instant::now())
+                < COMMENT_FINISH
+        {
+            return status("DEADLINE_REACHED");
         }
         let reservation = match workflow {
             Some((parent, scope)) if plan.workflow_scope().as_ref() == Some(scope) => {
@@ -5393,6 +5407,86 @@ mod tests {
             assert!(!valid_case_comment_plan(&site, &p, &bad), "{field}");
         }
     }
+    #[tokio::test]
+    async fn a_comment_that_could_not_be_read_back_in_time_is_not_sent() {
+        struct Transport {
+            plan: Value,
+            calls: std::sync::Mutex<Vec<String>>,
+        }
+        impl NativeScheduleTransport for Transport {
+            fn current(&self) -> BoxFuture<'_, bool> {
+                Box::pin(async { true })
+            }
+            fn call(&self, call: PageCall) -> BoxFuture<'_, PageOutcome> {
+                Box::pin(async move {
+                    self.calls.lock().unwrap().push(call.operation.clone());
+                    if call.operation == "native_effect" {
+                        return PageOutcome::Timeout;
+                    }
+                    PageOutcome::Done {
+                        body: self.plan.clone(),
+                        pages: vec!["p1".into()],
+                    }
+                })
+            }
+        }
+        let rev = "a".repeat(64);
+        let p = json!({"id":"case-1","selected_tenant_id":"tenant-a",
+            "comment":format!("DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: {rev}\nSummary"),
+            "relation_revision":rev,"analysis_sha256":rev,"inventory_sha256":rev});
+        let body = json!({"comment":p["comment"]});
+        let plan = json!({"status":"NATIVE_PLAN","data":{"body":body,"body_json":serde_json::to_string(&body).unwrap(),
+            "tenant_id":"tenant-a","organization_id":"org-a","case_revision":rev,"comments_revision":rev,
+            "build_revision":rev,"registry_revision":rev,"identity_binding":rev,"relation_revision":rev,
+            "analysis_sha256":rev,"inventory_sha256":rev}});
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::open(dir.path()).unwrap();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let manager = LeaseManager::new(store.clone(), 5, 5, None).unwrap();
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let session = manager.open_session("member", "conn").unwrap();
+        let lease = manager
+            .acquire_site(&session, &dp.site_id.to_string())
+            .unwrap();
+        for (seconds, status, calls) in [
+            (15, "DEADLINE_REACHED", vec!["native_read"]),
+            (40, "PENDING", vec!["native_read", "native_effect"]),
+        ] {
+            let request = Uuid::new_v4();
+            let transport = Transport {
+                plan: plan.clone(),
+                calls: std::sync::Mutex::new(Vec::new()),
+            };
+            let answer = ScheduleExecution {
+                store: &store,
+                ledger: manager.native_ledger(&lease),
+                key: &key,
+                lease: &lease,
+                site: &dp,
+                page: "p1",
+                request,
+                parameters: p.clone(),
+                bounds: Bounds {
+                    deadline: Instant::now() + std::time::Duration::from_secs(seconds),
+                    cancellation: tokio_util::sync::CancellationToken::new(),
+                },
+            }
+            .run_planned_comment(&transport, &plan["data"])
+            .await;
+            assert_eq!(answer["status"], status);
+            assert_eq!(*transport.calls.lock().unwrap(), calls);
+            // Nothing is on record when nothing was sent, so the same plan can be used again.
+            assert_eq!(
+                manager
+                    .recover_native(&key, &lease, request)
+                    .unwrap()
+                    .is_some(),
+                status == "PENDING"
+            );
+        }
+    }
+
     #[test]
     fn selected_query_review_rejects_forged_scope_dependencies_and_preview() {
         let entries: Value = serde_json::from_str(include_str!(

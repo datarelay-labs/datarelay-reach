@@ -1011,7 +1011,9 @@ First run on the Owner's Windows test PC, 2026-12-23 15:42 to 15:48 KST, Core `6
 | Capture | PASS. A FHD PNG had the announced SHA-256 as a whole and in its first part. Round trip: FHD 112 to 208 ms, QHD 261 ms, small regions 17 to 59 ms |
 | Scroll | FAIL on `6648a03`: the wheel always turned at the centre of the desktop, not at the pointer |
 
-Fixed after that run, synthetic only until a second run: the worker types a longer text in pieces of 8 characters with 40 ms between them (512 characters take 2.5 s of the 5 s an input has) and says `UNKNOWN` when the session ends part way; a letter or digit is named as the key it is; the wheel turns where the last delivered pointer input was. RW-03, RW-05, RW-06, RW-07, RW-08 and a right click stay NOT_RUN.
+Fixed after that run: the worker types a longer text in pieces of 8 characters with 40 ms between them (512 characters take 2.5 s of the 5 s an input has) and says `UNKNOWN` when the session ends part way; a letter or digit is named as the key it is; the wheel turns where the last delivered pointer input was. RW-03, RW-05, RW-06, RW-07 and RW-08 stay NOT_RUN.
+
+Second run, same PC, 2026-12-23 18:08 to 18:11 KST, Core `5afffe1`: PASS. One text of 512 characters arrived exactly (column 513), four more made 2532 in all; `Meta+r`, `Alt+o`, `w` and `Control+a` worked; the wheel over the empty desktop left Notepad unchanged (same capture SHA-256) and scrolled it when the pointer was over it; a right click opened the menu at the pointer; characters of two UTF-16 units arrived whole. Nothing was saved, `desktop_reclaimed clean=true`.
 
 ### WP-C: Browser and RDP common components, audit of 2026-12-16
 
