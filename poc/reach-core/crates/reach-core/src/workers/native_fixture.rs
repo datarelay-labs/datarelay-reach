@@ -8791,6 +8791,9 @@ async fn public_fixture(
                 if action == "clone" {
                     assert_eq!(v["data"]["assigned_id"], "ath-clone");
                 }
+                // The caller finds this very run, with its hits and emitted events, in the history of `ath.lifecycle`.
+                let seen = &v["data"]["observed_run"];
+                assert_eq!(seen["run_id_sha256"].is_string(), action == "run", "{v}");
                 assert_eq!(
                     execute("change.apply", apply).await["status"],
                     "REQUEST_ID_IN_USE"

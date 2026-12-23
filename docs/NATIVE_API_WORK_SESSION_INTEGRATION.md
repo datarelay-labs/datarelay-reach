@@ -191,8 +191,11 @@ the Core from starting. A closed change can still be planned, with
 - After an ATH is deleted, the product can list it as a user of its query for a
   short while. `IN_USE` right after that is worth one more plan.
 - A run is attributed by order only: it is the next manual run recorded for that
-  ATH. The product does not return a run ID with its answer. Read `hits` and
-  `emitted_events` with `ath.lifecycle`.
+  ATH. The product does not return a run ID with its answer. `change.apply`
+  answers `observed_run` with `run_id_sha256` and `start_ts`. The same
+  `run_id_sha256` in the history of `ath.lifecycle` carries its `hits` and
+  `emitted_events`. A recovery does not name a run, because a later one can be
+  someone else's.
 - An Alert is named by `id` and its dated `index`, which has to end in the
   selected tenant. Each request carries one status or one tag through the
   product's bulk route, never the whole record, so another analyst's change to

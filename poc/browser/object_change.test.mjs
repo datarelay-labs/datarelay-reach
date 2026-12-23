@@ -360,6 +360,16 @@ test("PoC APAC would read the Alert through the route its own page uses, once it
  assert.deepEqual(w.sent,[]);
 });
 
+test("a confirmed run names the run it saw, as the history read names it",async t=>{
+ const w=await world(t);w.history={run_id:"old",start_ts:5};
+ const {plan,back}=await w.apply(ath("run"));
+ assert.deepEqual(back,{status:"OK",data:w.recovery(ath("run"),plan),
+  observed_run:{run_id_sha256:createHash("sha256").update(JSON.stringify(w.history.run_id)).digest("hex"),start_ts:6}});
+ // No other change says anything about runs.
+ const x=await world(t);
+ assert.deepEqual(Object.keys((await x.apply(ath("enable"))).back),["status","data"]);
+});
+
 test("a run counts only when a later manual run is recorded",async t=>{
  t.mock.timers.enable({apis:["setTimeout"]});
  const w=await world(t);w.history={run_id:"old",start_ts:5};w.runAfter=0;
