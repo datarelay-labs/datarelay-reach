@@ -345,16 +345,16 @@ test("C24 a submitting popup can close after dispatch and still report its evide
  await withPage("/quiet",async({page,origin})=>{
   const context=page.context();
   let posts=0;
-  const receiptOpened=Promise.withResolvers();
+  const receiptOpened=Promise.withResolvers(),clicked=Promise.withResolvers();
   await context.route("**/consent-submit",async route=>{
    assert.equal(route.request().method(),"POST");
    posts++;
    await receiptOpened.promise;
-   // The popup closes only after the click has been delivered: this request is issued once the page's click handler has
-   // yielded, and an answer from the page itself comes after the browser has acknowledged that click. (A close that
-   // arrives while the click is still being delivered is a different, legitimate answer, dispatched "unknown", pinned by
-   // the key-delivery test below.)
-   await popup.evaluate(()=>0);
+   // The popup closes only after the click has been delivered. After the browser has acknowledged it, Playwright still asks
+   // the page whether the click hit its target, and a popup that is gone by then leaves the delivery unknown; so the
+   // answer that closes the popup waits for the click itself to end. (A close that arrives while the click is still being
+   // delivered is a different, legitimate answer, dispatched "unknown", pinned by the key-delivery test below.)
+   await clicked.promise;
    return route.fulfill({status:204});
   });
   await context.route("**/consent",route=>route.fulfill({contentType:"text/html",body:shell(
@@ -371,6 +371,8 @@ test("C24 a submitting popup can close after dispatch and still report its evide
   await popup.waitForLoadState("domcontentloaded");
   const tabs=createNativePageRegistry(context,origin);
   popup.once("popup",receiptOpened.resolve);
+  const button=await popup.$("#submit"),handles=Object.getPrototypeOf(button),click=handles.click;
+  handles.click=async function(...args){await click.apply(this,args);clicked.resolve();};
   const binding=bindPlaywrightSession({page,origin,context,tabs,generic:true,publicContext:true,
    effectGate:createEffectGate(),revokeHuman:async()=>true,closeBrowser:async()=>{},
    loginTtlMs:30000,sessionTtlMs:30000});
@@ -391,7 +393,7 @@ test("C24 a submitting popup can close after dispatch and still report its evide
    assert.deepEqual(result.data.page_ids,[receipt.id]);
    assert.equal(result.data.opened_pages[0].page_id,receipt.id);
    assert.equal(result.data.dialogs[0].message,"Submitting");
-  }finally{await binding.dispose();}
+  }finally{handles.click=click;await binding.dispose();}
  });
 });
 
