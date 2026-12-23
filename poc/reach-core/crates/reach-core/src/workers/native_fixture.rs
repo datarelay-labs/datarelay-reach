@@ -8153,7 +8153,10 @@ async fn run_fixture(mode: Fault) {
                 .discover_native(&key)
                 .unwrap();
             assert_eq!(inventory.len(), 1);
-            assert!(inventory[0].dispatched && !inventory[0].quiesced);
+            // A caller that left, or whose time ran out, no longer decides whether the outcome of a sent request is
+            // learned: its answer was waited for and the exchange is over. A Worker that is gone leaves it open.
+            let followed = matches!(mode, Fault::Cancellation | Fault::Deadline);
+            assert!(inventory[0].dispatched && inventory[0].quiesced == followed);
             if worker_loss {
                 assert!(workers.discover_native_pending(&scope, &id).await.is_none());
             } else {
