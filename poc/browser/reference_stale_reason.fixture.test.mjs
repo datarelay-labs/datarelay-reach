@@ -179,3 +179,16 @@ test("a failure after the input was sent is an unknown outcome, never an unavail
    assert.equal(await page.evaluate(()=>window.analysis),1);
  },{transfer});
 });
+test("a read that ran out of time before anything was sent says so, and is not an unavailable browser",{timeout:60000},async t=>{
+ await withPage(t,async({page,ui})=>{
+   const action=await observe(ui);
+   page.ariaSnapshotJSON=async()=>[];
+   const context=page.evaluate.bind(page);
+   page.evaluate=async(...args)=>{throw Object.assign(Error("page.evaluate: Timeout 2000ms exceeded."),{name:"TimeoutError"});};
+   const result=await ui.act_ref(action);
+   page.evaluate=context;
+   assert.deepEqual(result,{status:"OBSERVATION_FAILED",data:{reason:"read_timeout",effect:"none"}});
+   assert.equal(browserOutcomeReason("browser_act_ref",result.status,result.data.reason),"read_timeout");
+   assert.equal(await page.evaluate(()=>window.analysis),undefined);
+ });
+});

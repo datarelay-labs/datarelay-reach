@@ -680,9 +680,16 @@ function createReadAhead(concurrency){
    const slot=table.get(node)?.[kind];
    if(!slot)return undefined;
    if(slot.state==="pending"){slot.state="claimed";return undefined;}
-   return slot.state==="running"?slot.promise:undefined;
+   if(slot.state!=="running")return undefined;
+   slot.taken=true;
+   return slot.promise;
   },
-  stop(){stopped=true;}
+  // What was read ahead and never asked for is given back (an element handle holds its element in the page).
+  stop(){
+   stopped=true;
+   for(const {job,state,promise,taken} of queue)
+    if(state==="running"&&!taken&&job.drop)void promise.then(job.drop);
+  }
  };
 }
 
@@ -974,12 +981,19 @@ export function createSemanticObserver(page,fileTransfer=false,
    if(isolation.denial)return isolation.denial;
    const {entries,count}=isolation;
    const current=()=>epoch===documentEpoch&&sameScope(scope(),observed);
-   // A page that does not answer must not hold the observation: every read is bounded like the projection reads.
-   const bounded=work=>{
+   // A page that does not answer must not hold the observation: every read of one element is bounded like the projection
+   // reads. A search of the whole page grows with the page, so it may use what is left of the one budget a lookup has; a
+   // search that used it up leaves the target undecided and says so.
+   const lookupDeadline=performance.now()+snapshotBudgetMs;
+   const bounded=(work,limit=caps.timeout)=>{
      let timer;
-     return Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),caps.timeout);})])
+     return Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),limit);})])
        .finally(()=>clearTimeout(timer));
    };
+   const search=locator=>bounded(locator.count(),Math.max(1,lookupDeadline-performance.now())).catch(error=>{
+     if(error?.message==="timeout"&&performance.now()>=lookupDeadline)return null;
+     throw error;
+   });
    const refuse=(status,reason,matches=0,candidates=null)=>({status,data:{reason,revision,matches,
      ...(candidates?.length?{candidates}:{})}});
    const entry=entries.find(candidate=>sameScope(candidate.path,framePath));
@@ -987,7 +1001,8 @@ export function createSemanticObserver(page,fileTransfer=false,
    let base=entry.frame;
    if(within){
      const container=namedRole(entry.frame,within.role,within.name);
-     const found=await bounded(container.count());
+     const found=await search(container);
+     if(found===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
      if(found!==1)return refuse(found?"TARGET_AMBIGUOUS":"TARGET_NOT_FOUND",found?"scope_ambiguous":"scope_not_found",found);
      base=container;
    }
@@ -995,16 +1010,20 @@ export function createSemanticObserver(page,fileTransfer=false,
    let locator=namedRole(base,role,name);
    // Controls that carry the requested name, offered or not: a name shared with a control that is never offered (a
    // credential or hidden field) is still not unique, so it is never resolved to the other one.
-   const named=await bounded(locator.count()).catch(()=>null);
+   const named=await search(locator);
+   if(named===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
    // Ligature candidates need an exact normalized comparison against their actual ARIA name below.
    const hasIcons=entry.frame.locator("span,i,[role=img]");
+   const iconsPossible=await search(hasIcons);
+   if(iconsPossible===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
    const iconRole=base.getByRole(role).filter({has:hasIcons});
    const longestWord=normalizeTargetName(name).split(" ").reduce((a,b)=>a.length>=b.length?a:b,"");
    const iconText=escapePattern(longestWord);
    const iconCandidates=iconRole.and(base.getByRole(role,{name:new RegExp(iconText,"u")}));
-   locator=locator.or(iconCandidates);
+   if(iconsPossible)locator=locator.or(iconCandidates);
    if(role==="combobox"||role==="listbox")locator=locator.or(base.getByRole(role,{name:"",exact:true}));
-   const countCandidates=await bounded(locator.count());
+   const countCandidates=await search(locator);
+   if(countCandidates===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
    if(countCandidates>128)return refuse("TARGET_AMBIGUOUS","candidate_limit",countCandidates);
    let total=0;
    if(!countCandidates)return refuse("TARGET_NOT_FOUND","no_match");
@@ -1018,7 +1037,6 @@ export function createSemanticObserver(page,fileTransfer=false,
    };
    // One lookup holds the page's reads, so it shares the observation budget; candidates left unread make the result
    // undecided, never a unique match.
-   const lookupDeadline=performance.now()+snapshotBudgetMs;
    let partial=false;
    try{
    for(let index=0;index<countCandidates;index++){
@@ -1206,6 +1224,13 @@ export function createSemanticObserver(page,fileTransfer=false,
    const directRead=async(locator,fn,arg)=>{
      try{return await locator.evaluate?.(fn,arg,{timeout:projectionTimeout()});}catch{return null;}
    };
+   const handleRead=async(handle,fn,arg)=>{
+     let timer;
+     try{
+       return await Promise.race([handle.evaluate(fn,arg),
+         new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),projectionTimeout());})]);
+     }catch{return null;}finally{clearTimeout(timer);}
+   };
    const resolveFrame=async(ref,frame)=>{
      const owner=await refLocator(ref,frame).elementHandle({timeout:projectionTimeout()}).catch(()=>null);
      const child=await owner?.contentFrame().catch(()=>null);
@@ -1257,6 +1282,13 @@ export function createSemanticObserver(page,fileTransfer=false,
          if(generic||unnamed||boxes.length)
            jobs.push({node,kind:"detail",run:()=>directRead(locator,readProjection,detailArgs(unnamed,generic,boxes.length>0))});
          if(form)jobs.push({node,kind:"field",run:()=>directRead(locator,readControl,fieldArgs(rawName))});
+         // A link is read through the handle its reference keeps. Resolved one after another these were most of the time a
+         // page of links took.
+         if(eligible&&role==="link")
+           jobs.push({node,kind:"link",drop:read=>read?.handle.dispose().catch(()=>{}),run:async()=>{
+             const handle=await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null);
+             return handle&&{handle,identity:await handleRead(handle,fastElementIdentity,identityArgs(false,true))};
+           }});
          if(eligible&&role!=="link"&&configuredMode!=="snapshot")
            jobs.push({node,kind:"identity",run:()=>directRead(locator,fastElementIdentity,identityArgs(generic))});
        }
@@ -1314,8 +1346,9 @@ export function createSemanticObserver(page,fileTransfer=false,
            // The reference alone finds the element at a fixed cost; intersecting it with the control's selector costs more
            // the larger the document is. The element found is then checked against that selector, so it is still the control
            // the snapshot was taken of and not one of its descendants.
+           const linked=!batch&&!viewportLocator&&candidate&&role==="link"?await ahead?.take(node,"link"):null;
            const handle=batch?batch.handle:viewportLocator&&locator?await resolveControl(locator,viewportSelector):
-             candidate&&role==="link"?await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null):null;
+             candidate&&role==="link"?linked?.handle??await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null):null;
            let retained=false;
            let budgetCut=false;
            const readOnce=async(fn,arg,kind)=>{
@@ -1326,11 +1359,8 @@ export function createSemanticObserver(page,fileTransfer=false,
                return await directRead(locator,fn,arg);
              }
              if(!handle)return null;
-             let timer;
-             try{
-               return await Promise.race([handle.evaluate(fn,arg),
-                 new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),projectionTimeout());})]);
-             }catch{return null;}finally{clearTimeout(timer);}
+             if(kind==="identity"&&linked?.identity)return linked.identity;
+             return handleRead(handle,fn,arg);
            };
            // A read that came back empty because the projection budget ran out is not an unreadable element: the item
            // would be returned without its name, value or identity, so it is left for the next observation instead.

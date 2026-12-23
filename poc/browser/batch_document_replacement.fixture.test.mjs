@@ -10,7 +10,7 @@ import {createEffectGate} from "./effect_gate.mjs";
 const page=(title,body,script="")=>`<!doctype html><title>${title}</title><h1>${title}</h1>${body}<script>${script}</script>`;
 const rows=`<table><tr><th>Case</th></tr><tr><td>Alpha</td></tr><tr><td>Beta</td></tr></table>`;
 
-async function withSite(body){
+async function withSite(body,reload=`setTimeout(()=>location.reload(),900);`){
  const hits=[];
  const server=http.createServer((request,response)=>{
   const url=new URL(request.url,"http://x");
@@ -20,7 +20,7 @@ async function withSite(body){
    // settled and while the ready step is waiting. The replacement carries the heading.
    const again=(request.headers.cookie??"").includes("shell=1");
    response.writeHead(200,{"content-type":"text/html",...(again?{}:{"set-cookie":"shell=1; Path=/"})});
-   response.end(again?page("Cases",rows):page("Loading","",`setTimeout(()=>location.reload(),900);`));
+   response.end(again?page("Cases",rows):page("Loading","",reload));
    return;
   }
   response.writeHead(200,{"content-type":"text/html"});
@@ -50,13 +50,19 @@ for(const [name,ready] of [["unaddressed page target",{target:{surface:"page"}}]
   });
 
 test("the same ready on its own still reports the replacement and leaves it to the caller to look again",{timeout:60000},async()=>{
- await withSite(async({ui,hits})=>{
+ await withSite(async({tab,ui,hits})=>{
   const navigated=await ui.navigate({surface:"page",path:"/cases"});
   assert.equal(navigated.status,"OK",JSON.stringify(navigated).slice(0,300));
-  const result=await ui.ready({target:{surface:"page"},witnesses:[{role:"heading",name:"Cases"}],wait_ms:3000});
+  // The shell reloads itself once the ready step watches the page, whatever the machine is doing meanwhile.
+  const on=tab.on.bind(tab);
+  const watching=new Promise(resolve=>{tab.on=(event,listener)=>{on(event,listener);if(event==="framenavigated")resolve();return tab;};});
+  const pending=ui.ready({target:{surface:"page"},witnesses:[{role:"heading",name:"Cases"}],wait_ms:3000});
+  await watching;
+  await tab.evaluate(()=>window.reloadShell());
+  const result=await pending;
   assert.equal(hits.filter(path=>path==="/cases").length,2,hits.join());
   assert.deepEqual({status:result.status,reason:result.data?.reason},{status:"SURFACE_NOT_OBSERVED",reason:"document_changed"},JSON.stringify(result));
- });
+ },`window.reloadShell=()=>{setTimeout(()=>location.reload(),0);};`);
 });
 
 // Real use (POC APAC, 2026-12-19): a slow application shell that keeps replacing its document for longer than the ready step may
