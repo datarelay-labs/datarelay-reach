@@ -123,7 +123,7 @@ export async function readOriginalDownload(context,frame,{url,kind},timeout,auth
 }
 
 export function bindPlaywrightSession({page,origin,account,registeredNativeAccount,createRegisteredReads,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,checkRegisteredOrigin,workerOwned=false,publicNavigation=()=>null,settleDenials=async()=>{},revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  beforeIdleClose,preserveOnDispose=()=>false,browserSettings,restoredExpiresAt,restoredUpstreamExpiresAt=null,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],onDiagnostic=null,effectGate=null,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,context=null,tabs=null,siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
+  beforeIdleClose,preserveOnDispose=()=>false,browserSettings,restoredExpiresAt,restoredUpstreamExpiresAt=null,restoredUpstreamKeys=null,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],onDiagnostic=null,effectGate=null,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,context=null,tabs=null,siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
   if(!publicContext)origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      (generic?(account!==undefined||createSessionAuth!==undefined||createAdapter!==null):
@@ -139,7 +139,11 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   let registeredReads=null;
   let phase=publicContext?"AI":"HUMAN",timer,handBack,fingerprint=null,humanFingerprint=null,logoutResult,absoluteEnd=0;
   let preserve=false,loginBaseline=null,upstreamExpiresAt=restoredUpstreamExpiresAt;
-  let upstreamTimer,upstreamKeys=null;
+  // Which cookies are the sign-in. A restored session gets them back from what was saved: without them it could not see that the
+  // site has slid its cookie since, and would close a sign-in that is still good. Anything but a short list of names is ignored.
+  let upstreamTimer,upstreamKeys=Array.isArray(restoredUpstreamKeys)&&restoredUpstreamKeys.length>0&&restoredUpstreamKeys.length<=64&&
+    restoredUpstreamKeys.every(key=>typeof key==="string"&&key.length<=4096)?[...restoredUpstreamKeys]:null;
+  const cookieKey=({name,domain,path,partitionKey})=>JSON.stringify([name,domain,path,partitionKey]);
   // While an AI call is in progress, a sign-in page or 401 it meets is answered in-band (AUTH_REQUIRED with a native
   // sign-in in the same view). Only what happens with no AI call running closes the view as signed out.
   let aiCalls=0,idleDeferred=false;
@@ -148,10 +152,17 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     const {hostname}=new URL(origin);
     const cookies=(await context.cookies()).filter(({domain})=>domain===hostname||
       domain.startsWith(".")&&(hostname===domain.slice(1)||hostname.endsWith(domain)));
-    return new Map(cookies.map(({name,domain,path,value,expires,httpOnly,secure,sameSite,partitionKey})=>[
-      JSON.stringify([name,domain,path,partitionKey]),
-      {digest:createHash("sha256").update(JSON.stringify([value,expires,httpOnly,secure,sameSite])).digest("hex"),expires}
-    ]));
+    return new Map(cookies.map(cookie=>{
+      const {value,expires,httpOnly,secure,sameSite}=cookie;
+      return [cookieKey(cookie),
+        {digest:createHash("sha256").update(JSON.stringify([value,expires,httpOnly,secure,sameSite])).digest("hex"),expires}];
+    }));
+  }
+  // The end the login cookies carry now, or null when one of them is gone or has no end.
+  function loginEnd(cookies){
+    if(!upstreamKeys)return null;
+    const ends=upstreamKeys.map(key=>cookies.get(key)?.expires*1000);
+    return ends.every(end=>Number.isFinite(end)&&end>0)?Math.min(...ends):null;
   }
   async function captureLoginBaseline(){
     if(!registeredSite)return;
@@ -177,14 +188,8 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     let current;
     try{current=await loginCookies();}catch{upstreamEnded("UPSTREAM_EXPIRED");return;}
     if(phase==="CLOSED")return;
-    const ends=[];
-    for(const key of upstreamKeys){
-      const end=current.get(key)?.expires*1000;
-      if(!Number.isFinite(end)||end<=0){upstreamEnded("UPSTREAM_EXPIRED");return;}
-      ends.push(end);
-    }
-    const next=Math.min(...ends);
-    if(next<=Date.now()){upstreamEnded("UPSTREAM_EXPIRED");return;}
+    const next=loginEnd(current);
+    if(next===null||next<=Date.now()){upstreamEnded("UPSTREAM_EXPIRED");return;}
     upstreamExpiresAt=next;
     watchUpstreamDeadline();
   }
@@ -599,7 +604,9 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
         if(!origins.has(origin))origins.set(origin,[]);
         origins.get(origin).push({name,value});
       }
-      return {state:{cookies,...(registeredSite?{upstreamExpiresAt}:{}),origins:[...origins].map(([origin,localStorage])=>({origin,localStorage}))},
+      // Saved with the end the cookies have now, not the one seen at hand-back: a slid sign-in is otherwise thrown away as expired.
+      const end=loginEnd(new Map(state.cookies.map(cookie=>[cookieKey(cookie),cookie])))??upstreamExpiresAt;
+      return {state:{cookies,...(registeredSite?{upstreamExpiresAt:end,...(upstreamKeys?{upstreamKeys}:{})}:{}),origins:[...origins].map(([origin,localStorage])=>({origin,localStorage}))},
         ...(partial?{partial}:{})};
     }catch{return {state:null,reason:"state_error"};}
   }

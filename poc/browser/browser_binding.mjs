@@ -257,7 +257,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    }
    binding=bindPlaywrightSession({page,browserSettings,publicContext,registeredOrigin,checkRegisteredOrigin,workerOwned,
      publicNavigation:candidate=>{const result=publicNavigation.get(candidate);publicNavigation.delete(candidate);return result;},
-     settleDenials:()=>proxy.settleDenials?.(),origin:target.origin,account,registeredNativeAccount,createRegisteredReads,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,preserveOnDispose,restoredExpiresAt:restoreState?.nativeExpiresAt,restoredUpstreamExpiresAt:restoreState?.upstreamExpiresAt,
+     settleDenials:()=>proxy.settleDenials?.(),origin:target.origin,account,registeredNativeAccount,createRegisteredReads,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,preserveOnDispose,restoredExpiresAt:restoreState?.nativeExpiresAt,restoredUpstreamExpiresAt:restoreState?.upstreamExpiresAt,restoredUpstreamKeys:restoreState?.upstreamKeys,
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,onClosed,beforeLogout:()=>{mode="CLEANUP";},
      spool,downloadResponses,context,tabs,onDiagnostic,effectGate:gate,requestFailures:()=>recentFailures.splice(0),

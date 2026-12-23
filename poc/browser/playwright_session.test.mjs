@@ -776,6 +776,49 @@ for(const ending of ["expires","is removed"])test(`registered browser follows a 
  assert.deepEqual(state.evaluations,[]);
 });
 
+test("a restored sign-in follows the login cookie the site slides, and is saved with its new end",async t=>{
+ const hour=3600000,start=Date.now();
+ t.mock.timers.enable({apis:["Date","setTimeout"],now:start});
+ const cookie=(value,end)=>({name:"login",value,expires:end/1000,domain:"fixture.invalid",path:"/",httpOnly:true,secure:true,sameSite:"Lax"});
+ let cookies=[];
+ const context={cookies:async()=>cookies,storageState:async()=>({cookies,origins:[]})};
+ const settle=()=>new Promise(resolve=>setImmediate(resolve));
+ const first=fixture({registeredSite:true,sessionTtlMs:null,context});
+ await first.binding.captureLoginBaseline();
+ cookies=[cookie("signed-in",start+hour)];
+ assert.equal(await first.binding.returnControl(),true);
+ // The person moves the mouse: the site slides its cookie, and what is saved then knows the new end.
+ cookies=[cookie("signed-in",start+2*hour)];
+ const saved=await first.binding.captureState();
+ assert.equal(saved.upstreamExpiresAt,start+2*hour);
+ await first.binding.dispose();
+ const restore=state=>{
+  const ends=[],made=fixture({registeredSite:true,sessionTtlMs:null,context,onClosed:reason=>ends.push(reason),
+   restoredUpstreamExpiresAt:state.upstreamExpiresAt,restoredUpstreamKeys:state.upstreamKeys});
+  return {...made,ends};
+ };
+ const again=restore(JSON.parse(JSON.stringify(saved)));
+ assert.equal(await again.binding.restoreSession(),true);
+ again.state.evaluations.length=0;
+ cookies=[cookie("signed-in",start+3*hour)];
+ t.mock.timers.tick(2*hour);await settle();
+ assert.deepEqual(again.ends,[],"slid while restored");
+ assert.equal((await again.binding.captureState()).upstreamExpiresAt,start+3*hour);
+ t.mock.timers.tick(hour);await settle();
+ assert.deepEqual(again.ends,["UPSTREAM_EXPIRED"]);
+ assert.deepEqual(again.state.evaluations,[],"no request of its own");
+ await again.binding.dispose();
+ // Without usable cookie names the end that was saved is all there is.
+ for(const upstreamKeys of [undefined,null,[],"login",[1],["x".repeat(5000)],Array(65).fill("k")]){
+  cookies=[cookie("signed-in",Date.now()+5*hour)];
+  const old=restore({upstreamExpiresAt:Date.now()+hour,upstreamKeys});
+  assert.equal(await old.binding.restoreSession(),true);
+  t.mock.timers.tick(hour);await settle();
+  assert.deepEqual(old.ends,["UPSTREAM_EXPIRED"]);
+  await old.binding.dispose();
+ }
+});
+
 for(const signal of ["login navigation","navigation 401"])test(`session cookies stay live until ${signal}`,async t=>{
  const hour=3600000;
  t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
