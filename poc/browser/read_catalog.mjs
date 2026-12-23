@@ -3989,10 +3989,17 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             if(offset>0&&offset>=first.refs.length)return {status:"NOT_OBSERVED"};
             const associated_alerts=[];
             const includeSource=parameters.include_source===true;
-            for(const ref of first.refs.slice(offset,offset+(includeSource?4:20))){
-              const verified=await readScopedAlert({...ref,include_source:includeSource});
-              if(verified.status!=="OK")return verified;
-              associated_alerts.push(verified.data);
+            // PoC APAC reads each Alert by GETs of its own, about 2 s per Alert, so a few
+            // are read side by side, as the product's own pages do. A group is always
+            // waited for as a whole: nothing is still being read after a refusal.
+            const wanted=first.refs.slice(offset,offset+(includeSource?4:20)),together=restrictedBuild?6:1;
+            for(let i=0;i<wanted.length;i+=together){
+              const group=await Promise.allSettled(wanted.slice(i,i+together).map(ref=>readScopedAlert({...ref,include_source:includeSource})));
+              for(const {reason,value:verified} of group){
+                if(verified===undefined)throw reason;
+                if(verified.status!=="OK")return verified;
+                associated_alerts.push(verified.data);
+              }
             }
             const after=await read(detail,262144),last=after.body?.data;
             if(!await sameIdentity()||after.status===401)return {status:"AUTH_REQUIRED"};

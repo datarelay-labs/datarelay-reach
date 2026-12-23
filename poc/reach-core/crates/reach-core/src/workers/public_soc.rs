@@ -12,6 +12,16 @@ const PLAN: &str = "reach-case-comment-plan-v1";
 const ATH_PLAN: &str = "reach-ath-create-plan-v1";
 const CHANGE_PLAN: &str = "reach-object-change-plan-v1";
 
+/// A read that runs into its deadline ends the browser it ran in, a moment before the deadline itself. The caller is
+/// told about the deadline then, not about a browser that is gone.
+fn interrupted(code: &'static str, deadline: Instant) -> &'static str {
+    if code == "ROUTE_UNAVAILABLE" && deadline <= Instant::now() + Duration::from_millis(1_100) {
+        "DEADLINE_REACHED"
+    } else {
+        code
+    }
+}
+
 impl Workers {
     pub(crate) async fn public_soc(
         &self,
@@ -93,7 +103,10 @@ impl Workers {
                 status(if write {
                     "OUTCOME_UNKNOWN"
                 } else {
-                    check().err().unwrap_or("ROUTE_UNAVAILABLE")
+                    interrupted(
+                        check().err().unwrap_or("ROUTE_UNAVAILABLE"),
+                        bounds.deadline,
+                    )
                 }),
             );
         }
@@ -501,5 +514,19 @@ impl Workers {
             _ => return Err("INVALID_INPUT"),
         };
         Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod interrupted_tests {
+    use super::*;
+
+    #[test]
+    fn a_browser_lost_to_the_deadline_is_reported_as_the_deadline() {
+        let soon = Instant::now() + Duration::from_millis(900);
+        let later = Instant::now() + Duration::from_secs(20);
+        assert_eq!(interrupted("ROUTE_UNAVAILABLE", soon), "DEADLINE_REACHED");
+        assert_eq!(interrupted("ROUTE_UNAVAILABLE", later), "ROUTE_UNAVAILABLE");
+        assert_eq!(interrupted("FORBIDDEN", soon), "FORBIDDEN");
     }
 }

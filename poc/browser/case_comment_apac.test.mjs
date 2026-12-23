@@ -14,8 +14,9 @@ const sorted=v=>Array.isArray(v)?v.map(sorted):v&&typeof v==="object"?Object.fro
 const digest=v=>createHash("sha256").update(JSON.stringify(sorted(v))).digest("hex");
 
 // The two products answer the same way here; only the build and the origin differ.
-async function world(t,{build="72c8920",origin=apac,change=x=>x}={}){
- const w={posts:[],paths:[],comments:[{_id:"old1",case_id:id,user:"someone",comment:"An analyst's note"}]};
+async function world(t,{build="72c8920",origin=apac,change=x=>x,alerts=1,pace=0,broken=null}={}){
+ const names=Array.from({length:alerts},(_,i)=>"alert"+(i+1));
+ const w={open:0,most:0,late:0,done:false,posts:[],paths:[],comments:[{_id:"old1",case_id:id,user:"someone",comment:"An analyst's note"}]};
  const previous=globalThis.location;
  t.after(()=>{globalThis.location=previous;});
  globalThis.location={origin};
@@ -33,10 +34,16 @@ async function world(t,{build="72c8920",origin=apac,change=x=>x}={}){
   }
   const bodies={"/auth/build_hash":{data:build},"/auth/is_authenticated":{isAuthenticated:true},"/auth/getcurrentuser":{data:user},
    "/api/tenants?fields=cust_name,cust_id":{data:[{cust_id:tenant,cust_name:"Lab"}]},["/api/tenants/"+tenant]:{data:{cust_id:tenant,org_id:org}},
-   ["/api/cases/"+id]:{data:{_id:id,cust_id:tenant,status:"New",severity:"Low",size:1}},
-   ["/api/cases/"+id+"/alerts"]:{data:[{_id:"alert1",_index:index}]},[target]:{data:w.comments},
-   ["/api/getRecord/"+index+"/alert1"]:{data:{_id:"alert1",_index:"backing",found:true,_source:{tenantid:tenant,timestamp:1000}}}};
+   ["/api/cases/"+id]:{data:{_id:id,cust_id:tenant,status:"New",severity:"Low",size:alerts}},
+   ["/api/cases/"+id+"/alerts"]:{data:names.map(_id=>({_id,_index:index}))},[target]:{data:w.comments},
+   ...Object.fromEntries(names.map(_id=>["/api/getRecord/"+index+"/"+_id,{data:{_id,_index:"backing",found:_id!==broken,_source:{tenantid:tenant,timestamp:1000}}}]))};
   assert.ok(Object.hasOwn(bodies,url),url);
+  if(w.done)w.late++;
+  if(url.startsWith("/api/getRecord/")){
+   w.open++;w.most=Math.max(w.most,w.open);
+   await new Promise(resolve=>setTimeout(resolve,pace));
+   w.open--;
+  }
   return Response.json(bodies[url]);
  });
  // Playwright's part: one routed request with the headers and the body the page sent.
@@ -139,4 +146,28 @@ test("the last check before the wire refuses any other request on PoC APAC",asyn
   assert.deepEqual(w.posts,[],label);
   assert.ok(globalThis.fetch.mock.calls.slice(before).every(c=>c.arguments[1].method==="GET"),label);
  }
+});
+
+test("PoC APAC reads the Alerts of a Case side by side, a few at a time, and keeps their order",async t=>{
+ // One after the other, 17 Alerts took 40 s on the real product, and one analysis needs the inventory several times in 60 s.
+ const w=await world(t,{alerts:17,pace:20});
+ const read=()=>w.read("internal.soc.selected_case_inventory",{selected_tenant_id:tenant,id},"soc.case.inventory");
+ const answer=await read();
+ assert.equal(answer.status,"OK",JSON.stringify(answer));
+ assert.equal(w.most,6);
+ assert.deepEqual(answer.data.pages[0].associated_alerts.map(a=>a.id),Array.from({length:17},(_,i)=>"alert"+(i+1)).sort());
+ assert.equal(w.paths.filter(([,url])=>url.startsWith("/api/getRecord/")).length,17);
+ assert.ok(w.paths.every(([method])=>method==="GET"));
+});
+
+test("one Alert that cannot be read refuses the whole inventory, and nothing is still being read afterwards",async t=>{
+ const w=await world(t,{alerts:17,pace:20,broken:"alert3"});
+ const answer=await w.read("internal.soc.selected_case_inventory",{selected_tenant_id:tenant,id},"soc.case.inventory");
+ assert.equal(answer.status,"UPSTREAM_ERROR");
+ assert.equal(answer.data,undefined);
+ w.done=true;
+ await new Promise(resolve=>setTimeout(resolve,80));
+ assert.equal(w.late,0);assert.equal(w.open,0);
+ // The groups after the refusal were never asked for.
+ assert.ok(w.paths.filter(([,url])=>url.startsWith("/api/getRecord/")).length<17);
 });
