@@ -270,12 +270,17 @@ impl Workers {
         if answer["status"] == "VERIFIED" && change {
             let done = &doc["parameters"];
             let assigned = answer["data"]["id"].clone();
+            let run = answer["data"]["observed_run"].clone();
             answer["data"] =
                 json!({"object":done["object"],"action":done["action"],"id":done["id"]});
             if !assigned.is_null() {
                 // Creations report the logical ID the product assigned.
                 answer["data"]["assigned_id"] = assigned;
                 answer["data"]["name"] = done["name"].clone();
+            }
+            // Right after our own request the later run is ours. A recovery comes at any time and may see someone else's.
+            if !run.is_null() && p["recover_only"] != true {
+                answer["data"]["observed_run"] = run;
             }
         } else if answer["status"] == "VERIFIED" {
             answer["data"]["name"] = doc["parameters"]["name"].clone();

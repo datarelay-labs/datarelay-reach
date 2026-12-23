@@ -1088,7 +1088,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if(value?.status!=="OK")return fail(changeFailure.has(value?.status)?value.status:"UPSTREAM_ERROR");
     if(!nativeScope(d)||d.tenant_id!==p.selected_tenant_id||changed&&(d.build_revision!==changed.scope.build_revision||d.organization_id!==changed.scope.organization_id))
      return fail("REVISION_CHANGED");
-    if(changed)result=changeWitnessed(changed,d)?{status:"OK",data:structuredClone(input.parameters)}:fail("NOT_OBSERVED");
+    // The run is named beside the confirmed change, never inside it: a later manual run must not alter what was confirmed.
+    if(changed)result=changeWitnessed(changed,d)?{status:"OK",data:structuredClone(input.parameters),...(p.action==="run"?{observed_run:d.context.run}:{})}:fail("NOT_OBSERVED");
     else{
      const derived=deriveChange(p,d,account);
      if(derived.status!=="OK")return fail(changeFailure.has(derived.status)?derived.status:"UPSTREAM_ERROR");

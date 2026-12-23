@@ -895,7 +895,7 @@ impl WritePlan {
             Self::ObjectChange(p) => {
                 let parameters = object_change::recovery(&p.parameters, &p.evidence, assigned_id)
                     .ok_or_else(denied)?;
-                if *result != object_change::witness(&parameters) {
+                if !object_change::witnessed(&parameters, result) {
                     return Err(denied());
                 }
                 Ok(result["data"].clone())
@@ -2161,6 +2161,8 @@ impl ScheduleExecution<'_> {
         let Some(witness) = self.exact_body(witness) else {
             return status("PENDING");
         };
+        // Only a confirmed run names one. It is reported, and is no part of the evidence that is kept.
+        let observed_run = witness.get("observed_run").cloned();
         let Ok(witness) = plan.witness(&witness, assigned_id) else {
             return status("PENDING");
         };
@@ -2173,7 +2175,10 @@ impl ScheduleExecution<'_> {
         match self.ledger.confirm_native(self.key, intent, &digest) {
             Ok(Settlement::Verified | Settlement::AlreadyVerified) => match assigned_id {
                 Some(id) => json!({"status":"VERIFIED","data":{"id":id}}),
-                None => status("VERIFIED"),
+                None => match observed_run {
+                    Some(run) => json!({"status":"VERIFIED","data":{"observed_run":run}}),
+                    None => status("VERIFIED"),
+                },
             },
             _ => status("PENDING"),
         }

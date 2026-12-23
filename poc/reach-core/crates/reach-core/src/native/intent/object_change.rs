@@ -812,7 +812,22 @@ pub(super) fn valid_recovery(site: &Site, parameters: &Value, body: &Value) -> b
         && valid_scope(&parameters["scope"], &p["selected_tenant_id"])
         && valid_run(&parameters["run"])
         && creates(p) == parameters["assigned_id"].as_str().is_some_and(valid_id)
-        && *body == witness(parameters)
+        && witnessed(parameters, body)
+}
+/// The confirmed change exactly, and for a run also the later manual run that confirmed it.
+pub(super) fn witnessed(parameters: &Value, body: &Value) -> bool {
+    if parameters["change"]["action"] != "run" {
+        return *body == witness(parameters);
+    }
+    let (before, seen) = (&parameters["run"], &body["observed_run"]);
+    only(body, &["status", "data", "observed_run"], &[])
+        && body["status"] == "OK"
+        && body["data"] == *parameters
+        && !seen.is_null()
+        && valid_run(seen)
+        && (before.is_null()
+            || seen["run_id_sha256"] != before["run_id_sha256"]
+                && seen["start_ts"].as_u64() > before["start_ts"].as_u64())
 }
 
 /// What the caller is shown before anything is sent.
@@ -852,6 +867,44 @@ mod tests {
     fn dp(account: &str) -> Site {
         crate::tools::tests::site("DP", "https://aio.isoc.ooo", Kind::Dp, Some(account))
     }
+    fn lab_run(before: &Value) -> Value {
+        let start = before["start_ts"].as_u64().unwrap_or(0) + 1;
+        json!({"run_id_sha256":"e".repeat(64),"start_ts":start})
+    }
+    fn lab_witness(parameters: &Value) -> Value {
+        let mut body = witness(parameters);
+        if parameters["change"]["action"] == "run" {
+            body["observed_run"] = lab_run(&parameters["run"]);
+        }
+        body
+    }
+    #[test]
+    fn a_run_is_confirmed_by_a_later_manual_run_only() {
+        let before = json!({"run_id_sha256":"d".repeat(64),"start_ts":5});
+        let p = json!({"change":{"action":"run"},"run":before});
+        let body = |run: Value| json!({"status":"OK","data":p,"observed_run":run});
+        let run = |id: &str, start: u64| json!({"run_id_sha256":id.repeat(64),"start_ts":start});
+        assert!(witnessed(&p, &body(run("e", 6))));
+        for wrong in [
+            run("d", 6),
+            run("e", 5),
+            run("e", 4),
+            run("x", 6),
+            json!(null),
+        ] {
+            assert!(!witnessed(&p, &body(wrong.clone())), "{wrong}");
+        }
+        assert!(!witnessed(&p, &witness(&p)));
+        let first = json!({"change":{"action":"run"},"run":null});
+        let seen = json!({"status":"OK","data":first,"observed_run":run("e", 1)});
+        assert!(witnessed(&first, &seen));
+        // Any other change carries no run.
+        let other = json!({"change":{"action":"enable"},"run":null});
+        assert!(witnessed(&other, &witness(&other)));
+        let extra = json!({"status":"OK","data":other,"observed_run":run("e", 1)});
+        assert!(!witnessed(&other, &extra));
+    }
+
     fn planned(data: &Value) -> Value {
         json!({"status":"NATIVE_PLAN","data":data})
     }
@@ -1030,7 +1083,7 @@ mod tests {
             let assigned = creates(p).then_some("assigned-42");
             let back = plan.readback(assigned).unwrap();
             assert!(back.to_string().len() < 4096, "{label}");
-            let answer = witness(&back["parameters"]);
+            let answer = lab_witness(&back["parameters"]);
             assert!(valid_recovery(&site, &back["parameters"], &answer));
             assert!(plan.witness(&answer, assigned).is_ok(), "{label}");
             for wrong in [
@@ -1092,7 +1145,7 @@ mod tests {
                     ("native_read", RECONCILE) => self
                         .witness
                         .clone()
-                        .unwrap_or_else(|| witness(&call.input["parameters"])),
+                        .unwrap_or_else(|| lab_witness(&call.input["parameters"])),
                     other => panic!("{other:?}"),
                 };
                 Box::pin(async move {
@@ -1194,6 +1247,10 @@ mod tests {
                 let (first, request) = (script(&effect, seen), Uuid::new_v4());
                 let answer = run(request).run_planned_change(&first, d).await;
                 assert_eq!(answer["status"], expected, "{label} {effect}");
+                if expected == "VERIFIED" {
+                    let seen = (p["action"] == "run").then(|| lab_run(&d["context"]["run"]));
+                    assert_eq!(answer["data"].get("observed_run"), seen.as_ref(), "{label}");
+                }
                 if expected == "VERIFIED" && creates(p) {
                     assert_eq!(answer["data"]["id"], "assigned-42");
                 }
