@@ -18,12 +18,16 @@ async function fixture(t,{lateLoginForm=false,user="wrong-user"}={}){
    identityRequests.push(cookie.includes("sid=fixture"));
    return json({authenticated:cookie.includes("sid=fixture"),name:user});
   }
+  // A site that keeps a sign-in while the person moves the mouse: each answer gives the cookie a new end.
+  if(req.url==="/sliding"||req.url==="/keep")res.setHeader("set-cookie","sid=fixture; Secure; HttpOnly; Path=/; Max-Age=20");
+  if(req.url==="/keep")return json({});
   if(req.url==="/login"){
    res.setHeader("set-cookie",["sid=fixture; Secure; Path=/","private=fixture; Secure; HttpOnly; Path=/"]);
   }
   res.writeHead(200,{"content-type":"text/html"}).end(req.url==="/login"?
    '<!doctype html><script>localStorage.setItem("token","fixture")</script><main>Signed in</main>':
    '<!doctype html><script>window.initialToken=localStorage.getItem("token")'+
+   ';addEventListener("mousemove",()=>fetch("/keep"),{once:true})'+
    (lateLoginForm?';setTimeout(()=>document.body.insertAdjacentHTML("beforeend","<input type=password aria-label=Password>"),1500)':"")+
    '</script><main>Fixture</main>');
  });
@@ -140,6 +144,28 @@ test("a restore whose application shows its sign-in form shortly after load is a
  const restored=await open({restoreState});
  assert.deepEqual(restored.outcomes,[{outcome:"FAILED",reason:"sign_in_form"}],"the sign-in form that appeared after load was noticed");
  assert.equal(restored.binding.browserControlAvailable(),false,"the AI is not given a page that is asking for a password");
+});
+
+test("mouse movement in a restored browser keeps the sign-in past the end it was saved with",{timeout:90000},async t=>{
+ const {open,origin}=await fixture(t);
+ const settings={registeredSite:true,sessionTtlMs:null},ends=[];
+ const first=await open(settings);
+ await first.page.goto(origin+"/sliding");
+ assert.equal(await first.binding.returnControl(),true);
+ const restoreState=JSON.parse(JSON.stringify(await first.binding.captureState()));
+ const savedEnd=restoreState.upstreamExpiresAt;
+ assert.ok(savedEnd>Date.now());
+ await first.binding.dispose();
+ const restored=await open({...settings,restoreState,onClosed:reason=>ends.push(reason)});
+ assert.deepEqual(restored.outcomes,[{outcome:"RESTORED"}]);
+ const kept=restored.page.waitForResponse(origin+"/keep");
+ await restored.page.mouse.move(40,40);
+ await kept;
+ const slid=await restored.binding.captureState();
+ assert.ok(slid.upstreamExpiresAt>savedEnd,"the saved record carries the new end");
+ await new Promise(resolve=>setTimeout(resolve,savedEnd-Date.now()+500));
+ assert.deepEqual(ends,[]);
+ assert.equal(restored.binding.browserControlAvailable(),true);
 });
 
 // A restored sign-in that the application still accepts has to reach the AI, not merely avoid a wrong answer. Only the refusals
