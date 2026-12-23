@@ -53,9 +53,15 @@ function noteNavigation(page,trace){
  const token=mainNavigation(page);
  if(token!==undefined)trace.navigations.add(token);
 }
+// A document that has just replaced another has not had its time to answer yet. Only a document that was left alone for as long as
+// any frame is given, and still did not answer, is a page that is not answering.
+function mainDocumentAge(page){
+ const at=mainChanges.get(page);
+ return at===undefined?Infinity:performance.now()-at;
+}
 function deny(page,trace,cause,main){
  noteNavigation(page,trace);
- const unresponsive=cause==="scan_deadline"&&main==="unresponsive"&&trace.navigations.size===0;
+ const unresponsive=cause==="scan_deadline"&&main==="unresponsive"&&trace.navigations.size===0&&mainDocumentAge(page)>=FRAME_SCAN_MS;
  const loading=loadingCauses.has(cause)&&trace.navigations.size===1;
  if(loading)cause="navigation_pending";
  if(!trace.reported){
@@ -99,6 +105,8 @@ function outsideControls(fields,selector){
 }
 
 const frameVersions=new WeakMap();
+// When the main frame last changed its document or address.
+const mainChanges=new WeakMap();
 const mainDocuments=new WeakMap();
 
 // Follows the main frame's documents. The page is not read at construction. An event is "restated" when it
@@ -160,6 +168,7 @@ export function frameVersion(page,frame){
    const changed=frame=>{
      if(!frame||restatedMainDocument(page,frame))return;
      versions.set(frame,(versions.get(frame)??0)+1);
+     if(frame===page.mainFrame?.())mainChanges.set(page,performance.now());
      for(const child of frame.childFrames?.()??[])changed(child);
    };
    for(const event of ["frameattached","framenavigated","framedetached"])page.on?.(event,changed);

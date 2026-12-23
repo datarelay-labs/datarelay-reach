@@ -147,6 +147,14 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   // While an AI call is in progress, a sign-in page or 401 it meets is answered in-band (AUTH_REQUIRED with a native
   // sign-in in the same view). Only what happens with no AI call running closes the view as signed out.
   let aiCalls=0,idleDeferred=false;
+  // An end that fell due while a call was running. It takes effect the moment the last call has answered: a call is never cut off
+  // half way (a write would be left with an unknown outcome), and `final` ends admit no further call in the meantime.
+  let endDeferred=null;
+  function endAfterCalls(run,final){
+    if(aiCalls===0||phase!=="AI")return false;
+    if(!endDeferred?.final)endDeferred={run,final};
+    return true;
+  }
   const observedPages=new Map(),approvedPages=new WeakSet();
   async function loginCookies(){
     const {hostname}=new URL(origin);
@@ -184,10 +192,12 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   // Re-read the browser's own cookie jar (no network request) and end only when a login cookie is gone or expired.
   async function recheckUpstreamExpiry(){
     if(phase==="CLOSED")return;
+    // The running call may itself make the site renew its cookie, so the jar is judged once it has answered.
+    if(endAfterCalls(()=>void recheckUpstreamExpiry(),false))return;
     if(!upstreamKeys){upstreamEnded("UPSTREAM_EXPIRED");return;}
     let current;
     try{current=await loginCookies();}catch{upstreamEnded("UPSTREAM_EXPIRED");return;}
-    if(phase==="CLOSED")return;
+    if(phase==="CLOSED"||endAfterCalls(()=>void recheckUpstreamExpiry(),false))return;
     const next=loginEnd(current);
     if(next===null||next<=Date.now()){upstreamEnded("UPSTREAM_EXPIRED");return;}
     upstreamExpiresAt=next;
@@ -275,8 +285,10 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
         let saved=false;
         try{saved=await beforeIdleClose({captureState,storageUsage,sessionExpiresAt});}catch{}
         if(timer!==scheduled||phase!=="AI")return;
+        // A call that arrived while the sign-in was being saved: the session is in use again and is not idle.
+        if(aiCalls>0){idleDeferred=true;return;}
         preserve=saved===true&&absoluteEnd>Date.now();
-      }
+      }else if(endAfterCalls(()=>browserClosed(reason),true))return;
       browserClosed(reason);
     },ms);
     timer=scheduled;
@@ -292,9 +304,16 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     deadline(Math.max(1,Math.min(idleTtlMs,remaining)),idleTtlMs<remaining?"idle":expiryReason);
   }
   const markActivity=fn=>async(...args)=>{
+    if(endDeferred?.final)return {status:"AUTH_REQUIRED"};
     aiCalls++;
     let result;
-    try{result=await fn(...args);}finally{aiCalls--;}
+    try{result=await fn(...args);}finally{
+      // The answer leaves first: what ends the session also withholds every answer that is still on its way.
+      if(--aiCalls===0&&endDeferred){
+        const due=endDeferred;
+        setImmediate(()=>{if(endDeferred===due&&aiCalls===0){endDeferred=null;due.run();}});
+      }
+    }
     if(result?.status==="OK"||result?.authenticated===true||idleDeferred&&aiCalls===0){idleDeferred=false;touch();}
     return result;
   };
@@ -684,7 +703,9 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     if(!registeredReads||phase!=="AI")return {status:"AUTH_REQUIRED"};
     const candidate=tabs?.app().find(entry=>entry.id===pageId)?.page;
     if(!candidate)return {status:"AUTH_REQUIRED"};
-    return tabGate.exclusive(()=>registeredReads.execute(candidate,input));
+    const result=await tabGate.exclusive(()=>registeredReads.execute(candidate,input));
+    // A read cut off because the session ended says so. Any other failure of the browser keeps its own answer.
+    return result?.status==="UPSTREAM_ERROR"&&phase!=="AI"?{status:"AUTH_REQUIRED"}:result;
   });
   const executeRegisteredNativeEffect=markActivity(async(pageId,input,signal)=>{
     if(!registeredReads||phase!=="AI"||signal?.aborted)return {status:"AUTH_REQUIRED"};
