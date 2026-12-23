@@ -581,8 +581,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
      throw Error("Native creation unavailable");
     let result;
     const request=current?.live===live?current.request:null;
-    try{result=await page.evaluate(fn,request?.requiresAllEffects?{...args,requiresAllEffects:true}:
-      request?.scopedAlertRead?{...args,scopedAlertRead:request.scopedAlertRead}:args);}
+    try{result=await page.evaluate(fn,{...args,...(request?.requiresAllEffects?{requiresAllEffects:request.requiresAllEffects}:{}),
+      ...(request?.scopedAlertRead?{scopedAlertRead:request.scopedAlertRead}:{})});}
     catch(error){
      // Playwright prefixes evaluator errors with the API name and Error type.
      const denial=buildDenial(error);
@@ -1070,7 +1070,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   // sign-in checks around it must not ask for a build that admits all effects.
   const selectedAth=creation==="ath.definition.create"&&Object.hasOwn(creationParameters,"selected_tenant_id")||
     reconcile==="ath.definition.create"&&Object.hasOwn(reconciliation.parameters,"selected_tenant_id");
-  const request=active.request={denied:null,scopedAlertRead,requiresAllEffects:admission||
+  // The analysis and its comment need a build that admits the comment, not one that admits every effect.
+  const request=active.request=admission||commentPlan||commentRecovery?commentRequest():{denied:null,scopedAlertRead,requiresAllEffects:
     !(workTenant||athRead||socRead||selectedAth||change||changed||input.operation===profileInspect)||
     ["internal.ath.lifecycle","internal.ath.selected_lifecycle"].includes(input.operation)};
   if(change||input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan||input.operation===logSourcePlan||input.operation===profilePlan||input.operation===connectorPlan||input.operation===receiverPlan||input.operation===detectionPlan||input.operation===enrichmentPlan||input.operation===trafficPlan)active.plan=null;
@@ -1367,7 +1368,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const p=commentParameters,scope={selected_tenant_id:p.selected_tenant_id,id:p.id};
     const inventory=()=>active.socReads.execute("internal.soc.selected_case_inventory",scope,socReadRegistry.revision);
     const first=await inventory();
-    if(first?.status!=="OK")return readFailure(first);
+    if(first?.status!=="OK")return request.denied?fail(request.denied):readFailure(first);
     if(first.data.relation_revision!==p.relation_revision||inventoryDigest(first)!==p.inventory_sha256)return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await page.evaluate(browserRead,{origin,op:{id:"case.comment.create",path:"/api/cases",method:"POST"},
@@ -1524,6 +1525,9 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     request.denied??buildDenial(error)??"UPSTREAM_ERROR":"UPSTREAM_ERROR");
   }finally{active.request=null;busy=false;}
  }
+ // The Case inventory around a comment is read by exact GETs on PoC APAC, like the public inventory.
+ const commentRequest=()=>({denied:null,requiresAllEffects:"case.comment",
+  scopedAlertRead:origin==="https://poc-apac.stellarcyber.cloud"?"soc.case.inventory":null});
  // Private Core IPC only; never reachable from execute()/native_read.
  async function executeEffect(page,input,signal){
   if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===changeOperation||input.operation===scheduleOperation||input.operation===manualOperation||input.operation===renameOperation||input.operation===commentOperation||input.operation===watchlistOperation||input.operation===sensorOperation||input.operation===logSourceOperation||input.operation===profileOperation||input.operation===connectorOperation||input.operation===receiverOperation||input.operation===detectionOperation||input.operation===enrichmentOperation||input.operation===trafficOperation||creationPath(input.operation))||
@@ -1557,6 +1561,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
        Reflect.ownKeys(input.plan).length===1&&input.plan.sha256===inventoryDigest(planned.data):
        isDeepStrictEqual(planned.data,input.plan)))return fail("CONFLICT");
   active.plan=null;busy=true;
+  if(comment)active.request=commentRequest();
   try{
    if((await active.bound.status()).authenticated!==true||!live()||signal?.aborted)return fail("AUTH_REQUIRED");
    const data=planned.data,parameters=planned.parameters;
@@ -1673,7 +1678,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       nativeEffect:marker,nativeAthQueryRevision:data.query_revision,nativeAthEdit:Boolean(parameters.expected_definition)}),
    });
   }catch(error){return fail(live()&&!signal?.aborted?buildDenial(error)??"OUTCOME_UNKNOWN":"OUTCOME_UNKNOWN");}
-  finally{busy=false;}
+  finally{active.request=null;busy=false;}
  }
  return Object.freeze({attach,execute,executeEffect,clear});
 }

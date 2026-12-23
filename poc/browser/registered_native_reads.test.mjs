@@ -686,7 +686,8 @@ test(label+" work.tenant.verify reads the bound native roster",async()=>{
   assert.deepEqual(await run(selected_tenant_id),{status:"OK",data:{selected_tenant_id,role:"root",source:"native_roster",authorization:"unverified"}});
   assert.equal((await run("missing")).status,"NOT_OBSERVED");
   const admission=await carrier.execute(page,{operation:"internal.soc.admission.verify",parameters:{selected_tenant_id}});
-  assert.equal(admission.status,label==="AIO"?"OK":"OPERATION_UNAVAILABLE_ON_BUILD");
+  // PoC APAC admits an analysis since it admits the Case comment that carries one.
+  assert.equal(admission.status,"OK");
   assert.equal((await run(selected_tenant_id)).status,"OK");
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });

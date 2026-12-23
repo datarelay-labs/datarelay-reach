@@ -72,6 +72,19 @@ pub(super) struct PinnedNative<'a> {
     _operation: Operation,
 }
 
+/// PoC APAC reads Alerts by exact GETs only, and its worker asks for which reviewed read one is made. The reads that
+/// Core itself makes around an analysis and a comment name an exact Alert or an exact Case.
+fn reviewed_read(origin: &str, input: &Value) -> Option<&'static str> {
+    if origin != "https://poc-apac.stellarcyber.cloud" || input.get("scoped_alert_read").is_some() {
+        return None;
+    }
+    match input["operation"].as_str()? {
+        "internal.soc.selected_alert" => Some("soc.alert.detail"),
+        "internal.soc.selected_case_inventory" => Some("soc.case.inventory"),
+        _ => None,
+    }
+}
+
 impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
     fn current(&self) -> BoxFuture<'_, bool> {
         Box::pin(async move {
@@ -92,7 +105,12 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
         })
     }
 
-    fn call(&self, call: PageCall) -> BoxFuture<'_, PageOutcome> {
+    fn call(&self, mut call: PageCall) -> BoxFuture<'_, PageOutcome> {
+        if call.operation == "native_read" {
+            if let Some(read) = reviewed_read(&self.record.origin, &call.input) {
+                call.input["scoped_alert_read"] = json!(read);
+            }
+        }
         Box::pin(async move {
             let Ok(_gate) = self.control.native_scope_gate.try_lock() else {
                 return PageOutcome::Busy;
@@ -2925,5 +2943,36 @@ mod tenant_binding_tests {
             "p",
             "tenant-a"
         ));
+    }
+}
+
+#[cfg(test)]
+mod reviewed_read_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_poc_apac_reads_of_one_alert_or_one_case_are_named() {
+        let apac = "https://poc-apac.stellarcyber.cloud";
+        let read = |operation: &str| json!({"operation": operation, "parameters": {}});
+        for (operation, name) in [
+            ("internal.soc.selected_alert", Some("soc.alert.detail")),
+            (
+                "internal.soc.selected_case_inventory",
+                Some("soc.case.inventory"),
+            ),
+            ("internal.soc.selected_case_alerts", None),
+            ("internal.soc.admission.verify", None),
+            ("internal.soc.case_comment.plan", None),
+        ] {
+            assert_eq!(reviewed_read(apac, &read(operation)), name, "{operation}");
+            assert_eq!(
+                reviewed_read("https://aio.isoc.ooo", &read(operation)),
+                None
+            );
+        }
+        // A read that already says what it is for keeps that.
+        let mut named = read("internal.soc.selected_case_inventory");
+        named["scoped_alert_read"] = json!("soc.case.evidence");
+        assert_eq!(reviewed_read(apac, &named), None);
     }
 }
