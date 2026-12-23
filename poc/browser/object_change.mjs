@@ -5,7 +5,8 @@ import {isDeepStrictEqual} from "node:util";
 
 export const changePlan="internal.object.change.plan",changeReconcile="internal.object.change.reconcile",changeOperation="object.definition.change";
 export const changeActions=Object.freeze({ath:Object.freeze(["edit","enable","disable","clone","delete","run"]),
- query:Object.freeze(["create","edit","clone","delete"]),case:Object.freeze(["tags"])});
+ query:Object.freeze(["create","edit","clone","delete"]),case:Object.freeze(["tags"]),alert:Object.freeze(["status","tag"]),alert_type:Object.freeze(["create","delete"])});
+export const alertStatuses=Object.freeze(["New","In Progress","Ignored","Closed"]);
 const creating=p=>p.action==="clone"||p.action==="create";
 
 const plain=v=>v!==null&&typeof v==="object"&&Object.getPrototypeOf(v)===Object.prototype;
@@ -17,6 +18,12 @@ const tenantId=v=>identifier(v)&&!["all","all-tenants","all_tenants","root","roo
 const name=v=>typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$/u.test(v)&&v===v.trim();
 const text=(v,max)=>typeof v==="string"&&Buffer.byteLength(v)<=max&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
 const count=(v,max=Number.MAX_SAFE_INTEGER)=>Number.isSafeInteger(v)&&v>=1&&v<=max;
+// The dated index names its tenant, and a composite ID repeats its index.
+const alertReference=(id,index,tenant)=>{
+ if(typeof id!=="string"||typeof index!=="string"||index.length>132||!/^aella-ser-\d{4}\.\d{2}\.\d{2}-/u.test(index)||index.slice(21)!==tenant)return false;
+ const prefix=/^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}[0-9]{13}-/u.exec(id);
+ return prefix?id===prefix[0]+Buffer.from(index).toString("base64"):identifier(id);
+};
 const canonical=v=>Array.isArray(v)?v.map(canonical):plain(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 export const changeDigest=v=>createHash("sha256").update(JSON.stringify(canonical(v))).digest("hex");
 
@@ -44,6 +51,12 @@ export function changeInput(p){
  let valid=false;
  if(p.object==="case")valid=only(p,[...base,"id"],["add","remove"])&&storageId(p.id)&&(p.add!==undefined||p.remove!==undefined)&&
   [p.add,p.remove].every(v=>v===undefined||tagList(v))&&!(p.add??[]).some(t=>(p.remove??[]).includes(t));
+ else if(p.object==="alert")valid=alertReference(p.id,p.index,p.selected_tenant_id)&&(p.action==="status"?
+  only(p,[...base,"id","index","status"])&&alertStatuses.includes(p.status):
+  only(p,[...base,"id","index"],["add","remove"])&&(p.add===undefined)!==(p.remove===undefined)&&tagList([p.add??p.remove]));
+ else if(p.object==="alert_type")valid=p.action==="delete"?only(p,[...base,"id"])&&typeof p.id==="string"&&/^custom_[A-Za-z0-9_-]{1,121}$/u.test(p.id):
+  only(p,[...base,"name","stage","tactic","technique"],["description"])&&typeof p.name==="string"&&/^[A-Za-z0-9][A-Za-z0-9 ]{0,74}$/u.test(p.name)&&p.name===p.name.trim()&&
+  [p.stage,p.tactic,p.technique].every(v=>text(v,128)&&v&&v===v.trim())&&(p.description===undefined||text(p.description,250));
  else if(p.action==="create")valid=only(p,[...base,"name","conditions"],["description"])&&name(p.name)&&changeConditions(p.conditions)&&
   (p.description===undefined||text(p.description,512));
  else{
@@ -52,7 +65,8 @@ export function changeInput(p){
   else if(p.action==="edit"){
    const s=p.set;
    valid=id&&only(p,[...base,"id","set"])&&plain(s)&&Reflect.ownKeys(s).length>0&&(s.name===undefined||name(s.name))&&(p.object==="ath"?
-    only(s,[],["name","interval_minutes","minimum_hits","query_id","alert"])&&(s.interval_minutes===undefined||count(s.interval_minutes,10080))&&
+    // The product refuses a new name for an existing ATH. Its own editor has no field for it.
+    only(s,[],["interval_minutes","minimum_hits","query_id","alert"])&&(s.interval_minutes===undefined||count(s.interval_minutes,10080))&&
     (s.minimum_hits===undefined||count(s.minimum_hits))&&(s.query_id===undefined||identifier(s.query_id))&&
     (s.alert===undefined||only(s.alert,["type","fidelity","severity"])&&typeof s.alert.type==="string"&&/^[A-Za-z0-9_]{1,128}$/u.test(s.alert.type)&&
      count(s.alert.fidelity,100)&&count(s.alert.severity,100)):
@@ -82,7 +96,6 @@ function alertActions(conf){
 function editAth(before,set){
  const next=structuredClone(before),conf=next.conf;
  const actions=alertActions(conf);
- if(set.name!==undefined){next.name=set.name;conf.metadata.name=set.name;}
  if(set.interval_minutes!==undefined){
   const range=conf.input?.search?.time_range?.range?.write_time,old=conf.trigger?.schedule?.interval;
   if(typeof old!=="string"||Object.keys(conf.trigger.schedule).length!==1||range?.gte!==scheduled+"||-"+old||range.lte!==scheduled)refuse("DEFINITION_UNSUPPORTED");
@@ -124,7 +137,7 @@ const queryBody=(q,tenant)=>({name:q.name,metadata:{lookups:q.lookups,data_sourc
 export function deriveChange(p,snapshot,account){
  try{
   const {before,aux,context}=snapshot,tenant=p.selected_tenant_id,ath=p.object==="ath";
-  const root=ath?"/api/alert_watchers":p.object==="query"?"/api/queries":"/api/cases";
+  const root=ath?"/api/alert_watchers":p.object==="query"?"/api/queries":p.object==="alert_type"?"/api/custom_security_events":"/api/cases";
   const own=before&&before.cust_id===tenant&&(!ath||isDeepStrictEqual(before.tenants,[tenant])&&!before.tenant_grps.length);
   if(p.action!=="create"&&!before)refuse("NOT_OBSERVED");
   // A shared definition can be copied into the tenant. Every other change needs the tenant's own object.
@@ -137,6 +150,30 @@ export function deriveChange(p,snapshot,account){
    const tags=[...before.tags.filter(t=>!(p.remove??[]).includes(t)),...(p.add??[]).filter(t=>!before.tags.includes(t))];
    if(isDeepStrictEqual(tags,before.tags))refuse("UNCHANGED");
    body={tags};desired={...before,tags};
+  }else if(p.object==="alert"){
+   // The product's own bulk request. It names one field, so a change someone else makes to another field stays.
+   let action="Status",data={user:account,event_status:p.status};
+   if(p.action==="status")desired={...before,status:p.status};
+   else{
+    const tag=p.add??p.remove,has=before.tags.includes(tag);
+    if(p.add===undefined&&!has)refuse("NOT_OBSERVED");
+    action="Event Tags";data={user:account,event_tag:tag,option:p.add===undefined?"delete":"apply"};
+    desired={...before,tags:p.add===undefined?before.tags.filter(t=>t!==tag):has?before.tags:[...before.tags,tag].sort()};
+   }
+   if(isDeepStrictEqual(desired,before))refuse("UNCHANGED");
+   method="POST";path="/api/events/update_batch";body={action,bulk:"selected-items",data,events:[p.index+"/_doc/"+p.id]};
+  }else if(p.object==="alert_type"){
+   if(p.action==="create"){
+    const c=context.chain,tactic={name:p.tactic,id:c.tactic_id},technique={name:p.technique,id:c.technique_id},description=p.description??"";
+    desired={display_name:p.name,cust_id:tenant,tenants:[tenant],tenant_grps:[],stage:p.stage,tactic,technique,description};
+    method="POST";path=root;
+    body={display_name:p.name,name:"",cust_id:tenant,tenants:[tenant],tenant_grps:[],xdr_event:{xdr_killchain_stage:p.stage,tactic,technique,scope:c.scope,tags:["Custom"],
+     framework_version:c.framework_version,xdr_killchain_version:c.xdr_killchain_version,description},key_fields:[]};
+   }else{
+    // The product edits or deletes every playbook that uses a type it deletes.
+    if(context.in_use)refuse("IN_USE");
+    method="DELETE";path=scoped;desired={deleted:p.id};
+   }
   }else if(p.object==="query"){
    if(p.action==="create"){
     method="POST";path=root;
@@ -177,7 +214,9 @@ export function deriveChange(p,snapshot,account){
    body={_id:p.id,id,name:before.name,description:before.description,cust_id:tenant,org_id:snapshot.organization_id,conf:aux.conf,active:before.active,created_user:before.created_user,
     ...(aux.last_modified_user===null?{}:{last_modified_user:aux.last_modified_user}),per_tenant:before.per_tenant,query_ids:before.query_ids,tenants:before.tenants,tenant_grps:[],
     recipients:before.recipients,custom_sec_events:before.custom_sec_events,data:JSON.parse(aux.conf),disp_status:before.active?"Active":"Inactive",last_checked:"",last_triggered:"",
-    query_id:query,query_name:context.query.name};
+    query_id:query,query_name:context.query.name,hiddenNameSort:"1"+before.name,tenant_names:[context.tenant_name],
+    // Only the list of the AIO build has this one. PoC APAC 72c8920 does not, and no run is admitted there.
+    is_using_built_in_detection:Object.values(before.conf.actions).some(a=>!a.event.name.startsWith("custom_"))};
    // A run changes no definition. What it must leave behind is a manual run that was not there before.
    desired={run_after:context.run};
   }
@@ -185,7 +224,7 @@ export function deriveChange(p,snapshot,account){
  }catch(error){if(error instanceof Refused)return {status:error.status};throw error;}
 }
 // What the page has to look up besides the object itself.
-export const changeNeeds=p=>({name:p.name??p.set?.name??null,query_id:p.set?.query_id??null,run:p.action==="run"});
+export const changeNeeds=p=>({name:p.object==="alert_type"?null:p.name??p.set?.name??null,query_id:p.set?.query_id??null,run:p.action==="run"});
 
 const scopeKeys=["definition_revision","desired_revision","build_revision","tenant_id","organization_id","identity_binding","registry_revision"];
 const validRun=v=>v===null||only(v,["run_id_sha256","start_ts"])&&hex(v.run_id_sha256)&&count(v.start_ts);
@@ -215,15 +254,15 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  const deny=reason=>{throw new Error(reason);};
  const answer=(status,data)=>data===undefined?{status}:{status,data};
  if(location.origin!==origin)return answer("AUTH_REQUIRED");
- const tenant=change.selected_tenant_id,ath=change.object==="ath",kase=change.object==="case";
- const root=ath?"/api/alert_watchers":kase?"/api/cases":"/api/queries";
+ const tenant=change.selected_tenant_id,ath=change.object==="ath",kase=change.object==="case",alert=change.object==="alert",type=change.object==="alert_type";
+ const root=ath?"/api/alert_watchers":kase?"/api/cases":type?"/api/custom_security_events":"/api/queries";
  const request=async(path,{method="GET",body=null,marker=null,timeout=8000,max=262144}={})=>{
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
   try{
    const headers={...(body===null?{}:{"Content-Type":"application/json"}),...(marker===null?{}:{"X-ISOC-Native-Effect":marker})};
    const r=await fetch(path,{method,credentials:"same-origin",redirect:"error",cache:"no-store",signal:controller.signal,
     ...(Object.keys(headers).length?{headers}:{}),...(body===null?{}:{body})});
-   if(![200,201].includes(r.status)){try{await r.body?.cancel();}catch{}return {status:r.status};}
+   if(![200,201].includes(r.status)&&!(marker!==null&&[400,422].includes(r.status))){try{await r.body?.cancel();}catch{}return {status:r.status};}
    if(!r.headers.get("content-type")?.toLowerCase().includes("application/json"))return {status:r.status,body:null};
    const reader=r.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});let length=0,received="";
    for(;;){const {done,value}=await reader.read();if(done)break;length+=value.length;
@@ -243,7 +282,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
   origin==="https://poc-apac.stellarcyber.cloud"&&apac.origins.includes(origin);
  if(!all&&!known)deny("Unsupported product build");
  if(!all&&!(Array.isArray(apac.scoped_object_change)&&apac.scoped_object_change.includes(change.object+"."+change.action)))deny("OPERATION_UNAVAILABLE_ON_BUILD");
- let organization=null;
+ let organization=null,tenantName=null;
  const identity=async()=>{
   const signed=await request("/auth/is_authenticated"),r=await request("/auth/getcurrentuser"),d=r.body?.data;
   if(signed.status!==200||signed.body?.isAuthenticated!==true||r.status!==200||!d||d.name!==expected)return "AUTH_REQUIRED";
@@ -253,7 +292,9 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
   organization=d.org_id;
   const roster=await request("/api/tenants?fields=cust_name,cust_id"),rows=roster.body?.data;
   if(roster.status!==200||!Array.isArray(rows))return "UPSTREAM_ERROR";
-  if(!rows.some(row=>row?.cust_id===tenant))return "NOT_OBSERVED";
+  const listed=rows.find(row=>row?.cust_id===tenant);
+  if(!listed)return "NOT_OBSERVED";
+  tenantName=listed.cust_name;
   const owner=await request("/api/tenants/"+encodeURIComponent(tenant));
   if(owner.status!==200||owner.body?.data?.cust_id!==tenant)return "UPSTREAM_ERROR";
   return owner.body.data.org_id===organization?"OK":"FORBIDDEN";
@@ -295,15 +336,78 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
      !Number.isSafeInteger(last.start_ts)||last.start_ts<1)return {status:"UPSTREAM_ERROR"};
   return {status:"OK",run:{run_id_sha256:await digest(last.run_id),start_ts:last.start_ts}};
  };
+ // Only the two fields a change can name. Everything else on the record moves without this product.
+ const alertView=s=>{
+  const tags=s.event_tags??[],status=s.event_status??null;
+  if(!Array.isArray(tags)||tags.some(t=>typeof t?.tag!=="string")||status!==null&&typeof status!=="string")return null;
+  return {cust_id:s.tenantid,status,tags:[...new Set(tags.map(t=>t.tag))].sort()};
+ };
+ const alertRecord=async()=>{
+  let source;
+  if(all){
+   const must=[{term:{"tenantid.keyword":tenant}},{term:{_index:change.index}},{ids:{values:[change.id]}}];
+   const r=await request("/api/asset_events",{method:"POST",body:JSON.stringify({query:{size:1,timeout:"2s",track_total_hits:false,
+    _source:["tenantid","event_status","event_tags"],query:{constant_score:{filter:{bool:{must}}}}}})}),d=r.body?.data,hits=d?.hits?.hits;
+   if(r.status!==200||d?.timed_out!==false||d._shards?.failed!==0||!Array.isArray(hits)||hits.length>1)return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
+   if(!hits.length)return {status:"NOT_OBSERVED"};
+   if(hits[0]._id!==change.id||hits[0]._index!==change.index)return {status:"UPSTREAM_ERROR"};
+   source=hits[0]._source;
+  }else{
+   // The reply names a backing index here, not the requested one.
+   const r=await request("/api/getRecord/"+change.index+"/"+change.id),hit=r.body?.data;
+   if(r.status===404)return {status:"NOT_OBSERVED"};
+   if(r.status!==200||hit?.found!==true||hit._id!==change.id)return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
+   source=hit._source;
+  }
+  if(source?.tenantid!==tenant)return {status:"FORBIDDEN"};
+  const before=alertView(source);
+  return before?{status:"OK",before}:{status:"DEFINITION_UNSUPPORTED"};
+ };
+ const word=(v,max=128)=>typeof v==="string"&&v.length<=max;
+ const typeView=d=>{
+  const e=d.xdr_event,pair=v=>word(v?.name)&&word(v.id)?{name:v.name,id:v.id}:null,tactic=pair(e?.tactic),technique=pair(e?.technique);
+  if(d.built_in===true||!word(d.display_name)||typeof d.cust_id!=="string"||!strings(d.tenants)||!strings(d.tenant_grps??[])||!word(e?.xdr_killchain_stage)||!tactic||!technique||
+     !word(e.description??"",1024))return null;
+  return {display_name:d.display_name,cust_id:d.cust_id,tenants:d.tenants,tenant_grps:d.tenant_grps??[],stage:e.xdr_killchain_stage,tactic,technique,description:e.description??""};
+ };
+ // A new type needs a free name and a stage, tactic and technique that belong together. An existing one is read by its internal name.
+ const alertType=async context=>{
+  if(lookup===null){
+   const taken=await request("/api/custom_security_event_name_check?display_name="+encodeURIComponent(change.name));
+   if(taken.status!==200||typeof taken.body?.data!=="object"||taken.body.data===null)return {status:taken.status===200?"UPSTREAM_ERROR":failed(taken)};
+   if(taken.body.data.exists)return {status:"CONFLICT"};
+   const r=await request("/api/xdr/killchains",{max:1048576}),d=r.body?.data,at=(o,k)=>o&&typeof o==="object"&&Object.hasOwn(o,k)?o[k]:undefined;
+   if(r.status!==200||!word(d?.mitre_version)||!word(d.xdr_version))return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
+   const tactic=at(at(at(d.killchain,change.stage),"tactics"),change.tactic),technique=at(tactic?.techniques,change.technique);
+   if(!technique)return {status:"NOT_OBSERVED"};
+   if(!word(tactic.id)||!word(technique.id)||!word(tactic.scope??""))return {status:"UPSTREAM_ERROR"};
+   context.chain={tactic_id:tactic.id,technique_id:technique.id,scope:tactic.scope??"",framework_version:d.mitre_version,xdr_killchain_version:d.xdr_version};
+   return {status:"OK",before:null};
+  }
+  const path=root+"/"+encodeURIComponent(lookup.id),r=await request(path),d=r.body?.data;
+  if(r.status===404||r.status===200&&d===null){context.absent=true;return {status:"OK",before:null};}
+  if(r.status!==200||d?.name!==lookup.id)return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
+  if(![tenant,"all-tenants"].includes(d.cust_id)||d.org_id!==undefined&&d.org_id!==organization)return {status:"FORBIDDEN"};
+  const before=typeView(d);
+  if(!before)return {status:"DEFINITION_UNSUPPORTED"};
+  if(change.action==="delete"){
+   const used=await request(root+"/delete_check/"+encodeURIComponent(lookup.id)),u=used.body?.data;
+   if(used.status!==200||![u?.delete??[],u?.edit??[]].every(Array.isArray)||!u)return {status:used.status===200?"UPSTREAM_ERROR":failed(used)};
+   context.in_use=[u.delete,u.edit].some(l=>l?.length>0);
+  }
+  return {status:"OK",before};
+ };
  const observe=async()=>{
   const context={in_use:false,query:null,run:null,absent:false};
   let before=null,aux=null,rows=null;
-  if(!kase){const r=await list();if(r.status!=="OK")return r;rows=r.rows;}
+  if(type){const r=await alertType(context);return r.status==="OK"?{status:"OK",before:r.before,aux,context,ids:[]}:r;}
+  if(!kase&&!alert){const r=await list();if(r.status!=="OK")return r;rows=r.rows;}
   // A creation assigns the logical ID, an existing ATH is named by its storage ID.
   const row=rows&&lookup!==null?rows.find(r=>ath&&!lookup.assigned?r._id===lookup.id:r.id===lookup.id):null;
   if(needs.name!==null&&rows.some(r=>r!==row&&r.name===needs.name||r===row&&change.action==="clone"&&r.name===needs.name))return {status:"CONFLICT"};
   if(lookup!==null){
-   if(!kase&&!row)context.absent=true;
+   if(alert){const r=await alertRecord();if(r.status!=="OK")return r;before=r.before;}
+   else if(!kase&&!row)context.absent=true;
    else{
     const r=await request(root+"/"+encodeURIComponent(ath?row.id:lookup.id)),d=r.body?.data;
     if(r.status===404&&kase)return {status:"NOT_OBSERVED"};
@@ -331,7 +435,9 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
    if(!own(q))return {status:"FORBIDDEN"};
    context.query={id:q.id,name:q.name};
   }
-  if(needs.run&&aux){const r=await latestRun(aux.logical_id,before.name);if(r.status!=="OK")return r;context.run=r.run;}
+  if(needs.run&&aux){const r=await latestRun(aux.logical_id,before.name);if(r.status!=="OK")return r;context.run=r.run;
+   if(typeof tenantName!=="string"||!tenantName)return {status:"UPSTREAM_ERROR"};
+   context.tenant_name=tenantName;}
   return {status:"OK",before,aux,context,ids:rows?rows.map(r=>r.id):[]};
  };
  const start=await identity();
@@ -339,8 +445,11 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  let seen=await observe();
  if(seen.status!=="OK")return answer(seen.status);
  if(effect===null){
-  // A manual run is recorded shortly after it is accepted. Look again for a few seconds, never send again.
-  for(let i=0;i<8&&needs.after!==undefined&&(seen.context.run===null||seen.context.run.run_id_sha256===needs.after?.run_id_sha256);i++){
+  // A manual run is recorded, and a changed Alert becomes searchable, shortly after it is accepted.
+  // Look again for a few seconds, never send again.
+  const unsettled=async()=>needs.after!==undefined&&(seen.context.run===null||seen.context.run.run_id_sha256===needs.after?.run_id_sha256)||
+   needs.desired!==undefined&&await digest(seen.before)!==needs.desired;
+  for(let i=0;i<8&&await unsettled();i++){
    await new Promise(done=>setTimeout(done,1000));seen=await observe();if(seen.status!=="OK")return answer(seen.status);
   }
   const end=await identity();
@@ -357,12 +466,22 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  if(last!=="OK")return answer(last);
  try{
   const r=await request(effect.path,{method:effect.method,body:effect.body_json,marker:effect.marker,timeout:change.action==="run"?65000:8000});
+  if([400,422].includes(r.status)&&r.body!==null){
+   // The product refused this exact request. That is final only when the object is read again and nothing changed.
+   const now=await observe(),kept=now.status==="OK"&&(change.action==="create"?now.before===null:now.before!==null&&await digest(now.before)===scope.definition_revision)&&
+    (change.action!=="run"||await digest({run_after:now.context.run})===scope.desired_revision);
+   if(!kept||await identity()!=="OK")return answer("OUTCOME_UNKNOWN");
+   const said=["message","error","errors","detail","details","data"].map(k=>r.body[k]).filter(v=>v!==undefined&&v!==null&&v!=="").map(v=>typeof v==="string"?v:JSON.stringify(v));
+   return answer("UPSTREAM_REFUSED",{reason:[...new Set(said)].join("; ").replace(/[\x00-\x1f\x7f-\x9f]+/gu," ").slice(0,300)});
+  }
   if(![200,201].includes(r.status))return answer("OUTCOME_UNKNOWN");
-  if(change.action==="run"&&Number(r.body?.data?.status)>=400)return answer("OUTCOME_UNKNOWN");
+  // The bulk reply is 200 even when the one record in it was refused.
+  if(change.action==="run"&&Number(r.body?.data?.status)>=400||alert&&r.body?.data?.errors)return answer("OUTCOME_UNKNOWN");
   if(await identity()!=="OK")return answer("OUTCOME_UNKNOWN");
   if(!["create","clone"].includes(change.action))return answer("OK");
   const valid=id=>typeof id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(id);
-  let id=r.body?.data?.id;
+  let id=type?r.body?.data?.name:r.body?.data?.id;
+  if(type&&!valid(id))return answer("OUTCOME_UNKNOWN");
   if(!valid(id)){
    // The reply may omit the logical ID. The name was absent before, so exactly one new row of this tenant carries it.
    const now=await list(),fresh=now.status==="OK"?now.rows.filter(row=>row.name===change.name&&row.cust_id===tenant&&!seen.ids.includes(row.id)):[];

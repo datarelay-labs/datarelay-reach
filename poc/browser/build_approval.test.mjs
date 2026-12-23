@@ -287,6 +287,18 @@ test("APAC scoped GET approval cannot be extended by catalog data",async()=>{
  }
 });
 
+test("APAC object change approval is the reviewed list and cannot be extended by catalog data",async()=>{
+ const {validateBuilds}=await import("./build_policy.mjs");
+ const listed=catalog.approvedBuilds[1].scoped_object_change;
+ assert.deepEqual(listed,["case.tags","alert.status","alert.tag"]);
+ assert.ok(Object.isFrozen(listed));
+ for(const change of [p=>p.push("ath.run"),p=>p[0]="ath.delete",p=>p.pop()]){
+  const approved_builds=structuredClone(catalog.approvedBuilds);
+  change(approved_builds[1].scoped_object_change);
+  assert.throws(()=>validateBuilds({approved_builds,build_sha256:catalog.buildDigest}),/Invalid read catalog/);
+ }
+});
+
 test("scoped Alert provenance cannot override origin or effect restrictions",async t=>{
  const previous=globalThis.location;
  t.after(()=>{globalThis.location=previous;});

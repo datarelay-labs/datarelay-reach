@@ -880,7 +880,7 @@ pub(crate) fn original_evidence(p: &Value, body: &Value) -> Result<Value, &'stat
     Ok(
         json!({"selected_tenant_id":tenant,"item":item,"source_sha256":digest(&row["source"]).ok_or("UPSTREAM_ERROR")?,
         "provenance":"selected_ser_read","original_event_coverage":"unverified","effect":"none",
-        "writeback":writeback_capabilities()}),
+        "writeback":writeback_capabilities(false, &[])}),
     )
 }
 
@@ -948,13 +948,41 @@ pub(crate) fn valid_public_analysis(v: &Value, tenant: &str) -> bool {
         })
 }
 
-pub(crate) fn writeback_capabilities() -> Value {
-    let path = |comment: &str| {
-        json!({"summary":"unsupported","verdict":"unsupported","key_findings":"unsupported",
-        "tags":"unverified","comment":comment,"public_writable_fields":[]})
+/// What the product can take, and in `public_writable_fields` what is open for this tenant right now.
+pub(crate) fn writeback_capabilities(tenant_open: bool, actions: &[String]) -> Value {
+    let on = |action: &str| tenant_open && actions.iter().any(|a| a == action);
+    let fields = |list: [(&str, bool); 2]| -> Vec<String> {
+        let open = list.into_iter().filter(|(_, on)| *on);
+        open.map(|(name, _)| name.to_owned()).collect()
     };
-    json!({"case":path("supported (comment)"),"alert":path("observation_only"),
+    json!({"case":{"summary":"unsupported","verdict":"unsupported","key_findings":"unsupported",
+            "tags":"supported (change.plan)","comment":"supported (comment)",
+            "public_writable_fields":fields([("comment", tenant_open), ("tags", on("case.tags"))])},
+        "alert":{"summary":"unsupported","verdict":"unsupported","key_findings":"unsupported",
+            "status":"supported (change.plan)","tags":"supported (change.plan)","comment":"observation_only",
+            "public_writable_fields":fields([("status", on("alert.status")), ("tags", on("alert.tag"))])},
         "external_analysis_is_dp_verdict":false})
+}
+
+#[test]
+fn writable_fields_are_the_ones_open_for_this_tenant() {
+    let (case, alert) = (
+        "/case/public_writable_fields",
+        "/alert/public_writable_fields",
+    );
+    let all = crate::native::CHANGE_ACTIONS.map(String::from);
+    let open = writeback_capabilities(true, &all);
+    assert_eq!(open.pointer(case), Some(&json!(["comment", "tags"])));
+    assert_eq!(open.pointer(alert), Some(&json!(["status", "tags"])));
+    assert_eq!(open["case"]["tags"], "supported (change.plan)");
+    assert_eq!(open["alert"]["status"], "supported (change.plan)");
+    let one = writeback_capabilities(true, &["alert.status".into()]);
+    assert_eq!(one.pointer(case), Some(&json!(["comment"])));
+    assert_eq!(one.pointer(alert), Some(&json!(["status"])));
+    let closed = writeback_capabilities(false, &all);
+    assert_eq!(closed.pointer(case), Some(&json!([])));
+    assert_eq!(closed.pointer(alert), Some(&json!([])));
+    assert_eq!(closed["case"]["verdict"], "unsupported");
 }
 
 #[test]

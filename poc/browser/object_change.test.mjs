@@ -1,8 +1,9 @@
 // The whole carrier against a fake DP: snapshot, plan, one request, readback. No real target.
 import {test} from "node:test";
+import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
 import {readFileSync,writeFileSync} from "node:fs";
-import {changeInput,changeDigest,deriveChange,changeConditions} from "./object_change.mjs";
+import {changeInput,changeDigest,deriveChange,changeConditions,objectChangePage} from "./object_change.mjs";
 
 const aio="https://aio.isoc.ooo",apac="https://poc-apac.stellarcyber.cloud";
 const tenant="1".repeat(32),other="2".repeat(32),org="org-1",owner="admin";
@@ -13,7 +14,13 @@ const athId="a".repeat(24),sharedId="b".repeat(24),mailId="c".repeat(24),caseId=
 const scope={selected_tenant_id:tenant};
 const ath=(action,more={})=>({...scope,object:"ath",action,id:athId,...more});
 const query=(action,more={})=>({...scope,object:"query",action,id:"query-1",...more});
+const alertIndex="aella-ser-2026.12.22-"+tenant,alertId="0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-"+Buffer.from(alertIndex).toString("base64");
+const alert=(action,more={})=>({...scope,object:"alert",action,id:alertId,index:alertIndex,...more});
+const newType={...scope,object:"alert_type",action:"create",name:"Reach lab type",stage:"Exploration",tactic:"Discovery",technique:"Application Window Discovery",description:"lab"};
+const dropType={...scope,object:"alert_type",action:"delete",id:"custom_old"};
 const vectors=new Map();
+const runRow="_id,active,conf,created_user,cust_id,custom_sec_events,data,description,disp_status,hiddenNameSort,id,is_using_built_in_detection,last_checked,last_triggered,"+
+ "name,org_id,per_tenant,query_id,query_ids,query_name,recipients,tenant_grps,tenant_names,tenants";
 
 async function world(t,{build="1d34e22e",origin=aio}={}){
  const saved=body=>({...body,recipients:[],custom_sec_events:Object.values(JSON.parse(body.conf).actions).filter(a=>a.event).map(a=>a.event.name),
@@ -26,15 +33,46 @@ async function world(t,{build="1d34e22e",origin=aio}={}){
   queries:["query-1","query-2"].map(id=>({id,type:"query",cust_id:tenant,name:"Q "+id,conditions,data:{description:"d"},
    metadata:{lookups:[],data_source:["aella-ser-*"],is_expensive:false,time_range:{type:"relative",period:"24h"},query:"{cached}"},
    in_use_ath:id==="query-1"?[{name:own.name}]:[],in_use_chart:[],in_use_correlation:[],in_use_report:[]})),
+  types:{custom_old:{name:"custom_old",display_name:"Old type",cust_id:tenant,tenants:[tenant],tenant_grps:[],key_fields:[],
+   xdr_event:{xdr_killchain_stage:"Exploration",tactic:{name:"Discovery",id:"TA0007"},technique:{name:"Application Window Discovery",id:"T1010"},scope:"",tags:["Custom"],description:""}}},usedBy:{delete:[],edit:[]},
+  // `lag` reads still answer from before a write, as a search index does.
+  alert:{tenantid:tenant,event_status:"New",event_tags:[{tag:"keep"},{tag:"old"}],comments:[{comment:"an analyst's note"}],event_score:61},stale:null,lag:0,refused:false,
   kase:{_id:caseId,cust_id:tenant,name:"Case 1",tags:["old","keep"],score:10,size:2}};
  const wire=(url,options)=>{
   const path=url.split("?")[0],scoped=url.endsWith("?cust_id="+tenant);
+  if(url==="/api/asset_events"||path.startsWith("/api/getRecord/")){
+   const old=w.stale&&w.lag-->0,source=old?w.stale:w.alert;w.reads=(w.reads??0)+1;
+   if(options.method==="GET")return url==="/api/getRecord/"+alertIndex+"/"+alertId?Response.json({data:{found:true,_id:alertId,_index:"stellar-index-v1-ser-1",_source:source}}):Response.json({},{status:404});
+   const must=JSON.parse(options.body).query.query.constant_score.filter.bool.must;
+   assert.deepEqual(must,[{term:{"tenantid.keyword":tenant}},{term:{_index:alertIndex}},{ids:{values:[must[2].ids.values[0]]}}]);
+   return Response.json({data:{timed_out:false,_shards:{failed:0},hits:{hits:must[2].ids.values[0]===alertId?[{_id:alertId,_index:alertIndex,_source:source}]:[]}}});
+  }
+  if(options.method==="GET"&&path==="/api/custom_security_event_name_check")
+   return Response.json({data:{exists:Object.values(w.types).some(x=>x.display_name===decodeURIComponent(url.split("=")[1]))}});
+  if(url==="/api/xdr/killchains")return Response.json({data:{mitre_version:"v8",xdr_version:"v1",killchain:{Exploration:{tactics:{Discovery:{id:"TA0007",techniques:{"Application Window Discovery":{id:"T1010"}}},
+   "Recon":{id:"XTA1",scope:"XDR",techniques:{"Lab":{id:"XT1"}}}}},Propagation:{tactics:{}}}}});
+  if(options.method==="GET"&&path.startsWith("/api/custom_security_events/delete_check/"))return Response.json({data:w.usedBy});
+  if(options.method==="GET"&&path.startsWith("/api/custom_security_events/")){const d=w.types[path.split("/").at(-1)];return d?Response.json({data:d}):Response.json({},{status:404});}
   if(options.method!=="GET"){
    const body=options.body===undefined?null:JSON.parse(options.body);
    w.sent.push({method:options.method,url,body,headers:options.headers});
-   if(w.status!==200)return Response.json({error:"x"},{status:w.status});
+   if(w.applyFirst)w.applyFirst();
+   if(w.status!==200)return Response.json(w.refusal??{error:"x"},{status:w.status});
+   // The list of the reviewed AIO build sends the row with exactly these fields.
+   if(path.startsWith("/api/alert_watchers/run_playbook/")&&(Object.keys(body).sort().join()!==runRow||body.hiddenNameSort!=="1"+body.name||
+      JSON.stringify(body.tenant_names)!=='["Lab"]'||body.is_using_built_in_detection!==!body.custom_sec_events.every(n=>n.startsWith("custom_"))))
+    return Response.json({message:"Validation Failed",errors:["row"]},{status:422});
    let reply={ok:true};
+   if(path==="/api/events/update_batch"){
+    if(w.refused)return Response.json({data:{errors:true,items:[{update:{status:429}}]}});
+    w.stale=w.alert;const {action,data}=body,tags=w.alert.event_tags;
+    w.alert=w.afterWrite({...w.alert,...(action==="Status"?{event_status:data.event_status}:
+     {event_tags:data.option==="apply"?[{tag:data.event_tag},...tags]:tags.filter(t=>t.tag!==data.event_tag)}),user_action:{last_user:data.user}});
+    return Response.json({data:{errors:false,items:[{update:{status:200}}]}});
+   }
    const row=w.rows.find(r=>path==="/api/alert_watchers/"+encodeURIComponent(r.id)),q=w.queries.find(r=>path==="/api/queries/"+r.id);
+   if(path==="/api/custom_security_events"){const d=w.afterWrite({...body,name:"custom_reach_lab_type"});w.types[d.name]=d;return Response.json({data:w.answerId?d:{}});}
+   if(path.startsWith("/api/custom_security_events/")&&scoped){delete w.types[path.split("/").at(-1)];return Response.json({data:reply});}
    if(options.method==="DELETE"){if(row)w.rows=w.rows.filter(r=>r!==row);if(q)w.queries=w.queries.filter(r=>r!==q);}
    else if(path.startsWith("/api/alert_watchers/run_playbook/")){
     w.history={run_id:"run-"+w.sent.length,start_ts:(w.history?.start_ts??0)+w.runAfter};reply={status:200,response:"Rule triggered successfully."};
@@ -100,7 +138,7 @@ const done={status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status
 const made=id=>({status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"NATIVE_CREATION_RECEIPT",assigned_id:id}});
 
 const cases={
- "edit an ATH":[ath("edit",{set:{name:"Renamed",interval_minutes:15,minimum_hits:7,query_id:"query-2",alert:{type:"custom_other",fidelity:20,severity:30}}}),"PUT","/api/alert_watchers/logical%201?cust_id="+tenant],
+ "edit an ATH":[ath("edit",{set:{interval_minutes:15,minimum_hits:7,query_id:"query-2",alert:{type:"custom_other",fidelity:20,severity:30}}}),"PUT","/api/alert_watchers/logical%201?cust_id="+tenant],
  "enable an ATH":[ath("enable"),"PUT","/api/alert_watchers/logical%201?cust_id="+tenant],
  "clone an ATH":[ath("clone",{name:"Copy"}),"POST","/api/alert_watchers"],
  "clone a shared ATH into the tenant":[ath("clone",{id:sharedId,name:"Copy"}),"POST","/api/alert_watchers"],
@@ -111,12 +149,17 @@ const cases={
  "clone a query":[query("clone",{name:"Q copy"}),"POST","/api/queries"],
  "delete an unused query":[query("delete",{id:"query-2"}),"DELETE","/api/queries/query-2"],
  "tag a Case":[{...scope,object:"case",action:"tags",id:caseId,add:["new"],remove:["old"]},"PUT","/api/cases/"+caseId],
+ "set an Alert status":[alert("status",{status:"Closed"}),"POST","/api/events/update_batch"],
+ "tag an Alert":[alert("tag",{add:"a new tag"}),"POST","/api/events/update_batch"],
+ "create an Alert type":[newType,"POST","/api/custom_security_events"],
+ "delete an unused Alert type":[dropType,"DELETE","/api/custom_security_events/custom_old?cust_id="+tenant],
+ "untag an Alert":[alert("tag",{remove:"old"}),"POST","/api/events/update_batch"],
 };
 for(const [label,[parameters,method,url]] of Object.entries(cases))
 test("one exact request and a matching readback: "+label,async t=>{
  const w=await world(t),creates=["create","clone"].includes(parameters.action);
  const {plan,effect,back}=await w.apply(parameters);
- assert.deepEqual(effect,creates?made(parameters.object==="ath"?"new-ath":"new-query"):done);
+ assert.deepEqual(effect,creates?made({ath:"new-ath",query:"new-query",alert_type:"custom_reach_lab_type"}[parameters.object]):done);
  assert.equal(back.status,"OK",JSON.stringify(back));
  assert.deepEqual(w.sent.map(s=>[s.method,s.url]),[[method,url]]);
  assert.deepEqual(w.sent[0].body,plan.data.body);
@@ -155,15 +198,14 @@ test("refusals come before any request",async t=>{
  const refuse=async(parameters,status,change=()=>{})=>{const w=await world(t);change(w);
   assert.deepEqual(await w.plan(parameters),{status},JSON.stringify(parameters));assert.deepEqual(w.sent,[]);};
  const active=w=>{w.rows[0]={...w.rows[0],active:true};};
- await refuse(ath("edit",{set:{name:"X"}}),"MUST_BE_INACTIVE",active);
+ await refuse(ath("edit",{set:{minimum_hits:9}}),"MUST_BE_INACTIVE",active);
  await refuse(ath("delete"),"MUST_BE_INACTIVE",active);
  await refuse(ath("disable"),"UNCHANGED");
  await refuse(ath("edit",{set:{minimum_hits:2}}),"UNCHANGED");
  for(const action of ["enable","run"])await refuse(ath(action,{id:mailId}),"DEFINITION_UNSUPPORTED");
  await refuse(ath("clone",{id:mailId,name:"Copy"}),"DEFINITION_UNSUPPORTED");
- for(const [action,more] of [["enable",{}],["delete",{}],["run",{}],["edit",{set:{name:"X"}}]])await refuse(ath(action,{id:sharedId,...more}),"FORBIDDEN");
+ for(const [action,more] of [["enable",{}],["delete",{}],["run",{}],["edit",{set:{minimum_hits:9}}]])await refuse(ath(action,{id:sharedId,...more}),"FORBIDDEN");
  await refuse(ath("clone",{name:"Shared playbook"}),"CONFLICT");
- await refuse(ath("edit",{set:{name:"Shared playbook"}}),"CONFLICT");
  await refuse(ath("edit",{set:{query_id:"missing"}}),"NOT_OBSERVED");
  await refuse(ath("enable",{id:"f".repeat(24)}),"NOT_OBSERVED");
  await refuse(query("delete"),"IN_USE");
@@ -172,6 +214,20 @@ test("refusals come before any request",async t=>{
  await refuse({...scope,object:"case",action:"tags",id:caseId,remove:["absent"]},"NOT_OBSERVED");
  await refuse({...scope,object:"case",action:"tags",id:caseId,add:["keep"]},"UNCHANGED");
  await refuse({...scope,object:"case",action:"tags",id:caseId,add:["x"]},"FORBIDDEN",w=>{w.kase.cust_id=other;});
+ await refuse({...newType,name:"Old type"},"CONFLICT");
+ await refuse({...newType,stage:"Propagation"},"NOT_OBSERVED");
+ await refuse({...newType,technique:"constructor"},"NOT_OBSERVED");
+ for(const list of ["delete","edit"])await refuse(dropType,"IN_USE",w=>{w.usedBy={delete:[],edit:[],[list]:[{name:"p"}]};});
+ await refuse(dropType,"FORBIDDEN",w=>{w.types.custom_old.cust_id="all-tenants";});
+ await refuse(dropType,"FORBIDDEN",w=>{w.types.custom_old.cust_id=other;});
+ await refuse(dropType,"DEFINITION_UNSUPPORTED",w=>{w.types.custom_old.built_in=true;});
+ await refuse({...dropType,id:"custom_gone"},"NOT_OBSERVED");
+ await refuse(alert("status",{status:"New"}),"UNCHANGED");
+ await refuse(alert("tag",{add:"keep"}),"UNCHANGED");
+ await refuse(alert("tag",{remove:"absent"}),"NOT_OBSERVED");
+ await refuse(alert("status",{id:"gone",status:"Closed"}),"NOT_OBSERVED");
+ await refuse(alert("status",{status:"Closed"}),"FORBIDDEN",w=>{w.alert.tenantid=other;});
+ await refuse(alert("status",{status:"Closed"}),"DEFINITION_UNSUPPORTED",w=>{w.alert.event_tags=["plain"];});
  await refuse(ath("enable"),"FORBIDDEN",w=>{w.ownerOrg="other";});
  await refuse(ath("enable"),"FORBIDDEN",w=>{w.rows.push({...w.rows[0],_id:"9".repeat(24),id:"x",cust_id:other});});
 });
@@ -185,11 +241,14 @@ test("another identity than the attached one is never planned for",async t=>{
 test("a change of the object, or a run, after the plan stops the request",async t=>{
  for(const [parameters,drift] of [
   [ath("enable"),w=>{w.rows[0]={...w.rows[0],name:"Drifted"};}],
-  [ath("edit",{set:{name:"X"}}),w=>{w.rows[0]={...w.rows[0],active:true};}],
+  [ath("edit",{set:{minimum_hits:9}}),w=>{w.rows[0]={...w.rows[0],active:true};}],
   [ath("run"),w=>{w.history={run_id:"someone",start_ts:5};}],
   [query("edit",{set:{name:"X"}}),w=>{w.queries[0]={...w.queries[0],conditions:{...conditions,modifier:"or"}};}],
   [query("delete",{id:"query-2"}),w=>{w.queries[1]={...w.queries[1],in_use_report:[{name:"r"}]};}],
-  [{...scope,object:"case",action:"tags",id:caseId,add:["x"]},w=>{w.kase={...w.kase,tags:["other"]};}]]){
+  [{...scope,object:"case",action:"tags",id:caseId,add:["x"]},w=>{w.kase={...w.kase,tags:["other"]};}],
+  [alert("status",{status:"Closed"}),w=>{w.alert={...w.alert,event_status:"Ignored"};}],
+  [dropType,w=>{w.usedBy={delete:[{name:"p"}],edit:[]};}],
+  [alert("tag",{add:"x"}),w=>{w.alert={...w.alert,event_tags:[]};}]]){
   const w=await world(t),plan=await w.plan(parameters);drift(w);
   assert.deepEqual(await w.effect(parameters,plan),{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:"REVISION_CHANGED"}},JSON.stringify(parameters));
   assert.deepEqual(w.sent,[]);
@@ -197,22 +256,108 @@ test("a change of the object, or a run, after the plan stops the request",async 
 });
 
 test("a refused or lost answer stays unknown and is sent once",async t=>{
- for(const parameters of [ath("enable"),ath("run"),ath("clone",{name:"Copy"}),query("edit",{set:{name:"X"}})]){
+ for(const parameters of [ath("enable"),ath("run"),ath("clone",{name:"Copy"}),query("edit",{set:{name:"X"}}),alert("status",{status:"Closed"})]){
   const w=await world(t),plan=await w.plan(parameters);w.status=500;
   assert.deepEqual(await w.effect(parameters,plan),{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"OUTCOME_UNKNOWN"}});
   assert.equal(w.sent.length,1);
  }
 });
 
+test("a refusal is final only while the object is unchanged",async t=>{
+ for(const parameters of [ath("edit",{set:{minimum_hits:9}}),ath("run"),ath("clone",{name:"Copy"}),query("edit",{set:{name:"X"}}),newType,alert("status",{status:"Closed"})]){
+  const w=await world(t),plan=await w.plan(parameters);w.status=422;w.refusal={error:"name\u0000 "+"y".repeat(400)};
+  const {data}=await w.effect(parameters,plan);
+  assert.deepEqual([data.admitted,data.evaluator_status,data.reason],[true,"UPSTREAM_REFUSED","name  "+"y".repeat(294)],JSON.stringify(parameters));
+  assert.equal(w.sent.length,1);
+ }
+ const p=ath("enable"),unknown={status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"OUTCOME_UNKNOWN"}};
+ // It says no, but the object moved: nobody knows.
+ const w=await world(t),plan=await w.plan(p);w.status=422;w.applyFirst=()=>{w.rows[0]={...w.rows[0],active:true};};
+ assert.deepEqual(await w.effect(p,plan),unknown);
+ for(const status of [401,403,409,429,500,503]){
+  const x=await world(t),plan=await x.plan(p);x.status=status;
+  assert.deepEqual(await x.effect(p,plan),unknown,String(status));
+ }
+});
+
+test("a refusal keeps the product's details next to its message",async t=>{
+ const w=await world(t),p=ath("run"),plan=await w.plan(p);
+ w.status=422;w.refusal={message:"Validation Failed",errors:{field:["Missing data"]}};
+ assert.equal((await w.effect(p,plan)).data.reason,'Validation Failed; {"field":["Missing data"]}');
+});
+
+test("a run says whether an action raises a built-in detection",async t=>{
+ for(const [name,builtIn] of [["custom_lab",false],["brute_force",true]]){
+  const w=await world(t),conf=JSON.parse(w.rows[0].conf);
+  Object.values(conf.actions)[0].event.name=name;
+  w.rows[0]={...w.rows[0],conf:JSON.stringify(conf),custom_sec_events:[name]};
+  const {effect,back}=await w.apply(ath("run"));
+  assert.deepEqual([effect,back.status,w.sent[0].body.is_using_built_in_detection],[done,"OK",builtIn]);
+ }
+});
+
 test("a readback that differs in anything is not a success",async t=>{
  for(const [parameters,change] of [
-  [ath("enable"),x=>({...x,active:false})],[ath("edit",{set:{name:"X"}}),x=>({...x,active:true})],
+  [ath("enable"),x=>({...x,active:false})],[ath("edit",{set:{minimum_hits:9}}),x=>({...x,active:true})],
   [ath("clone",{name:"Copy"}),x=>({...x,active:true})],[ath("clone",{name:"Copy"}),x=>({...x,tenants:[tenant,other]})],
   [query("edit",{set:{name:"X"}}),x=>({...x,data:{description:"changed"}})],
   [{...scope,object:"case",action:"tags",id:caseId,add:["x"]},x=>({...x,tags:["x"]})]]){
   const w=await world(t);w.afterWrite=change;
   assert.equal((await w.apply(parameters)).back.status,"NOT_OBSERVED",JSON.stringify(parameters));
  }
+});
+
+test("an Alert request names one field, so a change by someone else to another field stays",async t=>{
+ const w=await world(t),plan=await w.plan(alert("status",{status:"In Progress"}));
+ const comments=[{comment:"added meanwhile"},...w.alert.comments];w.alert={...w.alert,comments,assignee:"someone"};
+ assert.deepEqual(await w.effect(alert("status",{status:"In Progress"}),plan),done);
+ assert.deepEqual(w.sent[0].body,{action:"Status",bulk:"selected-items",data:{user:owner,event_status:"In Progress"},events:[alertIndex+"/_doc/"+alertId]});
+ assert.deepEqual([w.alert.event_status,w.alert.comments,w.alert.assignee,w.alert.event_tags.length],["In Progress",comments,"someone",2]);
+});
+
+test("a changed Alert that the search shows late is waited for and never sent again",async t=>{
+ t.mock.timers.enable({apis:["setTimeout"]});
+ const tick=setInterval(()=>t.mock.timers.tick(1000),1);
+ try{
+  for(const [lag,status] of [[3,"OK"],[100,"NOT_OBSERVED"]]){
+   const w=await world(t);w.lag=lag;
+   const {effect,back}=await w.apply(alert("tag",{add:"x"}));
+   assert.deepEqual([effect,back.status,w.sent.length],[done,status,1]);
+  }
+  const w=await world(t);w.afterWrite=x=>({...x,event_status:"Ignored"});
+  assert.equal((await w.apply(alert("status",{status:"Closed"}))).back.status,"NOT_OBSERVED");
+ }finally{clearInterval(tick);}
+});
+
+test("a record refused inside an accepted Alert reply stays unknown",async t=>{
+ const w=await world(t),p=alert("status",{status:"Closed"}),plan=await w.plan(p);w.refused=true;
+ assert.deepEqual(await w.effect(p,plan),{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"OUTCOME_UNKNOWN"}});
+ assert.deepEqual([w.sent.length,w.alert.event_status],[1,"New"]);
+});
+
+test("a new Alert type goes out as the product's own form sends it and is named by the reply only",async t=>{
+ const w=await world(t),p={...newType,tactic:"Recon",technique:"Lab"};
+ assert.equal((await w.apply(p)).back.status,"OK");
+ assert.deepEqual(w.sent[0].body,{display_name:p.name,name:"",cust_id:tenant,tenants:[tenant],tenant_grps:[],key_fields:[],xdr_event:{xdr_killchain_stage:"Exploration",
+  tactic:{name:"Recon",id:"XTA1"},technique:{name:"Lab",id:"XT1"},scope:"XDR",tags:["Custom"],framework_version:"v8",xdr_killchain_version:"v1",description:"lab"}});
+ const x=await world(t);x.answerId=false;
+ assert.equal((await x.effect(newType,await x.plan(newType))).data.evaluator_status,"OUTCOME_UNKNOWN");
+ const y=await world(t);y.afterWrite=d=>({...d,cust_id:"all-tenants"});
+ assert.equal((await y.apply(newType)).back.status,"NOT_OBSERVED");
+});
+
+test("PoC APAC would read the Alert through the route its own page uses, once its approval lists the change",async t=>{
+ const w=await world(t,{build:"72c8920",origin:apac});
+ const {approved_builds:builds}=JSON.parse(readFileSync(new URL("./operation_catalog.json",import.meta.url),"utf8"));
+ const binding=createHash("sha256").update(JSON.stringify([user.user_id,user.name,user.user_role,user.org_id,null])).digest("hex");
+ const look=(change,listed)=>objectChangePage({origin:apac,expected:owner,binding,change,effect:null,needs:{name:null,query_id:null,run:false},lookup:{id:change.id,assigned:false},
+  approvedBuilds:[{...builds[0],origins:builds[0].origins??[]},{...builds[1],scoped_object_change:listed}]});
+ const p=alert("status",{status:"Closed"});
+ assert.deepEqual((await look(p,["alert.status"])).data.before,{cust_id:tenant,status:"New",tags:["keep","old"]});
+ await assert.rejects(look(p,["alert.tag"]),/OPERATION_UNAVAILABLE_ON_BUILD/u);
+ w.alert={...w.alert,tenantid:other};
+ assert.deepEqual(await look(p,["alert.status"]),{status:"FORBIDDEN"});
+ assert.deepEqual(w.sent,[]);
 });
 
 test("a run counts only when a later manual run is recorded",async t=>{
@@ -236,17 +381,30 @@ test("an accepted creation without an ID is named by the one new row only",async
  }
 });
 
-test("PoC APAC refuses every object change until its build approval lists it",async t=>{
- const w=await world(t,{build:"72c8920",origin:apac});
- for(const [parameters] of Object.values(cases))assert.deepEqual(await w.plan(parameters),{status:"OPERATION_UNAVAILABLE_ON_BUILD"});
- assert.deepEqual(w.sent,[]);
+test("PoC APAC admits the Case tag, Alert status and Alert tag changes and no other",async t=>{
+ const listed=new Set(["case.tags","alert.status","alert.tag"]);
+ for(const [label,[parameters,method,url]] of Object.entries(cases)){
+  const w=await world(t,{build:"72c8920",origin:apac});
+  if(!listed.has(parameters.object+"."+parameters.action)){
+   assert.deepEqual(await w.plan(parameters),{status:"OPERATION_UNAVAILABLE_ON_BUILD"},label);
+   assert.deepEqual(w.sent,[]);
+   continue;
+  }
+  const {plan,effect,back}=await w.apply(parameters);
+  assert.deepEqual([effect,back.status],[done,"OK"],label);
+  assert.deepEqual(w.sent.map(s=>[s.method,s.url,s.body]),[[method,url,plan.data.body]]);
+ }
 });
 
 test("inputs are closed",()=>{
- for(const bad of [{},{...ath("enable"),extra:1},ath("enable",{id:"logical 1"}),ath("edit",{set:{}}),ath("edit",{set:{active:true}}),ath("edit",{set:{interval_minutes:0}}),
+ for(const bad of [{},{...ath("enable"),extra:1},ath("enable",{id:"logical 1"}),ath("edit",{set:{}}),ath("edit",{set:{active:true}}),ath("edit",{set:{name:"New"}}),ath("edit",{set:{interval_minutes:0}}),
   ath("edit",{set:{alert:{type:"a-b",fidelity:1,severity:1}}}),ath("clone",{name:" x"}),ath("create"),query("run"),query("enable"),{...ath("enable"),selected_tenant_id:"all-tenants"},
   {...scope,object:"case",action:"tags",id:caseId},{...scope,object:"case",action:"tags",id:caseId,add:["a"],remove:["a"]},{...scope,object:"case",action:"tags",id:caseId,add:[" a"]},
-  {...scope,object:"case",action:"delete",id:caseId},query("edit",{set:{conditions:{modifier:"and",conditions:[]}}})])assert.equal(changeInput(bad),null,JSON.stringify(bad));
+  {...scope,object:"case",action:"delete",id:caseId},
+  {...newType,name:"a-b"},{...newType,name:"x".repeat(76)},{...newType,stage:""},{...newType,description:"x".repeat(251)},{...dropType,id:"brute_force"},{...dropType,action:"edit"},
+  alert("status"),alert("status",{status:"Resolved"}),alert("tag"),alert("tag",{add:"x",remove:"y"}),alert("tag",{add:["x"]}),alert("tag",{add:""}),alert("delete"),
+  alert("status",{status:"Closed",index:"aella-ser-fixture"}),alert("status",{status:"Closed",index:"aella-ser-2026.12.22-"+other}),alert("status",{status:"Closed",id:"a/b"}),
+  alert("status",{status:"Closed",id:alertId.slice(0,-4)+"AAAA"}),query("edit",{set:{conditions:{modifier:"and",conditions:[]}}})])assert.equal(changeInput(bad),null,JSON.stringify(bad));
  const leaf=conditions.conditions[0];
  for(const bad of [leaf,{modifier:"not",conditions:[leaf]},{modifier:"and",conditions:[{...leaf,op:"exists"}]},{modifier:"and",conditions:[{...leaf,value:"x"}]},
   {modifier:"and",conditions:[{...leaf,type:"number"}]},{modifier:"and",conditions:Array(17).fill(leaf)}])assert.equal(changeConditions(bad),false,JSON.stringify(bad));

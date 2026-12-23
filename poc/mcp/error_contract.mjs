@@ -137,6 +137,7 @@ export const STATUS_CONTRACTS = Object.freeze({
   TRANSPORT_CLOSING: unavailable,
   DEFINITION_UNSUPPORTED: contract("definition_unsupported", "never", "This object uses a part of the product that this operation does not change. Nothing was sent. Change it on the product's own page."),
   IN_USE: contract("in_use", "after_fix", "Something still uses this object, so it was not deleted. Remove that use first, then plan again."),
+  UPSTREAM_REFUSED: contract("upstream_refused", "after_fix", "The product refused this request and the object is unchanged. Read product_message, then plan a corrected change."),
   MUST_BE_INACTIVE: contract("must_be_inactive", "after_fix", "Disable this ATH first, then plan the change again."),
   OPERATION_UNAVAILABLE_ON_BUILD: contract("operation_unavailable_on_build", "never", "This operation is not available on this product build. Other approved read operations remain available."),
   UNSUPPORTED_BUILD: contract("unsupported_build", "never", "This build is not supported by the Native API."),

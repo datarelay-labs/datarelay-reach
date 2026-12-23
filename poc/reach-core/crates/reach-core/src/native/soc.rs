@@ -155,7 +155,7 @@ fn asset_id(v: &Value) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'))
     })
 }
-fn ser_reference(id_value: &Value, index_value: &Value) -> bool {
+pub(super) fn ser_reference(id_value: &Value, index_value: &Value) -> bool {
     use base64::{engine::general_purpose::STANDARD, Engine};
     if !index(index_value) {
         return false;

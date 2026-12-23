@@ -8732,6 +8732,9 @@ async fn public_fixture(
         let sent = u64::from(!unwritable);
         assert_eq!(read(output), json!({"writes":sent,"rows":sent}));
         if mode == "normal" {
+            // A creation receipt is never a change receipt and the other way round.
+            let cross = json!({"plan":pair(&plan["data"]["plan"])});
+            assert_eq!(execute("change.apply", cross).await["status"], "FORBIDDEN");
             // The created ATH through its whole life. Every step is one planned request and one positive readback.
             let id = "c".repeat(24);
             let change = |action: &str, more: Value| {
@@ -8741,10 +8744,21 @@ async fn public_fixture(
                     .extend(more.as_object().unwrap().clone());
                 p
             };
+            // The product refuses one request. The caller reads why, and the unchanged object is free for the next plan.
+            let plan = execute(
+                "change.plan",
+                change("edit", json!({"set":{"minimum_hits":4}})),
+            )
+            .await;
+            writeln!(stdin, "ath-change-count refuse").unwrap();
+            read(output);
+            let v = execute("change.apply", json!({"plan":pair(&plan["data"]["plan"])})).await;
+            assert_eq!(v["status"], "UPSTREAM_REFUSED", "{v}");
+            assert_eq!(v["data"]["product_message"], "lab refusal");
             for (n, (action, more, lost)) in [
                 (
                     "edit",
-                    json!({"set":{"name":"Reach lab ATH 2","interval_minutes":30,"minimum_hits":5}}),
+                    json!({"set":{"interval_minutes":30,"minimum_hits":5}}),
                     false,
                 ),
                 ("run", json!({}), false),
@@ -8762,7 +8776,12 @@ async fn public_fixture(
                 assert_eq!(plan["data"]["effect"], "none");
                 assert_eq!(plan["data"]["write_enabled"], true);
                 assert_eq!(plan["data"]["preview"]["action"], action);
-                writeln!(stdin, "ath-change-count {}", if lost { "lose" } else { "keep" }).unwrap();
+                writeln!(
+                    stdin,
+                    "ath-change-count {}",
+                    if lost { "lose" } else { "keep" }
+                )
+                .unwrap();
                 assert_eq!(read(output)["changes"], n, "{action} planned only");
                 let apply = json!({"plan":pair(&plan["data"]["plan"])});
                 let v = execute("change.apply", apply.clone()).await;
@@ -8798,15 +8817,119 @@ async fn public_fixture(
                 execute("change.plan", change("enable", json!({}))).await["status"],
                 "NOT_OBSERVED"
             );
-            // A creation receipt is never a change receipt and the other way round.
-            let cross = json!({"plan":pair(&plan["data"]["plan"])});
-            assert_eq!(execute("change.apply", cross).await["status"], "FORBIDDEN");
+            // An Alert takes one field per request. Its first readback still shows the old record.
+            let alert = |more: Value| {
+                let mut p = json!({"object":"alert","id":"lab-alert","index":"aella-ser-2026.12.22-tenant-a"});
+                p.as_object_mut()
+                    .unwrap()
+                    .extend(more.as_object().unwrap().clone());
+                p
+            };
+            for (n, (more, lost, status, tags)) in [
+                (
+                    json!({"action":"status","status":"In Progress"}),
+                    false,
+                    "In Progress",
+                    json!(["keep"]),
+                ),
+                (
+                    json!({"action":"tag","add":"reach lab"}),
+                    true,
+                    "In Progress",
+                    json!(["keep", "reach lab"]),
+                ),
+                (
+                    json!({"action":"tag","remove":"reach lab"}),
+                    false,
+                    "In Progress",
+                    json!(["keep"]),
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let plan = execute("change.plan", alert(more.clone())).await;
+                assert_eq!(plan["status"], "OK", "{more} {plan}");
+                writeln!(
+                    stdin,
+                    "ath-change-count {}",
+                    if lost { "lose" } else { "keep" }
+                )
+                .unwrap();
+                read(output);
+                let apply = json!({"plan":pair(&plan["data"]["plan"])});
+                let v = execute("change.apply", apply.clone()).await;
+                assert_eq!(v["status"], "OK", "{more} {v}");
+                assert_eq!(v["data"]["readback"], "VERIFIED");
+                assert_eq!(
+                    execute("change.apply", apply).await["status"],
+                    "REQUEST_ID_IN_USE"
+                );
+                writeln!(stdin, "alert-change-count").unwrap();
+                assert_eq!(
+                    read(output),
+                    json!({"changes":n + 1,"status":status,"tags":tags})
+                );
+            }
+            assert_eq!(
+                execute(
+                    "change.plan",
+                    alert(json!({"action":"status","status":"In Progress"}))
+                )
+                .await["status"],
+                "UNCHANGED"
+            );
+            // A new Alert type is named by the product's reply, and one nothing uses can go again.
+            for (n, (p, present)) in [
+                (
+                    json!({"object":"alert_type","action":"create","name":"Reach lab type","stage":"Exploration",
+                        "tactic":"Discovery","technique":"Application Window Discovery"}),
+                    true,
+                ),
+                (
+                    json!({"object":"alert_type","action":"delete","id":"custom_reach_lab"}),
+                    false,
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let plan = execute("change.plan", p.clone()).await;
+                assert_eq!(plan["status"], "OK", "{p} {plan}");
+                let v = execute(
+                    "change.apply",
+                    json!({"plan":pair(&plan["data"]["plan"])}),
+                )
+                .await;
+                assert_eq!(v["status"], "OK", "{p} {v}");
+                assert_eq!(v["data"]["readback"], "VERIFIED");
+                if present {
+                    assert_eq!(v["data"]["assigned_id"], "custom_reach_lab");
+                    assert_eq!(execute("change.plan", p).await["status"], "CONFLICT");
+                }
+                writeln!(stdin, "type-change-count").unwrap();
+                assert_eq!(read(output), json!({"changes":n + 1,"present":present}));
+            }
+            // Confirmed plans give their slots back: one session applies more changes than it can hold files.
+            for n in 0..18 {
+                let status = if n % 2 == 0 { "Ignored" } else { "New" };
+                let plan = execute(
+                    "change.plan",
+                    alert(json!({"action":"status","status":status})),
+                )
+                .await;
+                assert_eq!(plan["status"], "OK", "{n} {plan}");
+                let v = execute("change.apply", json!({"plan":pair(&plan["data"]["plan"])})).await;
+                assert_eq!(v["status"], "OK", "{n} {v}");
+            }
         }
     }
     if mode == "normal" {
         for (op, p) in &operations[..3] {
             let v = execute(op, p.clone()).await;
             assert_eq!(v["status"], "OK", "{op} {v}");
+            let open = &v["data"]["writeback"]["alert"]["public_writable_fields"];
+            assert_eq!(*open, json!(["status", "tags"]), "{op}");
         }
         let mut src = reference.clone();
         src["include_source"] = json!(true);

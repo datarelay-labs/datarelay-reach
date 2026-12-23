@@ -38,7 +38,8 @@ const evidenceRefs=tenant=>Array.from({length:caseEvidenceFault==="empty"||caseE
 // Only the explicitly enabled loopback test has a writable Case and an
 // explicit tenant-detail organization witness. All other selected fixtures remain read-only.
 let commentFixture=false,commentWrites=0,commentFault="normal";
-const athRows=[];let athWrites=0,athChanges=0,athChangeLost=false,athRun=null;
+const labAlert={_id:"lab-alert",_index:"aella-ser-2026.12.22-tenant-a",_source:{tenantid:"tenant-a",event_status:"New",event_tags:[{tag:"keep"}]}};let alertChanges=0,alertLate=null,labType=null,typeChanges=0;
+const athRows=[];let athWrites=0,athChanges=0,athChangeLost=false,athRefuse=false,athRun=null;
 let alertReadbackComments;
 const analystNote={_id:"analyst-note",case_id:"case-tenant-a",user:"fixture-analyst",comment:"Existing analyst note"};
 const fixtureComments=[analystNote];
@@ -151,6 +152,11 @@ const server=https.createServer({key,cert},async(req,res)=>{
      const must=q?.query?.constant_score?.filter?.bool?.must;
      const tenant=must?.find(r=>Object.hasOwn(r.term??{},"tenantid.keyword"))?.term["tenantid.keyword"];
      if(!["tenant-a","tenant-b"].includes(tenant)||q.timeout!=="2s"||q.track_total_hits!==false)return json({},400);
+     if(commentFixture&&q.size===1&&isDeepStrictEqual(must,[{term:{"tenantid.keyword":"tenant-a"}},{term:{_index:labAlert._index}},{ids:{values:[labAlert._id]}}])){
+       // One search still answers from before the write, as the product's index does.
+       const _source=alertLate??labAlert._source;alertLate=null;
+       return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[{...labAlert,_source}]}}});
+     }
      if(caseEvidenceMode&&q.size===1){
        const ref=evidenceRefs(tenant).find(r=>isDeepStrictEqual(must,[
          {term:{"tenantid.keyword":tenant}},{term:{_index:r._index}},{ids:{values:[r._id]}}]));
@@ -230,15 +236,44 @@ const server=https.createServer({key,cert},async(req,res)=>{
        ...(athRun?{last_manual:{...athRun,track_rule_id:row.id,run_type:"manual"}}:{})}))}});
    if(commentFixture&&athRows.length&&(["PUT","DELETE"].includes(req.method)&&req.url==="/api/alert_watchers/ath-created?cust_id=tenant-a"||
       req.method==="POST"&&req.url==="/api/alert_watchers/run_playbook/ath-created")){
+     if(athRefuse){athRefuse=false;for await(const _ of req);return json({error:"lab refusal"},422);}
      selectedEffects++;athChanges++;
      const chunks=[];for await(const chunk of req)chunks.push(chunk);
      const text=Buffer.concat(chunks).toString();
      if(req.headers["x-isoc-native-effect"]!==undefined||(req.method==="DELETE")!==(text===""))return json({},400);
+     // As the product does: a new name, or a run without the two fields its own list adds, is refused.
+     const said=text===""?{}:JSON.parse(text);
+     if(req.method==="PUT"&&said.name!==athRows[0].name||req.method==="POST"&&(said.hiddenNameSort!=="1"+said.name||!Array.isArray(said.tenant_names)||typeof said.is_using_built_in_detection!=="boolean"))return json({error:"refused"},422);
      if(req.method==="DELETE")athRows.shift();
      else if(req.method==="POST")athRun={run_id:"run-"+athChanges,start_ts:athChanges};
      else{const body=JSON.parse(text);if(body.cust_id!=="tenant-a")return json({},400);athRows[0]={...athRows[0],...body};}
      if(athChangeLost){athChangeLost=false;return json({},503);}
      return json({data:{status:200}});
+   }
+   const types="/api/custom_security_events";
+   if(commentFixture&&req.method==="GET"&&req.url==="/api/custom_security_event_name_check?display_name=Reach%20lab%20type")return json({data:{exists:labType!==null}});
+   if(commentFixture&&req.method==="GET"&&req.url==="/api/xdr/killchains")return json({data:{mitre_version:"v8",xdr_version:"v1",
+     killchain:{Exploration:{tactics:{Discovery:{id:"TA0007",scope:"",techniques:{"Application Window Discovery":{id:"T1010"}}}}}}}});
+   if(commentFixture&&req.method==="GET"&&req.url===types+"/custom_reach_lab")return labType?json({data:labType}):json({},404);
+   if(commentFixture&&req.method==="GET"&&req.url===types+"/delete_check/custom_reach_lab")return json({data:{delete:[],edit:[]}});
+   if(commentFixture&&(req.method==="POST"&&req.url===types||req.method==="DELETE"&&req.url===types+"/custom_reach_lab?cust_id=tenant-a")){
+     selectedEffects++;typeChanges++;
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     if(req.headers["x-isoc-native-effect"]!==undefined)return json({},400);
+     labType=req.method==="DELETE"?null:{...JSON.parse(Buffer.concat(chunks)),name:"custom_reach_lab"};
+     return json({data:labType??{}});
+   }
+   if(commentFixture&&req.method==="POST"&&req.url==="/api/events/update_batch"){
+     selectedEffects++;alertChanges++;
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     const {action,bulk,data,events,...rest}=JSON.parse(Buffer.concat(chunks)),s=labAlert._source;
+     if(req.headers["x-isoc-native-effect"]!==undefined||Object.keys(rest).length||bulk!=="selected-items"||
+        !isDeepStrictEqual(events,[labAlert._index+"/_doc/"+labAlert._id]))return json({},400);
+     alertLate=s;
+     labAlert._source=action==="Status"?{...s,event_status:data.event_status}:
+       {...s,event_tags:data.option==="apply"?[...s.event_tags,{tag:data.event_tag}]:s.event_tags.filter(t=>t.tag!==data.event_tag)};
+     if(athChangeLost){athChangeLost=false;return json({},503);}
+     return json({data:{errors:false,items:[{update:{status:200}}]}});
    }
    if(commentFixture&&req.method==="POST"&&req.url==="/api/alert_watchers"){
      const clone=athRows.length>0;selectedEffects++;if(clone)athChanges++;else athWrites++;
@@ -647,8 +682,11 @@ commands.on("line",line=>{
    process.stdout.write(JSON.stringify({ready:true})+"\n");
  }
  if(line==="case-comment-fixture"){commentFixture=true;process.stdout.write(JSON.stringify({ready:true})+"\n");}
- if(line.startsWith("ath-change-count ")){athChangeLost=line.endsWith("lose");
+ if(line.startsWith("ath-change-count ")){athChangeLost=line.endsWith("lose");athRefuse=line.endsWith("refuse");
   process.stdout.write(JSON.stringify({changes:athChanges,active:athRows[0]?.active??false})+"\n");}
+ if(line==="type-change-count")process.stdout.write(JSON.stringify({changes:typeChanges,present:labType!==null})+"\n");
+ if(line==="alert-change-count")process.stdout.write(JSON.stringify({changes:alertChanges,status:labAlert._source.event_status,
+  tags:labAlert._source.event_tags.map(t=>t.tag)})+"\n");
  if(line==="ath-create-count")process.stdout.write(JSON.stringify({writes:athWrites,rows:athRows.length})+"\n");
  if(line==="case-comment-count")process.stdout.write(JSON.stringify({writes:commentWrites,effects:selectedEffects,comments:fixtureComments})+"\n");
  if(line.startsWith("case-evidence-mode ")){

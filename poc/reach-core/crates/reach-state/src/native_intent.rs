@@ -1993,7 +1993,7 @@ impl NativeIntentKey {
             // A change that makes a new object excludes others by its name, every other change by its object.
             "object.definition.change" => matches!(
                 field(&material, "resource_kind")?,
-                "ath.creation-name" | "query.creation-name"
+                "ath.creation-name" | "query.creation-name" | "alert_type.creation-name"
             ),
             _ => false,
         })
@@ -2250,7 +2250,8 @@ impl NativeIntentKey {
     }
 
     /// End a dispatch whose one-shot request provably never left: the original live allocation reports that its own
-    /// gate admitted nothing and is gone. Silence, a timeout or a lost allocation is never that proof.
+    /// gate admitted nothing and is gone, or that the product refused the request and the object was read again unchanged.
+    /// Silence, a timeout or a lost allocation is never that proof.
     pub fn cancel_unsent<'a>(
         &self,
         store: &StateStore,

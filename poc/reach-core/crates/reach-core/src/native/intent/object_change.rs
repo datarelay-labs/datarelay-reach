@@ -1,4 +1,4 @@
-//! Closed changes to one ATH, saved query or Case of an explicitly selected
+//! Closed changes to one ATH, saved query, Case or Alert of an explicitly selected
 //! tenant. Core derives the request and the resulting state again from the
 //! observed object. A Worker plan that differs in any field is refused.
 use super::{bounded, eligible, revision, valid_id, watchlist_digest, Site};
@@ -11,6 +11,7 @@ pub(super) const EFFECT: &str = "object.definition.change";
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
 const SCHEDULED: &str = "{{ctx.trigger.scheduled_time}}";
 const HITS: &str = "ctx.payload.hits.total.value";
+const ALERT_STATUSES: [&str; 4] = ["New", "In Progress", "Ignored", "Closed"];
 const SCOPE: [&str; 7] = [
     "definition_revision",
     "desired_revision",
@@ -50,6 +51,21 @@ fn storage_id(v: &Value) -> bool {
             && s.bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     })
+}
+/// A dated Alert index names its tenant. An index without that proof is never written to.
+fn own_index(index: &Value, tenant: &Value) -> bool {
+    index
+        .as_str()
+        .and_then(|s| s.strip_prefix("aella-ser-"))
+        .and_then(|s| s.split_at_checked(11))
+        .is_some_and(|(date, scope)| {
+            *tenant == *scope
+                && date.bytes().enumerate().all(|(i, b)| match i {
+                    4 | 7 => b == b'.',
+                    10 => b == b'-',
+                    _ => b.is_ascii_digit(),
+                })
+        })
 }
 fn unique(list: &[Value]) -> bool {
     list.iter().enumerate().all(|(i, v)| !list[..i].contains(v))
@@ -159,6 +175,50 @@ pub(crate) fn valid_input(p: &Value) -> bool {
                         .is_some_and(|r| a.iter().any(|t| r.contains(t)))
                 })
         }
+        (Some("alert"), Some(action)) => {
+            let reference = own_index(&p["index"], &p["selected_tenant_id"])
+                && super::super::soc::ser_reference(&p["id"], &p["index"]);
+            let tag = |k: &str| p.get(k).is_none_or(|t| tags(Some(&json!([t]))));
+            reference
+                && match action {
+                    "status" => {
+                        only(p, &with(&["id", "index", "status"]), &[])
+                            && p["status"]
+                                .as_str()
+                                .is_some_and(|s| ALERT_STATUSES.contains(&s))
+                    }
+                    "tag" => {
+                        only(p, &with(&["id", "index"]), &["add", "remove"])
+                            && p.get("add").is_some() != p.get("remove").is_some()
+                            && tag("add")
+                            && tag("remove")
+                    }
+                    _ => false,
+                }
+        }
+        (Some("alert_type"), Some("delete")) => {
+            only(p, &with(&["id"]), &[])
+                && p["id"]
+                    .as_str()
+                    .is_some_and(|s| s.len() > 7 && s.starts_with("custom_") && valid_id(s))
+        }
+        (Some("alert_type"), Some("create")) => {
+            only(
+                p,
+                &with(&["name", "stage", "tactic", "technique"]),
+                &["description"],
+            ) && name(&p["name"])
+                && p["name"].as_str().is_some_and(|s| {
+                    s.len() <= 75 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ')
+                })
+                && ["stage", "tactic", "technique"].iter().all(|k| {
+                    text(&p[*k], 128)
+                        && p[*k]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty() && s.trim() == s)
+                })
+                && each(p.get("description"), |v| text(v, 250))
+        }
         (Some("query"), Some("create")) => {
             only(p, &with(&["name", "conditions"]), &["description"])
                 && name(&p["name"])
@@ -183,13 +243,7 @@ pub(crate) fn valid_input(p: &Value) -> bool {
                             only(
                                 s,
                                 &[],
-                                &[
-                                    "name",
-                                    "interval_minutes",
-                                    "minimum_hits",
-                                    "query_id",
-                                    "alert",
-                                ],
+                                &["interval_minutes", "minimum_hits", "query_id", "alert"],
                             ) && each(s.get("interval_minutes"), |v| count(v, 10_080))
                                 && each(s.get("minimum_hits"), |v| count(v, MAX_SAFE))
                                 && each(s.get("query_id"), query_id)
@@ -224,6 +278,9 @@ pub(super) fn resource_kind(p: &Value) -> &'static str {
         (Some("ath"), false) => "ath.definition",
         (Some("query"), true) => "query.creation-name",
         (Some("query"), false) => "query.definition",
+        (Some("alert"), _) => "alert",
+        (Some("alert_type"), true) => "alert_type.creation-name",
+        (Some("alert_type"), false) => "alert_type.definition",
         _ => "case",
     }
 }
@@ -310,10 +367,6 @@ fn edit_ath(before: &Value, set: &Value) -> Option<Value> {
         event["name"] = alert["type"].clone();
         event["event_fidelity"] = alert["fidelity"].clone();
         event["event_severity"] = alert["severity"].clone();
-    }
-    if let Some(value) = set.get("name") {
-        conf["metadata"]["name"] = value.clone();
-        next["name"] = value.clone();
     }
     if let Some(query) = set.get("query_id") {
         next["query_ids"] = json!([query]);
@@ -406,11 +459,30 @@ fn derive(p: &Value, d: &Value, account: &str) -> Option<Derived> {
     let root = match object {
         "ath" => "/api/alert_watchers",
         "query" => "/api/queries",
+        "alert" => "/api/events/update_batch",
+        "alert_type" => "/api/custom_security_events",
         _ => "/api/cases",
     };
     if action == "create" {
         if !before.is_null() || !aux.is_null() {
             return None;
+        }
+        if object == "alert_type" {
+            let c = &context["chain"];
+            let tactic = json!({"name":p["tactic"],"id":c["tactic_id"]});
+            let technique = json!({"name":p["technique"],"id":c["technique_id"]});
+            let description = p.get("description").cloned().unwrap_or(json!(""));
+            return Some(Derived {
+                method: "POST",
+                path: root.into(),
+                body: json!({"display_name":p["name"],"name":"","cust_id":tenant,"tenants":[tenant],"tenant_grps":[],"key_fields":[],
+                    "xdr_event":{"xdr_killchain_stage":p["stage"],"tactic":tactic,"technique":technique,"scope":c["scope"],"tags":["Custom"],
+                        "framework_version":c["framework_version"],"xdr_killchain_version":c["xdr_killchain_version"],"description":description}}),
+                raw_conf: false,
+                before: json!({"absent":p["name"]}),
+                desired: json!({"display_name":p["name"],"cust_id":tenant,"tenants":[tenant],"tenant_grps":[],"stage":p["stage"],
+                    "tactic":tactic,"technique":technique,"description":description}),
+            });
         }
         let desired = json!({"name":p["name"],"cust_id":tenant,"conditions":p["conditions"],"description":p.get("description").cloned().unwrap_or(json!("")),
             "data_source":["aella-ser-*"],"lookups":[],"is_expensive":false,"time_range":{"type":"relative","period":"24h"}});
@@ -468,6 +540,40 @@ fn derive(p: &Value, d: &Value, account: &str) -> Option<Derived> {
             desired["tags"] = json!(next);
             ("PUT", route, json!({"tags":next}), desired)
         }
+        ("alert", _) => {
+            let mut desired = before.clone();
+            let (name, data) = if action == "status" {
+                desired["status"] = p["status"].clone();
+                ("Status", json!({"user":account,"event_status":p["status"]}))
+            } else {
+                let (tag, option) = match p.get("add") {
+                    Some(tag) => (tag.as_str()?, "apply"),
+                    None => (p["remove"].as_str()?, "delete"),
+                };
+                let old = before["tags"]
+                    .as_array()?
+                    .iter()
+                    .map(Value::as_str)
+                    .collect::<Option<Vec<_>>>()?;
+                if option == "delete" && !old.contains(&tag) {
+                    return None;
+                }
+                let mut next: Vec<&str> = old.into_iter().filter(|t| *t != tag).collect();
+                if option == "apply" {
+                    next.push(tag);
+                }
+                // JavaScript sorts by UTF-16 units.
+                next.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+                desired["tags"] = json!(next);
+                (
+                    "Event Tags",
+                    json!({"user":account,"event_tag":tag,"option":option}),
+                )
+            };
+            let body = json!({"action":name,"bulk":"selected-items","data":data,
+                "events":[format!("{}/_doc/{id}", p["index"].as_str()?)]});
+            ("POST", root.into(), body, desired)
+        }
         ("query", "clone") => {
             let mut desired = before.clone();
             desired["name"] = p["name"].clone();
@@ -480,6 +586,9 @@ fn derive(p: &Value, d: &Value, account: &str) -> Option<Derived> {
                 desired[k] = v.clone();
             }
             ("PUT", route, query_body(&desired, tenant), desired)
+        }
+        ("alert_type", "delete") if context["in_use"] == false => {
+            ("DELETE", scoped, Value::Null, deleted)
         }
         ("query", "delete") if context["in_use"] == false => {
             ("DELETE", route, Value::Null, deleted)
@@ -529,7 +638,10 @@ fn derive(p: &Value, d: &Value, account: &str) -> Option<Derived> {
                 "conf":before["conf"],"active":before["active"],"created_user":before["created_user"],"per_tenant":before["per_tenant"],"query_ids":before["query_ids"],
                 "tenants":before["tenants"],"tenant_grps":[],"recipients":before["recipients"],"custom_sec_events":before["custom_sec_events"],
                 "data":serde_json::from_str::<Value>(aux["conf"].as_str()?).ok()?,"disp_status":if inactive {"Inactive"} else {"Active"},
-                "last_checked":"","last_triggered":"","query_id":query,"query_name":context["query"]["name"]}),
+                "last_checked":"","last_triggered":"","query_id":query,"query_name":context["query"]["name"],
+                "hiddenNameSort":format!("1{}", before["name"].as_str()?),"tenant_names":[context["tenant_name"]],
+                "is_using_built_in_detection":before["conf"]["actions"].as_object()?.values()
+                    .any(|a| !a["event"]["name"].as_str().is_some_and(|n| n.starts_with("custom_")))}),
             );
             (
                 "POST",
@@ -554,6 +666,20 @@ fn valid_run(v: &Value) -> bool {
         || only(v, &["run_id_sha256", "start_ts"], &[])
             && v["run_id_sha256"].as_str().is_some_and(revision)
             && count(&v["start_ts"], MAX_SAFE)
+}
+/// Product IDs of the chosen stage, tactic and technique. Only a new Alert type has them.
+fn valid_chain(p: &Value, chain: Option<&Value>) -> bool {
+    const KEYS: [&str; 5] = [
+        "tactic_id",
+        "technique_id",
+        "scope",
+        "framework_version",
+        "xdr_killchain_version",
+    ];
+    if p["object"] != "alert_type" || p["action"] != "create" {
+        return chain.is_none();
+    }
+    chain.is_some_and(|c| only(c, &KEYS, &[]) && KEYS.iter().all(|k| text(&c[*k], 128)))
 }
 /// Fields a request repeats but that never decide what changed.
 fn valid_aux(p: &Value, aux: &Value) -> bool {
@@ -600,7 +726,14 @@ pub(super) fn valid_plan(site: &Site, p: &Value, result: &Value) -> bool {
         || result["status"] != "NATIVE_PLAN"
         || !only(d, &keys, &[])
         || !valid_scope(d, &p["selected_tenant_id"])
-        || !only(&d["context"], &["in_use", "query", "run"], &[])
+        || !valid_chain(p, d["context"].get("chain"))
+        || !only(&d["context"], &["in_use", "query", "run"], &["chain", "tenant_name"])
+        // Only a run repeats the tenant's display name, as the product's list does.
+        || (p["action"] == "run")
+            != d["context"]
+                .get("tenant_name")
+                .is_some_and(|n| text(n, 256) && *n != "")
+        || p["action"] != "run" && d["context"].get("tenant_name").is_some()
         || !d["context"]["in_use"].is_boolean()
         || !valid_aux(p, &d["aux"])
         || !(d["context"]["query"].is_null()
@@ -694,7 +827,7 @@ pub(crate) fn preview(p: &Value, d: &Value) -> Value {
             json!({"name":v["name"],"active":v["active"],"tenants":v["tenants"],"query_ids":v["query_ids"],"schedule":c["trigger"]["schedule"],
                 "alert_types":v["custom_sec_events"],"thresholds":c["actions"].as_object().map(|a| a.values().map(|a| a["condition"].clone()).collect::<Vec<_>>())})
         }
-        Some("case") | Some("query") => v.clone(),
+        Some("case" | "query" | "alert" | "alert_type") => v.clone(),
         _ => Value::Null,
     };
     json!({"object":p["object"],"action":p["action"],"id":p["id"],"method":d["method"],"before":view(&d["before"]),
@@ -798,15 +931,20 @@ mod tests {
                 .extend(more.as_object().unwrap().clone());
             p
         };
-        assert!(valid_input(&base(
-            json!({"object":"ath","action":"disable","id":id})
-        )));
+        for good in [
+            json!({"object":"ath","action":"disable","id":id}),
+            json!({"object":"alert","action":"status","id":"a","index":"aella-ser-2026.12.22-tenant-a","status":"In Progress"}),
+            json!({"object":"alert","action":"tag","id":"a","index":"aella-ser-2026.12.22-tenant-a","remove":"x"}),
+        ] {
+            assert!(valid_input(&base(good.clone())), "{good}");
+        }
         for bad in [
             json!({"object":"ath","action":"enable","id":"logical"}),
             json!({"object":"ath","action":"enable","id":id,"extra":1}),
             json!({"object":"ath","action":"create","name":"x"}),
             json!({"object":"ath","action":"edit","id":id,"set":{}}),
             json!({"object":"ath","action":"edit","id":id,"set":{"active":true}}),
+            json!({"object":"ath","action":"edit","id":id,"set":{"name":"New"}}),
             json!({"object":"ath","action":"edit","id":id,"set":{"interval_minutes":10081}}),
             json!({"object":"ath","action":"clone","id":id,"name":"trail "}),
             json!({"object":"query","action":"run","id":"q"}),
@@ -815,6 +953,18 @@ mod tests {
             json!({"object":"case","action":"tags","id":id,"add":["a"],"remove":["a"]}),
             json!({"object":"case","action":"tags","id":id,"add":["a","a"]}),
             json!({"object":"sensor","action":"delete","id":id}),
+            json!({"object":"alert","action":"status","id":"a","index":"aella-ser-2026.12.22-tenant-b","status":"Closed"}),
+            json!({"object":"alert","action":"status","id":"a","index":"aella-ser-fixture","status":"Closed"}),
+            json!({"object":"alert","action":"status","id":"a","index":"aella-ser-2026.12.22-tenant-a","status":"Resolved"}),
+            json!({"object":"alert","action":"status","id":"a/b","index":"aella-ser-2026.12.22-tenant-a","status":"Closed"}),
+            json!({"object":"alert","action":"tag","id":"a","index":"aella-ser-2026.12.22-tenant-a"}),
+            json!({"object":"alert","action":"tag","id":"a","index":"aella-ser-2026.12.22-tenant-a","add":"x","remove":"y"}),
+            json!({"object":"alert","action":"tag","id":"a","index":"aella-ser-2026.12.22-tenant-a","add":["x"]}),
+            json!({"object":"alert","action":"delete","id":"a","index":"aella-ser-2026.12.22-tenant-a"}),
+            json!({"object":"alert_type","action":"delete","id":"brute_force"}),
+            json!({"object":"alert_type","action":"create","name":"no-dash","stage":"a","tactic":"b","technique":"c"}),
+            json!({"object":"alert_type","action":"create","name":"Lab","stage":"a","tactic":"b"}),
+            json!({"object":"alert_type","action":"edit","id":"custom_lab"}),
         ] {
             assert!(!valid_input(&base(bad.clone())), "{bad}");
         }
@@ -974,6 +1124,21 @@ mod tests {
                     None,
                     "REVISION_CHANGED",
                     "VERIFIED",
+                ),
+                // The product refused it and the object was read again unchanged: free as well.
+                (
+                    quiesced(
+                        json!({"admitted":true,"evaluator_status":"UPSTREAM_REFUSED","reason":"no"}),
+                    ),
+                    None,
+                    "UPSTREAM_REFUSED",
+                    "VERIFIED",
+                ),
+                (
+                    quiesced(json!({"admitted":true,"evaluator_status":"UPSTREAM_REFUSED"})),
+                    unread.clone(),
+                    "PENDING",
+                    "TARGET_BUSY",
                 ),
                 // Neither an unknown outcome nor a refusal without the gate's word is that proof.
                 (

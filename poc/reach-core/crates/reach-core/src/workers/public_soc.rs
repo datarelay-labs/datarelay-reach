@@ -107,11 +107,10 @@ impl Workers {
             } else if ath {
                 answer["data"]["write_enabled"] = json!(enabled);
             } else {
-                answer["data"]["writeback"] = crate::native::writeback_capabilities();
-                if enabled {
-                    answer["data"]["writeback"]["case"]["public_writable_fields"] =
-                        json!(["comment"]);
-                }
+                answer["data"]["writeback"] = crate::native::writeback_capabilities(
+                    enabled,
+                    &self.settings.native_change_actions,
+                );
             }
             answer["data"]["provenance_scope"] = json!({"work_session":scope.work,"selected_tenant_id":tenant,"operation":op,
                 "request_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(args).expect("JSON request")))});
@@ -253,6 +252,20 @@ impl Workers {
         };
         if answer["status"] == "PENDING" {
             return Err("OUTCOME_UNKNOWN");
+        }
+        if answer["status"] == "VERIFIED" {
+            // A confirmed plan has served, so its slot may go to a later one. An unknown outcome keeps its plan for
+            // `recover_only`.
+            tokio::task::block_in_place(|| {
+                artifacts.lock().unwrap().read(
+                    receipt.id,
+                    &reach_artifact::ReadOptions {
+                        offset: Some(0),
+                        limit: Some(4 * 1024 * 1024),
+                        defer_delivery: false,
+                    },
+                )
+            });
         }
         if answer["status"] == "VERIFIED" && change {
             let done = &doc["parameters"];

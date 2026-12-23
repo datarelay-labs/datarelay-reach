@@ -8,7 +8,6 @@
     "action": "edit",
     "id": "aaaaaaaaaaaaaaaaaaaaaaaa",
     "set": {
-     "name": "Renamed",
      "interval_minutes": 15,
      "minimum_hits": 7,
      "query_id": "query-2",
@@ -23,7 +22,7 @@
     "method": "PUT",
     "path": "/api/alert_watchers/logical%201?cust_id=11111111111111111111111111111111",
     "body": {
-     "name": "Renamed",
+     "name": "Reach lab 1",
      "description": "Created by DataRelay Reach. Inactive until a person enables it.",
      "cust_id": "11111111111111111111111111111111",
      "tenants": [
@@ -31,12 +30,12 @@
      ],
      "tenant_grps": [],
      "per_tenant": false,
-     "conf": "{\"metadata\":{\"name\":\"Renamed\",\"aggs\":\"[]\",\"additionalExtractedFields\":{},\"conditions\":\"{\\\"ReachCondition00000000001\\\":{\\\"name\\\":\\\"TotalHits\\\",\\\"type\\\":\\\"compare_value\\\",\\\"condition_list_key\\\":null,\\\"condition_list_name\\\":\\\"\\\",\\\"condition_list_path_root\\\":\\\"\\\",\\\"condition_list_path_branch\\\":\\\"\\\",\\\"condition_value_path\\\":\\\"hits.total.value\\\",\\\"condition_transform\\\":\\\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\\\",\\\"input_value\\\":7,\\\"input_list_type\\\":\\\"some\\\",\\\"input_comparator\\\":\\\"gte\\\",\\\"input_value_type\\\":\\\"long\\\"}}\",\"actions\":{\"ReachAction00000000000001\":\"TotalHits\"},\"firewall\":\"[]\",\"slack\":\"[]\",\"interval\":{\"type\":\"m\",\"value\":15},\"query_id\":\"query-2\"},\"trigger\":{\"schedule\":{\"interval\":\"15m\"},\"timezone\":\"UTC\"},\"input\":{\"search\":{\"reference\":\"query-2\",\"time_range\":{\"range\":{\"write_time\":{\"gte\":\"{{ctx.trigger.scheduled_time}}||-15m\",\"lte\":\"{{ctx.trigger.scheduled_time}}\"}}},\"indices\":[\"aella-ser-*\"],\"aggs\":{}}},\"condition\":{\"always\":{}},\"actions\":{\"ReachAction00000000000001\":{\"condition\":{\"compare\":{\"ctx.payload.hits.total.value\":{\"gte\":7}}},\"event\":{\"name\":\"custom_other\",\"event_combine\":false,\"event_fidelity\":20,\"event_severity\":30,\"event_source\":\"playbook\"},\"deduplication\":{\"deduplicate\":true,\"default_config\":true,\"time_window\":\"5m\",\"add_to_incident\":false,\"whitelist_fields\":[]},\"transform\":{\"script\":{\"source\":\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\"}}}}}",
+     "conf": "{\"metadata\":{\"name\":\"Reach lab 1\",\"aggs\":\"[]\",\"additionalExtractedFields\":{},\"conditions\":\"{\\\"ReachCondition00000000001\\\":{\\\"name\\\":\\\"TotalHits\\\",\\\"type\\\":\\\"compare_value\\\",\\\"condition_list_key\\\":null,\\\"condition_list_name\\\":\\\"\\\",\\\"condition_list_path_root\\\":\\\"\\\",\\\"condition_list_path_branch\\\":\\\"\\\",\\\"condition_value_path\\\":\\\"hits.total.value\\\",\\\"condition_transform\\\":\\\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\\\",\\\"input_value\\\":7,\\\"input_list_type\\\":\\\"some\\\",\\\"input_comparator\\\":\\\"gte\\\",\\\"input_value_type\\\":\\\"long\\\"}}\",\"actions\":{\"ReachAction00000000000001\":\"TotalHits\"},\"firewall\":\"[]\",\"slack\":\"[]\",\"interval\":{\"type\":\"m\",\"value\":15},\"query_id\":\"query-2\"},\"trigger\":{\"schedule\":{\"interval\":\"15m\"},\"timezone\":\"UTC\"},\"input\":{\"search\":{\"reference\":\"query-2\",\"time_range\":{\"range\":{\"write_time\":{\"gte\":\"{{ctx.trigger.scheduled_time}}||-15m\",\"lte\":\"{{ctx.trigger.scheduled_time}}\"}}},\"indices\":[\"aella-ser-*\"],\"aggs\":{}}},\"condition\":{\"always\":{}},\"actions\":{\"ReachAction00000000000001\":{\"condition\":{\"compare\":{\"ctx.payload.hits.total.value\":{\"gte\":7}}},\"event\":{\"name\":\"custom_other\",\"event_combine\":false,\"event_fidelity\":20,\"event_severity\":30,\"event_source\":\"playbook\"},\"deduplication\":{\"deduplicate\":true,\"default_config\":true,\"time_window\":\"5m\",\"add_to_incident\":false,\"whitelist_fields\":[]},\"transform\":{\"script\":{\"source\":\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\"}}}}}",
      "last_modified_user": "admin"
     },
     "definition_revision": "acc13b691c34cffc3c9e8711c09bffa34ebc1d848ba706d2966dbd7ede355dad",
-    "desired_revision": "cd3e2834e78c059420f1b4211831a58216e430274b8f45b173163b75fde4c975",
-    "body_json": "{\"name\":\"Renamed\",\"description\":\"Created by DataRelay Reach. Inactive until a person enables it.\",\"cust_id\":\"11111111111111111111111111111111\",\"tenants\":[\"11111111111111111111111111111111\"],\"tenant_grps\":[],\"per_tenant\":false,\"conf\":\"{\\\"metadata\\\":{\\\"name\\\":\\\"Renamed\\\",\\\"aggs\\\":\\\"[]\\\",\\\"additionalExtractedFields\\\":{},\\\"conditions\\\":\\\"{\\\\\\\"ReachCondition00000000001\\\\\\\":{\\\\\\\"name\\\\\\\":\\\\\\\"TotalHits\\\\\\\",\\\\\\\"type\\\\\\\":\\\\\\\"compare_value\\\\\\\",\\\\\\\"condition_list_key\\\\\\\":null,\\\\\\\"condition_list_name\\\\\\\":\\\\\\\"\\\\\\\",\\\\\\\"condition_list_path_root\\\\\\\":\\\\\\\"\\\\\\\",\\\\\\\"condition_list_path_branch\\\\\\\":\\\\\\\"\\\\\\\",\\\\\\\"condition_value_path\\\\\\\":\\\\\\\"hits.total.value\\\\\\\",\\\\\\\"condition_transform\\\\\\\":\\\\\\\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\\\\\\\",\\\\\\\"input_value\\\\\\\":7,\\\\\\\"input_list_type\\\\\\\":\\\\\\\"some\\\\\\\",\\\\\\\"input_comparator\\\\\\\":\\\\\\\"gte\\\\\\\",\\\\\\\"input_value_type\\\\\\\":\\\\\\\"long\\\\\\\"}}\\\",\\\"actions\\\":{\\\"ReachAction00000000000001\\\":\\\"TotalHits\\\"},\\\"firewall\\\":\\\"[]\\\",\\\"slack\\\":\\\"[]\\\",\\\"interval\\\":{\\\"type\\\":\\\"m\\\",\\\"value\\\":15},\\\"query_id\\\":\\\"query-2\\\"},\\\"trigger\\\":{\\\"schedule\\\":{\\\"interval\\\":\\\"15m\\\"},\\\"timezone\\\":\\\"UTC\\\"},\\\"input\\\":{\\\"search\\\":{\\\"reference\\\":\\\"query-2\\\",\\\"time_range\\\":{\\\"range\\\":{\\\"write_time\\\":{\\\"gte\\\":\\\"{{ctx.trigger.scheduled_time}}||-15m\\\",\\\"lte\\\":\\\"{{ctx.trigger.scheduled_time}}\\\"}}},\\\"indices\\\":[\\\"aella-ser-*\\\"],\\\"aggs\\\":{}}},\\\"condition\\\":{\\\"always\\\":{}},\\\"actions\\\":{\\\"ReachAction00000000000001\\\":{\\\"condition\\\":{\\\"compare\\\":{\\\"ctx.payload.hits.total.value\\\":{\\\"gte\\\":7}}},\\\"event\\\":{\\\"name\\\":\\\"custom_other\\\",\\\"event_combine\\\":false,\\\"event_fidelity\\\":20,\\\"event_severity\\\":30,\\\"event_source\\\":\\\"playbook\\\"},\\\"deduplication\\\":{\\\"deduplicate\\\":true,\\\"default_config\\\":true,\\\"time_window\\\":\\\"5m\\\",\\\"add_to_incident\\\":false,\\\"whitelist_fields\\\":[]},\\\"transform\\\":{\\\"script\\\":{\\\"source\\\":\\\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\\\"}}}}}\",\"last_modified_user\":\"admin\"}",
+    "desired_revision": "ab71bcaf3ecb251f0e770dad676e766ae3008f21db2d5d9c92152feaca23b566",
+    "body_json": "{\"name\":\"Reach lab 1\",\"description\":\"Created by DataRelay Reach. Inactive until a person enables it.\",\"cust_id\":\"11111111111111111111111111111111\",\"tenants\":[\"11111111111111111111111111111111\"],\"tenant_grps\":[],\"per_tenant\":false,\"conf\":\"{\\\"metadata\\\":{\\\"name\\\":\\\"Reach lab 1\\\",\\\"aggs\\\":\\\"[]\\\",\\\"additionalExtractedFields\\\":{},\\\"conditions\\\":\\\"{\\\\\\\"ReachCondition00000000001\\\\\\\":{\\\\\\\"name\\\\\\\":\\\\\\\"TotalHits\\\\\\\",\\\\\\\"type\\\\\\\":\\\\\\\"compare_value\\\\\\\",\\\\\\\"condition_list_key\\\\\\\":null,\\\\\\\"condition_list_name\\\\\\\":\\\\\\\"\\\\\\\",\\\\\\\"condition_list_path_root\\\\\\\":\\\\\\\"\\\\\\\",\\\\\\\"condition_list_path_branch\\\\\\\":\\\\\\\"\\\\\\\",\\\\\\\"condition_value_path\\\\\\\":\\\\\\\"hits.total.value\\\\\\\",\\\\\\\"condition_transform\\\\\\\":\\\\\\\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\\\\\\\",\\\\\\\"input_value\\\\\\\":7,\\\\\\\"input_list_type\\\\\\\":\\\\\\\"some\\\\\\\",\\\\\\\"input_comparator\\\\\\\":\\\\\\\"gte\\\\\\\",\\\\\\\"input_value_type\\\\\\\":\\\\\\\"long\\\\\\\"}}\\\",\\\"actions\\\":{\\\"ReachAction00000000000001\\\":\\\"TotalHits\\\"},\\\"firewall\\\":\\\"[]\\\",\\\"slack\\\":\\\"[]\\\",\\\"interval\\\":{\\\"type\\\":\\\"m\\\",\\\"value\\\":15},\\\"query_id\\\":\\\"query-2\\\"},\\\"trigger\\\":{\\\"schedule\\\":{\\\"interval\\\":\\\"15m\\\"},\\\"timezone\\\":\\\"UTC\\\"},\\\"input\\\":{\\\"search\\\":{\\\"reference\\\":\\\"query-2\\\",\\\"time_range\\\":{\\\"range\\\":{\\\"write_time\\\":{\\\"gte\\\":\\\"{{ctx.trigger.scheduled_time}}||-15m\\\",\\\"lte\\\":\\\"{{ctx.trigger.scheduled_time}}\\\"}}},\\\"indices\\\":[\\\"aella-ser-*\\\"],\\\"aggs\\\":{}}},\\\"condition\\\":{\\\"always\\\":{}},\\\"actions\\\":{\\\"ReachAction00000000000001\\\":{\\\"condition\\\":{\\\"compare\\\":{\\\"ctx.payload.hits.total.value\\\":{\\\"gte\\\":7}}},\\\"event\\\":{\\\"name\\\":\\\"custom_other\\\",\\\"event_combine\\\":false,\\\"event_fidelity\\\":20,\\\"event_severity\\\":30,\\\"event_source\\\":\\\"playbook\\\"},\\\"deduplication\\\":{\\\"deduplicate\\\":true,\\\"default_config\\\":true,\\\"time_window\\\":\\\"5m\\\",\\\"add_to_incident\\\":false,\\\"whitelist_fields\\\":[]},\\\"transform\\\":{\\\"script\\\":{\\\"source\\\":\\\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\\\"}}}}}\",\"last_modified_user\":\"admin\"}",
     "before": {
      "name": "Reach lab 1",
      "description": "Created by DataRelay Reach. Inactive until a person enables it.",
@@ -867,11 +866,16 @@
      "last_checked": "",
      "last_triggered": "",
      "query_id": "query-1",
-     "query_name": "Q query-1"
+     "query_name": "Q query-1",
+     "hiddenNameSort": "1Reach lab 1",
+     "tenant_names": [
+      "Lab"
+     ],
+     "is_using_built_in_detection": false
     },
     "definition_revision": "acc13b691c34cffc3c9e8711c09bffa34ebc1d848ba706d2966dbd7ede355dad",
     "desired_revision": "570935644fcf638fa0e90e27df078d641a51eb68374a21509d825afc2edd9664",
-    "body_json": "{\"_id\":\"aaaaaaaaaaaaaaaaaaaaaaaa\",\"id\":\"logical 1\",\"name\":\"Reach lab 1\",\"description\":\"Created by DataRelay Reach. Inactive until a person enables it.\",\"cust_id\":\"11111111111111111111111111111111\",\"org_id\":\"org-1\",\"conf\":\"{\\\"metadata\\\":{\\\"name\\\":\\\"Reach lab 1\\\",\\\"aggs\\\":\\\"[]\\\",\\\"additionalExtractedFields\\\":{},\\\"conditions\\\":\\\"{\\\\\\\"ReachCondition00000000001\\\\\\\":{\\\\\\\"name\\\\\\\":\\\\\\\"TotalHits\\\\\\\",\\\\\\\"type\\\\\\\":\\\\\\\"compare_value\\\\\\\",\\\\\\\"condition_list_key\\\\\\\":null,\\\\\\\"condition_list_name\\\\\\\":\\\\\\\"\\\\\\\",\\\\\\\"condition_list_path_root\\\\\\\":\\\\\\\"\\\\\\\",\\\\\\\"condition_list_path_branch\\\\\\\":\\\\\\\"\\\\\\\",\\\\\\\"condition_value_path\\\\\\\":\\\\\\\"hits.total.value\\\\\\\",\\\\\\\"condition_transform\\\\\\\":\\\\\\\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\\\\\\\",\\\\\\\"input_value\\\\\\\":2,\\\\\\\"input_list_type\\\\\\\":\\\\\\\"some\\\\\\\",\\\\\\\"input_comparator\\\\\\\":\\\\\\\"gte\\\\\\\",\\\\\\\"input_value_type\\\\\\\":\\\\\\\"long\\\\\\\"}}\\\",\\\"actions\\\":{\\\"ReachAction00000000000001\\\":\\\"TotalHits\\\"},\\\"firewall\\\":\\\"[]\\\",\\\"slack\\\":\\\"[]\\\",\\\"interval\\\":{\\\"type\\\":\\\"m\\\",\\\"value\\\":60},\\\"query_id\\\":\\\"query-1\\\"},\\\"trigger\\\":{\\\"schedule\\\":{\\\"interval\\\":\\\"60m\\\"},\\\"timezone\\\":\\\"UTC\\\"},\\\"input\\\":{\\\"search\\\":{\\\"reference\\\":\\\"query-1\\\",\\\"time_range\\\":{\\\"range\\\":{\\\"write_time\\\":{\\\"gte\\\":\\\"{{ctx.trigger.scheduled_time}}||-60m\\\",\\\"lte\\\":\\\"{{ctx.trigger.scheduled_time}}\\\"}}},\\\"indices\\\":[\\\"aella-ser-*\\\"],\\\"aggs\\\":{}}},\\\"condition\\\":{\\\"always\\\":{}},\\\"actions\\\":{\\\"ReachAction00000000000001\\\":{\\\"condition\\\":{\\\"compare\\\":{\\\"ctx.payload.hits.total.value\\\":{\\\"gte\\\":2}}},\\\"event\\\":{\\\"name\\\":\\\"custom_reach_lab\\\",\\\"event_combine\\\":false,\\\"event_fidelity\\\":1,\\\"event_severity\\\":1,\\\"event_source\\\":\\\"playbook\\\"},\\\"deduplication\\\":{\\\"deduplicate\\\":true,\\\"default_config\\\":true,\\\"time_window\\\":\\\"5m\\\",\\\"add_to_incident\\\":false,\\\"whitelist_fields\\\":[]},\\\"transform\\\":{\\\"script\\\":{\\\"source\\\":\\\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\\\"}}}}}\",\"active\":false,\"created_user\":\"admin\",\"per_tenant\":false,\"query_ids\":[\"query-1\"],\"tenants\":[\"11111111111111111111111111111111\"],\"tenant_grps\":[],\"recipients\":[],\"custom_sec_events\":[\"custom_reach_lab\"],\"data\":{\"metadata\":{\"name\":\"Reach lab 1\",\"aggs\":\"[]\",\"additionalExtractedFields\":{},\"conditions\":\"{\\\"ReachCondition00000000001\\\":{\\\"name\\\":\\\"TotalHits\\\",\\\"type\\\":\\\"compare_value\\\",\\\"condition_list_key\\\":null,\\\"condition_list_name\\\":\\\"\\\",\\\"condition_list_path_root\\\":\\\"\\\",\\\"condition_list_path_branch\\\":\\\"\\\",\\\"condition_value_path\\\":\\\"hits.total.value\\\",\\\"condition_transform\\\":\\\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\\\",\\\"input_value\\\":2,\\\"input_list_type\\\":\\\"some\\\",\\\"input_comparator\\\":\\\"gte\\\",\\\"input_value_type\\\":\\\"long\\\"}}\",\"actions\":{\"ReachAction00000000000001\":\"TotalHits\"},\"firewall\":\"[]\",\"slack\":\"[]\",\"interval\":{\"type\":\"m\",\"value\":60},\"query_id\":\"query-1\"},\"trigger\":{\"schedule\":{\"interval\":\"60m\"},\"timezone\":\"UTC\"},\"input\":{\"search\":{\"reference\":\"query-1\",\"time_range\":{\"range\":{\"write_time\":{\"gte\":\"{{ctx.trigger.scheduled_time}}||-60m\",\"lte\":\"{{ctx.trigger.scheduled_time}}\"}}},\"indices\":[\"aella-ser-*\"],\"aggs\":{}}},\"condition\":{\"always\":{}},\"actions\":{\"ReachAction00000000000001\":{\"condition\":{\"compare\":{\"ctx.payload.hits.total.value\":{\"gte\":2}}},\"event\":{\"name\":\"custom_reach_lab\",\"event_combine\":false,\"event_fidelity\":1,\"event_severity\":1,\"event_source\":\"playbook\"},\"deduplication\":{\"deduplicate\":true,\"default_config\":true,\"time_window\":\"5m\",\"add_to_incident\":false,\"whitelist_fields\":[]},\"transform\":{\"script\":{\"source\":\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\"}}}}},\"disp_status\":\"Inactive\",\"last_checked\":\"\",\"last_triggered\":\"\",\"query_id\":\"query-1\",\"query_name\":\"Q query-1\"}",
+    "body_json": "{\"_id\":\"aaaaaaaaaaaaaaaaaaaaaaaa\",\"id\":\"logical 1\",\"name\":\"Reach lab 1\",\"description\":\"Created by DataRelay Reach. Inactive until a person enables it.\",\"cust_id\":\"11111111111111111111111111111111\",\"org_id\":\"org-1\",\"conf\":\"{\\\"metadata\\\":{\\\"name\\\":\\\"Reach lab 1\\\",\\\"aggs\\\":\\\"[]\\\",\\\"additionalExtractedFields\\\":{},\\\"conditions\\\":\\\"{\\\\\\\"ReachCondition00000000001\\\\\\\":{\\\\\\\"name\\\\\\\":\\\\\\\"TotalHits\\\\\\\",\\\\\\\"type\\\\\\\":\\\\\\\"compare_value\\\\\\\",\\\\\\\"condition_list_key\\\\\\\":null,\\\\\\\"condition_list_name\\\\\\\":\\\\\\\"\\\\\\\",\\\\\\\"condition_list_path_root\\\\\\\":\\\\\\\"\\\\\\\",\\\\\\\"condition_list_path_branch\\\\\\\":\\\\\\\"\\\\\\\",\\\\\\\"condition_value_path\\\\\\\":\\\\\\\"hits.total.value\\\\\\\",\\\\\\\"condition_transform\\\\\\\":\\\\\\\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\\\\\\\",\\\\\\\"input_value\\\\\\\":2,\\\\\\\"input_list_type\\\\\\\":\\\\\\\"some\\\\\\\",\\\\\\\"input_comparator\\\\\\\":\\\\\\\"gte\\\\\\\",\\\\\\\"input_value_type\\\\\\\":\\\\\\\"long\\\\\\\"}}\\\",\\\"actions\\\":{\\\"ReachAction00000000000001\\\":\\\"TotalHits\\\"},\\\"firewall\\\":\\\"[]\\\",\\\"slack\\\":\\\"[]\\\",\\\"interval\\\":{\\\"type\\\":\\\"m\\\",\\\"value\\\":60},\\\"query_id\\\":\\\"query-1\\\"},\\\"trigger\\\":{\\\"schedule\\\":{\\\"interval\\\":\\\"60m\\\"},\\\"timezone\\\":\\\"UTC\\\"},\\\"input\\\":{\\\"search\\\":{\\\"reference\\\":\\\"query-1\\\",\\\"time_range\\\":{\\\"range\\\":{\\\"write_time\\\":{\\\"gte\\\":\\\"{{ctx.trigger.scheduled_time}}||-60m\\\",\\\"lte\\\":\\\"{{ctx.trigger.scheduled_time}}\\\"}}},\\\"indices\\\":[\\\"aella-ser-*\\\"],\\\"aggs\\\":{}}},\\\"condition\\\":{\\\"always\\\":{}},\\\"actions\\\":{\\\"ReachAction00000000000001\\\":{\\\"condition\\\":{\\\"compare\\\":{\\\"ctx.payload.hits.total.value\\\":{\\\"gte\\\":2}}},\\\"event\\\":{\\\"name\\\":\\\"custom_reach_lab\\\",\\\"event_combine\\\":false,\\\"event_fidelity\\\":1,\\\"event_severity\\\":1,\\\"event_source\\\":\\\"playbook\\\"},\\\"deduplication\\\":{\\\"deduplicate\\\":true,\\\"default_config\\\":true,\\\"time_window\\\":\\\"5m\\\",\\\"add_to_incident\\\":false,\\\"whitelist_fields\\\":[]},\\\"transform\\\":{\\\"script\\\":{\\\"source\\\":\\\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\\\"}}}}}\",\"active\":false,\"created_user\":\"admin\",\"per_tenant\":false,\"query_ids\":[\"query-1\"],\"tenants\":[\"11111111111111111111111111111111\"],\"tenant_grps\":[],\"recipients\":[],\"custom_sec_events\":[\"custom_reach_lab\"],\"data\":{\"metadata\":{\"name\":\"Reach lab 1\",\"aggs\":\"[]\",\"additionalExtractedFields\":{},\"conditions\":\"{\\\"ReachCondition00000000001\\\":{\\\"name\\\":\\\"TotalHits\\\",\\\"type\\\":\\\"compare_value\\\",\\\"condition_list_key\\\":null,\\\"condition_list_name\\\":\\\"\\\",\\\"condition_list_path_root\\\":\\\"\\\",\\\"condition_list_path_branch\\\":\\\"\\\",\\\"condition_value_path\\\":\\\"hits.total.value\\\",\\\"condition_transform\\\":\\\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\\\",\\\"input_value\\\":2,\\\"input_list_type\\\":\\\"some\\\",\\\"input_comparator\\\":\\\"gte\\\",\\\"input_value_type\\\":\\\"long\\\"}}\",\"actions\":{\"ReachAction00000000000001\":\"TotalHits\"},\"firewall\":\"[]\",\"slack\":\"[]\",\"interval\":{\"type\":\"m\",\"value\":60},\"query_id\":\"query-1\"},\"trigger\":{\"schedule\":{\"interval\":\"60m\"},\"timezone\":\"UTC\"},\"input\":{\"search\":{\"reference\":\"query-1\",\"time_range\":{\"range\":{\"write_time\":{\"gte\":\"{{ctx.trigger.scheduled_time}}||-60m\",\"lte\":\"{{ctx.trigger.scheduled_time}}\"}}},\"indices\":[\"aella-ser-*\"],\"aggs\":{}}},\"condition\":{\"always\":{}},\"actions\":{\"ReachAction00000000000001\":{\"condition\":{\"compare\":{\"ctx.payload.hits.total.value\":{\"gte\":2}}},\"event\":{\"name\":\"custom_reach_lab\",\"event_combine\":false,\"event_fidelity\":1,\"event_severity\":1,\"event_source\":\"playbook\"},\"deduplication\":{\"deduplicate\":true,\"default_config\":true,\"time_window\":\"5m\",\"add_to_incident\":false,\"whitelist_fields\":[]},\"transform\":{\"script\":{\"source\":\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\"}}}}},\"disp_status\":\"Inactive\",\"last_checked\":\"\",\"last_triggered\":\"\",\"query_id\":\"query-1\",\"query_name\":\"Q query-1\",\"hiddenNameSort\":\"1Reach lab 1\",\"tenant_names\":[\"Lab\"],\"is_using_built_in_detection\":false}",
     "before": {
      "name": "Reach lab 1",
      "description": "Created by DataRelay Reach. Inactive until a person enables it.",
@@ -991,7 +995,8 @@
       "id": "query-1",
       "name": "Q query-1"
      },
-     "run": null
+     "run": null,
+     "tenant_name": "Lab"
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -1349,6 +1354,260 @@
      "tags": [
       "old",
       "keep"
+     ]
+    },
+    "aux": null,
+    "context": {
+     "in_use": false,
+     "query": null,
+     "run": null
+    },
+    "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
+    "tenant_id": "11111111111111111111111111111111",
+    "organization_id": "org-1",
+    "identity_binding": "a487b4816d343293c8dc2f6ce83bae2cbcff1b669b871857e5fb1d51569dcc76",
+    "registry_revision": "0075aa0fead0dcae3562191732c9ea6b51d2e538f4fa020db2d9fa65e4ad1a55"
+   }
+  },
+  "set an Alert status": {
+   "parameters": {
+    "selected_tenant_id": "11111111111111111111111111111111",
+    "object": "alert",
+    "action": "status",
+    "id": "0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE=",
+    "index": "aella-ser-2026.12.22-11111111111111111111111111111111",
+    "status": "Closed"
+   },
+   "data": {
+    "method": "POST",
+    "path": "/api/events/update_batch",
+    "body": {
+     "action": "Status",
+     "bulk": "selected-items",
+     "data": {
+      "user": "admin",
+      "event_status": "Closed"
+     },
+     "events": [
+      "aella-ser-2026.12.22-11111111111111111111111111111111/_doc/0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE="
+     ]
+    },
+    "definition_revision": "96ab86c8d03cc9194b9cba5c9ba0a1b5517ef5dc41049a00333072e2aa656800",
+    "desired_revision": "2942a98684c10144e342f694e1bf6c9ee644e6f1be267c3e07b595cf83a99540",
+    "body_json": "{\"action\":\"Status\",\"bulk\":\"selected-items\",\"data\":{\"user\":\"admin\",\"event_status\":\"Closed\"},\"events\":[\"aella-ser-2026.12.22-11111111111111111111111111111111/_doc/0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE=\"]}",
+    "before": {
+     "cust_id": "11111111111111111111111111111111",
+     "status": "New",
+     "tags": [
+      "keep",
+      "old"
+     ]
+    },
+    "aux": null,
+    "context": {
+     "in_use": false,
+     "query": null,
+     "run": null
+    },
+    "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
+    "tenant_id": "11111111111111111111111111111111",
+    "organization_id": "org-1",
+    "identity_binding": "a487b4816d343293c8dc2f6ce83bae2cbcff1b669b871857e5fb1d51569dcc76",
+    "registry_revision": "0075aa0fead0dcae3562191732c9ea6b51d2e538f4fa020db2d9fa65e4ad1a55"
+   }
+  },
+  "tag an Alert": {
+   "parameters": {
+    "selected_tenant_id": "11111111111111111111111111111111",
+    "object": "alert",
+    "action": "tag",
+    "id": "0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE=",
+    "index": "aella-ser-2026.12.22-11111111111111111111111111111111",
+    "add": "a new tag"
+   },
+   "data": {
+    "method": "POST",
+    "path": "/api/events/update_batch",
+    "body": {
+     "action": "Event Tags",
+     "bulk": "selected-items",
+     "data": {
+      "user": "admin",
+      "event_tag": "a new tag",
+      "option": "apply"
+     },
+     "events": [
+      "aella-ser-2026.12.22-11111111111111111111111111111111/_doc/0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE="
+     ]
+    },
+    "definition_revision": "96ab86c8d03cc9194b9cba5c9ba0a1b5517ef5dc41049a00333072e2aa656800",
+    "desired_revision": "2026be8cbb0ceebcc0b45b96501914a51b33e2ab330950632a14d645fe60b638",
+    "body_json": "{\"action\":\"Event Tags\",\"bulk\":\"selected-items\",\"data\":{\"user\":\"admin\",\"event_tag\":\"a new tag\",\"option\":\"apply\"},\"events\":[\"aella-ser-2026.12.22-11111111111111111111111111111111/_doc/0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE=\"]}",
+    "before": {
+     "cust_id": "11111111111111111111111111111111",
+     "status": "New",
+     "tags": [
+      "keep",
+      "old"
+     ]
+    },
+    "aux": null,
+    "context": {
+     "in_use": false,
+     "query": null,
+     "run": null
+    },
+    "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
+    "tenant_id": "11111111111111111111111111111111",
+    "organization_id": "org-1",
+    "identity_binding": "a487b4816d343293c8dc2f6ce83bae2cbcff1b669b871857e5fb1d51569dcc76",
+    "registry_revision": "0075aa0fead0dcae3562191732c9ea6b51d2e538f4fa020db2d9fa65e4ad1a55"
+   }
+  },
+  "create an Alert type": {
+   "parameters": {
+    "selected_tenant_id": "11111111111111111111111111111111",
+    "object": "alert_type",
+    "action": "create",
+    "name": "Reach lab type",
+    "stage": "Exploration",
+    "tactic": "Discovery",
+    "technique": "Application Window Discovery",
+    "description": "lab"
+   },
+   "data": {
+    "method": "POST",
+    "path": "/api/custom_security_events",
+    "body": {
+     "display_name": "Reach lab type",
+     "name": "",
+     "cust_id": "11111111111111111111111111111111",
+     "tenants": [
+      "11111111111111111111111111111111"
+     ],
+     "tenant_grps": [],
+     "xdr_event": {
+      "xdr_killchain_stage": "Exploration",
+      "tactic": {
+       "name": "Discovery",
+       "id": "TA0007"
+      },
+      "technique": {
+       "name": "Application Window Discovery",
+       "id": "T1010"
+      },
+      "scope": "",
+      "tags": [
+       "Custom"
+      ],
+      "framework_version": "v8",
+      "xdr_killchain_version": "v1",
+      "description": "lab"
+     },
+     "key_fields": []
+    },
+    "definition_revision": "1360f63e667203444ee0230b12584a70c4aab9ee21eeff56f89cb2117ec08c9f",
+    "desired_revision": "1efa2f0778f90e506c29c0e597180ad8275a19cdad83be887ef2cc5bb4db3257",
+    "body_json": "{\"display_name\":\"Reach lab type\",\"name\":\"\",\"cust_id\":\"11111111111111111111111111111111\",\"tenants\":[\"11111111111111111111111111111111\"],\"tenant_grps\":[],\"xdr_event\":{\"xdr_killchain_stage\":\"Exploration\",\"tactic\":{\"name\":\"Discovery\",\"id\":\"TA0007\"},\"technique\":{\"name\":\"Application Window Discovery\",\"id\":\"T1010\"},\"scope\":\"\",\"tags\":[\"Custom\"],\"framework_version\":\"v8\",\"xdr_killchain_version\":\"v1\",\"description\":\"lab\"},\"key_fields\":[]}",
+    "before": null,
+    "aux": null,
+    "context": {
+     "in_use": false,
+     "query": null,
+     "run": null,
+     "chain": {
+      "tactic_id": "TA0007",
+      "technique_id": "T1010",
+      "scope": "",
+      "framework_version": "v8",
+      "xdr_killchain_version": "v1"
+     }
+    },
+    "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
+    "tenant_id": "11111111111111111111111111111111",
+    "organization_id": "org-1",
+    "identity_binding": "a487b4816d343293c8dc2f6ce83bae2cbcff1b669b871857e5fb1d51569dcc76",
+    "registry_revision": "0075aa0fead0dcae3562191732c9ea6b51d2e538f4fa020db2d9fa65e4ad1a55"
+   }
+  },
+  "delete an unused Alert type": {
+   "parameters": {
+    "selected_tenant_id": "11111111111111111111111111111111",
+    "object": "alert_type",
+    "action": "delete",
+    "id": "custom_old"
+   },
+   "data": {
+    "method": "DELETE",
+    "path": "/api/custom_security_events/custom_old?cust_id=11111111111111111111111111111111",
+    "body": null,
+    "definition_revision": "e8a8c5c45b3867a467d8aedfab466206b7901ed8e5b0f09f42555dc7057c3e78",
+    "desired_revision": "ef80669c78f7a3f99a0f0d19f946717fcefcfbebaed42ae3f1cf86a1a9aefd22",
+    "body_json": "null",
+    "before": {
+     "display_name": "Old type",
+     "cust_id": "11111111111111111111111111111111",
+     "tenants": [
+      "11111111111111111111111111111111"
+     ],
+     "tenant_grps": [],
+     "stage": "Exploration",
+     "tactic": {
+      "name": "Discovery",
+      "id": "TA0007"
+     },
+     "technique": {
+      "name": "Application Window Discovery",
+      "id": "T1010"
+     },
+     "description": ""
+    },
+    "aux": null,
+    "context": {
+     "in_use": false,
+     "query": null,
+     "run": null
+    },
+    "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
+    "tenant_id": "11111111111111111111111111111111",
+    "organization_id": "org-1",
+    "identity_binding": "a487b4816d343293c8dc2f6ce83bae2cbcff1b669b871857e5fb1d51569dcc76",
+    "registry_revision": "0075aa0fead0dcae3562191732c9ea6b51d2e538f4fa020db2d9fa65e4ad1a55"
+   }
+  },
+  "untag an Alert": {
+   "parameters": {
+    "selected_tenant_id": "11111111111111111111111111111111",
+    "object": "alert",
+    "action": "tag",
+    "id": "0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE=",
+    "index": "aella-ser-2026.12.22-11111111111111111111111111111111",
+    "remove": "old"
+   },
+   "data": {
+    "method": "POST",
+    "path": "/api/events/update_batch",
+    "body": {
+     "action": "Event Tags",
+     "bulk": "selected-items",
+     "data": {
+      "user": "admin",
+      "event_tag": "old",
+      "option": "delete"
+     },
+     "events": [
+      "aella-ser-2026.12.22-11111111111111111111111111111111/_doc/0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE="
+     ]
+    },
+    "definition_revision": "96ab86c8d03cc9194b9cba5c9ba0a1b5517ef5dc41049a00333072e2aa656800",
+    "desired_revision": "5a6c1fb755b8f5adceab84e3f18f8917830810cb6b0ad74847ac21dea0052bae",
+    "body_json": "{\"action\":\"Event Tags\",\"bulk\":\"selected-items\",\"data\":{\"user\":\"admin\",\"event_tag\":\"old\",\"option\":\"delete\"},\"events\":[\"aella-ser-2026.12.22-11111111111111111111111111111111/_doc/0a1b2c3d-0000-4000-8000-0123456789ab1766400000000-YWVsbGEtc2VyLTIwMjYuMTIuMjItMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTE=\"]}",
+    "before": {
+     "cust_id": "11111111111111111111111111111111",
+     "status": "New",
+     "tags": [
+      "keep",
+      "old"
      ]
     },
     "aux": null,

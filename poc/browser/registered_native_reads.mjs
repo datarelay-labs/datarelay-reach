@@ -524,6 +524,9 @@ async function runExactEffect(page,{url,method="PUT",bodyJson,live,signal,run}){
    return {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:status,assigned_id:outcome.data.id}};
  if(method==="POST"&&admitted&&forwarded&&status==="NATIVE_MANUAL_ACK"&&plain(outcome)&&Reflect.ownKeys(outcome).length===2&&plain(outcome.data)&&Reflect.ownKeys(outcome.data).length===1&&Number.isInteger(outcome.data.response_code)&&outcome.data.response_code>=200&&outcome.data.response_code<=299)
    return {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:status,response_code:outcome.data.response_code}};
+ // Only an object change answers this, after it read the object again and found it unchanged.
+ if(admitted&&forwarded&&status==="UPSTREAM_REFUSED"&&plain(outcome.data)&&Reflect.ownKeys(outcome.data).length===1&&typeof outcome.data.reason==="string"&&outcome.data.reason.length<=300)
+  return {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:status,reason:outcome.data.reason}};
  const evaluator_status=["OK","FORBIDDEN","AUTH_REQUIRED","CONFLICT","REVISION_CHANGED","NOT_OBSERVED",
    "UNCHANGED","INVALID_INPUT","OUTCOME_UNKNOWN","UPSTREAM_ERROR"].includes(status)?status:"OUTCOME_UNKNOWN";
  // This describes local evaluator/route quiescence only, not a remote commit
@@ -1078,7 +1081,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const p=change??changed.change,id=changed?.assigned_id??p.id;
     const value=await page.evaluate(objectChangePage,{origin,expected:account,binding:active.pin,approvedBuilds,change:p,effect:null,
-      needs:change?changeNeeds(p):{name:null,query_id:null,run:p.action==="run",...(p.action==="run"?{after:changed.run}:{})},
+      needs:change?changeNeeds(p):{name:null,query_id:null,run:p.action==="run",...(p.action==="run"?{after:changed.run}:{}),...(p.object==="alert"?{desired:changed.scope.desired_revision}:{})},
       lookup:id===undefined?null:{id,assigned:changed?.assigned_id!=null}});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const d=value?.data;

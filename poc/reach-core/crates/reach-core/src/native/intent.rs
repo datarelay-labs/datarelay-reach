@@ -1942,6 +1942,24 @@ impl ScheduleExecution<'_> {
             return status("PENDING");
         }
         let data = &effect["data"];
+        // The product answered this exact request with a refusal, and the page then read the object unchanged. Both
+        // together are proof of no effect. A refusal alone is not.
+        if kind == WriteKind::ObjectChange
+            && data["evaluator_status"] == "UPSTREAM_REFUSED"
+            && data.as_object().is_some_and(|o| o.len() == 3)
+        {
+            if let Some(reason) = data["reason"].as_str().filter(|r| r.len() <= 1200) {
+                if self.current(transport).await
+                    && matches!(
+                        self.ledger.cancel_native_unsent(self.key, &intent),
+                        Ok(true)
+                    )
+                {
+                    return json!({"status":"UPSTREAM_REFUSED","data":{"product_message":reason}});
+                }
+            }
+            return status("PENDING");
+        }
         if matches!(&plan, WritePlan::Manual(_)) {
             // A response to the exact admitted request proves acknowledgement,
             // never execution or attribution of any later history row.

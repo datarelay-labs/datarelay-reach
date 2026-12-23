@@ -107,7 +107,7 @@ ATH inventory, detail and lifecycle and `soc.original_reference` remain availabl
 |---|---|
 | `ath.create.plan` | `name`, `query_id`, `interval_minutes`, `minimum_hits` and `alert` (`type`, `fidelity`, `severity`). Returns a plan receipt and preview. No POST |
 | `ath.create` | A `plan` receipt creates one inactive ATH playbook at most once and reads it back. Only `recover_only: true` requests read-only reconciliation |
-| `change.plan` | `object` (`ath`, `query`, `case`), `action` and their fields. Returns a plan receipt with the object before and after. No write |
+| `change.plan` | `object` (`ath`, `query`, `case`, `alert`, `alert_type`), `action` and their fields. Returns a plan receipt with the object before and after. No write |
 | `change.apply` | A `plan` receipt sends that one request at most once and reads the object back. `recover_only: true` only reads |
 | `soc.case.list` | Bounded selected Case list |
 | `soc.case.inventory` | Case `id`, associated Alerts and relation revision |
@@ -155,9 +155,11 @@ the Automation list before anything else, because the playbook may exist.
 
 | Object | Actions |
 |---|---|
-| `ath` | `edit` (name, interval, minimum hits, query, alert), `enable`, `disable`, `clone`, `delete`, `run` |
+| `ath` | `edit` (interval, minimum hits, query, alert), `enable`, `disable`, `clone`, `delete`, `run` |
 | `query` | `create`, `edit`, `clone`, `delete` |
 | `case` | `tags` (add, remove) |
+| `alert` | `status` (`New`, `In Progress`, `Ignored`, `Closed`), `tag` (add or remove one) |
+| `alert_type` | `create`, `delete` |
 
 `native_write_tenants` alone never opens a change. The Core setting
 `native_change_actions` lists each one by its exact name, for example
@@ -180,20 +182,41 @@ the Core from starting. A closed change can still be planned, with
 - Success means a readback of the whole expected definition, a confirmed
   absence, or a manual run recorded after the request. A lost reply is settled by
   that readback and is never sent again.
+- `UPSTREAM_REFUSED` means the product answered this request with 400 or 422 and
+  the object was read again unchanged. The answer carries the product's own
+  words in `product_message`, and the object is free for a corrected plan. Any
+  other answer without a matching readback stays `OUTCOME_UNKNOWN`.
+- The product refuses a new name for an existing ATH. Clone it under the new
+  name instead.
+- After an ATH is deleted, the product can list it as a user of its query for a
+  short while. `IN_USE` right after that is worth one more plan.
 - A run is attributed by order only: it is the next manual run recorded for that
   ATH. The product does not return a run ID with its answer. Read `hits` and
   `emitted_events` with `ath.lifecycle`.
-- PoC APAC admits none of these until its build approval lists them. There
-  `ath.create` is the only admitted effect.
+- An Alert is named by `id` and its dated `index`, which has to end in the
+  selected tenant. Each request carries one status or one tag through the
+  product's bulk route, never the whole record, so another analyst's change to
+  another field stays. The product can show the change a moment later. The
+  readback looks again for about eight seconds and never sends again.
+- A new Custom Alert Type belongs to the one selected tenant. Its stage, tactic
+  and technique have to belong together in the product's own list, and its name
+  has to be free. The answer's `assigned_id` is the type name that an ATH uses.
+  It has no key fields. When the product deletes a type it also edits or
+  deletes the playbooks that use it, so Reach deletes only an unused one
+  (`IN_USE`).
+- PoC APAC admits only what its build approval lists: `ath.create`, `case.tags`,
+  `alert.status` and `alert.tag`. Every other change answers
+  `OPERATION_UNAVAILABLE_ON_BUILD` there.
 
 | DP field | Case | Alert |
 |---|---|---|
 | Summary | unsupported | unsupported |
 | Verdict | unsupported | unsupported |
 | Key Findings | unsupported | unsupported |
-| Tags | unverified | unverified |
+| Tags | `case.tags`, PASS on PoC APAC | `alert.tag`, PASS on PoC APAC |
 | Comment | supported (comment), gated | observation only |
 
-Only synthetic loopback fixtures exercise this integration. Real DP qualification,
+Tests use synthetic loopback fixtures only. Approved real runs are recorded in
+`NATIVE_API_AIO_WITNESS.md`. Every further real run,
 a dedicated test tenant ID, dev login, config changes and any real POST require
 separate Owner approval. No deployment or real tenant is selected here.

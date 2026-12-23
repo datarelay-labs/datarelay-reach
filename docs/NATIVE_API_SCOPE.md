@@ -156,16 +156,17 @@ Implemented (fixture-verified only; no live DP qualification):
   digest inside the current Work, page and verified tenant. It returns the locator
   state and `source_sha256`, never the original document. Original-event coverage
   stays `unverified`; a foreign tenant index is rejected before any projection.
-- Per-field write-back capability, returned with every original read and fixed in
-  code by `writeback_capabilities`:
+- Per-field write-back capability, returned with every original read by `writeback_capabilities`:
 
   | Object | Summary | Verdict | Key Findings | Tags | Comment |
   |---|---|---|---|---|---|
-  | Case | unsupported | unsupported | unsupported | unverified | private create and reconcile |
-  | Alert | unsupported | unsupported | unsupported | unverified | observation only (no native writer) |
+  | Case | unsupported | unsupported | unsupported | `change.plan` (`case.tags`) | private create and reconcile |
+  | Alert | unsupported | unsupported | unsupported | `change.plan` (`alert.tag`) | observation only (no native writer) |
 
-  `public_writable_fields` is empty for both. `external_analysis_is_dp_verdict`
-  is always false. External analysis keeps provenance `external_analysis`; a Case
+  An Alert also reports `status` (`alert.status`). `public_writable_fields` lists
+  only what is open for the selected tenant now, and is empty while writes are
+  off. A build can still refuse a change. `external_analysis_is_dp_verdict` is
+  always false. External analysis keeps provenance `external_analysis`; a Case
   comment is the only verified alternative and never becomes a DP verdict field.
 - Private Case-only comment batch (`native_soc_comment_batch`): every request ID
   is checked unused and every target and source receipt is re-previewed before the
