@@ -2787,8 +2787,33 @@ async fn text_and_keys_go_to_the_surface_the_ai_observed() {
                 "controller": controller_of("ai", 0)})
         ]
     );
+    // A letter and a digit are written as the public tool writes them, and are the same keys.
+    for (key, code) in [
+        ("a", "KeyA"),
+        ("z", "KeyZ"),
+        ("0", "Digit0"),
+        ("9", "Digit9"),
+    ] {
+        assert_eq!(
+            drive(
+                &h,
+                "browser_act_ref",
+                act(json!({"kind": "press", "key": key, "modifiers": ["Meta"]}))
+            )
+            .await["status"],
+            "OK",
+            "{key}"
+        );
+        let last = requests_of(&probe, "input_key").pop().unwrap();
+        assert_eq!(last["key"], code);
+        assert_eq!(last["modifiers"], json!(["Meta"]));
+    }
     let sent = probe.operations().len();
     for bad in [
+        act(json!({"kind": "press", "key": "A"})),
+        act(json!({"kind": "press", "key": "ab"})),
+        act(json!({"kind": "press", "key": ""})),
+        act(json!({"kind": "press", "key": "가"})),
         act(json!({"kind": "click"})),
         act(json!({"kind": "type"})),
         act(json!({"kind": "type", "text": "a", "key": "KeyA"})),
@@ -2872,6 +2897,40 @@ async fn scrolling_turns_the_wheel_at_the_middle_in_steps_the_worker_accepts() {
         .await["status"],
         "INVALID_INPUT"
     );
+}
+
+#[tokio::test]
+async fn scrolling_turns_the_wheel_where_the_pointer_is() {
+    let h = harness(4, 2);
+    let (_, revision, _) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let point = |x: u64, y: u64, kind: &str| json!({"site_id": "Jump", "revision": revision, "x": x, "y": y, "kind": kind});
+    let scroll = || {
+        drive(
+            &h,
+            "browser_scroll",
+            json!({"site_id": "Jump", "pixels": 100}),
+        )
+    };
+    let wheel_at = || {
+        let last = requests_of(&probe, "input_pointer").pop().unwrap();
+        assert_eq!(last["action"], "wheel");
+        (last["x"].as_u64().unwrap(), last["y"].as_u64().unwrap())
+    };
+    let mut drag = point(300, 200, "drag");
+    drag["to"] = json!({"x": 640, "y": 480});
+    for (act, at) in [
+        (point(1500, 70, "hover"), (1500, 70)),
+        (point(12, 1000, "click"), (12, 1000)),
+        (drag, (640, 480)),
+    ] {
+        assert_eq!(drive(&h, "browser_act_point", act).await["status"], "OK");
+        assert_eq!(scroll().await["status"], "OK");
+        assert_eq!(wheel_at(), at);
+        // Scrolling does not move it.
+        assert_eq!(scroll().await["status"], "OK");
+        assert_eq!(wheel_at(), at);
+    }
 }
 
 #[tokio::test]

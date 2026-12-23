@@ -311,6 +311,9 @@ impl Manager {
             let settled = {
                 let mut session = entry.session();
                 session.touched = now;
+                if reply.status == "DELIVERED" {
+                    session.gate.delivered(&input);
+                }
                 session.gate.settle(admission.id)
             };
             // Control moved, or the session ended, while the input was on its way.

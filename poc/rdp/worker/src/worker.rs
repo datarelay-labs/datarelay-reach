@@ -25,6 +25,11 @@ use worker_protocol::Kind;
 #[cfg(test)]
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REVISION: u64 = 1 << 53;
+/// How many characters of a text go to the desktop at once, and the pause before the next ones. Windows keeps about
+/// fifty waiting characters for the program in front and overwrites the oldest when more come, with no error: the
+/// pause is what lets the program take them. The longest text (512) takes 2.5 s of the five that Core gives it.
+const TYPED_AT_ONCE: usize = 8;
+const TYPING_PAUSE: Duration = Duration::from_millis(40);
 
 pub(crate) struct Target {
     pub host: String,
@@ -458,6 +463,34 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         owner != self.controller.owner && self.controller.epoch.checked_add(1) == Some(epoch)
     }
 
+    /// Sends one input. A longer text goes in pieces with a pause between them; `false` says that the session was
+    /// told to end before the last piece.
+    async fn deliver(
+        &self,
+        session: &mut impl Session,
+        command: &Command,
+    ) -> Result<bool, ErrorCode> {
+        let Command::InputText { controller, text } = command else {
+            return session.input(command).await.map(|()| true);
+        };
+        let characters: Vec<char> = text.chars().collect();
+        for (index, piece) in characters.chunks(TYPED_AT_ONCE).enumerate() {
+            if index > 0 {
+                tokio::time::sleep(TYPING_PAUSE).await;
+                if self.stop.requested(self.wire.generation) {
+                    return Ok(false);
+                }
+            }
+            session
+                .input(&Command::InputText {
+                    controller: *controller,
+                    text: piece.iter().collect(),
+                })
+                .await?;
+        }
+        Ok(true)
+    }
+
     async fn active_command(
         &mut self,
         session: &mut impl Session,
@@ -511,11 +544,16 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                 };
                 let code = if reason.is_some() {
                     "REJECTED"
-                } else if session.input(&command).await.is_ok() {
-                    "DELIVERED"
                 } else {
-                    self.draining = true;
-                    "UNKNOWN"
+                    match self.deliver(session, &command).await {
+                        Ok(true) => "DELIVERED",
+                        // The session is ending and part of the text is already there.
+                        Ok(false) => "UNKNOWN",
+                        Err(_) => {
+                            self.draining = true;
+                            "UNKNOWN"
+                        }
+                    }
                 };
                 self.reply(Reply::InputResult { code, reason }).await?;
                 if self.draining {
@@ -900,6 +938,8 @@ pub(crate) mod tests {
         pub entered: Arc<Notify>,
         pub auth_failure: Option<ErrorCode>,
         pub graceful_closes: Arc<AtomicUsize>,
+        /// The text of every write the session was given, and when.
+        pub typed: Arc<std::sync::Mutex<Vec<(tokio::time::Instant, String)>>>,
         pub actions: Mutex<Option<mpsc::Receiver<FakePacket>>>,
         pub closed: Arc<AtomicUsize>,
     }
@@ -958,6 +998,7 @@ pub(crate) mod tests {
                 oversized: None,
                 _attempt: attempt,
                 graceful_closes: self.graceful_closes.clone(),
+                typed: self.typed.clone(),
             })
         }
     }
@@ -976,6 +1017,7 @@ pub(crate) mod tests {
         oversized: Option<Vec<u8>>,
         _attempt: Attempt,
         graceful_closes: Arc<AtomicUsize>,
+        typed: Arc<std::sync::Mutex<Vec<(tokio::time::Instant, String)>>>,
     }
 
     impl Session for FakeSession {
@@ -1012,7 +1054,11 @@ pub(crate) mod tests {
                 damage: [0, 0, 1, 1],
             })
         }
-        async fn input(&mut self, _command: &Command) -> Result<(), ErrorCode> {
+        async fn input(&mut self, command: &Command) -> Result<(), ErrorCode> {
+            if let Command::InputText { text, .. } = command {
+                let now = tokio::time::Instant::now();
+                self.typed.lock().unwrap().push((now, text.clone()));
+            }
             Ok(())
         }
         async fn release_input(&mut self) -> Result<(), ErrorCode> {
@@ -1235,6 +1281,125 @@ pub(crate) mod tests {
                 client.stream.shutdown().await.unwrap();
                 task.await.unwrap().unwrap();
             }).await.unwrap();
+        });
+    }
+
+    /// Windows keeps a short queue of the characters that wait for the program in front (fifty were seen to fit)
+    /// and overwrites the oldest when more come: a long text sent at once arrives garbled, with no error.
+    #[test]
+    fn a_long_text_is_typed_in_short_pieces_with_a_pause_and_arrives_whole() {
+        runtime().block_on(async {
+            timeout(Duration::from_secs(20), async {
+                let (client, worker) = tokio::io::duplex(8192);
+                let mut client = Client::new(client);
+                let (reader, writer) = tokio::io::split(worker);
+                let (_tx, rx) = mpsc::channel(1);
+                let typed = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let task = tokio::spawn(serve_halves(
+                    reader,
+                    writer,
+                    "a".repeat(64),
+                    FakeEngine {
+                        actions: Mutex::new(Some(rx)),
+                        typed: typed.clone(),
+                        ..Default::default()
+                    },
+                    client.worker_spool(),
+                ));
+                login(&mut client).await;
+                assert_eq!(reply(&mut client).await["state"], "active");
+                let ai = json!({"owner":"ai","epoch":0});
+                // The longest text there is, of characters that take two UTF-16 units each.
+                for text in [
+                    "🙂".repeat(512),
+                    "0123456789한글값".repeat(8),
+                    "short".into(),
+                ] {
+                    typed.lock().unwrap().clear();
+                    let started = tokio::time::Instant::now();
+                    client.id += 1;
+                    client
+                        .wire(
+                            Kind::Request,
+                            client.id,
+                            0,
+                            json!({"operation":"input_text",
+                                "args":{"text":text,"controller":ai}}),
+                        )
+                        .await;
+                    assert_eq!(client.frame().await.1["status"], "DELIVERED");
+                    // Core gives an input five seconds.
+                    assert!(
+                        started.elapsed() < Duration::from_secs(4),
+                        "{:?}",
+                        started.elapsed()
+                    );
+                    let typed = typed.lock().unwrap();
+                    let whole: String = typed.iter().map(|(_, piece)| piece.as_str()).collect();
+                    assert_eq!(whole, text);
+                    for (_, piece) in typed.iter() {
+                        assert!(piece.encode_utf16().count() <= 16, "{piece}");
+                    }
+                    for pair in typed.windows(2) {
+                        assert!(pair[1].0 - pair[0].0 >= Duration::from_millis(30));
+                    }
+                }
+                assert_eq!(typed.lock().unwrap().len(), 1, "a short text is one write");
+                client.wire(Kind::Goodbye, 0, 0, json!({})).await;
+                assert_eq!(client.frame().await.0.kind, Kind::Goodbye as u8);
+                client.stream.shutdown().await.unwrap();
+                task.await.unwrap().unwrap();
+            })
+            .await
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn a_text_cut_short_by_the_end_of_the_session_is_not_called_delivered() {
+        runtime().block_on(async {
+            timeout(Duration::from_secs(5), async {
+                let (client, worker) = tokio::io::duplex(8192);
+                let mut client = Client::new(client);
+                let (reader, writer) = tokio::io::split(worker);
+                let (_tx, rx) = mpsc::channel(1);
+                let typed = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let task = tokio::spawn(serve_halves(
+                    reader,
+                    writer,
+                    "a".repeat(64),
+                    FakeEngine {
+                        actions: Mutex::new(Some(rx)),
+                        typed: typed.clone(),
+                        ..Default::default()
+                    },
+                    client.worker_spool(),
+                ));
+                login(&mut client).await;
+                assert_eq!(reply(&mut client).await["state"], "active");
+                client.id += 1;
+                client
+                    .wire(
+                        Kind::Request,
+                        client.id,
+                        0,
+                        json!({"operation":"input_text","args":{"text":"x".repeat(512),
+                            "controller":{"owner":"ai","epoch":0}}}),
+                    )
+                    .await;
+                while typed.lock().unwrap().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                client.wire(Kind::Goodbye, 0, 0, json!({})).await;
+                assert_eq!(client.frame().await.1["status"], "UNKNOWN");
+                assert_eq!(client.frame().await.0.kind, Kind::Goodbye as u8);
+                let sent: usize = typed.lock().unwrap().iter().map(|(_, p)| p.len()).sum();
+                assert!(sent < 512, "{sent}");
+                client.stream.shutdown().await.unwrap();
+                task.await.unwrap().unwrap();
+            })
+            .await
+            .unwrap();
         });
     }
 

@@ -331,6 +331,21 @@ impl Manager {
         let session = entry.session();
         session.gate.is_ready().then(|| session.gate.size())
     }
+
+    fn wheel_point(&self, member: &str, row: &Arc<Row>) -> Option<(u64, u64)> {
+        let entry = self.entry(member, row)?;
+        let session = entry.session();
+        session.gate.is_ready().then(|| session.gate.wheel_point())
+    }
+}
+
+/// The public tool writes a letter or a digit as itself, as for a page; the desktop's keyboard names the key.
+fn key_code(key: &str) -> String {
+    match key.as_bytes() {
+        [letter @ b'a'..=b'z'] => format!("Key{}", char::from(letter.to_ascii_uppercase())),
+        [digit @ b'0'..=b'9'] => format!("Digit{}", char::from(*digit)),
+        _ => key.to_owned(),
+    }
 }
 
 fn delivered(outcome: Delivery, controller_now: Option<Controller>) -> Result<(), &'static str> {
@@ -1019,9 +1034,9 @@ impl Desktop {
                     Some(_) => return status("INVALID_INPUT"),
                 };
                 modifiers.sort();
-                rest.get("key").and_then(|key| {
+                rest.get("key").and_then(Value::as_str).and_then(|key| {
                     Input::from_json(&json!({"type": "input_key", "action": "press",
-                                             "key": key, "modifiers": modifiers}))
+                                             "key": key_code(key), "modifiers": modifiers}))
                 })
             }
             _ => None,
@@ -1059,7 +1074,7 @@ impl Desktop {
             Ok(controller) => controller,
             Err(refused) => return refused,
         };
-        let Some((width, height)) = self.manager.size(member, row) else {
+        let Some((x, y)) = self.manager.wheel_point(member, row) else {
             return status("NOT_OBSERVED");
         };
         // Scrolling down turns the wheel towards the user, which is the negative direction.
@@ -1069,7 +1084,7 @@ impl Desktop {
             let step = remaining.clamp(-MAX_WHEEL_STEP, MAX_WHEEL_STEP);
             let input = Input::from_json(&json!({
                 "type": "input_pointer", "action": "wheel",
-                "x": u64::from(width / 2), "y": u64::from(height / 2), "delta": step,
+                "x": x, "y": y, "delta": step,
             }));
             let Some(input) = input else {
                 return status("INVALID_INPUT");

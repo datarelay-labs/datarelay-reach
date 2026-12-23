@@ -303,6 +303,8 @@ pub(crate) struct Gate {
     ready: bool,
     width: u32,
     height: u32,
+    /// Where the last delivered input left the pointer.
+    pointer: Option<(u64, u64)>,
     next_id: u64,
     pending: HashSet<u64>,
     max_pending: usize,
@@ -316,6 +318,7 @@ impl Gate {
             ready: false,
             width: 0,
             height: 0,
+            pointer: None,
             next_id: 1,
             pending: HashSet::new(),
             max_pending,
@@ -342,6 +345,22 @@ impl Gate {
 
     pub(crate) fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    /// The desktop took this input.
+    pub(crate) fn delivered(&mut self, input: &Input) {
+        if let Input::Pointer { x, y, .. } = input {
+            self.pointer = Some((*x, *y));
+        }
+    }
+
+    /// Where the wheel turns: at the pointer, or in the middle while nothing has moved it or the desktop has become
+    /// smaller than where it was.
+    pub(crate) fn wheel_point(&self) -> (u64, u64) {
+        let (width, height) = (u64::from(self.width), u64::from(self.height));
+        self.pointer
+            .filter(|(x, y)| *x < width && *y < height)
+            .unwrap_or((width / 2, height / 2))
     }
 
     pub(crate) fn is_ready(&self) -> bool {
