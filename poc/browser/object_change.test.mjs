@@ -19,6 +19,8 @@ const alert=(action,more={})=>({...scope,object:"alert",action,id:alertId,index:
 const newType={...scope,object:"alert_type",action:"create",name:"Reach lab type",stage:"Exploration",tactic:"Discovery",technique:"Application Window Discovery",description:"lab"};
 const dropType={...scope,object:"alert_type",action:"delete",id:"custom_old"};
 const vectors=new Map();
+const runRow="_id,active,conf,created_user,cust_id,custom_sec_events,data,description,disp_status,hiddenNameSort,id,is_using_built_in_detection,last_checked,last_triggered,"+
+ "name,org_id,per_tenant,query_id,query_ids,query_name,recipients,tenant_grps,tenant_names,tenants";
 
 async function world(t,{build="1d34e22e",origin=aio}={}){
  const saved=body=>({...body,recipients:[],custom_sec_events:Object.values(JSON.parse(body.conf).actions).filter(a=>a.event).map(a=>a.event.name),
@@ -56,9 +58,10 @@ async function world(t,{build="1d34e22e",origin=aio}={}){
    w.sent.push({method:options.method,url,body,headers:options.headers});
    if(w.applyFirst)w.applyFirst();
    if(w.status!==200)return Response.json(w.refusal??{error:"x"},{status:w.status});
-   // The product's own list sends these two with a run and refuses a row without them.
-   if(path.startsWith("/api/alert_watchers/run_playbook/")&&(body.hiddenNameSort!=="1"+body.name||JSON.stringify(body.tenant_names)!=='["Lab"]'))
-    return Response.json({error:"row"},{status:422});
+   // The list of the reviewed AIO build sends the row with exactly these fields.
+   if(path.startsWith("/api/alert_watchers/run_playbook/")&&(Object.keys(body).sort().join()!==runRow||body.hiddenNameSort!=="1"+body.name||
+      JSON.stringify(body.tenant_names)!=='["Lab"]'||body.is_using_built_in_detection!==!body.custom_sec_events.every(n=>n.startsWith("custom_"))))
+    return Response.json({message:"Validation Failed",errors:["row"]},{status:422});
    let reply={ok:true};
    if(path==="/api/events/update_batch"){
     if(w.refused)return Response.json({data:{errors:true,items:[{update:{status:429}}]}});
@@ -274,6 +277,22 @@ test("a refusal is final only while the object is unchanged",async t=>{
  for(const status of [401,403,409,429,500,503]){
   const x=await world(t),plan=await x.plan(p);x.status=status;
   assert.deepEqual(await x.effect(p,plan),unknown,String(status));
+ }
+});
+
+test("a refusal keeps the product's details next to its message",async t=>{
+ const w=await world(t),p=ath("run"),plan=await w.plan(p);
+ w.status=422;w.refusal={message:"Validation Failed",errors:{field:["Missing data"]}};
+ assert.equal((await w.effect(p,plan)).data.reason,'Validation Failed; {"field":["Missing data"]}');
+});
+
+test("a run says whether an action raises a built-in detection",async t=>{
+ for(const [name,builtIn] of [["custom_lab",false],["brute_force",true]]){
+  const w=await world(t),conf=JSON.parse(w.rows[0].conf);
+  Object.values(conf.actions)[0].event.name=name;
+  w.rows[0]={...w.rows[0],conf:JSON.stringify(conf),custom_sec_events:[name]};
+  const {effect,back}=await w.apply(ath("run"));
+  assert.deepEqual([effect,back.status,w.sent[0].body.is_using_built_in_detection],[done,"OK",builtIn]);
  }
 });
 

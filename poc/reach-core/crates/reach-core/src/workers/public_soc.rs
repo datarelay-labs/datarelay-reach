@@ -107,11 +107,10 @@ impl Workers {
             } else if ath {
                 answer["data"]["write_enabled"] = json!(enabled);
             } else {
-                answer["data"]["writeback"] = crate::native::writeback_capabilities();
-                if enabled {
-                    answer["data"]["writeback"]["case"]["public_writable_fields"] =
-                        json!(["comment"]);
-                }
+                answer["data"]["writeback"] = crate::native::writeback_capabilities(
+                    enabled,
+                    &self.settings.native_change_actions,
+                );
             }
             answer["data"]["provenance_scope"] = json!({"work_session":scope.work,"selected_tenant_id":tenant,"operation":op,
                 "request_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(args).expect("JSON request")))});

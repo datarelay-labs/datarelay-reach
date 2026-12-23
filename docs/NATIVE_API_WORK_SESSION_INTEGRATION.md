@@ -213,9 +213,10 @@ the Core from starting. A closed change can still be planned, with
 | Summary | unsupported | unsupported |
 | Verdict | unsupported | unsupported |
 | Key Findings | unsupported | unsupported |
-| Tags | unverified | unverified |
+| Tags | `case.tags`, PASS on PoC APAC | `alert.tag`, PASS on PoC APAC |
 | Comment | supported (comment), gated | observation only |
 
-Only synthetic loopback fixtures exercise this integration. Real DP qualification,
+Tests use synthetic loopback fixtures only. Approved real runs are recorded in
+`NATIVE_API_AIO_WITNESS.md`. Every further real run,
 a dedicated test tenant ID, dev login, config changes and any real POST require
 separate Owner approval. No deployment or real tenant is selected here.

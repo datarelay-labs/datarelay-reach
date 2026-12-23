@@ -243,7 +243,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
      if(req.headers["x-isoc-native-effect"]!==undefined||(req.method==="DELETE")!==(text===""))return json({},400);
      // As the product does: a new name, or a run without the two fields its own list adds, is refused.
      const said=text===""?{}:JSON.parse(text);
-     if(req.method==="PUT"&&said.name!==athRows[0].name||req.method==="POST"&&(said.hiddenNameSort!=="1"+said.name||!Array.isArray(said.tenant_names)))return json({error:"refused"},422);
+     if(req.method==="PUT"&&said.name!==athRows[0].name||req.method==="POST"&&(said.hiddenNameSort!=="1"+said.name||!Array.isArray(said.tenant_names)||typeof said.is_using_built_in_detection!=="boolean"))return json({error:"refused"},422);
      if(req.method==="DELETE")athRows.shift();
      else if(req.method==="POST")athRun={run_id:"run-"+athChanges,start_ts:athChanges};
      else{const body=JSON.parse(text);if(body.cust_id!=="tenant-a")return json({},400);athRows[0]={...athRows[0],...body};}

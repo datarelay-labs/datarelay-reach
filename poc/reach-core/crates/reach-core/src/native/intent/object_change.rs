@@ -639,7 +639,9 @@ fn derive(p: &Value, d: &Value, account: &str) -> Option<Derived> {
                 "tenants":before["tenants"],"tenant_grps":[],"recipients":before["recipients"],"custom_sec_events":before["custom_sec_events"],
                 "data":serde_json::from_str::<Value>(aux["conf"].as_str()?).ok()?,"disp_status":if inactive {"Inactive"} else {"Active"},
                 "last_checked":"","last_triggered":"","query_id":query,"query_name":context["query"]["name"],
-                "hiddenNameSort":format!("1{}", before["name"].as_str()?),"tenant_names":[context["tenant_name"]]}),
+                "hiddenNameSort":format!("1{}", before["name"].as_str()?),"tenant_names":[context["tenant_name"]],
+                "is_using_built_in_detection":before["conf"]["actions"].as_object()?.values()
+                    .any(|a| !a["event"]["name"].as_str().is_some_and(|n| n.starts_with("custom_")))}),
             );
             (
                 "POST",

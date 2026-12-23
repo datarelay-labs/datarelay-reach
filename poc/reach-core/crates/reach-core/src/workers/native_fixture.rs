@@ -8928,6 +8928,8 @@ async fn public_fixture(
         for (op, p) in &operations[..3] {
             let v = execute(op, p.clone()).await;
             assert_eq!(v["status"], "OK", "{op} {v}");
+            let open = &v["data"]["writeback"]["alert"]["public_writable_fields"];
+            assert_eq!(*open, json!(["status", "tags"]), "{op}");
         }
         let mut src = reference.clone();
         src["include_source"] = json!(true);

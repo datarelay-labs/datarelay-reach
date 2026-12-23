@@ -214,7 +214,9 @@ export function deriveChange(p,snapshot,account){
    body={_id:p.id,id,name:before.name,description:before.description,cust_id:tenant,org_id:snapshot.organization_id,conf:aux.conf,active:before.active,created_user:before.created_user,
     ...(aux.last_modified_user===null?{}:{last_modified_user:aux.last_modified_user}),per_tenant:before.per_tenant,query_ids:before.query_ids,tenants:before.tenants,tenant_grps:[],
     recipients:before.recipients,custom_sec_events:before.custom_sec_events,data:JSON.parse(aux.conf),disp_status:before.active?"Active":"Inactive",last_checked:"",last_triggered:"",
-    query_id:query,query_name:context.query.name,hiddenNameSort:"1"+before.name,tenant_names:[context.tenant_name]};
+    query_id:query,query_name:context.query.name,hiddenNameSort:"1"+before.name,tenant_names:[context.tenant_name],
+    // Only the list of the AIO build has this one. PoC APAC 72c8920 does not, and no run is admitted there.
+    is_using_built_in_detection:Object.values(before.conf.actions).some(a=>!a.event.name.startsWith("custom_"))};
    // A run changes no definition. What it must leave behind is a manual run that was not there before.
    desired={run_after:context.run};
   }
@@ -469,8 +471,8 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
    const now=await observe(),kept=now.status==="OK"&&(change.action==="create"?now.before===null:now.before!==null&&await digest(now.before)===scope.definition_revision)&&
     (change.action!=="run"||await digest({run_after:now.context.run})===scope.desired_revision);
    if(!kept||await identity()!=="OK")return answer("OUTCOME_UNKNOWN");
-   const said=[r.body.message,r.body.error,r.body.errors,r.body.data].find(v=>v!==undefined&&v!==null&&v!=="")??"";
-   return answer("UPSTREAM_REFUSED",{reason:(typeof said==="string"?said:JSON.stringify(said)).replace(/[\x00-\x1f\x7f-\x9f]+/gu," ").slice(0,300)});
+   const said=["message","error","errors","detail","details","data"].map(k=>r.body[k]).filter(v=>v!==undefined&&v!==null&&v!=="").map(v=>typeof v==="string"?v:JSON.stringify(v));
+   return answer("UPSTREAM_REFUSED",{reason:[...new Set(said)].join("; ").replace(/[\x00-\x1f\x7f-\x9f]+/gu," ").slice(0,300)});
   }
   if(![200,201].includes(r.status))return answer("OUTCOME_UNKNOWN");
   // The bulk reply is 200 even when the one record in it was refused.
