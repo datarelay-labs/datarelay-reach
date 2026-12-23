@@ -617,7 +617,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
            !hex(m.analysis_sha256)||!hex(m.relation_revision)||(mode==="effect"?typeof nativeEffect!=="string"||!nativeEffect:nativeEffect!==null)||
            (mode!=="plan"&&(![m.build_revision,m.case_revision,m.comments_revision].every(hex)||
              typeof m.organization_id!=="string"||!m.organization_id||m.organization_id.length>256))||
-           (mode==="reconcile"&&(typeof m.assigned_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(m.assigned_id)))||
+           (mode==="reconcile"&&m.assigned_id!==null&&(typeof m.assigned_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(m.assigned_id)))||
            nativePlan||nativeCreateId!==null||nativeAthQueryRevision!==null||
            nativeAthReconcile||nativeCreationInspection||nativeCreation!==null||nativeManualInspection||
            nativeManualEffect!==null||nativePinnedPreview||nativeHistoricalQuery!==null||nativeQueryRename!==null)
@@ -4058,8 +4058,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               if(!recordRef(id,index,family))return {status:"UPSTREAM_ERROR"};
               const result=await read("/api/getRecord/"+index+"/"+id,262144,null,false,{id,index,family});
               if(!await sameIdentity()||result.status===401)return {status:"AUTH_REQUIRED"};
-              if(result.status===403)return {status:"FORBIDDEN"};
-              if(result.status===404)return {status:"NOT_OBSERVED"};
+              if(result.status===403)return {status:"FORBIDDEN",unreadable:true};
+              if(result.status===404)return {status:"NOT_OBSERVED",unreadable:true};
               const hit=result.body?.data,source=hit?._source;
               // The response _index is a backing index, not the requested alias.
               if(result.status!==200||hit?.found!==true||hit._id!==id)return {status:"UPSTREAM_ERROR"};
@@ -4068,7 +4068,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               return {status:"OK",source};
             };
             const alert=await getRecord(id,index,"ser");
-            if(alert.status!=="OK")return alert;
+            if(alert.status!=="OK")return {status:alert.status};
             row=alert.source;
             if(!Number.isSafeInteger(row.timestamp)||row.timestamp<0)return {status:"UPSTREAM_ERROR"};
             // Only the original families proven on this build are looked up. An index
@@ -4076,8 +4076,11 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             const family=/^aella-(syslog|adr|maltrace)-/.exec(row.orig_index)?.[1];
             if(selectedCase&&include_source&&(family||("orig_index" in row||"orig_id" in row)&&typeof row.orig_index!=="string")){
               const original=await getRecord(row.orig_id,row.orig_index,family);
-              if(original.status!=="OK")return original;
-              original_record={orig_index:row.orig_index,orig_id:row.orig_id,found:true,tenantid:tenant};
+              // An original the product no longer serves (retention, access) is missing evidence for one Alert, not a reason
+              // to refuse the Alerts of the page: the Alert keeps its locator and carries no proof. An original that was
+              // read and belongs elsewhere, or does not match, still refuses the page.
+              if(original.status==="OK")original_record={orig_index:row.orig_index,orig_id:row.orig_id,found:true,tenantid:tenant};
+              else if(original.unreadable!==true)return {status:original.status};
             }
           }else{
             const query={size:1,timeout:"2s",track_total_hits:false,_source:include_source?true:["tenantid","timestamp","score","severity"],
@@ -4223,7 +4226,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             const m=nativeCaseCommentPlan,mode=m.mode??"plan",marker="Artifact SHA-256: "+m.analysis_sha256;
             if(tenant!==m.tenant_id||!explicitOrganization)
               return {status:"FORBIDDEN"};
-            if(mode!=="plan"&&(m.build_revision!==hash||m.organization_id!==scopedOrganization))
+            // Whether a comment is there does not depend on the product build it was planned on, only on whose Case it is.
+            if(mode!=="plan"&&(mode==="effect"&&m.build_revision!==hash||m.organization_id!==scopedOrganization))
               return {status:"REVISION_CHANGED"};
             if(new TextEncoder().encode(comment).length>4000||
                !comment.startsWith("DataRelay Reach | External AI assessment (not native AI verdict)\n"+marker+"\n"))
@@ -4257,7 +4261,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                  typeof row.comment!=="string"||seen.has(row._id))return {status:"UPSTREAM_ERROR"};
               seen.add(row._id);
               if((row.comment.split("\n")[1]===marker||row.comment===comment)&&
-                 !(mode==="reconcile"&&row._id===m.assigned_id&&sameComment(row)))return {status:"CONFLICT"};
+                 !(mode==="reconcile"&&(m.assigned_id===null||row._id===m.assigned_id)&&sameComment(row)))return {status:"CONFLICT"};
             }
             const checkRelations=async row=>{
               if(!Number.isSafeInteger(row.size)||row.size<0)return {status:"UPSTREAM_ERROR"};
@@ -4266,32 +4270,19 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               return {status:await caseRelationRevision(row,tenant,relation.refs)===m.relation_revision?"OK":"REVISION_CHANGED"};
             };
             if(mode==="reconcile"){
-              const found=rows.filter(row=>row._id===m.assigned_id&&sameComment(row));
+              // The plan and the send both refuse a Case that already holds this analysis, so one comment by this person with
+              // exactly this text can only be the one that was sent. Two are never taken for one. None is no proof of anything:
+              // the caller keeps the outcome unknown.
+              const found=rows.filter(sameComment);
+              if(found.length>1)return {status:"CONFLICT"};
               if(found.length!==1)return {status:"NOT_OBSERVED"};
-              // Existing analyst comments must be preserved. A concurrent
-              // change means the original effect cannot be positively settled.
-              if(await digest(order(rows.filter(row=>row._id!==m.assigned_id)))!==m.comments_revision)
-                return {status:"REVISION_CHANGED"};
-              // An assigned comment ID proves a possible effect, not that the
-              // analysis still describes this Case. Verify the original
-              // relation before and after the independent readback.
-              const initialRelation=await checkRelations(before.body.data);
-              if(initialRelation.status!=="OK")return initialRelation;
-              const last=await read(detail,262144),lastComments=await read(target,262144);
-              if(!await sameIdentity()||last.status===401||lastComments.status===401)return {status:"AUTH_REQUIRED"};
-              if(last.status===403||lastComments.status===403)return {status:"FORBIDDEN"};
-              if(last.status!==200||lastComments.status!==200||!sameCase(last.body?.data)||
-                 !Array.isArray(lastComments.body?.data)||
-                 await digest(still(last.body.data))!==await digest(still(before.body.data))||
-                 await digest(order(lastComments.body.data))!==await digest(order(rows)))return {status:"REVISION_CHANGED"};
-              const finalOwner=await confirmOwnership(last.body.data);
-              if(finalOwner.status!=="OK")return finalOwner;
+              // What other people did to the Case since does not undo the comment. It is reported and not judged.
+              const others=await digest(order(rows.filter(row=>row!==found[0])));
               const finalMembership=await membership();
               if(finalMembership.status!=="OK")return finalMembership;
-              const finalRelation=await checkRelations(last.body.data);
-              if(finalRelation.status!=="OK")return finalRelation;
-              return {status:"OK",data:{id,assigned_id:m.assigned_id,tenant_id:tenant,organization_id:scopedOrganization,
-                build_revision:hash,analysis_sha256:m.analysis_sha256,comments_revision:m.comments_revision}};
+              if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+              return {status:"OK",data:{id,assigned_id:found[0]._id,tenant_id:tenant,organization_id:scopedOrganization,
+                analysis_sha256:m.analysis_sha256,other_comments_unchanged:others===m.comments_revision}};
             }
             const initialRelation=await checkRelations(before.body.data);
             if(initialRelation.status!=="OK")return initialRelation;

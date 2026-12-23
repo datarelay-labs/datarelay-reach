@@ -9,7 +9,9 @@ import {createEffectGate} from "./effect_gate.mjs";
 // through its own selector resolution. Measured on Hacker News: about 200 sequential locator.evaluate calls of
 // roughly 13 ms each, none of it counted in snapshot_ms. The reads are independent, so they run ahead of the
 // projection with bounded concurrency while the projection itself still consumes them in document order.
-const rows=Array.from({length:150},(_,index)=>`<tr><td>${index}.</td><td><a href="#item-${index}" id="a${index}">Story title number ${index}</a></td>`+
+// Small enough that reading it one node at a time ends well inside the budget of an observation: this compares what the two
+// ways read, not how fast the machine is. It still holds more than the 100 items and reads the comparison asks for.
+const rows=Array.from({length:110},(_,index)=>`<tr><td>${index}.</td><td>${index<20?`<a href="#item-${index}" id="a${index}">Story title number ${index}</a>`:`Story title number ${index}`}</td>`+
  `<td><button type="button" class="vote" data-i="${index}" aria-label="Upvote ${index}"></button></td>`+
  `<td><span class="chip" id="c${index}" tabindex="0" style="cursor:pointer">chip ${index}</span></td></tr>`).join("");
 const html=`<!doctype html><meta charset=utf-8><title>rows</title><body><h1>Rows</h1>
@@ -113,3 +115,36 @@ test("frame subtrees are read ahead, projected identically and act on their own 
  assert.ok(sequential.data.items.some(item=>item.name==="Frame 2 control 24"));
  assertSameProjection(shape(parallel),shape(sequential),"frame subtrees project identically whatever the read concurrency",40);
 });
+
+// A link's reference keeps the element it was read from. Links are resolved ahead of the projection, so a read that ends early
+// has resolved some it never lists: those elements are given back, and only the listed links stay held.
+for(const [name,options] of [["a whole page",{}],["a read that runs out of time",{snapshotBudgetMs:1000}]])
+ test("links read ahead are held only while a reference names them: "+name,{timeout:90000},async()=>{
+  const source=`<!doctype html><meta charset=utf-8><title>links</title><body>`+
+   Array.from({length:700},(_,index)=>`<a href="#item-${index}">Story ${index}</a> `).join("");
+  await withPage(async({page,ui})=>{
+   const proto=Object.getPrototypeOf(page.locator("html")),original=proto.elementHandle;
+   let held=0;
+   proto.elementHandle=async function(...args){
+    const handle=await original.apply(this,args);
+    if(handle){
+     held++;
+     const dispose=handle.dispose.bind(handle);let gone=false;
+     handle.dispose=async()=>{if(!gone){gone=true;held--;}return dispose();};
+    }
+    return handle;
+   };
+   try{
+    let observed=await ui.observe({view:"interactive"}),links=0;
+    for(;;){
+     assert.equal(observed.status,"OK",JSON.stringify(observed).slice(0,300));
+     links+=observed.data.items.filter(item=>item.role==="link"&&item.ref).length;
+     if(!observed.data.next_cursor)break;
+     observed=await ui.observe({view:"interactive",cursor:observed.data.next_cursor});
+    }
+    assert.ok(links>0);
+    for(let waited=0;held!==links&&waited<5000;waited+=50)await new Promise(resolve=>setTimeout(resolve,50));
+    assert.equal(held,links,"every element that no reference names was given back");
+   }finally{proto.elementHandle=original;}
+  },options,source);
+ });

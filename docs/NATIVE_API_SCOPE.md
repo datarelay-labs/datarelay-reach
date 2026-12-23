@@ -172,7 +172,9 @@ Implemented (fixture-verified only; no live DP qualification):
   is checked unused and every target and source receipt is re-previewed before the
   first effect; each item is re-read through the existing reconcile path; an
   uncertain item stops later effects (`NOT_ATTEMPTED`) and reports
-  `OUTCOME_UNKNOWN`; `recover_only` can only restore the durable original plan
+  `OUTCOME_UNKNOWN`; recovery finds the one comment with exactly the planned
+  text by the same user, with or without the assigned ID, and does not depend on
+  what others changed since; `recover_only` can only restore the durable original plan
   for the same tenant, Case and analysis digest and can never select another
   object or become a write. No effect is replayed, and a used request ID returns
   `REQUEST_ID_IN_USE`. Not published as a public tool.

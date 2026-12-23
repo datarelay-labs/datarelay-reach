@@ -78,6 +78,18 @@ impl LeaseManager {
         })?)
     }
 }
+impl<'a> NativeLedger<'a> {
+    /// The same member's history of another, ended Work. Whether that Work has ended is the caller's check. Authority still
+    /// comes from the current Work and its lease alone: every call checks those, and nothing can be reserved or sent.
+    pub fn of_ended_work(&self, work: &'a str) -> Result<NativeLedger<'a>, Error> {
+        Ok(NativeLedger {
+            manager: self.manager,
+            lease: self.lease,
+            owner: NativeLedgerOwner::work(&self.lease.member, &self.lease.site, work)?,
+            work: self.work.clone(),
+        })
+    }
+}
 impl NativeLedger<'_> {
     fn check(&self, txn: &Txn) -> io::Result<()> {
         self.manager.check_native_lease(txn, self.lease)?;
@@ -197,6 +209,14 @@ impl NativeLedger<'_> {
         )
     }
 
+    /// Whether the request is on record and still open. This reveals nothing else, so it asks for no live lease.
+    pub fn unsettled(&self, key: &NativeIntentKey, request: Uuid) -> Result<bool, Error> {
+        Ok(key
+            .discover(&self.manager.store, self.owner, |_| Ok(()))?
+            .iter()
+            .any(|open| open.request == request))
+    }
+
     pub fn discover_native(
         &self,
         key: &NativeIntentKey,
@@ -244,6 +264,32 @@ impl NativeLedger<'_> {
             id,
             |txn| self.check(txn),
         )?)
+    }
+
+    /// The product's own record names the object a lost answer would have named.
+    pub fn mark_native_creation_found(
+        &self,
+        key: &NativeIntentKey,
+        intent: &KeyedNativeIntent,
+        id: &str,
+    ) -> Result<bool, Error> {
+        Ok(
+            key.mark_creation_found(&self.manager.store, intent, self.owner, id, |txn| {
+                self.check(txn)?;
+                self.site_leases(txn)
+            })?,
+        )
+    }
+
+    /// Every lease this member holds on the site now.
+    fn site_leases(&self, txn: &Txn) -> io::Result<Vec<String>> {
+        let state = LeaseManager::decode(txn.get(NAMESPACE, KEY)?).map_err(io::Error::other)?;
+        Ok(state
+            .leases
+            .values()
+            .filter(|old| old.member == self.lease.member && old.site == self.lease.site)
+            .map(|old| old.id.clone())
+            .collect())
     }
 
     pub fn mark_native_manual_ack(
@@ -316,14 +362,7 @@ impl NativeLedger<'_> {
         Ok(
             key.cancel_abandoned(&self.manager.store, intent, self.owner, |txn| {
                 self.check(txn)?;
-                let state =
-                    LeaseManager::decode(txn.get(NAMESPACE, KEY)?).map_err(io::Error::other)?;
-                Ok(state
-                    .leases
-                    .values()
-                    .filter(|old| old.member == self.lease.member && old.site == self.lease.site)
-                    .map(|old| old.id.clone())
-                    .collect())
+                self.site_leases(txn)
             })?,
         )
     }

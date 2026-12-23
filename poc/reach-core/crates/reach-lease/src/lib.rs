@@ -20,6 +20,7 @@
 //! the supervisor, independently of logical lease invalidation.
 
 mod native_ledger;
+pub mod origins;
 pub mod work;
 pub use native_ledger::NativeLedger;
 

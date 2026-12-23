@@ -7,7 +7,7 @@ import {openBrowserBinding} from "./browser_binding.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 import {acceptCHFrameSwitch} from "./playwright_default_features.mjs";
 
-async function fixture(t,{lateLoginForm=false,user="wrong-user"}={}){
+async function fixture(t,{lateLoginForm=false,user="wrong-user",keepOnMove=false}={}){
  const {key,cert,pin}=await createRelayCertificate();
  const requests=[],identityRequests=[];
  const server=createServer({key,cert},(req,res)=>{
@@ -27,7 +27,8 @@ async function fixture(t,{lateLoginForm=false,user="wrong-user"}={}){
   res.writeHead(200,{"content-type":"text/html"}).end(req.url==="/login"?
    '<!doctype html><script>localStorage.setItem("token","fixture")</script><main>Signed in</main>':
    '<!doctype html><script>window.initialToken=localStorage.getItem("token")'+
-   ';addEventListener("mousemove",()=>fetch("/keep"),{once:true})'+
+   // Only for the test that moves the mouse: the browser sends a page a move of its own after its first layout.
+   (keepOnMove?';addEventListener("mousemove",()=>fetch("/keep"),{once:true})':"")+
    (lateLoginForm?';setTimeout(()=>document.body.insertAdjacentHTML("beforeend","<input type=password aria-label=Password>"),1500)':"")+
    '</script><main>Fixture</main>');
  });
@@ -147,7 +148,7 @@ test("a restore whose application shows its sign-in form shortly after load is a
 });
 
 test("mouse movement in a restored browser keeps the sign-in past the end it was saved with",{timeout:90000},async t=>{
- const {open,origin}=await fixture(t);
+ const {open,origin}=await fixture(t,{keepOnMove:true});
  const settings={registeredSite:true,sessionTtlMs:null},ends=[];
  const first=await open(settings);
  await first.page.goto(origin+"/sliding");

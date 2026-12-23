@@ -13,14 +13,14 @@ const wanted=[...toolbarNames,...rowActionNames];
 const labelOf=item=>item.name??item.text;
 const generic=item=>item.role==="generic";
 
-async function withDensePage(html,body){
+async function withDensePage(html,body,options={}){
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{
   const page=await browser.newPage({viewport:{width:1200,height:800}});
   await page.route(denseOrigin+"/**",route=>route.fulfill({contentType:"text/html",body:html}));
   await page.goto(denseOrigin+"/dense");
   const ui=createBrowserNavigation(page,denseOrigin,async()=>({authenticated:true}),
-   {effectGate:createEffectGate(),snapshotBudgetMs:30000,compactBudgetMs:30000});
+   {effectGate:createEffectGate(),snapshotBudgetMs:30000,compactBudgetMs:30000,...options});
   await body({page,ui});
  }finally{await browser.close();}
 }
@@ -99,4 +99,31 @@ test("a page with a password field stays refused on the dense path, with or with
  }
  assert.equal(answers["pointer wrapper"],"FORBIDDEN");
  assert.equal(answers["pointer wrapper"],answers["plain wrapper"],"the wrapper changes nothing: "+JSON.stringify(answers));
+});
+
+// On a slow page the scan of the document used to stop after 250 ms and the controls it had not reached were left out, while the
+// answer named the viewport as the only limit: the AI was told to scroll for buttons that were in front of it.
+const slowPage=spinMs=>denseObservationHtml({filler:6000,natives:40,below:10}).replace("</body>","")+
+ `<script>const see=Element.prototype.checkVisibility;Element.prototype.checkVisibility=function(...args){
+  const end=performance.now()+${spinMs};while(performance.now()<end);return see.apply(this,args);};</script>`;
+const natives=observed=>observed.data.items.filter(item=>!generic(item)).length;
+test("a dense page that is slow to scan is scanned to its end, in turns with the page",{timeout:120000},async()=>{
+ await withDensePage(slowPage(12),async({page,ui})=>{
+  await page.evaluate(()=>{window.turns=0;const turn=()=>{window.turns++;setTimeout(turn,0);};turn();});
+  const before=await page.evaluate(()=>window.turns);
+  const observed=await ui.observe({view:"interactive"});
+  assert.equal(observed.status,"OK",JSON.stringify(observed).slice(0,300));
+  assert.equal(natives(observed),40,"every control on the screen");
+  assert.equal(observed.data.reason,"viewport_scope");
+  assert.ok(await page.evaluate(()=>window.turns)>before);
+ });
+});
+test("a dense scan that runs out of time says that time was the limit, not the viewport",{timeout:120000},async()=>{
+ await withDensePage(slowPage(60),async({ui})=>{
+  const observed=await ui.observe({view:"interactive"});
+  assert.equal(observed.status,"OK",JSON.stringify(observed).slice(0,300));
+  assert.ok(natives(observed)<40);
+  assert.equal(observed.data.truncated,true);
+  assert.equal(observed.data.reason,"snapshot_budget");
+ },{snapshotBudgetMs:1000,compactBudgetMs:1000});
 });

@@ -185,6 +185,84 @@ test("idle expiry never closes the browser under a tool call that outlasts the i
  }finally{clearTimeout(keepAlive);}
 });
 
+// UB14: the idle limit fell due, the sign-in was being saved, and the call that came in meanwhile lost its browser and was told to
+// sign in again. The save is held open here, so the order of events is fixed and no clock decides the outcome.
+test("a call that arrives while an idle session is being saved keeps the session",async()=>{
+ const keepAlive=setTimeout(()=>{},10000);
+ try{
+  const saving=Promise.withResolvers(),release=Promise.withResolvers(),ends=[];
+  let saves=0;
+  const {binding,state,page}=fixture({sessionTtlMs:null,idleTtlMs:150,onClosed:reason=>ends.push(reason),
+    beforeIdleClose:async()=>{if(saves++)return true;saving.resolve();await release.promise;return true;}});
+  assert.equal(await binding.returnControl(),true);
+  await saving.promise;
+  const entered=Promise.withResolvers(),answer=Promise.withResolvers(),read=page.evaluate;
+  let held=true;
+  page.evaluate=async(fn,args)=>{if(held&&args?.op?.id==="user.current"){held=false;entered.resolve();await answer.promise;}return read(fn,args);};
+  const call=binding.proof.compareVisibleIdentifier();
+  await entered.promise;
+  release.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(state.closed,0,"the browser stays under the call");
+  answer.resolve();
+  assert.equal((await call).authenticated,true);
+  assert.deepEqual(ends,[]);
+  // Silence after the call still ends the session at the idle limit, saved again.
+  await once(state.notifications,"cleanup");
+  assert.equal(saves,2);
+  assert.deepEqual(ends,["idle"]);
+ }finally{clearTimeout(keepAlive);}
+});
+
+// G04 and a write cut in half: the end of the session waits for the call that is running and lets no other one in.
+test("the absolute end of a session takes effect when the running call has answered, and admits no new call",async()=>{
+ const keepAlive=setTimeout(()=>{},10000);
+ try{
+  const ends=[],{binding,state,page}=fixture({sessionTtlMs:200,onClosed:reason=>ends.push(reason)});
+  assert.equal(await binding.returnControl(),true);
+  const entered=Promise.withResolvers(),answer=Promise.withResolvers(),read=page.evaluate;
+  let held=true;
+  page.evaluate=async(fn,args)=>{if(held&&args?.op?.id==="user.current"){held=false;entered.resolve();await answer.promise;}return read(fn,args);};
+  const call=binding.proof.compareVisibleIdentifier();
+  await entered.promise;
+  await sleep(400);
+  assert.equal(state.closed,0,"the running call is not cut off");
+  const cleanup=once(state.notifications,"cleanup");
+  assert.notEqual((await binding.proof.compareVisibleIdentifier()).authenticated,true,"no new call past the end");
+  assert.equal(state.closed,0);
+  answer.resolve();
+  assert.equal((await call).authenticated,true);
+  await cleanup;
+  assert.equal(ends.length,1);
+ }finally{clearTimeout(keepAlive);}
+});
+
+for(const renewed of [true,false])test("a login cookie that runs out during a call is judged after it: "+(renewed?"renewed by the call, the session goes on":"not renewed, the session ends"),async t=>{
+ const hour=3600000,start=Date.now();
+ t.mock.timers.enable({apis:["Date","setTimeout"],now:start});
+ const cookie=end=>({name:"login",value:"signed-in",expires:end/1000,domain:"fixture.invalid",path:"/"});
+ let cookies=[];
+ const ends=[],settle=async()=>{for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));};
+ const {binding,state,page}=fixture({registeredSite:true,sessionTtlMs:null,context:{cookies:async()=>cookies},onClosed:reason=>ends.push(reason)});
+ await binding.captureLoginBaseline();
+ cookies=[cookie(start+hour)];
+ assert.equal(await binding.returnControl(),true);
+ const entered=Promise.withResolvers(),answer=Promise.withResolvers(),read=page.evaluate;
+ let held=true;
+ page.evaluate=async(fn,args)=>{if(held&&args?.op?.id==="user.current"){held=false;entered.resolve();await answer.promise;}return read(fn,args);};
+ const call=binding.proof.compareVisibleIdentifier();
+ await entered.promise;
+ t.mock.timers.tick(hour);
+ await settle();
+ assert.deepEqual(ends,[]);assert.equal(state.closed,0);
+ if(renewed)cookies=[cookie(start+3*hour)];
+ answer.resolve();
+ assert.equal((await call).authenticated,true);
+ await settle();
+ assert.deepEqual(ends,renewed?[]:["UPSTREAM_EXPIRED"]);
+ await binding.dispose();
+});
+
 test("idle limit configuration is validated",()=>{
  assert.throws(()=>fixture({sessionTtlMs:null}),/Invalid trusted Playwright binding/);
  for(const idleTtlMs of [0,-1,1.5,"1",2**31])assert.throws(()=>fixture({idleTtlMs}),/Invalid trusted Playwright binding/);

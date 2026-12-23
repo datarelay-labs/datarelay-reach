@@ -389,7 +389,8 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
    const origin="https://127.0.0.1:"+server.address().port;
    binding=await openPlaywrightBinding({origin,pin:"sha256//"+pin,connectAddress:"127.0.0.1",
      generic:true,registeredSite:true,workerOwned:true,registeredNativeAccount:"fixture",
-     createRegisteredReads:createRegisteredNativeReads,loginTtlMs:30000,sessionTtlMs:30000,
+     // No end of the session: this test is about one sign-in serving both, and its own duration must not decide it.
+     createRegisteredReads:createRegisteredNativeReads,loginTtlMs:30000,sessionTtlMs:null,
      attachHuman:async info=>{
        human=info;
        await info.page.waitForLoadState("domcontentloaded");

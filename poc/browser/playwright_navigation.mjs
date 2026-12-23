@@ -464,8 +464,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
       if(!await authorized())return {status:"AUTH_REQUIRED"};
       return page.isClosed?.()?await onClosed():result;
-    }catch{
+    }catch(error){
       if(page.isClosed?.())return await onClosed();
+      // Once the input may have reached the page, a failure to read what came of it is an unknown outcome, never an
+      // answer that reads as if nothing happened.
+      if(!readOnly&&effectStarted&&await authorized())return {status:"OUTCOME_UNVERIFIED",data:{reason:"result_unreadable",effect:"unknown"}};
+      // The page is there and one read of it did not finish in its time: a busy page, not a lost browser. Nothing was sent.
+      if((error?.name==="TimeoutError"||error?.message==="timeout")&&await authorized())
+        return {status:"OBSERVATION_FAILED",data:{reason:"read_timeout",effect:"none"}};
       return await authorized()?{status:"BROWSER_UNAVAILABLE"}:{status:"AUTH_REQUIRED"};
     }finally{stopWatchingPopups?.();busy.resolve();busy=null;busySince=null;busyKind=null;}
   }

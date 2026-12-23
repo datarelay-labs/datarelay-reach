@@ -106,16 +106,16 @@ ATH inventory, detail and lifecycle and `soc.original_reference` remain availabl
 | Operation | Parameters beyond the tenant and result |
 |---|---|
 | `ath.create.plan` | `name`, `query_id`, `interval_minutes`, `minimum_hits` and `alert` (`type`, `fidelity`, `severity`). Returns a plan receipt and preview. No POST |
-| `ath.create` | A `plan` receipt creates one inactive ATH playbook at most once and reads it back. Only `recover_only: true` requests read-only reconciliation |
+| `ath.create` | A `plan` receipt creates one inactive ATH playbook at most once and reads it back. `recover_only: true` only reads, see [Unknown outcomes](#unknown-outcomes) |
 | `change.plan` | `object` (`ath`, `query`, `case`, `alert`, `alert_type`), `action` and their fields. Returns a plan receipt with the object before and after. No write |
-| `change.apply` | A `plan` receipt sends that one request at most once and reads the object back. `recover_only: true` only reads |
+| `change.apply` | A `plan` receipt sends that one request at most once and reads the object back. `recover_only: true` only reads, see [Unknown outcomes](#unknown-outcomes) |
 | `soc.case.list` | Bounded selected Case list |
 | `soc.case.inventory` | Case `id`, associated Alerts and relation revision |
 | `soc.alert.detail` | Exact SER `index` and `id`. Optional `include_source: true` stores bounded native JSON |
 | `soc.case.evidence` | Case `id` returns inventory and ordered source bundle receipts. For a retained prefix supply `target`, ordered `sources` and `resume: false`. Use `resume: true` to collect the next segment and append its source receipts. Caller offsets have no authority |
 | `soc.analysis.admit` | Inventory or Alert `target`, ordered `sources`, external `analysis` including model, timestamp, assessment, evidence references, Alert assessments and optional proposed tags. Returns analysis, review and handoff receipts. Review may re-read evidence. No DP mutation |
 | `soc.case.comment.plan` | An admitted Case `analysis` receipt produces a preview and immutable plan. No POST |
-| `soc.case.comment.write` | A `plan` receipt selects one ledger request. Only `recover_only: true` requests read-only reconciliation |
+| `soc.case.comment.write` | A `plan` receipt sends one comment at most once and finds it again in the Case. `recover_only: true` only reads, see [Unknown outcomes](#unknown-outcomes) |
 
 Pass only `id` and `sha256` from each Core receipt. Small reads return inline
 (up to 16 KiB). Larger reads and requested sources use the Work Artifact Engine.
@@ -130,10 +130,56 @@ event coverage. External verdicts and proposed tags remain analyst content.
 `[]` denies every comment write and ATH creation with `WRITE_NOT_ENABLED`. It grants no authority.
 The live allocation, page proof, source checks, actor, build and revisions must
 still match. A verified POST returns the assigned ID and independent readback.
-A used plan cannot POST again. On `OUTCOME_UNKNOWN` preserve the plan and use
-recovery only. Never automatically submit a replacement. A missing assigned ID
-or mismatched readback cannot establish success. Closing Work mid-call returns
-`work_session_ended` with unknown effect.
+A used plan cannot POST again. On `OUTCOME_UNKNOWN` use recovery only. Never
+automatically submit a replacement. A mismatched readback cannot establish
+success. Closing Work mid-call returns `work_session_ended` with unknown effect.
+
+### Unknown outcomes
+
+A write whose outcome could not be learned answers `OUTCOME_UNKNOWN` with its
+`request_id`, the same one its plan answered with. The object stays held until the
+request is settled, so a second write to it answers `TARGET_BUSY`.
+
+- **Settle by ID.** Call the same operation with `request_id` and
+  `recover_only: true`. The plan receipt works too while its browser is open. The
+  ID still works after the browser, its artifacts or its Work are gone, and after a
+  Core restart or upgrade. It needs a signed-in session of the same person on the
+  same site and a fresh `work.tenant.verify`. It only reads, so it does not need
+  the tenant in `native_write_tenants`.
+- **Whose request.** The Work that sent it settles it. Once that Work has ended,
+  any Work of the same member may. While it is open, another Work gets
+  `FORBIDDEN`. Another member gets `NOT_OBSERVED`, like an unknown ID. The
+  operation and the tenant must be the recorded ones.
+- **Answers.** `OK`: confirmed (`confirmed: "earlier"` repeats a stored
+  confirmation without a new read). `CANCELLED`: it was never sent.
+  `NOT_OBSERVED`: no such request on record. `OUTCOME_UNKNOWN`: still not known.
+- **What confirms a comment.** One comment in that Case, by the same product user,
+  with exactly the planned text, which carries the SHA-256 of the analysis. The
+  plan and the send both refuse a Case that already holds this analysis
+  (`CONFLICT`), so such a comment can only be the one that was sent. The assigned
+  ID, when it was received, must match. Two such comments confirm nothing, and
+  neither does none: absence is never taken as proof that nothing was sent.
+- **What does not matter.** Comments, Alerts or status changes by others after the
+  send. They are not evidence about the comment. `other_comments_unchanged` reports
+  whether the other comments are as they were. The Case, its Alerts and the source
+  records are compared before the send, where a difference still stops it.
+- An ATH creation or a change that was sent without a usable answer is confirmed
+  only by the existing exact readback. A creation without its assigned ID stays
+  unknown, because an ATH cannot be told apart by its content.
+- After the send, Core follows the request for up to 25 s even when the caller has
+  left or its time ran out. The late result is stored and answers the next
+  `recover_only`.
+- A refusal that provably happened before the send (the Case changed, the session
+  ended) frees the object at once.
+
+`TARGET_BUSY` on a Case comment lists the member's own open requests for that Case
+in `unsettled_request_ids`.
+
+State: `native-origins.json` in the lease namespace maps a request to its member,
+site and Work. It is written before the send. Up to 1,024 are kept; settled ones
+make room for new ones, open ones never do (`CAPACITY`, nothing is sent).
+It carries no authority: the authenticated history is sealed to the original owner,
+and an older Core ignores the file.
 
 A write also needs the native intent history, which records every write before it
 is sent. A Core that never had one answers `WRITE_NOT_ENABLED` and sends nothing,
@@ -148,8 +194,8 @@ The playbook holds that one query, one total-hits condition and one Create
 Alert action for an existing Custom Alert Type. It is created inactive and
 stays so until a separate `change.apply`. A name that already exists
 returns `CONFLICT`. The Worker, Node and Core each rebuild the exact body, and
-the readback must match the whole definition. After `OUTCOME_UNKNOWN` look at
-the Automation list before anything else, because the playbook may exist.
+the readback must match the whole definition. After `OUTCOME_UNKNOWN` settle it by
+ID. If it stays unknown, look at the Automation list, because the playbook may exist.
 
 ### Object changes
 

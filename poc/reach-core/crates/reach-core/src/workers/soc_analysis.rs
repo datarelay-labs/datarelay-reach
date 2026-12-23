@@ -74,7 +74,8 @@ impl Workers {
         witnesses: &[NativeSourceWitness],
         bounds: &crate::pages::Bounds,
     ) -> Result<(), &'static str> {
-        for witness in witnesses {
+        // One after the other, twenty cited Alerts took longer than a whole call may (PoC APAC, 2026-12-23).
+        for group in witnesses.chunks(crate::native::SOURCES_AT_ONCE) {
             let remaining = bounds
                 .deadline
                 .saturating_duration_since(Instant::now())
@@ -85,7 +86,7 @@ impl Workers {
             if !transport.current().await {
                 return Err("ROUTE_UNAVAILABLE");
             }
-            let input = witness.input(tenant);
+            let input = NativeSourceWitness::group_input(group, tenant);
             let outcome = transport
                 .call(PageCall {
                     operation: "native_read".into(),
@@ -105,7 +106,7 @@ impl Workers {
                 PageOutcome::Done { body, pages }
                     if pages.iter().any(|p| p == page) && body["status"] == "OK" =>
                 {
-                    if !witness.matches(tenant, &body) {
+                    if !NativeSourceWitness::group_matches(group, tenant, &body) {
                         return Err("REVISION_CHANGED");
                     }
                 }

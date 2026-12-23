@@ -835,6 +835,20 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       }
       return fail("LIMIT_EXCEEDED");
     }
+    if(id==="internal.soc.selected_alert_sources"){
+      // Side by side, each through the complete single read with its own session, tenant and build checks. The group is
+      // waited for as a whole, so nothing is still being read after a refusal.
+      const group=await Promise.allSettled(args.alerts.map(ref=>live()&&phase()==="AI"?
+        socReads.execute("internal.soc.selected_alert",{...ref,selected_tenant_id:args.selected_tenant_id,include_source:true},socReadRegistry.revision):
+        fail("AUTH_REQUIRED")));
+      const items=[];
+      for(const {reason,value} of group){
+        if(value===undefined)throw reason;
+        if(value.status!=="OK")return value;
+        items.push(value.data);
+      }
+      return {status:"OK",data:{selected_tenant_id:args.selected_tenant_id,items}};
+    }
     if(id==="internal.soc.selected_case_alerts")return bound.inspectInventoryCandidate("case.detail",{...args,include_alerts:true});
     if(id==="internal.soc.selected_asset_context")return bound.inspectInventoryCandidate("asset.tags.read",args);
     if(id==="internal.soc.selected_cases"){
@@ -897,7 +911,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const tagged=Object.hasOwn(input??{},"scoped_alert_read");
   const scopedAlertRead=tagged?input.scoped_alert_read:null;
   if(tagged&&!(origin==="https://poc-apac.stellarcyber.cloud"&&(
-     (scopedAlertRead==="soc.alert.detail"&&input.operation==="internal.soc.selected_alert")||
+     (scopedAlertRead==="soc.alert.detail"&&["internal.soc.selected_alert","internal.soc.selected_alert_sources"].includes(input.operation))||
      (["soc.case.inventory","soc.case.evidence"].includes(scopedAlertRead)&&input.operation==="internal.soc.selected_case_inventory")||
      (scopedAlertRead==="soc.case.evidence"&&input.operation==="internal.soc.selected_case_alerts"&&input.parameters?.include_source===true)
   )))return fail("INVALID_INPUT");
@@ -1050,7 +1064,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const {assigned_id,build_revision,organization_id,case_revision,comments_revision,identity_binding,registry_revision,...parameters}=input.parameters;
     commentEvidence={assigned_id,build_revision,organization_id,case_revision,comments_revision,identity_binding,registry_revision};
     commentParameters=commentInput(parameters);
-    if(!commentParameters||!identifier(assigned_id)||![build_revision,case_revision,comments_revision,identity_binding,registry_revision].every(hex)||
+    if(!commentParameters||assigned_id!==null&&!identifier(assigned_id)||![build_revision,case_revision,comments_revision,identity_binding,registry_revision].every(hex)||
        !nativeScope({...commentEvidence,tenant_id:commentParameters.selected_tenant_id}))return fail("INVALID_INPUT");
   }
   if(commentPlan&&!commentParameters)return fail("INVALID_INPUT");
@@ -1350,17 +1364,18 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    }
    else if(commentRecovery){
     const p=commentParameters,d=commentEvidence;
-    if(d.identity_binding!==active.pin||d.registry_revision!==nativeOperationRegistry.revision)return fail("REVISION_CHANGED");
+    // Only the person who sent it can confirm it. Neither a later Reach nor a later product build makes it unconfirmable.
+    if(d.identity_binding!==active.pin)return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const value=await page.evaluate(browserRead,{origin,op:{id:commentOperation,path:"/api/cases",method:"POST"},
       field:"trusted_binding",expected:account,denial:false,approvedBuilds,binding:active.pin,parameters:{id:p.id,comment:p.comment},
       nativeCaseCommentPlan:commentScope(p,d,"reconcile",d.assigned_id)});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(value?.status!=="OK")return readFailure(value);
-    const expected={id:p.id,assigned_id:d.assigned_id,tenant_id:p.selected_tenant_id,organization_id:d.organization_id,
-      build_revision:d.build_revision,analysis_sha256:p.analysis_sha256,comments_revision:d.comments_revision};
-    if(!isDeepStrictEqual(value.data,expected))return fail("UPSTREAM_ERROR");
-    result={status:"OK",data:{...expected,identity_binding:active.pin,registry_revision:d.registry_revision}};
+    const saved=value.data,expected={id:p.id,assigned_id:d.assigned_id??saved?.assigned_id,tenant_id:p.selected_tenant_id,
+      organization_id:d.organization_id,analysis_sha256:p.analysis_sha256,other_comments_unchanged:saved?.other_comments_unchanged};
+    if(!isDeepStrictEqual(saved,expected)||!identifier(saved.assigned_id)||typeof saved.other_comments_unchanged!=="boolean")return fail("UPSTREAM_ERROR");
+    result={status:"OK",data:{...expected,identity_binding:active.pin}};
    }
    else if(commentPlan){
     // A fresh relation witness on the exact registered allocation is
@@ -1631,10 +1646,12 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    }
    if(comment){
     const inventory=await active.socReads.execute("internal.soc.selected_case_inventory",{selected_tenant_id:parameters.selected_tenant_id,id:parameters.id},socReadRegistry.revision);
-    if(inventory?.status!=="OK")return readFailure(inventory);
+    // Nothing has been sent up to here, and the caller is told so in the one form that counts as proof.
+    const unsent=status=>({status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:status}});
+    if(inventory?.status!=="OK")return unsent(["FORBIDDEN","AUTH_REQUIRED","CONFLICT","REVISION_CHANGED","NOT_OBSERVED"].includes(inventory?.status)?inventory.status:"UPSTREAM_ERROR");
     if(inventory.data.relation_revision!==parameters.relation_revision||inventoryDigest(inventory)!==parameters.inventory_sha256)
-      return fail("REVISION_CHANGED");
-    if(!live()||signal?.aborted)return fail("AUTH_REQUIRED");
+      return unsent("REVISION_CHANGED");
+    if(!live()||signal?.aborted)return unsent("AUTH_REQUIRED");
     return await runExactEffect(page,{
       url:origin+"/api/cases/"+encodeURIComponent(parameters.id)+"/comments",method:"POST",bodyJson:data.body_json,live,signal,
       run:marker=>page.evaluate(browserRead,{origin,op:{id:commentOperation,path:"/api/cases",method:"POST"},

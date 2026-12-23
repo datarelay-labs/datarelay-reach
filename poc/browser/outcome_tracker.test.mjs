@@ -695,12 +695,15 @@ test("C25 fake navigation accepts quiet probes when frames are unavailable",asyn
  }finally{tracker.dispose();}
 });
 
+// Real timers, so each case is told apart by when it ends. The right and the wrong ending of a case used to lie 25 to 45 ms
+// apart, less than one pause of a busy host (217 ms once, against a limit of 205). They are now 180 ms and more apart, with
+// the limit between them: a wait counted from the settle instead of the dispatch ends at 860, a missed witness at 1040.
 for(const destination of [false,true]){
  for(const [label,waitMs,maxMs,delay,expected,minElapsed,maxElapsed] of [
-  ["usual quiet exit",undefined,320,140,false,0,100],
-  ["late witness",260,320,140,true,130,235],
-  ["dispatch-relative expiry",170,320,null,false,155,205],
-  ["shorter overall deadline",260,55,null,false,75,165]
+  ["usual quiet exit",undefined,1280,560,false,0,400],
+  ["late witness",1040,1280,560,true,540,900],
+  ["dispatch-relative expiry",680,1280,null,false,660,800],
+  ["shorter overall deadline",1040,220,null,false,380,860]
  ]){
   test("C35 fake "+label+" (destination="+destination+")",async()=>{
    const {tracker,expect,heading,render,quiet}=expectedFixture();
@@ -709,7 +712,7 @@ for(const destination of [false,true]){
    quiet();
    const renderTimer=delay===null?null:setTimeout(render,delay);
    try{
-    if(delay===null)await new Promise(resolve=>setTimeout(resolve,45));
+    if(delay===null)await new Promise(resolve=>setTimeout(resolve,180));
     const facts=destination?
      (await tracker.settleDestination(mark,{matches:()=>true,maxMs,dispatchMs:0,waitForReady:true})).facts:
      await tracker.settle(mark,{quietMs:20,maxMs});

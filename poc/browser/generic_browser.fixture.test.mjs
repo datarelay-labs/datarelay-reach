@@ -1247,13 +1247,23 @@ for(const variant of ["redirect","popup"])test("UB12 synthetic cross-authority S
  // Only this fixture's Chromium launch reads the isolated Linux NSS database.
  process.env.HOME=trust.home;
  const dnsNames=Array.from({length:12},(_,index)=>"cdn-"+index+".fixture.test");
- let idp;
- const app=await startApp("b",undefined,{signIn:true,idp:{get origin(){return idp.origin;}},host:"127.0.0.2"});
+ let app,idp,resource,port;
+ // The three authorities differ by address and share one port, which only the first of them can be given by the system. Another
+ // process may hold that port on another address, so the three are then started again on a new one.
+ for(let attempt=1;;attempt++){
+  app=await startApp("b",undefined,{signIn:true,idp:{get origin(){return idp.origin;}},host:"127.0.0.2"});
+  port=Number(new URL(app.origin).port);
+  try{
+   idp=await startFixtureIdp({credentials:trust.issue("127.0.0.3"),port});
+   resource=await startPartner("127.0.0.1",trust.issue("127.0.0.1",dnsNames),port);
+   break;
+  }catch(error){
+   await idp?.close();await app.close();idp=undefined;
+   if(error?.code!=="EADDRINUSE"||attempt===5)throw error;
+  }
+ }
  t.after(()=>app.close());
- const port=Number(new URL(app.origin).port);
- idp=await startFixtureIdp({credentials:trust.issue("127.0.0.3"),port});
  t.after(()=>idp.close());
- const resource=await startPartner("127.0.0.1",trust.issue("127.0.0.1",dnsNames),port);
  t.after(()=>resource.close());
  idp.setApp(app.origin);
  const policy=createDpTargetPolicy({allowCidrs:["127.0.0.0/8"],resolve:async name=>

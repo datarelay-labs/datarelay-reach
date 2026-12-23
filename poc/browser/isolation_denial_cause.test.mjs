@@ -94,6 +94,25 @@ test("scan_deadline names the state of the main document: loading, complete or u
  }
 });
 
+// C29: a page that keeps replacing its document leaves every one of them too little time to answer. Under load such a page was
+// reported as one that does not answer, which tells the caller to wait or reopen the browser. Only one document that was left
+// alone and still did not answer is that.
+test("a main document that has only just replaced another is not called unresponsive",async()=>{
+ const main={childFrames:()=>[],waitForLoadState:async()=>{},url:()=>"https://fixture.invalid/"+Math.random(),evaluate:()=>new Promise(()=>{})};
+ const listeners=[];
+ const page={mainFrame:()=>main,frames:()=>[main],on:(event,fn)=>{if(event==="framenavigated")listeners.push(fn);},
+   locator:()=>({count:()=>new Promise(()=>{}),evaluateAll:async()=>5})};
+ const events=collect(page),navigated=()=>listeners.forEach(fn=>fn(main));
+ const churning=protectedBrowserView(page,{overview:true,budgetMs:400});
+ const timer=setInterval(navigated,60);
+ try{assert.deepEqual((await churning).denial,refusal);}finally{clearInterval(timer);}
+ assert.equal(events[0].cause,"scan_deadline");assert.equal(events[0].main,"unresponsive");
+ // The page stops changing and this one document does not answer for as long as any frame is given.
+ navigated();
+ assert.deepEqual((await protectedBrowserView(page,{overview:true,budgetMs:1600})).denial,
+   {status:"BROWSER_UNAVAILABLE",data:{reason:"page_unresponsive"}});
+});
+
 // P0 root cause (reproduced with a real browser in document_loading.fixture.test.mjs): while the main frame waits for the
 // response headers of the next document, every read of the old one waits as well. The scan ran out of budget and the
 // refusal said the sign-in check was unavailable. It now says the document is loading, still reads nothing, and the

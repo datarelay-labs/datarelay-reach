@@ -290,12 +290,12 @@ const viewportCandidates='a[href], area[href], button, input:not([type=hidden]),
 
 // Playwright serializes this function into the document. Only model cases where both
 // the accessible name and the snapshot's text/role shape can be determined locally.
-function denseViewportProjection(root,args){
+async function denseViewportProjection(root,args){
  // Page.evaluateHandle supplies just the argument object. A locator can also
  // supply its document root as the first argument.
- const {selector,credentials,scanLimit,targetLimit,budgetMs,prior,mixed,valueLimit,detailLimit,detailDepth}=args??root;
+ const {selector,credentials,scanLimit,targetLimit,budgetMs,totalMs,prior,mixed,valueLimit,detailLimit,detailDepth}=args??root;
  const documentRoot=args?root:document.documentElement;
- const until=performance.now()+budgetMs;
+ const started=performance.now();
  const walker=document.createTreeWalker(document.body??documentRoot,NodeFilter.SHOW_ELEMENT);
  const indices=new WeakMap(),siblingProgress=new WeakMap();
  function index(node){
@@ -323,7 +323,16 @@ function denseViewportProjection(root,args){
  const candidates=[],disclosed=[];
  const expandedPanels=new Set([...document.querySelectorAll('[aria-expanded="true"][aria-controls]')]
    .flatMap(node=>node.getAttribute("aria-controls").trim().split(/\s+/u)));
- for(let i=0;i<scanLimit&&disclosed.length<targetLimit&&performance.now()<until;i++){
+ // The scan holds the page's thread for one slice at a time. A page that needs more than one is scanned further after the
+ // page had its turn, and a scan that ends before the document does says so: what it did not reach is not "out of view".
+ let sliceEnd=started+budgetMs,ended=null;
+ for(let i=0;disclosed.length<targetLimit;i++){
+   if(i>=scanLimit){ended="limit";break;}
+   if(performance.now()>=sliceEnd){
+     if(performance.now()>=started+totalMs){ended="time";break;}
+     await new Promise(resolve=>setTimeout(resolve,0));
+     sliceEnd=performance.now()+budgetMs;
+   }
    const node=walker.nextNode();
    if(!node)break;
    if(!node.matches(selector)&&!pointerTarget(node))continue;
@@ -345,12 +354,19 @@ function denseViewportProjection(root,args){
    for(let child;!shadow&&size<128&&(child=descendants.nextNode());size++)
      shadow=Boolean(child.shadowRoot);
    if(shadow||size===128)continue;
-   const path=[];
-   let ancestor=node;
-   for(;ancestor?.parentElement&&path.length<48;ancestor=ancestor.parentElement)
-     path.push(":nth-child("+index(ancestor)+")");
-   if(ancestor===documentRoot)(revealed?disclosed:candidates).push({node,box,selector:":root > "+path.reverse().join(" > ")});
+   let ancestor=node,nesting=0;
+   for(;ancestor?.parentElement&&nesting<48;ancestor=ancestor.parentElement)nesting++;
+   if(ancestor===documentRoot)(revealed?disclosed:candidates).push({node,revealed});
  }
+ // Where a target is and how it is addressed are read together, after the last turn the page had.
+ const placed=[...disclosed,...candidates].flatMap(({node,revealed})=>{
+   if(!node.isConnected)return [];
+   const box=node.getBoundingClientRect();
+   if(box.width<=0||box.height<=0||!revealed&&(box.left>=innerWidth||box.top>=innerHeight||box.right<=0||box.bottom<=0))return [];
+   const path=[];
+   for(let ancestor=node;ancestor.parentElement;ancestor=ancestor.parentElement)path.push(":nth-child("+index(ancestor)+")");
+   return [{node,box,selector:":root > "+path.reverse().join(" > ")}];
+ });
  const normalize=text=>text.replace(/[\u200b\u00ad]/gu,"").trim().replace(/\s+/gu," ");
  const referenceAttributes=["aria-labelledby","aria-describedby","aria-owns"];
  const hasReferences=node=>referenceAttributes.some(attribute=>node.hasAttribute(attribute));
@@ -533,13 +549,13 @@ function denseViewportProjection(root,args){
  const previous=new Map(prior.map(({element,key})=>[element,key]));
  const rows=[],elements=[];
  const guardDependencies=mixed||document.querySelector(credentials)!==null;
- for(const {node,box,selector} of [...disclosed,...candidates].slice(0,targetLimit)){
+ for(const {node,box,selector} of placed.slice(0,targetLimit)){
    // The AX path decides what a control that depends on a credential subtree may show; the page read never does.
    const projected=guardDependencies&&credentialDependency(node)?{fallback:"credential_dependency"}:project(node,box);
    rows.push({selector,needs_ax:!projected.node,prior:previous.get(node),...projected});
    elements.push(node);
  }
- return [rows,...elements];
+ return [rows,...elements,{ended}];
 }
 async function readDenseViewport(page,args,timeout){
  let timer,expired=false;
@@ -550,13 +566,15 @@ async function readDenseViewport(page,args,timeout){
      properties=await array.getProperties();
      const rows=await properties.get("0").jsonValue();
      if(expired)return null;
+     const {ended}=await properties.get(String(rows.length+1)).jsonValue();
+     if(expired)return null;
      const viewport=rows.map((row,index)=>({...row,handle:properties.get(String(index+1)).asElement()}));
      transferred=true;
-     return viewport;
+     return {rows:viewport,ended};
    }finally{
      void Promise.allSettled([
        array.dispose(),
-       ...Array.from(properties??[],([key,handle])=>!transferred||key==="0"?handle.dispose():null)
+       ...Array.from(properties??[],([key,handle])=>!transferred||!handle.asElement()?handle.dispose():null)
      ]);
    }
  };
@@ -662,9 +680,16 @@ function createReadAhead(concurrency){
    const slot=table.get(node)?.[kind];
    if(!slot)return undefined;
    if(slot.state==="pending"){slot.state="claimed";return undefined;}
-   return slot.state==="running"?slot.promise:undefined;
+   if(slot.state!=="running")return undefined;
+   slot.taken=true;
+   return slot.promise;
   },
-  stop(){stopped=true;}
+  // What was read ahead and never asked for is given back (an element handle holds its element in the page).
+  stop(){
+   stopped=true;
+   for(const {job,state,promise,taken} of queue)
+    if(state==="running"&&!taken&&job.drop)void promise.then(job.drop);
+  }
  };
 }
 
@@ -956,12 +981,19 @@ export function createSemanticObserver(page,fileTransfer=false,
    if(isolation.denial)return isolation.denial;
    const {entries,count}=isolation;
    const current=()=>epoch===documentEpoch&&sameScope(scope(),observed);
-   // A page that does not answer must not hold the observation: every read is bounded like the projection reads.
-   const bounded=work=>{
+   // A page that does not answer must not hold the observation: every read of one element is bounded like the projection
+   // reads. A search of the whole page grows with the page, so it may use what is left of the one budget a lookup has; a
+   // search that used it up leaves the target undecided and says so.
+   const lookupDeadline=performance.now()+snapshotBudgetMs;
+   const bounded=(work,limit=caps.timeout)=>{
      let timer;
-     return Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),caps.timeout);})])
+     return Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),limit);})])
        .finally(()=>clearTimeout(timer));
    };
+   const search=locator=>bounded(locator.count(),Math.max(1,lookupDeadline-performance.now())).catch(error=>{
+     if(error?.message==="timeout"&&performance.now()>=lookupDeadline)return null;
+     throw error;
+   });
    const refuse=(status,reason,matches=0,candidates=null)=>({status,data:{reason,revision,matches,
      ...(candidates?.length?{candidates}:{})}});
    const entry=entries.find(candidate=>sameScope(candidate.path,framePath));
@@ -969,7 +1001,8 @@ export function createSemanticObserver(page,fileTransfer=false,
    let base=entry.frame;
    if(within){
      const container=namedRole(entry.frame,within.role,within.name);
-     const found=await bounded(container.count());
+     const found=await search(container);
+     if(found===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
      if(found!==1)return refuse(found?"TARGET_AMBIGUOUS":"TARGET_NOT_FOUND",found?"scope_ambiguous":"scope_not_found",found);
      base=container;
    }
@@ -977,16 +1010,20 @@ export function createSemanticObserver(page,fileTransfer=false,
    let locator=namedRole(base,role,name);
    // Controls that carry the requested name, offered or not: a name shared with a control that is never offered (a
    // credential or hidden field) is still not unique, so it is never resolved to the other one.
-   const named=await bounded(locator.count()).catch(()=>null);
+   const named=await search(locator);
+   if(named===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
    // Ligature candidates need an exact normalized comparison against their actual ARIA name below.
    const hasIcons=entry.frame.locator("span,i,[role=img]");
+   const iconsPossible=await search(hasIcons);
+   if(iconsPossible===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
    const iconRole=base.getByRole(role).filter({has:hasIcons});
    const longestWord=normalizeTargetName(name).split(" ").reduce((a,b)=>a.length>=b.length?a:b,"");
    const iconText=escapePattern(longestWord);
    const iconCandidates=iconRole.and(base.getByRole(role,{name:new RegExp(iconText,"u")}));
-   locator=locator.or(iconCandidates);
+   if(iconsPossible)locator=locator.or(iconCandidates);
    if(role==="combobox"||role==="listbox")locator=locator.or(base.getByRole(role,{name:"",exact:true}));
-   const countCandidates=await bounded(locator.count());
+   const countCandidates=await search(locator);
+   if(countCandidates===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
    if(countCandidates>128)return refuse("TARGET_AMBIGUOUS","candidate_limit",countCandidates);
    let total=0;
    if(!countCandidates)return refuse("TARGET_NOT_FOUND","no_match");
@@ -1000,7 +1037,6 @@ export function createSemanticObserver(page,fileTransfer=false,
    };
    // One lookup holds the page's reads, so it shares the observation budget; candidates left unread make the result
    // undecided, never a unique match.
-   const lookupDeadline=performance.now()+snapshotBudgetMs;
    let partial=false;
    try{
    for(let index=0;index<countCandidates;index++){
@@ -1188,6 +1224,13 @@ export function createSemanticObserver(page,fileTransfer=false,
    const directRead=async(locator,fn,arg)=>{
      try{return await locator.evaluate?.(fn,arg,{timeout:projectionTimeout()});}catch{return null;}
    };
+   const handleRead=async(handle,fn,arg)=>{
+     let timer;
+     try{
+       return await Promise.race([handle.evaluate(fn,arg),
+         new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),projectionTimeout());})]);
+     }catch{return null;}finally{clearTimeout(timer);}
+   };
    const resolveFrame=async(ref,frame)=>{
      const owner=await refLocator(ref,frame).elementHandle({timeout:projectionTimeout()}).catch(()=>null);
      const child=await owner?.contentFrame().catch(()=>null);
@@ -1239,6 +1282,13 @@ export function createSemanticObserver(page,fileTransfer=false,
          if(generic||unnamed||boxes.length)
            jobs.push({node,kind:"detail",run:()=>directRead(locator,readProjection,detailArgs(unnamed,generic,boxes.length>0))});
          if(form)jobs.push({node,kind:"field",run:()=>directRead(locator,readControl,fieldArgs(rawName))});
+         // A link is read through the handle its reference keeps. Resolved one after another these were most of the time a
+         // page of links took.
+         if(eligible&&role==="link")
+           jobs.push({node,kind:"link",drop:read=>read?.handle.dispose().catch(()=>{}),run:async()=>{
+             const handle=await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null);
+             return handle&&{handle,identity:await handleRead(handle,fastElementIdentity,identityArgs(false,true))};
+           }});
          if(eligible&&role!=="link"&&configuredMode!=="snapshot")
            jobs.push({node,kind:"identity",run:()=>directRead(locator,fastElementIdentity,identityArgs(generic))});
        }
@@ -1296,8 +1346,9 @@ export function createSemanticObserver(page,fileTransfer=false,
            // The reference alone finds the element at a fixed cost; intersecting it with the control's selector costs more
            // the larger the document is. The element found is then checked against that selector, so it is still the control
            // the snapshot was taken of and not one of its descendants.
+           const linked=!batch&&!viewportLocator&&candidate&&role==="link"?await ahead?.take(node,"link"):null;
            const handle=batch?batch.handle:viewportLocator&&locator?await resolveControl(locator,viewportSelector):
-             candidate&&role==="link"?await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null):null;
+             candidate&&role==="link"?linked?.handle??await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null):null;
            let retained=false;
            let budgetCut=false;
            const readOnce=async(fn,arg,kind)=>{
@@ -1308,11 +1359,8 @@ export function createSemanticObserver(page,fileTransfer=false,
                return await directRead(locator,fn,arg);
              }
              if(!handle)return null;
-             let timer;
-             try{
-               return await Promise.race([handle.evaluate(fn,arg),
-                 new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),projectionTimeout());})]);
-             }catch{return null;}finally{clearTimeout(timer);}
+             if(kind==="identity"&&linked?.identity)return linked.identity;
+             return handleRead(handle,fn,arg);
            };
            // A read that came back empty because the projection budget ran out is not an unreadable element: the item
            // would be returned without its name, value or identity, so it is left for the next observation instead.
@@ -1385,15 +1433,16 @@ export function createSemanticObserver(page,fileTransfer=false,
        [{key,element:selected.pinned}]:[]);
      const viewport=await readDenseViewport(page,{
        selector:viewportCandidates,credentials:credentialFields,scanLimit:20000,targetLimit:caps.nodes,
-       budgetMs:Math.min(250,remaining()),mixed:!!top.count,valueLimit:controlValueOptions.limit,
+       budgetMs:Math.min(250,remaining()),totalMs:Math.floor(remaining()/2),mixed:!!top.count,valueLimit:controlValueOptions.limit,
        detailLimit:caps.visited,detailDepth:caps.depth,prior
      },remaining());
      if(!viewport){
        snapshotMs=Math.ceil(performance.now()-started);
        return fallback("snapshot_budget");
      }
+     if(viewport.ended)reason=viewport.ended==="time"?"snapshot_budget":"projection_node_limit";
      try{
-       for(const row of viewport){
+       for(const row of viewport.rows){
          if(remaining()===1){reason="snapshot_budget";break;}
          const locator=page.locator(row.selector);
          if(row.needs_ax){
@@ -1417,7 +1466,7 @@ export function createSemanticObserver(page,fileTransfer=false,
        for(const {selected} of generics)void selected.pinned?.dispose().catch(()=>{});
        throw error;
      }finally{
-       for(const row of viewport)
+       for(const row of viewport.rows)
          if(!row.retained)void row.handle.dispose().catch(()=>{});
      }
      snapshotMs=Math.ceil(performance.now()-started);
@@ -1543,8 +1592,10 @@ export function createSemanticObserver(page,fileTransfer=false,
    let mode=configuredMode==="auto"?"snapshot":configuredMode;
    let reuseProof=null;
    try{
-     return await resolveCurrent(input,scope,useElement,async (current,selected)=>{
+     return await resolveCurrent(input,scope,useElement,async (current,selected,snapshotLate=false)=>{
        if(selected.pinned)mode="fast";
+       // The estimate below was wrong and the snapshot ran out of time: use the proof it would have chosen instead.
+       else if(snapshotLate){if(configuredMode==="auto"&&selected.identity&&selected.expectedName!==undefined)mode="fast";}
        else if(configuredMode==="auto"){
          // Within a batch, reuse the Playwright ref from the preceding projection
          // when the document mutation proof still matches. resolveFast rechecks
@@ -1681,7 +1732,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      const data={...before,ref,role:"file",...(selected.name?{name:selected.name}:{}),enabled};
      return useElement?useElement({data,element,frame:page.mainFrame(),stillCurrent}):{status:"OK",data};
    }
-   if(await selectMode(current,selected)==="fast"){
+   const byElement=async()=>{
      const target=await resolveFast(selected,isolation,valid);
      if(target?.gone)return gone();
      if(!target)return staleNow();
@@ -1702,11 +1753,20 @@ export function createSemanticObserver(page,fileTransfer=false,
        }
        return {status:"OK",data};
      }finally{await element.dispose();}
-   }
+   };
+   if(await selectMode(current,selected)==="fast")return byElement();
    // A locator-level AI snapshot replaces Playwright's current reference
    // map with just that subtree. Refresh the same page tree so resolving one
    // reference does not invalidate its siblings.
-   const tree=await page.ariaSnapshotJSON({mode:"ai",boxes:true,depth:current.depthLimit,timeout:caps.timeout});
+   let tree;
+   try{tree=await page.ariaSnapshotJSON({mode:"ai",boxes:true,depth:current.depthLimit,timeout:caps.timeout});}
+   catch(error){
+     if(error?.name!=="TimeoutError")throw error;
+     // A busy page, not a lost browser. Nothing has been sent yet, and the element itself can still be proven.
+     if(!valid())return staleNow();
+     if(await selectMode(current,selected,true)==="fast")return byElement();
+     return {status:"OBSERVATION_FAILED",data:{reason:"snapshot_budget",effect:"none"}};
+   }
    let visited=0;
    function find(nodes,path=[]){
      if(!Array.isArray(nodes))return null;

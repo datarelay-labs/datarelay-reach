@@ -42,6 +42,7 @@ const labAlert={_id:"lab-alert",_index:"aella-ser-2026.12.22-tenant-a",_source:{
 const athRows=[];let athWrites=0,athChanges=0,athChangeLost=false,athRefuse=false,athRun=null;
 let alertReadbackComments;
 const analystNote={_id:"analyst-note",case_id:"case-tenant-a",user:"fixture-analyst",comment:"Existing analyst note"};
+let hiddenComments=[];
 const fixtureComments=[analystNote];
 let releaseComment;
 
@@ -301,7 +302,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
        fixtureComments.push(item);
        if(commentFault==="lost")return json({},503);
        if(commentFault==="mismatch")fixtureComments[1]={...item,comment:"different text"};
-       if(commentFault==="close"){
+       if(["close","browser"].includes(commentFault)){
          process.stdout.write(JSON.stringify({posted:true})+"\n");
          await new Promise(resolve=>releaseComment=resolve);
        }
@@ -677,6 +678,10 @@ commands.on("line",line=>{
    process.stdout.write(JSON.stringify({ready:true})+"\n");
  }
  if(line==="release-comment")releaseComment?.();
+ if(line==="duplicate-comment"){fixtureComments.push({...fixtureComments[1],_id:"second-ai-comment"});process.stdout.write(JSON.stringify({ready:true})+"\n");}
+ if(line==="single-comment"){fixtureComments.splice(2);process.stdout.write(JSON.stringify({ready:true})+"\n");}
+ if(line==="hide-comment"){hiddenComments=fixtureComments.splice(1);process.stdout.write(JSON.stringify({ready:true})+"\n");}
+ if(line==="show-comment"){fixtureComments.push(...hiddenComments,{_id:"later-analyst",case_id:"case-tenant-a",user:"other-user",comment:"A later note"});process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line.startsWith("public-comment ")){
    commentFixture=true;commentFault=line.split(" ")[1];
    process.stdout.write(JSON.stringify({ready:true})+"\n");

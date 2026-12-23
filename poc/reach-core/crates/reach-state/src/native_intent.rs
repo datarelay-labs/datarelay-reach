@@ -2071,9 +2071,66 @@ impl NativeIntentKey {
         if let Some(existing) = self.open_assigned_id(record, owner)? {
             return Ok(existing == id);
         }
+        record.assigned_id = Some(self.seal_assigned_id(&bound, owner, id)?);
+        record.quiesced = true;
+        save(txn, &records, &workflows, Some(self), || Ok(()))?;
+        Ok(true)
+    }
+
+    /// The answer to a sent creation was lost, and the created object was then found in the product by content that only this
+    /// request can have written. The caller has proved exactly that. The original allocation must have finished or be gone,
+    /// so that nothing of it can still be on its way. An ID that was received before is never replaced.
+    pub fn mark_creation_found<'a>(
+        &self,
+        store: &StateStore,
+        intent: &KeyedNativeIntent,
+        owner: impl Into<NativeLedgerOwner<'a>>,
+        id: &str,
+        current_leases: impl FnOnce(&Txn) -> io::Result<Vec<String>>,
+    ) -> io::Result<bool> {
+        let owner = owner.into();
+        let material: Value = serde_json::from_slice(&intent.recovery)?;
+        if field(&material, "operation")? != "case.comment.create" || !Self::valid_assigned_id(id) {
+            return Err(invalid("invalid native creation evidence"));
+        }
+        let bound = self.bind_owner(intent, owner)?;
+        let txn = store.begin_native()?;
+        let tags = current_leases(&txn)?
+            .iter()
+            .map(|lease| self.lease_tag(owner, lease))
+            .collect::<io::Result<Vec<_>>>()?;
+        let LoadedHistory {
+            mut records,
+            workflows,
+        } = self.verified_history(&txn)?;
+        let Some(record) = records.iter_mut().find(|r| r.intent == bound) else {
+            return Ok(false);
+        };
+        let gone = record
+            .lease_tag
+            .as_ref()
+            .is_some_and(|tag| !tags.contains(tag));
+        if record.phase != Phase::Dispatched || !(record.quiesced || gone) {
+            return Ok(false);
+        }
+        if let Some(existing) = self.open_assigned_id(record, owner)? {
+            return Ok(existing == id);
+        }
+        record.assigned_id = Some(self.seal_assigned_id(&bound, owner, id)?);
+        record.quiesced = true;
+        save(txn, &records, &workflows, Some(self), || Ok(()))?;
+        Ok(true)
+    }
+
+    fn seal_assigned_id<'a>(
+        &self,
+        bound: &NativeIntent,
+        owner: impl Into<NativeLedgerOwner<'a>>,
+        id: &str,
+    ) -> io::Result<String> {
         let encrypted = crate::legacy::seal_bytes(
             &self.recovery_key(),
-            &Self::receipt_aad(&bound, owner)?,
+            &Self::receipt_aad(bound, owner)?,
             id.as_bytes(),
         )?;
         use std::fmt::Write;
@@ -2081,10 +2138,7 @@ impl NativeIntentKey {
         for byte in encrypted {
             write!(&mut encoded, "{byte:02x}").expect("writing to String cannot fail");
         }
-        record.assigned_id = Some(encoded);
-        record.quiesced = true;
-        save(txn, &records, &workflows, Some(self), || Ok(()))?;
-        Ok(true)
+        Ok(encoded)
     }
 
     /// Persist the exact response status on the original allocation. This is
@@ -4516,6 +4570,85 @@ mod tests {
                 .manual_ack,
             Some(200)
         );
+    }
+
+    /// The comment was found in the product. That settles the request only when its own allocation cannot be sending it
+    /// any more, for the original owner, for a comment, and never against an ID that was received.
+    #[test]
+    fn a_found_comment_settles_a_dispatched_request_whose_allocation_is_gone() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let owner = ("member-a", "site-a");
+        let live = |ids: &[&str]| {
+            let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+            move |_: &Txn| Ok(ids)
+        };
+        let send = |operation, resource_id| {
+            let request = Uuid::new_v4();
+            let intent = key
+                .derive(
+                    &store.begin().unwrap(),
+                    request,
+                    &IntentMaterial {
+                        operation,
+                        resource_id,
+                        ..keyed_material("actor", &["build"], b"original")
+                    },
+                )
+                .unwrap();
+            let Admission::Reserved(permit) = key
+                .reserve(&store, &intent, owner, "lease-a", |_| Ok(()))
+                .unwrap()
+            else {
+                panic!("reserved")
+            };
+            (request, intent, permit)
+        };
+        let (request, intent, permit) = send("case.comment.create", "case-1");
+        let found = |leases: &[&str], id: &str| {
+            key.mark_creation_found(&store, &intent, owner, id, live(leases))
+                .unwrap()
+        };
+        assert!(!found(&[], "c1"), "nothing was sent");
+        assert!(key
+            .begin_dispatch(&store, permit, "lease-a", |_| Ok(()))
+            .unwrap());
+        assert!(
+            !found(&["lease-a", "lease-b"], "c1"),
+            "it may still be sending"
+        );
+        assert!(key
+            .mark_creation_found(&store, &intent, ("member-b", "site-a"), "c1", live(&[]))
+            .is_ok_and(|marked| !marked));
+        assert!(key
+            .mark_creation_found(&store, &intent, owner, "bad/id", live(&[]))
+            .is_err());
+        assert!(key
+            .mark_creation_found(&store, &intent, owner, "c1", |_| Err(invalid("no lease")))
+            .is_err());
+        assert!(found(&["lease-b"], "c1"));
+        assert!(found(&["lease-b"], "c1"));
+        assert!(!found(&["lease-b"], "c2"), "one request made one comment");
+        let recovered = key
+            .recover(&lab.store(), request, owner, |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.assigned_id.as_deref(), Some("c1"));
+        assert_eq!(
+            key.confirm(&store, &intent, owner, &hash('d'), |_| Ok(()))
+                .unwrap(),
+            Settlement::Verified
+        );
+        // An ATH is not told apart by its content, so finding one proves nothing.
+        let (_, ath, permit) = send("ath.definition.create", "ath-1");
+        assert!(key
+            .begin_dispatch(&store, permit, "lease-a", |_| Ok(()))
+            .unwrap());
+        assert!(key
+            .mark_creation_found(&store, &ath, owner, "a1", live(&[]))
+            .is_err());
     }
 
     #[test]
