@@ -1,0 +1,142 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
+import * as catalog from "./read_catalog.mjs";
+import {createRegisteredNativeReads} from "./registered_native_reads.mjs";
+
+const apac="https://poc-apac.stellarcyber.cloud",aio="https://aio.isoc.ooo";
+const tenant="1".repeat(32),id="a".repeat(24),org="org-1",owner="admin",artifact="b".repeat(64);
+const user={user_id:"u1",name:owner,user_role:"root",org_id:org};
+const target="/api/cases/"+id+"/comments",index="aella-ser-2026.12.23-"+tenant;
+const comment="DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: "+artifact+"\nTest";
+const unavailable={status:"OPERATION_UNAVAILABLE_ON_BUILD"};
+const sorted=v=>Array.isArray(v)?v.map(sorted):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,sorted(v[k])])):v;
+const digest=v=>createHash("sha256").update(JSON.stringify(sorted(v))).digest("hex");
+
+// The two products answer the same way here; only the build and the origin differ.
+async function world(t,{build="72c8920",origin=apac,change=x=>x}={}){
+ const w={posts:[],paths:[],comments:[{_id:"old1",case_id:id,user:"someone",comment:"An analyst's note"}]};
+ const previous=globalThis.location;
+ t.after(()=>{globalThis.location=previous;});
+ globalThis.location={origin};
+ t.mock.method(globalThis,"fetch",async(url,options)=>{
+  w.paths.push([options.method,url]);
+  // AIO looks an Alert up by a search. PoC APAC reads the record itself and never gets here.
+  if(url==="/api/asset_events"&&build==="1d34e22e")return Response.json({data:{timed_out:false,_shards:{failed:0},
+   hits:{hits:[{_id:"alert1",_index:index,_source:{tenantid:tenant,timestamp:1000}}]}}});
+  if(options.method==="POST"){
+   await w.routed?.(url,options);
+   w.posts.push({url,body:JSON.parse(options.body)});
+   const row={_id:"new1",case_id:id,user:user.user_id,...w.posts.at(-1).body};
+   w.comments.push(row);
+   return Response.json({data:row},{status:201});
+  }
+  const bodies={"/auth/build_hash":{data:build},"/auth/is_authenticated":{isAuthenticated:true},"/auth/getcurrentuser":{data:user},
+   "/api/tenants?fields=cust_name,cust_id":{data:[{cust_id:tenant,cust_name:"Lab"}]},["/api/tenants/"+tenant]:{data:{cust_id:tenant,org_id:org}},
+   ["/api/cases/"+id]:{data:{_id:id,cust_id:tenant,status:"New",severity:"Low",size:1}},
+   ["/api/cases/"+id+"/alerts"]:{data:[{_id:"alert1",_index:index}]},[target]:{data:w.comments},
+   ["/api/getRecord/"+index+"/alert1"]:{data:{_id:"alert1",_index:"backing",found:true,_source:{tenantid:tenant,timestamp:1000}}}};
+  assert.ok(Object.hasOwn(bodies,url),url);
+  return Response.json(bodies[url]);
+ });
+ // Playwright's part: one routed request with the headers and the body the page sent.
+ let handler=null,phase="VERIFYING";
+ const page={url:()=>origin,mainFrame:()=>page,evaluate:(fn,args)=>fn(structuredClone(change(args))),
+  route:async(_,h)=>{handler=h;},unroute:async()=>{handler=null;}};
+ w.routed=async(url,options)=>{
+  let sent=false;
+  const headers=Object.fromEntries(Object.entries(options.headers).map(([k,v])=>[k.toLowerCase(),v]));
+  await handler({request:()=>({method:()=>options.method,url:()=>origin+url,headers:()=>headers,allHeaders:async()=>({...headers}),
+   frame:()=>page,postDataBuffer:()=>Buffer.from(options.body)}),abort:async()=>{},fallback:async()=>{sent=true;}});
+  assert.ok(sent,"the route let the request pass");
+ };
+ const carrier=createRegisteredNativeReads({origin,account:owner,phase:()=>phase,epoch:()=>1,isPage:p=>p===page});
+ assert.equal(await carrier.attach(page),true);
+ phase="AI";
+ w.read=(operation,parameters,scoped)=>carrier.execute(page,{operation,parameters,...(scoped&&origin===apac?{scoped_alert_read:scoped}:{})});
+ w.effect=(parameters,plan)=>carrier.executeEffect(page,{operation:"case.comment.create",parameters,plan});
+ w.parameters=async()=>{
+  const inventory=await w.read("internal.soc.selected_case_inventory",{selected_tenant_id:tenant,id},"soc.case.inventory");
+  assert.equal(inventory.status,"OK",JSON.stringify(inventory));
+  return {id,comment,selected_tenant_id:tenant,relation_revision:inventory.data.relation_revision,analysis_sha256:artifact,inventory_sha256:digest(inventory)};
+ };
+ w.readback=(p,plan,assigned_id)=>{
+  const {build_revision,organization_id,case_revision,comments_revision,identity_binding,registry_revision}=plan;
+  return w.read("internal.soc.case_comment.reconcile",{...p,assigned_id,build_revision,organization_id,case_revision,comments_revision,identity_binding,registry_revision});
+ };
+ return w;
+}
+
+for(const [build,origin] of [["1d34e22e",aio],["72c8920",apac]])
+test("one comment is planned, sent once and read back on "+build,async t=>{
+ const w=await world(t,{build,origin});
+ assert.equal((await w.read("internal.soc.admission.verify",{selected_tenant_id:tenant})).status,"OK");
+ const p=await w.parameters(),plan=await w.read("internal.soc.case_comment.plan",p);
+ assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+ assert.deepEqual(plan.data.body,{comment});
+ assert.deepEqual(w.posts,[]);
+ assert.deepEqual(await w.effect(p,plan.data),{status:"NATIVE_EFFECT_QUIESCED",
+  data:{admitted:true,evaluator_status:"NATIVE_CREATION_RECEIPT",assigned_id:"new1"}});
+ assert.deepEqual(w.posts,[{url:target,body:{comment}}]);
+ const saved=await w.readback(p,plan.data,"new1");
+ assert.equal(saved.status,"OK",JSON.stringify(saved));
+ assert.equal(saved.data.assigned_id,"new1");
+ // The same analysis is never written twice, and the plan is spent.
+ assert.equal((await w.read("internal.soc.case_comment.plan",p)).status,"CONFLICT");
+ assert.equal((await w.effect(p,plan.data)).status,"CONFLICT");
+ assert.equal(w.posts.length,1);
+ if(origin===apac)assert.ok(w.paths.every(([method,url])=>method==="GET"||url===target));
+});
+
+test("PoC APAC needs its own approval for the comment",async t=>{
+ const withdrawn=args=>args.approvedBuilds?{...args,approvedBuilds:args.approvedBuilds.map(({scoped_case_comment:_,...b})=>b)}:args;
+ const w=await world(t,{change:withdrawn}),p=await w.parameters();
+ assert.deepEqual(await w.read("internal.soc.admission.verify",{selected_tenant_id:tenant}),unavailable);
+ assert.deepEqual(await w.read("internal.soc.case_comment.plan",p),unavailable);
+ assert.deepEqual(w.posts,[]);
+});
+
+test("PoC APAC admits the comment and nothing next to it",async t=>{
+ await world(t);
+ const binding=createHash("sha256").update(JSON.stringify([user.user_id,owner,"root",org,null])).digest("hex");
+ const run=extra=>catalog.browserRead({origin:apac,op:{id:"case.comment.create",path:"/api/cases",method:"POST"},field:"trusted_binding",
+  expected:owner,denial:false,approvedBuilds:catalog.approvedBuilds,binding,parameters:{id,comment},...extra});
+ const plan={tenant_id:tenant,analysis_sha256:artifact,relation_revision:"c".repeat(64)},paths=globalThis.fetch.mock.calls;
+ const refused=async extra=>{
+  const before=paths.length;
+  const answer=await run(extra).catch(error=>error);
+  assert.ok([unavailable.status,"Unsupported PoC operation"].includes(answer.message)||answer.status==="INVALID_INPUT",String(answer.message)+JSON.stringify([extra,answer]));
+  assert.ok(paths.slice(before).every(c=>c.arguments[0]==="/auth/build_hash"));
+ };
+ // The older unbound form, an edit of a comment, another Case write and another path.
+ await refused({});
+ await refused({op:{id:"case.comment.update",path:"/api/cases",method:"PUT"},parameters:{id,comment,comment_id:"old1",expected_comment:"x"},nativeCaseCommentPlan:plan});
+ await refused({op:{id:"case.status.update",path:"/api/cases",method:"PUT"},parameters:{id,status:"New",expected:"New"},nativeCaseCommentPlan:plan});
+ await refused({op:{id:"case.comment.create",path:"/api/queries",method:"POST"},nativeCaseCommentPlan:plan});
+ // A relation that is not the Case's own never becomes a plan.
+ assert.equal((await run({nativeCaseCommentPlan:plan})).status,"REVISION_CHANGED");
+ assert.ok(paths.every(c=>c.arguments[1].method==="GET"));
+});
+
+test("the last check before the wire refuses any other request on PoC APAC",async t=>{
+ const other="/api/cases/"+"d".repeat(24),write=(url,options)=>options.method==="POST"&&url===target;
+ for(const [label,mutate] of Object.entries({
+  "another Case":(url,o)=>write(url,o)?[other+"/comments",o]:[url,o],"the Case itself":(url,o)=>write(url,o)?["/api/cases/"+id,o]:[url,o],
+  "another method":(url,o)=>write(url,o)?[url,{...o,method:"PUT"}]:[url,o],"no marker":(url,o)=>write(url,o)?[url,{...o,headers:{"Content-Type":"application/json"}}]:[url,o],
+  "a followed redirect":(url,o)=>write(url,o)?[url,{...o,redirect:"follow"}]:[url,o]})){
+  const w=await world(t),p=await w.parameters(),plan=await w.read("internal.soc.case_comment.plan",p);
+  assert.equal(plan.status,"NATIVE_PLAN");
+  const {build_revision,organization_id,case_revision,comments_revision}=plan.data,before=globalThis.fetch.mock.calls.length;
+  const guard="if(restrictedBuild&&allowScopedComment){",code=catalog.browserRead.toString();
+  assert.ok(code.includes(guard));
+  globalThis.mutateRequest=mutate;t.after(()=>{delete globalThis.mutateRequest;});
+  const faulty=(0,eval)("("+code.replace(guard,guard+"[url,options]=mutateRequest(url,options);")+")");
+  const binding=createHash("sha256").update(JSON.stringify([user.user_id,owner,"root",org,null])).digest("hex");
+  const result=await faulty({origin:apac,op:{id:"case.comment.create",path:"/api/cases",method:"POST"},field:"trusted_binding",expected:owner,denial:false,
+   approvedBuilds:catalog.approvedBuilds,binding,parameters:{id,comment},nativeEffect:"marker",nativeCaseCommentPlan:{mode:"effect",tenant_id:tenant,
+    analysis_sha256:artifact,relation_revision:p.relation_revision,build_revision,organization_id,case_revision,comments_revision}});
+  assert.equal(result.status,"OUTCOME_UNKNOWN",label);
+  assert.deepEqual(w.posts,[],label);
+  assert.ok(globalThis.fetch.mock.calls.slice(before).every(c=>c.arguments[1].method==="GET"),label);
+ }
+});

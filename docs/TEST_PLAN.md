@@ -712,7 +712,7 @@ RDP target: customer jumphost (read-only actions only: capture, preview, hover).
 | `browser_observe` readiness | OPEN | `render.state` was READY with a visible Loading spinner (POC APAC alerts table), and on Gmail an `interactive` observe returned 0 items under `snapshot_budget` (479 controls, 8 s) |
 | `browser_act_ref fill` on Gmail Subject | OPEN | Returned `outcome_unverified` although the value was set (seen in the screenshot) |
 | `getCaseDetail include` with two or more sections | Native API defect | See MCP-API-01; evidence handed over, no change made |
-| RDP remaining checks (DPI, input accuracy, latency, long session, multi-session) | NOT_RUN | The RDP session ended (desktops 0); needs a new owner login and a controlled Windows target |
+| RDP remaining checks (DPI, input accuracy, latency, long session, multi-session) | PARTIAL | Input accuracy, resolutions and captures ran on the Owner's Windows test PC on 2026-12-23, see the RW table; DPI, latency, long session and multi-session NOT_RUN |
 | Concurrency 1/5/10, MCP-13 state matrix, ROADMAP and Work Packet update | NOT_RUN in this pass | Planned next |
 
 | BROWSER-TAB-01 | FIXED (unit-level; live multi-tab run pending) | `tabAction` in `playwright_session.mjs` made every call in a tab hold a context-wide slot, so a read (observe, capture) in tab B refused an action in tab A with BROWSER_BUSY and the other way round, against C21 (a read waits on its own page's operation). The slot exists only so one tab's finished download is not attributed to another tab's action. Now `tab_action_gate.mjs`: reads (`observe`, `snapshot`, `capture`, `preview`, `inspect_ref`, `scroll`, `ready`) neither wait for nor hold another tab, actions in different tabs are still refused, and any call in flight still keeps the sign-in hand-back waiting. Tests: `tab_action_gate.test.mjs` (6); session suites 39/10/10/4/1/6 pass. |
@@ -1000,6 +1000,18 @@ Decision on a self-built RDP server: an IronRDP server fixture (`ironrdp-server`
 | RW-06 | Added latency and packet loss on a live session |
 | RW-07 | Sustained CPU and memory of a busy session (video, scrolling) for 5 and 10 sessions |
 | RW-08 | Multi-session isolation with several accounts on one host |
+
+First run on the Owner's Windows test PC, 2026-12-23 15:42 to 15:48 KST, Core `6648a03`. Text was typed in one empty Notepad only, nothing was saved, and the desktop was closed again (`desktop_reclaimed clean=true`, no worker directory left).
+
+| ID | Result |
+|---|---|
+| RW-01 | PASS. Clicks reached the intended control at FHD, QHD and UHD, a drag moved a window by exactly the distance asked for, a double click selected one word |
+| RW-02 | PARTIAL. Korean, symbols, accents and Japanese arrive as typed; `Enter`, `Escape`, `Shift+Home` and `Control+Shift+End` work. FAIL on `6648a03`: a text longer than 50 characters arrived garbled and was still answered `DELIVERED` (each lost character was replaced by the one 50 places later); a letter or digit key (`Meta+r`, `Control+a`) was refused with `INVALID_INPUT` although the public tool offers it. AltGr and other layouts NOT_RUN |
+| RW-04 | PASS. FHD, QHD, UHD and back with a window open; each size was applied and painted, and a revision from before a change was refused with `REVISION_CHANGED` |
+| Capture | PASS. A FHD PNG had the announced SHA-256 as a whole and in its first part. Round trip: FHD 112 to 208 ms, QHD 261 ms, small regions 17 to 59 ms |
+| Scroll | FAIL on `6648a03`: the wheel always turned at the centre of the desktop, not at the pointer |
+
+Fixed after that run, synthetic only until a second run: the worker types a longer text in pieces of 8 characters with 40 ms between them (512 characters take 2.5 s of the 5 s an input has) and says `UNKNOWN` when the session ends part way; a letter or digit is named as the key it is; the wheel turns where the last delivered pointer input was. RW-03, RW-05, RW-06, RW-07, RW-08 and a right click stay NOT_RUN.
 
 ### WP-C: Browser and RDP common components, audit of 2026-12-16
 

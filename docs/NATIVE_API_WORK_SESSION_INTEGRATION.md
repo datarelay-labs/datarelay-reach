@@ -208,8 +208,10 @@ the Core from starting. A closed change can still be planned, with
   deletes the playbooks that use it, so Reach deletes only an unused one
   (`IN_USE`).
 - PoC APAC admits only what its build approval lists: `ath.create`, `case.tags`,
-  `alert.status` and `alert.tag`. Every other change answers
-  `OPERATION_UNAVAILABLE_ON_BUILD` there.
+  `alert.status`, `alert.tag` and the one Case comment that carries an admitted
+  analysis (`soc.analysis.admit`, `soc.case.comment.plan`,
+  `soc.case.comment.write`). Every other change, and a comment without that
+  evidence or an edit of one, answers `OPERATION_UNAVAILABLE_ON_BUILD` there.
 
 | DP field | Case | Alert |
 |---|---|---|

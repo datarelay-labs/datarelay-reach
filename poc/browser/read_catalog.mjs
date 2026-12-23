@@ -1887,6 +1887,17 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
           return globalThis.fetch(url,options);
         }
+        if(restrictedBuild&&allowScopedComment){
+          const tenant=nativeCaseCommentPlan.tenant_id,detail="/api/cases/"+parameters.id;
+          const allowed=options.method==="POST"?nativeCaseCommentPlan.mode==="effect"&&url===detail+"/comments"&&
+              typeof nativeEffect==="string"&&nativeEffect.length>0&&options.headers?.["X-ISOC-Native-Effect"]===nativeEffect:
+            options.method==="GET"&&!("body" in options)&&!("headers" in options)&&
+            ["/auth/is_authenticated","/auth/getcurrentuser","/auth/build_hash","/api/tenants?fields=cust_name,cust_id",
+             "/api/tenants/"+tenant,detail,detail+"/alerts",detail+"/comments"].includes(url);
+          if(!allowed||location.origin!==origin||options.redirect!=="error"||options.credentials!=="same-origin")
+            throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
+          return globalThis.fetch(url,options);
+        }
         if(restrictedBuild&&options.method!=="GET")throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
         if(restrictedBuild&&(allowScopedAlert||ref||url.startsWith("/api/getRecord/"))){
           const tenant=parameters?.selected_tenant_id;
@@ -1995,13 +2006,21 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         Object.hasOwn(parameters??{},"selected_tenant_id")&&Object.hasOwn(parameters,"alert")&&
         (nativeCreationInspection===true&&nativePlan===true&&!nativeEffect||nativeCreation!==null)&&!nativeManualInspection&&
         !nativeManualEffect&&!nativeCaseCommentPlan&&!nativeAthReconcile;
+      // One exact effect: one comment that names an admitted analysis, on one Case of the
+      // selected tenant. A comment without that evidence, or an edit of one, stays closed.
+      const commentPolicy=apac?.scoped_case_comment;
+      const commentApproved=approvedReadBuild&&commentPolicy?.path==="/api/cases/{caseId}/comments"&&commentPolicy.method==="POST";
+      const allowScopedComment=commentApproved&&op.id==="case.comment.create"&&op.method==="POST"&&op.path==="/api/cases"&&
+        field==="trusted_binding"&&nativeCaseCommentPlan!==null&&/^[0-9a-f]{24}$/.test(parameters?.id)&&
+        Object.keys(parameters).length===2&&Object.hasOwn(parameters,"comment")&&
+        !nativePlan&&!nativeCreationInspection&&!nativeCreation&&!nativeManualInspection&&!nativeManualEffect&&!nativeAthReconcile;
       const readOnly=approvedReadBuild&&
-        !requiresAllEffects&&(op.method==="GET"||allowScopedAlert)&&op.id!=="connector.ad.test"&&
+        (!requiresAllEffects||requiresAllEffects==="case.comment"&&commentApproved)&&(op.method==="GET"||allowScopedAlert)&&op.id!=="connector.ad.test"&&
         !Object.hasOwn(parameters??{},"desired_active")&&!nativePlan&&!nativeEffect&&!nativeCreationInspection&&
         !nativeManualInspection&&!nativeManualEffect&&!nativeCaseCommentPlan&&!nativeAthReconcile;
       if(!unrestricted&&!approvedReadBuild)throw new Error("Unsupported product build");
-      if(approvedReadBuild&&!readOnly&&!allowScopedAth)throw new Error("OPERATION_UNAVAILABLE_ON_BUILD");
-      restrictedBuild=readOnly||allowScopedAth;
+      if(approvedReadBuild&&!readOnly&&!allowScopedAth&&!allowScopedComment)throw new Error("OPERATION_UNAVAILABLE_ON_BUILD");
+      restrictedBuild=readOnly||allowScopedAth||allowScopedComment;
       if(restrictedBuild&&allowScopedAlert&&(op.id==="case.detail"?
         !/^[0-9a-f]{24}$/.test(parameters.id):!recordRef(parameters.id,parameters.index,"ser")))
         return {status:"INVALID_INPUT"};
