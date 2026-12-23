@@ -118,6 +118,7 @@ test("APAC scoped GET binds case membership and verified original records and re
  t.after(()=>{globalThis.location=previous;});
  const tenant="tenant-a",id="a".repeat(24),index="aella-ser-2026.12.22-tenant-a",alert={id:"a",index};
  let phase="VERIFYING",build="72c8920",mutate=null,wireBody;
+ const refused={};
  const record="/api/getRecord/"+index+"/a",orig_index="aella-syslog-2026.12.22-tenant-a",orig_id="raw_1=";
  const raw="/api/getRecord/"+orig_index+"/"+orig_id,gets=[];
  const bodies={
@@ -141,6 +142,7 @@ test("APAC scoped GET binds case membership and verified original records and re
   if(path==="/auth/build_hash")return Response.json({data:build});
   gets.push(path);
   assert.ok(Object.hasOwn(bodies,path),path);
+  if(refused[path])return Response.json({error:{type:"security_exception"}},{status:refused[path]});
   return Response.json(bodies[path]);
  });
  // Inject faults immediately before the serialized evaluator's final fetch guard.
@@ -174,6 +176,22 @@ test("APAC scoped GET binds case membership and verified original records and re
    assert.ok(!JSON.stringify(source).includes("raw-body"));
    const evidence=()=>run(args[0],"internal.soc.selected_case_alerts",
      {id,include_source:true,offset:0,expected_revision:result.data.relation_revision});
+   // An original the product no longer serves leaves its Alert in the page, without a proof. The Alert itself is never optional.
+   for(const status of [403,404]){
+    refused[raw]=status;
+    const gap=await evidence();
+    assert.equal(gap.status,"OK",JSON.stringify(gap));
+    assert.equal(gap.data.associated_alerts.length,1);
+    assert.equal(gap.data.associated_alerts[0].source.orig_id,orig_id);
+    assert.ok(!Object.hasOwn(gap.data.associated_alerts[0],"original_record"));
+    delete refused[raw];refused[record]=status;
+    const lost=await evidence();
+    assert.deepEqual(lost,{status:status===403?"FORBIDDEN":"NOT_OBSERVED"});
+    delete refused[record];
+   }
+   refused[raw]=500;
+   assert.equal((await evidence()).status,"UPSTREAM_ERROR");
+   delete refused[raw];
    for(const path of [record,raw]){
     for(const [obj,key,bad] of [[bodies[path].data,"found",undefined],[bodies[path].data,"found",false],
       [bodies[path].data,"_id","other"],[bodies[path].data._source,"tenantid","tenant-b"],

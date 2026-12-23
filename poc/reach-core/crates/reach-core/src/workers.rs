@@ -372,6 +372,8 @@ pub(crate) struct LiveState {
     pub(crate) site: String,
     pub(crate) ready: bool,
     pub(crate) restored: bool,
+    /// The site refused this sign-in the last time a product operation needed it.
+    pub(crate) refused: bool,
     /// What the last restore of a saved sign-in came to when it did not bring the session back: the one-word
     /// reason and whether the saved sign-in was kept.
     pub(crate) restore_failure: Option<(String, bool)>,
@@ -410,6 +412,9 @@ struct Control {
     /// The session was restored from saved state and the person has not signed in since: the application's
     /// acceptance of it is not confirmed.
     restored: AtomicBool,
+    /// The site refused this sign-in for the last product operation, while the browser itself still counts as signed
+    /// in. The next accepted operation or a person's return of control clears it.
+    refused: AtomicBool,
     closed: AtomicBool,
     /// The person has the browser by the AI's asking (`take_control`), not for a first sign-in: handing it back
     /// proves no new sign-in, so a restored session stays unconfirmed.
@@ -446,6 +451,7 @@ impl Control {
         Self {
             ready: AtomicBool::new(ready),
             restored: AtomicBool::new(ready),
+            refused: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             handoff: AtomicBool::new(false),
             engaged: AtomicBool::new(false),
@@ -537,6 +543,7 @@ impl Control {
         if !self.handoff.swap(false, Ordering::AcqRel) {
             self.restored.store(false, Ordering::Release);
         }
+        self.refused.store(false, Ordering::Release);
         self.engaged.store(false, Ordering::Release);
         self.ready.store(true, Ordering::Release);
         self.touch();
@@ -1692,7 +1699,10 @@ impl Workers {
         if let (Some(native), PageOutcome::Done { body, .. } | PageOutcome::Bare(body)) =
             (native, &outcome)
         {
-            if body["status"] == "AUTH_REQUIRED" {
+            if body["status"] == "OK" {
+                control.refused.store(false, Ordering::Release);
+            } else if body["status"] == "AUTH_REQUIRED" {
+                control.refused.store(true, Ordering::Release);
                 crate::observe::event(
                     "native_sign_in_refused",
                     &[("operation", &native), ("page", &page)],
@@ -1737,6 +1747,7 @@ impl Workers {
                             .filter(|_| entry.control.phase() == Phase::HandedOver),
                         ready: entry.control.ready.load(Ordering::Acquire),
                         restored: entry.control.restored.load(Ordering::Acquire),
+                        refused: entry.control.refused.load(Ordering::Acquire),
                         restore_failure: entry.control.restore_failure.lock().unwrap().clone(),
                     },
                 )
@@ -1763,6 +1774,7 @@ impl Workers {
                         handoff_scope: None,
                         ready: false,
                         restored: false,
+                        refused: false,
                         restore_failure: None,
                     },
                 )
@@ -3730,11 +3742,13 @@ mod tests {
         // A hand-over is one trip: the next return is a person's own sign-in again.
         assert!(!control.handoff.load(Ordering::Acquire));
         control.ready.store(false, Ordering::Release);
+        control.refused.store(true, Ordering::Release);
         control.returned_to_ai();
         assert!(
             !control.restored.load(Ordering::Acquire),
             "a person who signed in replaces the restored state"
         );
+        assert!(!control.refused.load(Ordering::Acquire));
         // A worker that handed nothing over leaves the browser with the AI.
         assert!(control.claim_for_person());
         control.keep_for_ai();

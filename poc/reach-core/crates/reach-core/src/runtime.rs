@@ -1136,6 +1136,7 @@ mod tests {
             site: site.clone(),
             ready: true,
             restored: false,
+            refused: false,
             restore_failure: None,
         });
         let in_reach = run(

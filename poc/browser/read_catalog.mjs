@@ -4058,8 +4058,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               if(!recordRef(id,index,family))return {status:"UPSTREAM_ERROR"};
               const result=await read("/api/getRecord/"+index+"/"+id,262144,null,false,{id,index,family});
               if(!await sameIdentity()||result.status===401)return {status:"AUTH_REQUIRED"};
-              if(result.status===403)return {status:"FORBIDDEN"};
-              if(result.status===404)return {status:"NOT_OBSERVED"};
+              if(result.status===403)return {status:"FORBIDDEN",unreadable:true};
+              if(result.status===404)return {status:"NOT_OBSERVED",unreadable:true};
               const hit=result.body?.data,source=hit?._source;
               // The response _index is a backing index, not the requested alias.
               if(result.status!==200||hit?.found!==true||hit._id!==id)return {status:"UPSTREAM_ERROR"};
@@ -4068,7 +4068,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               return {status:"OK",source};
             };
             const alert=await getRecord(id,index,"ser");
-            if(alert.status!=="OK")return alert;
+            if(alert.status!=="OK")return {status:alert.status};
             row=alert.source;
             if(!Number.isSafeInteger(row.timestamp)||row.timestamp<0)return {status:"UPSTREAM_ERROR"};
             // Only the original families proven on this build are looked up. An index
@@ -4076,8 +4076,11 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             const family=/^aella-(syslog|adr|maltrace)-/.exec(row.orig_index)?.[1];
             if(selectedCase&&include_source&&(family||("orig_index" in row||"orig_id" in row)&&typeof row.orig_index!=="string")){
               const original=await getRecord(row.orig_id,row.orig_index,family);
-              if(original.status!=="OK")return original;
-              original_record={orig_index:row.orig_index,orig_id:row.orig_id,found:true,tenantid:tenant};
+              // An original the product no longer serves (retention, access) is missing evidence for one Alert, not a reason
+              // to refuse the Alerts of the page: the Alert keeps its locator and carries no proof. An original that was
+              // read and belongs elsewhere, or does not match, still refuses the page.
+              if(original.status==="OK")original_record={orig_index:row.orig_index,orig_id:row.orig_id,found:true,tenantid:tenant};
+              else if(original.unreadable!==true)return {status:original.status};
             }
           }else{
             const query={size:1,timeout:"2s",track_total_hits:false,_source:include_source?true:["tenantid","timestamp","score","severity"],

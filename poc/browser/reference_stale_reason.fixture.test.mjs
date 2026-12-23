@@ -5,6 +5,7 @@ import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
+import {browserOutcomeReason} from "../mcp/browser_outcome_reason.mjs";
 
 // Public-site E2E: "NAVER Observe -> FHD Capture -> Ref click = STALE_REFERENCE while Example.com stayed valid".
 // Real NAVER, driven in-process (30 refs at 0, 20 and 60 s after a capture), never reproduced it, so the cause has
@@ -134,4 +135,47 @@ test("a failed newer observation after a navigation says superseded, not documen
    assert.notEqual(found.status,"OK");
    stale(await ui.act_ref(action),"superseded");
  });
+});
+
+// The whole-page snapshot that re-checks a reference has a short limit. A busy page can miss it although the browser is
+// fine and nothing was sent, which used to read as BROWSER_UNAVAILABLE.
+const lateSnapshot=page=>{
+ page.ariaSnapshotJSON=async()=>{throw Object.assign(Error("page.ariaSnapshotJSON: Timeout 2000ms exceeded."),{name:"TimeoutError"});};
+};
+test("a page too busy for the re-check snapshot is acted on once through the proof of the element itself",{timeout:60000},async t=>{
+ await withPage(t,async({page,ui})=>{
+   const action=await observe(ui);
+   lateSnapshot(page);
+   const clicked=await ui.act_ref(action);
+   assert.equal(clicked.status,"OK",JSON.stringify(clicked));
+   assert.equal(await page.evaluate(()=>window.analysis),1);
+   assert.equal(await page.evaluate(()=>typeof window.other==="number"),false);
+ });
+ // The element proof is as strict as the snapshot: another element in its place is never clicked.
+ await withPage(t,async({page,ui})=>{
+   const action=await observe(ui);
+   lateSnapshot(page);
+   await page.evaluate(()=>{document.getElementById("tab-analysis").textContent="Delete";});
+   const refused=await ui.act_ref(action);
+   assert.equal(refused.status,"STALE_REFERENCE",JSON.stringify(refused));
+   assert.equal(await page.evaluate(()=>window.analysis),undefined);
+ });
+});
+test("without another proof a late re-check snapshot is refused as such, with nothing sent",{timeout:60000},async t=>{
+ await withPage(t,async({page,ui})=>{
+   const action=await observe(ui);
+   lateSnapshot(page);
+   assert.deepEqual(await ui.act_ref(action),{status:"OBSERVATION_FAILED",data:{reason:"snapshot_budget",effect:"none"}});
+   assert.equal(browserOutcomeReason("browser_act_ref","OBSERVATION_FAILED","snapshot_budget"),"snapshot_budget");
+   assert.equal(await page.evaluate(()=>window.analysis),undefined);
+ },{resolveMode:"snapshot"});
+});
+test("a failure after the input was sent is an unknown outcome, never an unavailable browser",{timeout:60000},async t=>{
+ const transfer={mark:()=>0,settle:async()=>{throw Error("the evidence could not be read");}};
+ await withPage(t,async({page,ui})=>{
+   const result=await ui.act_ref(await observe(ui));
+   assert.deepEqual(result,{status:"OUTCOME_UNVERIFIED",data:{reason:"result_unreadable",effect:"unknown"}});
+   assert.equal(browserOutcomeReason("browser_act_ref",result.status,result.data.reason),"result_unreadable");
+   assert.equal(await page.evaluate(()=>window.analysis),1);
+ },{transfer});
 });

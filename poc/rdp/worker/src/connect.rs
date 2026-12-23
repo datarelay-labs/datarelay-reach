@@ -245,6 +245,9 @@ mod tests {
         let leaf = CertificateDer::from_pem_file(directory.0.join("cert.pem")).unwrap();
         let key = PrivateKeyDer::from_pem_file(directory.0.join("key.pem")).unwrap();
         let pin = sha256_hex(leaf.as_ref());
+        // The fixture server uses the provider the worker itself is built with (IronRDP's TLS feature selects `ring`),
+        // which rustls marks deprecated only for its missing post-quantum key exchange.
+        #[allow(deprecated)]
         let config = ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(vec![leaf], key)

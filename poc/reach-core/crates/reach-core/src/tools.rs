@@ -21,6 +21,8 @@ const SITE_LIMIT: usize = 50;
 pub(crate) const ALIAS_LIMIT: usize = 300;
 const RESTORED_NOTE: &str = "Saved sign-in state was restored and no sign-in form appeared, but the application's acceptance is not confirmed. If the page shows a sign-in screen, call site_login with force.";
 
+const REFUSED_NOTE: &str = "The site refused this sign-in for the last product operation, although the browser is still open. Observe the page once. If it shows a sign-in screen or the operation is refused again, call site_login with force.";
+
 /// The tools this module answers; any other name is not a site tool.
 pub(crate) fn is_site_tool(name: &str) -> bool {
     matches!(
@@ -305,6 +307,10 @@ fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveS
         "page_ids": [],
     });
     match live {
+        Some(state) if state.ready && state.refused => {
+            record["auth_evidence"] = json!("refused_by_site");
+            record["auth_note"] = json!(REFUSED_NOTE);
+        }
         Some(state) if state.ready && state.restored => {
             record["auth_evidence"] = json!("restored_unverified");
             record["auth_note"] = json!(RESTORED_NOTE);
@@ -1439,6 +1445,7 @@ pub(crate) mod tests {
                 site: site.site_id.to_string(),
                 ready,
                 restored,
+                refused: false,
                 restore_failure: None,
             });
             self
@@ -1450,6 +1457,7 @@ pub(crate) mod tests {
                 site: site.site_id.to_string(),
                 ready,
                 restored: false,
+                refused: false,
                 restore_failure: None,
             });
             self
@@ -1515,6 +1523,7 @@ pub(crate) mod tests {
                         site: state.site.clone(),
                         ready: state.ready,
                         restored: state.restored,
+                        refused: state.refused,
                         restore_failure: state.restore_failure.clone(),
                     })
                     .collect()
@@ -1651,6 +1660,7 @@ pub(crate) mod tests {
                             site: id.to_owned(),
                             ready,
                             restored: ready,
+                            refused: false,
                             restore_failure: None,
                         });
                     }
@@ -1885,6 +1895,12 @@ pub(crate) mod tests {
         let listed = call(&signed, "site_list", json!({})).await;
         assert_eq!(listed["sites"][0]["auth_evidence"], "signed_in_by_user");
         assert!(listed["sites"][0].get("auth_note").is_none());
+        // A sign-in the site refused for a product operation is never listed as confirmed, whoever signed in.
+        signed.world.lock().unwrap().live.as_mut().unwrap().refused = true;
+        let listed = call(&signed, "site_list", json!({})).await;
+        assert_eq!(listed["sites"][0]["auth_state"], "ready");
+        assert_eq!(listed["sites"][0]["auth_evidence"], "refused_by_site");
+        assert_eq!(listed["sites"][0]["auth_note"], REFUSED_NOTE);
     }
 
     #[tokio::test]

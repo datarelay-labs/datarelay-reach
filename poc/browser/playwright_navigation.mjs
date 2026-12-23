@@ -466,6 +466,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return page.isClosed?.()?await onClosed():result;
     }catch{
       if(page.isClosed?.())return await onClosed();
+      // Once the input may have reached the page, a failure to read what came of it is an unknown outcome, never an
+      // answer that reads as if nothing happened.
+      if(!readOnly&&effectStarted&&await authorized())return {status:"OUTCOME_UNVERIFIED",data:{reason:"result_unreadable",effect:"unknown"}};
       return await authorized()?{status:"BROWSER_UNAVAILABLE"}:{status:"AUTH_REQUIRED"};
     }finally{stopWatchingPopups?.();busy.resolve();busy=null;busySince=null;busyKind=null;}
   }
