@@ -25,6 +25,7 @@ function world(t,{build="1d34e22e",origin=aio}={}){
   w.paths.push([options.method,url]);
   if(options.method==="POST"){
    w.posts.push({url,body:JSON.parse(options.body),headers:options.headers});
+   if(w.keep)w.rows.push({...w.posts.at(-1).body,id:"new-1",cust_id:tenant});
    if(w.status!==200)return Response.json({error:"x"},{status:w.status});
    const b=w.posts.at(-1).body;
    const saved={...b,id:"new-1",_id:"a".repeat(24),org_id:org,recipients:[],custom_sec_events:[alert.type],query_ids:["query-1"],
@@ -96,8 +97,19 @@ test("an accepted create without a logical ID is named by the one new row only",
  }
 });
 
-test("a rejected or unreadable create stays unknown and is sent once",async t=>{
- for(const status of [400,403,500]){
+test("a create the product refuses is told with its reason once there is still no ATH of that name",async t=>{
+ for(const status of [400,409,422]){
+  const w=world(t),plan=await w.plan();w.status=status;
+  assert.deepEqual(await w.create(plan),{status:"UPSTREAM_REFUSED",data:{reason:"x"}});
+  assert.equal(w.posts.length,1);
+  // The same answer with the ATH there after all is no refusal.
+  const other=world(t),again=await other.plan();other.status=status;other.keep=true;
+  assert.equal((await other.create(again)).status,"OUTCOME_UNKNOWN");
+ }
+});
+
+test("an unreadable create stays unknown and is sent once",async t=>{
+ for(const status of [403,500]){
   const w=world(t),plan=await w.plan();w.status=status;
   assert.equal((await w.create(plan)).status,"OUTCOME_UNKNOWN");
   assert.equal(w.posts.length,1);

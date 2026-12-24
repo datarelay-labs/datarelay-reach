@@ -3,7 +3,8 @@
 #
 #   deploy-core.sh SHA
 #
-# Follows the development deploy rules: it refuses to run while a client is connected or an E2E marker exists, backs
+# Follows the development deploy rules: it refuses to run while an E2E marker exists or while a restart would end a sign-in
+# that nothing brings back (and says whose), lets the calls under way finish before it stops the Core, backs
 # up /var/lib/isoc-mcp first (verified byte for byte), and keeps the OAuth grants, registered sites and saved sign-ins
 # by adopting them into the Core's own state directory (never writing to the legacy one). Production is never touched.
 #
@@ -38,6 +39,8 @@ BUILD_TARGET=${BUILD_TARGET:-/home/aella/cargo-target-release}
 PREBUILT_BINARY=${PREBUILT_BINARY:-}
 PREBUILT_WORKER=${PREBUILT_WORKER:-}
 WORKER_TARGET=${WORKER_TARGET:-/home/aella/cargo-target-rdp-worker}
+# The host that builds serves at the same time: the build takes what is left, and never more than half of the processors.
+BUILD_NICE=(nice -n 19 ionice -c 3 env "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-$((($(nproc) + 1) / 2))}")
 PHASE=prepare   # prepare -> switching -> done; only "switching" has something to undo
 MODE=initial    # initial (Node -> Core) or upgrade (Core -> newer Core)
 PREVIOUS_RELEASE=""
@@ -84,11 +87,13 @@ on_error() {
     recover "command failed at line $line"
   fi
   log "ERROR: command failed at line $line (nothing had been switched yet)" >&2
+  resume_core || true
 }
 on_signal() {
   if [[ $PHASE == switching ]]; then
     recover "interrupted"
   fi
+  resume_core || true
   exit 130
 }
 on_exit() {
@@ -97,6 +102,7 @@ on_exit() {
   if [[ $PHASE == switching && $RECOVERING == 0 ]]; then
     recover "stopped with status $status"
   fi
+  [[ $PHASE != prepare ]] || resume_core || true
 }
 trap on_exit EXIT
 trap 'on_error $LINENO' ERR
@@ -104,8 +110,12 @@ trap on_signal INT TERM HUP
 
 # ---- 1. Rules, baseline, lock --------------------------------------------------------------------------------------
 take_lock
+# A Core that can make room may have people connected to it: they wait a moment, and lose nothing. Anything else is only
+# replaced while nobody is there.
+ROOM=0
+if "$SYSTEMCTL" is-active --quiet "$CORE_UNIT" && can_drain; then ROOM=1; fi
 connections=$(port_connections)
-[[ $connections -eq 0 ]] || die "refusing: $connections connection(s) on port $PORT" 3
+[[ $ROOM == 1 || $connections -eq 0 ]] || die "refusing: $connections connection(s) on port $PORT" 3
 [[ ! -e $E2E_MARKER ]] || die "refusing: an E2E is in progress ($E2E_MARKER)" 3
 
 if "$SYSTEMCTL" is-active --quiet "$CORE_UNIT"; then
@@ -134,7 +144,7 @@ PIN=$(cat "$BUNDLE/WORKER.sha256")
 if [[ -n $PREBUILT_BINARY ]]; then
   install_owned -m 0755 "$PREBUILT_BINARY" "$BIN"
 else
-  (cd "$WORKTREE/poc/reach-core" && as_aella env CARGO_TARGET_DIR="$BUILD_TARGET" cargo build --release --locked --offline -p reach-core)
+  (cd "$WORKTREE/poc/reach-core" && as_aella "${BUILD_NICE[@]}" env CARGO_TARGET_DIR="$BUILD_TARGET" cargo build --release --locked --offline -p reach-core)
   install_owned -m 0755 "$BUILD_TARGET/release/reach-core" "$BIN.new"
   mv -f "$BIN.new" "$BIN"
 fi
@@ -149,7 +159,7 @@ if [[ -n $PREBUILT_WORKER || -z $PREBUILT_BINARY ]]; then
     install_owned -m 0755 "$PREBUILT_WORKER" "$RDP_WORKER"
   else
     [[ -n $WORKTREE ]] || die "a configured RDP worker needs a source build (or PREBUILT_WORKER)" 6
-    (cd "$WORKTREE/poc/rdp/worker" && as_aella env CARGO_TARGET_DIR="$WORKER_TARGET" cargo build --release --locked --offline)
+    (cd "$WORKTREE/poc/rdp/worker" && as_aella "${BUILD_NICE[@]}" env CARGO_TARGET_DIR="$WORKER_TARGET" cargo build --release --locked --offline)
     install_owned -m 0755 "$WORKER_TARGET/release/reach-rdp-worker" "$RDP_WORKER.new"
     mv -f "$RDP_WORKER.new" "$RDP_WORKER"
   fi
@@ -222,6 +232,7 @@ else
       chmod 0755 "$prior"
       git -C "$WORKTREE" archive "$prev" poc | tar -x -C "$prior"
       build_bundle "$prev" "$prior/poc"
+      rm -rf -- "$prior"
     fi
     old_pin=$(cat "$old_dir/WORKER.sha256")
     old_cfg=$CONFIG_DIR/legacy.json
@@ -243,7 +254,7 @@ fi
 # refusing on the first connection it sees; the guards themselves are unchanged: connections 0, no E2E, and no sign-in a restart
 # would lose (the count is read again here, because a person can sign in while the build runs).
 quiet_waited=0
-until [[ $(port_connections) -eq 0 && ! -e $E2E_MARKER ]]; do
+until [[ ($ROOM == 1 || $(port_connections) -eq 0) && ! -e $E2E_MARKER ]]; do
   [[ -e $E2E_MARKER ]] && die "refusing: an E2E started during preparation" 3
   ((quiet_waited >= SWITCH_QUIET_WAIT)) && die "refusing: a client stayed connected during preparation" 3
   sleep 1
@@ -251,8 +262,13 @@ until [[ $(port_connections) -eq 0 && ! -e $E2E_MARKER ]]; do
 done
 if [[ $MODE == upgrade ]]; then
   previous_ready || die "previous release cannot be restored" 6
+  # What is at risk is asked before anybody is made to wait, and again when nothing can change any more.
   check_session_risk
-  [[ $(port_connections) -eq 0 && ! -e $E2E_MARKER ]] || die "busy after verification" 3
+  if [[ $ROOM == 1 ]]; then
+    drain_core
+    check_session_risk
+  fi
+  [[ ($ROOM == 1 || $(port_connections) -eq 0) && ! -e $E2E_MARKER ]] || die "busy after verification" 3
 fi
 [[ $(digest "$NEW") == "$NEW_HASH" ]] || die "candidate config changed" 6
 if [[ $MODE == upgrade ]]; then
@@ -298,3 +314,4 @@ record_current "$SHA"
 PHASE=done
 trap - ERR
 log "reach-core $SHA is serving on $PORT (backup: $BACKUP); return to the Node gateway with rollback-core.sh"
+log "$(find "$BACKUPS" -maxdepth 1 -name 'reach-core-state-*' ! -name '*.manifest' | wc -l) copies of the state are kept in $BACKUPS; none is removed by itself"

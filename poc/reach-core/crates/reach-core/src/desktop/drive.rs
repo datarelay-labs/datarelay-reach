@@ -716,6 +716,17 @@ impl Manager {
         }
     }
 
+    /// Whose desktop sessions a restart would end, by the name of the target.
+    pub(crate) fn live_targets(&self) -> Vec<(String, String)> {
+        self.lock()
+            .sessions
+            .values()
+            .map(|entry| entry.session())
+            .filter(|session| session.state != "disconnected")
+            .map(|session| (session.member.clone(), session.alias.clone()))
+            .collect()
+    }
+
     /// How many desktop sessions are open or being opened (not disconnected). Each holds a Windows sign-in that no
     /// one saves, so a restart of the Core ends it and the person has to sign in again.
     pub(crate) fn live_count(&self) -> usize {

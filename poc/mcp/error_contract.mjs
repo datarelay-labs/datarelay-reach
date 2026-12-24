@@ -141,7 +141,7 @@ export const STATUS_CONTRACTS = Object.freeze({
   TARGET_UNCONFIRMED: notObserved,
   TENANT_UNCONFIRMED: denied,
   TRANSPORT_CLOSING: wait,
-  DEFINITION_UNSUPPORTED: contract("definition_unsupported", "never", "This object uses a part of the product that this operation does not change. Nothing was sent. Change it on the product's own page."),
+  DEFINITION_UNSUPPORTED: contract("definition_unsupported", "never", "This object is there, but it uses a part of the product that this operation does not support. Nothing was changed. Use the product's own page for it."),
   IN_USE: contract("in_use", "after_fix", "Something still uses this object, so it was not deleted. Remove that use first, then plan again."),
   UPSTREAM_REFUSED: contract("upstream_refused", "after_fix", "The product refused this request and the object is unchanged. Read product_message, then plan a corrected change."),
   MUST_BE_INACTIVE: contract("must_be_inactive", "after_fix", "Disable this ATH first, then plan the change again."),

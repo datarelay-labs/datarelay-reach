@@ -13,6 +13,8 @@ async function browserRead(input){
  const original=globalThis.fetch;
  const mode=input.nativePlan?"plan":input.nativeEffect?"execute":input.nativeCaseCommentPlan?.mode??"base";
  const key=[input.op.id,input.op.method,mode].join(" ");
+ // The branches are tested on their own here. That none of them sends without a mark has a test of its own.
+ input={unmarkedWrites:true,...input};
  if(buildVectors.has(key))return evaluateRead(input);
  try{
   globalThis.fetch=(url,options)=>{
@@ -414,7 +416,7 @@ test("recent event candidate sends only one fixed bounded native read query",asy
    active=false;assert.deepEqual(await browserRead(args),{status:"AUTH_REQUIRED"});assert.equal(calls,0);
    active=true;const ok=await browserRead(args);
    assert.deepEqual(ok,{status:"OK",data:{items:[{timestamp:window.gte,event_name:"Fixture event",score:42}],window_start:window.gte,window_end:window.lte,completeness:"unverified"}});
-   for(const [m,status] of [["denied","FORBIDDEN"],["timeout","UPSTREAM_ERROR"],["shard","UPSTREAM_ERROR"],["limit","LIMIT_EXCEEDED"],["out_of_range","UPSTREAM_ERROR"],["lost","AUTH_REQUIRED"]]){
+   for(const [m,status] of [["denied","FORBIDDEN"],["timeout","DEADLINE_REACHED"],["shard","UPSTREAM_ERROR"],["limit","LIMIT_EXCEEDED"],["out_of_range","UPSTREAM_ERROR"],["lost","AUTH_REQUIRED"]]){
      mode=m;assert.deepEqual(await browserRead(args),{status});
    }
    const count=calls;
@@ -2589,8 +2591,8 @@ test("saved query test uses native execution and returns scoped match evidence o
    assert.throws(()=>operation("query.saved.test"));
    for(const [scenario,status,count] of [["ok","OK",1],["zero","OK",1],["denied","FORBIDDEN",1],["lost","AUTH_REQUIRED",1],
      ["partial","UPSTREAM_ERROR",1],["wrong-row","FORBIDDEN",1],["outside-window","UPSTREAM_ERROR",1],
-     ["missing","NOT_OBSERVED",0],["unsupported","NOT_OBSERVED",0],["cross-tenant","FORBIDDEN",0],
-     ["extra-group","NOT_OBSERVED",0],["extra-branch","NOT_OBSERVED",0],["extra-leaf","NOT_OBSERVED",0],
+     ["missing","NOT_OBSERVED",0],["unsupported","DEFINITION_UNSUPPORTED",0],["cross-tenant","FORBIDDEN",0],
+     ["extra-group","DEFINITION_UNSUPPORTED",0],["extra-branch","DEFINITION_UNSUPPORTED",0],["extra-leaf","DEFINITION_UNSUPPORTED",0],
      ["changed-condition","NOT_OBSERVED",1],["changed-source","NOT_OBSERVED",1],["post-denied","FORBIDDEN",1],
      ["post-missing","NOT_OBSERVED",1],["post-foreign","FORBIDDEN",1],["post-reordered","OK",1]]){
      reset(scenario);
@@ -3888,8 +3890,8 @@ test("ATH preview evaluates only the saved query and hit threshold through the n
    const invoke=()=>bindNativeIdentity(proof,identity.name).inspectInventoryCandidate("ath.query.preview",parameters);
    for(const [scenario,status,count,total] of [
      ["ok","OK",1,3],["below","OK",1,1],["none","OK",1,0],["foreign","FORBIDDEN",0],["group","FORBIDDEN",0],
-     ["missing","NOT_OBSERVED",0],["unsupported","NOT_OBSERVED",0],["foreign-query","FORBIDDEN",0],
-     ["changed","NOT_OBSERVED",1],["query-changed","NOT_OBSERVED",1],["query-extra","NOT_OBSERVED",0],
+     ["missing","NOT_OBSERVED",0],["unsupported","DEFINITION_UNSUPPORTED",0],["foreign-query","FORBIDDEN",0],
+     ["changed","NOT_OBSERVED",1],["query-changed","NOT_OBSERVED",1],["query-extra","DEFINITION_UNSUPPORTED",0],
      ["denied","FORBIDDEN",1],["wrong-hit","FORBIDDEN",1]
    ]){
      mode=scenario;
@@ -5866,7 +5868,7 @@ test("structured event counts use fixed tenant-scoped minute buckets and bounded
    const page={url:()=>origin,evaluate:evaluateFixture};
    assert.throws(()=>operation("event.count_by_minute"));
    for(const [scenario,status] of [["success","OK"],["empty","OK"],["deny","FORBIDDEN"],["lost","AUTH_REQUIRED"],
-     ...["duplicate","out-of-order","unaligned","out-of-window","unsafe-count","timeout","shards"].map(name=>[name,"UPSTREAM_ERROR"])]){
+     ...["duplicate","out-of-order","unaligned","out-of-window","unsafe-count","shards"].map(name=>[name,"UPSTREAM_ERROR"]),["timeout","DEADLINE_REACHED"]]){
      [mode,calls]=[scenario,0];
      const proof=bindNativeIdentity(createReadProof(page,origin),identity.name);
      const items=scenario==="empty"?[]:[{minute_start:minute,event_count:3},{minute_start:minute+120000,event_count:2}];
@@ -7664,7 +7666,9 @@ test("selected actionful ATH exposes bounded structure without treating it as an
    interval_minutes:5,calculation_count:0,condition_count:1,action_count:1,email_action_count:1,action_condition_count:1,total_hits_gte:[2],semantics:"unverified"});
   assert.equal(JSON.stringify(result).includes("not returned"),false);
   large=380000;const larger=await run();assert.deepEqual(larger,result);
-  large=1048576;assert.deepEqual(await run(),{status:"LIMIT_EXCEEDED"});
+  // The definitions of the other tenants do not decide whether this one can be read, up to what a page may hold.
+  large=3000000;assert.deepEqual(await run(),result);
+  large=16777216;assert.deepEqual(await run(),{status:"LIMIT_EXCEEDED"});
   large=0;row.conf=JSON.stringify({actions:{a:{webhook:{secret:"not returned"}},b:{universal_webhook:{body:"not returned"}}}});
   const webhooks=await run();assert.equal(webhooks.status,"OK");
   assert.deepEqual(webhooks.data.definition.configuration_evidence,{layout:"shared_webhook_actions",action_count:2,webhook_action_count:1,universal_webhook_action_count:1,semantics:"unverified"});
@@ -7707,7 +7711,7 @@ test("selected lifecycle compares embedded saved-query condition trees without g
  const tree={modifier:"or",conditions:[{modifier:"and",conditions:[{field:"event_name",type:"string",op:"==",value:["fixture"],caseSensitive:false}]}]};
  const conf={input:{search:{reference:qid,query_builder:{conditions:tree}}},condition:{always:{}},actions:{},metadata:{}};
  const row={_id:id,id:logical,name:logical,cust_id:"all-tenants",default:true,active:false,tenants:["all-tenants"],tenant_grps:[],per_tenant:false,query_ids:[qid],conf:JSON.stringify(conf)};
- let query={id:qid,name:"Shared Query",cust_id:"all-tenants",org_id:"org-a",type:"query",conditions:structuredClone(tree)},reads=0,drift=false,initializedOnly=false,outcomeMode="";
+ let query={id:qid,name:"Shared Query",cust_id:"all-tenants",org_id:"org-a",type:"query",conditions:structuredClone(tree)},reads=0,drift=false,initializedOnly=false,outcomeMode="",longHistory=false,foreignRun=false;
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;
  const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json"}});
  globalThis.location={origin};
@@ -7726,7 +7730,13 @@ test("selected lifecycle compares embedded saved-query condition trees without g
      metrics:{hits:outcomeMode==="positive_counters"?2:0,emitted_events:["contradiction","positive_counters"].includes(outcomeMode)?1:0,duration_ms:1237},
      stages:{schedule:{summary:{status:"success"}},check:{summary:{status:"success"}},input:{summary:{status:"success"}},condition:{summary:{status:"skipped"}},
        ...(outcomeMode==="positive_counters"?{}:{post:{overall_state:"skipped",skip_reason:"no_hits",execution_summary:{completion_status:"completed"}}})}};
-   return reply({data:{run_history:initializedOnly||outcomeMode?[h]:[]}});
+   if(longHistory){
+    delete h.org_id;
+    h.history=Array.from({length:1200},(_,i)=>({track_rule_id:logical,track_rule_name:logical,...(foreignRun&&i===1199?{org_id:"org-b"}:{}),run_type:"scheduled",
+     run_id:"run-"+i,config_hash:"opaque",start_ts:i+1,end_ts:i+1,stages:{check:{summary:{status:"success"}}}}));
+   }
+   // Every ATH of the tenant has a row of its own.
+   return reply({data:{run_history:[...(initializedOnly||outcomeMode||longHistory?[h]:[]),...Array.from({length:longHistory?1100:0},(_,i)=>({track_rule_id:"other-"+i}))]}});
   }
   assert.equal(url,"/api/queries/"+qid);reads++;
   if(drift&&reads===2){const changed=structuredClone(query);changed.conditions.conditions[0].conditions[0].caseSensitive=true;return reply({data:changed});}
@@ -7745,7 +7755,18 @@ test("selected lifecycle compares embedded saved-query condition trees without g
   outcomeMode="no_hits";const observed=await run();assert.equal(observed.status,"OK");
   assert.deepEqual(observed.data.history.runs[0].outcome_evidence,{hits:0,emitted_events:0,duration_ms:1237,terminal_skip:"no_hits"});
   assert.equal(observed.data.history.attribution,"unverified");
-  outcomeMode="contradiction";assert.equal((await run()).status,"UPSTREAM_ERROR");
+  outcomeMode="contradiction";
+  // One run in a form nobody reviewed is counted and not told. The rest of the ATH is.
+  const odd=await run();assert.equal(odd.status,"OK",JSON.stringify(odd));
+  assert.deepEqual(odd.data.history,{state:"observed",scope:"shared",runs:[],omitted:{older:0,unrecognized:1},attribution:"unverified",completeness:"unverified"});
+  outcomeMode="";longHistory=true;
+  // An ATH with a long life: the latest runs, and how many there were before them. An organization the product leaves out
+  // refuses nothing, another one does.
+  const long=await run();assert.equal(long.status,"OK",JSON.stringify(long));
+  assert.equal(long.data.history.runs.length,32);
+  assert.deepEqual(long.data.history.omitted,{older:1168,unrecognized:0});
+  assert.equal(Math.min(...long.data.history.runs.map(run=>run.start_ts)),1169);
+  foreignRun=true;assert.equal((await run()).status,"FORBIDDEN");foreignRun=longHistory=false;
   outcomeMode="positive_counters";const counters=await run();assert.equal(counters.status,"OK");
   assert.deepEqual(counters.data.history.runs[0].outcome_evidence,{hits:2,emitted_events:1,duration_ms:1237});
   assert.equal(counters.data.history.attribution,"unverified");outcomeMode="";
@@ -7754,6 +7775,31 @@ test("selected lifecycle compares embedded saved-query condition trees without g
   assert.notEqual(different.data.queries[0].embedded_conditions.embedded_sha256,different.data.queries[0].embedded_conditions.saved_sha256);
   query.conditions=structuredClone(tree);reads=0;drift=true;assert.equal((await run()).status,"REVISION_CHANGED");
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
+});
+
+test("the definitions of the whole organization are asked for once per look, and not once per ATH",async t=>{
+ const origin="https://fixture.invalid",identity={name:"fixture",user_id:"u1",user_role:"root",org_id:"org-a"},previous=globalThis.location;
+ globalThis.location={origin};t.after(()=>{globalThis.location=previous;});
+ const rows=Array.from({length:12},(_,i)=>({_id:String(i).padStart(24,"a"),id:"ATH "+i,name:"ATH "+i,cust_id:"tenant-a",org_id:"org-a",active:false,
+  tenants:["tenant-a"],tenant_grps:[],per_tenant:false})),asked=[];
+ t.mock.method(globalThis,"fetch",async url=>{
+  asked.push(url);
+  return Response.json(url==="/auth/build_hash"?{data:"1d34e22e"}:url==="/auth/is_authenticated"?{isAuthenticated:true}:url==="/auth/getcurrentuser"?{data:identity}:
+   url.startsWith("/api/tenants")?{data:[{cust_id:"tenant-a",cust_name:"Lab"}]}:url==="/api/alert_watchers"?{data:rows}:
+   {data:rows.find(row=>url==="/api/alert_watchers/"+encodeURIComponent(row.id))});
+ });
+ const callWindow={answers:new Map(),round:0},count=path=>asked.filter(url=>url===path).length;
+ const look=()=>Promise.all(rows.map(row=>browserRead({origin,op:{id:"alert.watcher.detail",path:"/api/alert_watchers",method:"GET"},field:"trusted_binding",
+  expected:identity.name,denial:false,approvedBuilds,binding:createHash("sha256").update(JSON.stringify(["u1","fixture","root","org-a",null])).digest("hex"),
+  strictAthInventory:true,parameters:{id:row._id,selected_tenant_id:"tenant-a"},callWindow})));
+ for(const answer of await look())assert.equal(answer.status,"OK",JSON.stringify(answer));
+ assert.equal(count("/api/alert_watchers"),1);
+ // The second look is a new one.
+ callWindow.round++;
+ for(const answer of await look())assert.equal(answer.status,"OK",JSON.stringify(answer));
+ assert.equal(count("/api/alert_watchers"),2);
+ for(const path of ["/auth/build_hash","/auth/is_authenticated","/auth/getcurrentuser","/api/tenants?fields=cust_name,cust_id"])assert.equal(count(path),1,path);
+ assert.equal(asked.filter(url=>url.startsWith("/api/alert_watchers/")).length,24);
 });
 
 test("selected alert source reads exact tenant document and preserves nested native JSON",async()=>{
@@ -7766,7 +7812,7 @@ test("selected alert source reads exact tenant document and preserves nested nat
   if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
   if(url==="/auth/is_authenticated")return reply({isAuthenticated:true});
   if(url==="/auth/getcurrentuser")return reply({data:identity});
-  if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[{cust_id:"tenant-a",cust_name:"Lab"}]});
+  if(url==="/api/tenants?fields=cust_name,cust_id")return reply({data:[...Array.from({length:300},(_,i)=>({cust_id:"t"+i,cust_name:"T"+i})),{cust_id:"tenant-a",cust_name:"Lab"}]});
   if(url==="/api/tenants/tenant-a"){
    owners++;assert.equal(options.method,"GET");
    if(mode==="owner-denied")return reply({},403);
@@ -7796,6 +7842,18 @@ test("selected alert source reads exact tenant document and preserves nested nat
  }finally{globalThis.fetch=oldFetch;if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;}
 });
 
+test("every request of the page function goes through the one gate that asks for the mark of a change",()=>{
+ const source=String(evaluateRead);
+ // One name, bound to the gate, and nothing beside it that sends.
+ const gate=source.slice(source.indexOf("const fetch="),source.indexOf("const known=callWindow"));
+ assert.equal(source.match(/const fetch=/gu).length,1);
+ assert.equal(source.match(/globalThis\.fetch\(/gu).length,gate.match(/globalThis\.fetch\(/gu).length);
+ assert.doesNotMatch(source,/window\.fetch|self\.fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource|\.submit\(/u);
+ assert.ok(gate.indexOf("Native write unavailable")<gate.indexOf("globalThis.fetch("));
+ // Without its mark a change is refused in every branch, because no branch says that it may do without.
+ assert.equal(source.match(/unmarkedWrites/gu).length,2);
+});
+
 test("catalog rejects a mismatched build before any identity request",async t=>{
  const origin="https://fixture.invalid",previous=globalThis.location,paths=[];
  globalThis.location={origin};
@@ -7822,7 +7880,7 @@ test("APAC checks every captured AIO operation before authentication",async t=>{
   paths.length=0;
   const denied=input.op.method!=="GET"||input.op.id==="connector.ad.test"||
     Object.hasOwn(input.parameters??{},"desired_active");
-  const result=evaluateRead({...input,origin});
+  const result=evaluateRead({...input,origin,approvedBuilds});
   if(denied)await assert.rejects(result,{message:"OPERATION_UNAVAILABLE_ON_BUILD"},key);
   else await result;
   assert.deepEqual(paths,denied?["/auth/build_hash"]:["/auth/build_hash","/auth/is_authenticated"],key);

@@ -1342,6 +1342,24 @@ impl Core {
                 name: name.to_owned(),
                 data: data.clone(),
             }),
+            // Which product build a site runs, by the digest of its hash, and how it stands. Nothing else is taken along.
+            "native_build" => {
+                let build = data["build_sha256"].as_str().filter(|value| {
+                    value.len() == 64
+                        && value
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                });
+                let standing = ["unapproved", "candidate", "approved"]
+                    .into_iter()
+                    .find(|word| data["standing"] == *word);
+                if let (Some(build), Some(standing)) = (build, standing) {
+                    self.push_event(Event {
+                        name: name.to_owned(),
+                        data: json!({"build_sha256": build, "standing": standing}),
+                    });
+                }
+            }
             // Advisory only. Only a fixed vocabulary leaves the worker: a few short lowercase words (what was refused, why,
             // at which stage) and counters. Nothing else it sends is forwarded.
             "diagnostic" => self.push_event(Event {

@@ -43,7 +43,7 @@ A release is a git SHA. `deploy.sh SHA` builds it in a separate worktree and ins
 
 ## 4. Install and upgrade
 
-1. The development rules: no client connected on the Core port and no E2E marker; the script refuses otherwise (retry when a transient connection ends). A deploy ends every session; Browser sign-ins come back from the saved sign-in when the upstream application session is still valid, RDP desktops must be signed in again.
+1. The development rules: no E2E marker. Connected clients wait a moment ("A restart, an upgrade, and the people who are connected"). Browser sign-ins come back from the saved sign-in when the upstream application session is still valid, RDP desktops must be signed in again.
    During upgrades the script checks HTTP 200 and valid session counters before preparation and again before switching. Missing or contradictory counts, an open or opening desktop, a human holding a browser or an unsaved sign-in block a normal upgrade. Investigate failed probes. For delegated dev work also confirm no active user task or login, including saved sessions, and never set `ALLOW_SESSION_LOSS`.
 2. `deploy.sh SHA` as root: builds, writes the configuration, runs `check-config`, makes a verified backup of the Core state (the first run adopts the Node gateway's state by copy and never writes to it), switches the service, waits for readiness and a stability window. On failure the scripts verify the previous set against current state before restoring it. For a manual Core rollback use `rollback-core.sh --previous-release`.
 3. Check `systemctl is-active reach-core-dev`, `/health` and the journal line `reach-core <sha> is serving`; after a restart the journal says `evidence_restored kept=N discarded=M`.
@@ -110,11 +110,54 @@ member's connections and Works. A member ends single browsers on the Sign-ins pa
 2026-12-24 asks every member to sign in to the portal once, because those builds kept sign-ins in memory only. AI
 connections, Works and saved target sign-ins are not affected by that.
 
+### Product builds
+
+The Native API of a product is used only on builds somebody checked. A build is named by the SHA-256 of what the product
+answers at `/auth/build_hash`; the address it runs at is a property of the approval, never a condition in the code. The
+approvals of a release come with it (`poc/browser/build_approvals.json`). A deployment adds its own without a release, in
+the file `native_builds_file` of the configuration names (owner-only, mode 0600). An unknown build is refused as
+`UNSUPPORTED_BUILD`, and the answer and the journal (`native_build`: `site`, `build_sha256`, `standing`) say which it is.
+
+When a product was updated:
+
+```sh
+reach-core native-builds /etc/reach-core/core.json list
+# 1. Read only. Nothing can be planned or written on a candidate.
+reach-core native-builds /etc/reach-core/core.json candidate BUILD_SHA256 https://product.example "8.0.1 (lab)"
+systemctl reload reach-core-dev        # native_builds_reloaded; a browser opened from now on knows it
+# 2. In a Work on that product: soc.case.list, soc.case.inventory, soc.case.evidence, soc.alert.detail. Every answer is
+#    checked field by field; `list` shows which of them the build has answered.
+# 3. Name what may be done there: alert.read, ath.create, case.comment, case.tags, alert.status, alert.tag.
+reach-core native-builds /etc/reach-core/core.json approve BUILD_SHA256 https://product.example alert.read case.comment
+systemctl reload reach-core-dev
+```
+
+`approve` refuses a build that has not answered all four reads. A write that was approved is still tried on an approved
+test tenant before anybody relies on it. `withdraw` takes a build out again, one that a release approved too. No command
+lifts the fixed list of requests a build may receive, and no approval can.
+
+### A restart, an upgrade, and the people who are connected
+
+`deploy-core.sh` and `rollback-core.sh --previous-release` do not wait for nobody to be there. They
+
+1. read `/run/reach-core/restart.json` and `/health`, and refuse with exit 3 when a restart would end something that
+   nothing brings back. The output names it: the member, the site or desktop, and what it is (a person signing in or holding
+   the browser, a sign-in that could not be saved, a desktop session, because a Windows sign-in is never saved);
+2. ask the Core for room (SIGUSR1). It answers new calls with `TRANSPORT_CLOSING` and `retry_after_ms`, opens no new
+   sign-in, finishes the calls under way and saves the sign-ins that were not saved yet. SIGUSR2 takes it back;
+3. wait up to `DRAIN_WAIT` seconds (150) until no call and no save is left, and ask once more what would be lost. When a
+   call does not end or somebody began to sign in meanwhile, the Core takes calls again and nothing was changed;
+4. stop, replace and start the Core. AI connections, Works and saved sign-ins are taken over; an open page is opened anew.
+
+`ALLOW_SESSION_LOSS=1` accepts the loss that was named. A Core from before 2026-12-24 cannot make room (`/health` has no
+`draining`): it is replaced only while no client is connected, as before.
+
 ## 9. Incident response and rollback
 
 | Situation | Action |
 |---|---|
-| Upgrade fails readiness or stability | The script restores the previous release itself; read its output and the journal |
+| Upgrade fails readiness or stability | The script restores the previous release itself, with its unit file; read its output and the journal |
+| `refusing: still under way after 150 s` | A call does not end. The Core serves on. The journal names the call; run the deploy again later |
 | Return to the Node gateway | `rollback-core.sh` as root: stops the Core, verifies the legacy state is untouched, backs up what the Core changed, starts the Node gateway, deletes nothing; sign-ins or grants made while the Core served must be made again |
 | Service does not start | `check-config` output; key file mode or path; state directory owner |
 | Evidence missing after a start | Journal `evidence_discarded` reasons; a wrong or replaced key file; a restore from the wrong backup; the 24 h lifetime |

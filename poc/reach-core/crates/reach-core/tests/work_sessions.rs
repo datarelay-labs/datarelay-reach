@@ -112,6 +112,8 @@ fn start_core(config: &Path, log: &Option<std::path::PathBuf>) -> (Process, Sock
 fn start(program: &Path, config: &Path, log: &Option<std::path::PathBuf>) -> (Process, SocketAddr) {
     let mut command = Command::new(program);
     command.arg(config).stdout(Stdio::piped());
+    // Where systemd would let it keep its report of what a restart ends.
+    command.env("RUNTIME_DIRECTORY", config.parent().unwrap());
     if let Some(log) = log {
         let file = fs::OpenOptions::new()
             .create(true)
@@ -293,6 +295,10 @@ impl World {
             .env("REACH_INVITATION", INVITATION)
             .env("REACH_SITE_ID", &self.site_id)
             .env("REACH_FIXTURE_ORIGIN", &self.fixture_origin)
+            .env(
+                "REACH_RESTART_REPORT",
+                self.config.with_file_name("restart.json"),
+            )
             .env(
                 "REACH_CORE_PID",
                 self.core.as_ref().map_or(0, |core| core.0.id()).to_string(),

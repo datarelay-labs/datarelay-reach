@@ -20,9 +20,9 @@ async function withPublicBrowser(body){
   const leave=landPublicFixture();
   const sockets=new Set(),bindings=new Set();
   let first,second;
-  // The slow document is held for a fixed time and records when it finished. The stalled one is held until the test lets it go,
-  // so what the action reports about it never depends on how fast this machine is.
-  const marks={slowEnded:null};
+  // Both late documents are held until the test lets them go, so what an action reports about them never depends on how fast
+  // this machine is.
+  let releaseSlow;const slowGate=new Promise(resolve=>{releaseSlow=resolve;});
   let releaseStalled;const stalledGate=new Promise(resolve=>{releaseStalled=resolve;});
   const page=(title,markup="")=>"<!doctype html><meta charset=utf-8><title>"+title+"</title><h1>"+title+"</h1>"+markup;
   const server=http.createServer((request,response)=>{
@@ -30,7 +30,7 @@ async function withPublicBrowser(body){
     const path=new URL(request.url,"http://x").pathname;
     // Headers and the start of the document arrive at once, the rest of the document late: a page that has opened and is
     // still loading. A stalled page sends nothing for a while: the browser has not committed to it yet.
-    if(path==="/slow"){response.write("<!doctype html><meta charset=utf-8><title>Slow child</title>");setTimeout(()=>{marks.slowEnded=Date.now();response.end("<h1>Slow child</h1>");},2500);return;}
+    if(path==="/slow"){response.write("<!doctype html><meta charset=utf-8><title>Slow child</title>");slowGate.then(()=>response.end("<h1>Slow child</h1>"));return;}
     if(path==="/stalled"){stalledGate.then(()=>response.end(page("Stalled child")));return;}
     // The headers of a late page arrive after the click has already been answered by a quick settle.
     if(path==="/late"){setTimeout(()=>response.end(page("Late child")),1000);return;}
@@ -70,9 +70,9 @@ async function withPublicBrowser(body){
     assert.equal(seen.status,"OK",JSON.stringify(seen).slice(0,300));
     return call("browser_act_ref",{kind:"click",page_id,ref:seen.data.items[0].ref,revision:seen.data.revision});
   };
-  try{await body({call,opener,act,first,second,marks,releaseStalled});}
+  try{await body({call,opener,act,first,second,releaseSlow,releaseStalled});}
   finally{
-    releaseStalled();
+    releaseSlow();releaseStalled();
     await Promise.allSettled([mcp.server.close(),workspace.close()]);
     await Promise.allSettled([...bindings].map(binding=>binding.dispose()));
     for(const socket of sockets)socket.destroy();
@@ -102,19 +102,17 @@ test("P1 popup a link that opens a tab reports the new page, confirmed, and the 
 });
 
 test("P1 popup a page that is still loading says so, and one the browser has not committed to yet is never invented",{timeout:90000},async()=>{
-  await withPublicBrowser(async({call,opener,act,marks,releaseStalled})=>{
+  await withPublicBrowser(async({call,opener,act,releaseSlow,releaseStalled})=>{
     const page_id=await opener();
     const clicked=await act(page_id,"link","Open slow");
-    const returnedAt=Date.now();
+    // The document cannot end before the test lets it go, below: an action that waited for the load would not have answered OK.
     assert.equal(clicked.status,"OK",JSON.stringify(clicked).slice(0,400));
     const [entry]=clicked.data.opened_pages??[];
     assert.ok(entry,JSON.stringify(clicked.data).slice(0,400));
     assert.equal(entry.page_id,clicked.data.page_ids[0]);
     assert.equal(entry.loading,true);
     assert.equal(entry.title,undefined,"no title is reported for a document that cannot be read yet");
-    // Ordered against the server's own record of when the document finished, not against a stopwatch that also counts the
-    // observation before the click: an action that waited for the load would only return after the document had ended.
-    assert.ok(marks.slowEnded===null||returnedAt<marks.slowEnded,"the action does not wait for a slow popup to finish loading");
+    releaseSlow();
 
     const stalled=await act(page_id,"link","Open stalled");
     assert.equal(stalled.status,"OK",JSON.stringify(stalled).slice(0,400));

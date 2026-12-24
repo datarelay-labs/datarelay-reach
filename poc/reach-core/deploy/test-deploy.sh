@@ -163,6 +163,8 @@ case $path in
   /native-login/member/) body='<html></html>' ;;
   /health) if [[ $who == core && ! -e $S/core_unhealthy ]]; then
       if [[ -e $S/sessions ]]; then body="{\"status\":\"ok\",\"sessions\":$(cat "$S/sessions")}"; else body='{"status":"ok","sessions":{"with_person":0,"signed_in":0,"saved":0,"desktops":0}}'; fi
+      # A Core that can make room for a restart says whether it is doing so.
+      if [[ -e $T/roomy ]]; then body="{\"draining\":$([[ -e $S/draining ]] && echo true || echo false),${body#\{}"; fi
     else status=404; fi ;;
 esac
 if [[ $who == node && -e $S/node_unready && $path == /.well-known/oauth-protected-resource ]]; then status=503; fi
@@ -181,6 +183,21 @@ else
   [[ -e $T/connections ]] && cat "$T/connections"
 fi
 exit 0
+EOF
+  # What the Core does when it is asked for room: it takes no more calls, and its report counts down what is under way.
+  cat >"$T/bin/signal" <<'EOF'
+#!/bin/bash
+S=$T/sys
+echo "$1 $2" >>"$S/signals"
+if [[ $1 == -USR1 ]]; then
+  touch "$S/draining"
+  [[ ! -e $T/loss_while_draining ]] || cp "$T/loss_while_draining" "$S/sessions"
+  report() { printf '{"pid":4242,"draining":true,"calls":%s,"saving":0,"losses":%s}' "$1" "$(cat "$T/losses" 2>/dev/null || echo '[]')" >"$T/restart.json.next"; mv "$T/restart.json.next" "$T/restart.json"; }
+  report 1
+  [[ -e $T/stuck ]] || (sleep 1; report 0) >/dev/null 2>&1 &
+else
+  rm -f "$S/draining"
+fi
 EOF
   cat >"$T/bin/journalctl" <<'EOF'
 #!/bin/bash
@@ -220,6 +237,7 @@ run_deploy() { # SHA [binary]
     export PATH="$T/bin:$PATH" SYSTEMCTL=systemctl CURL=curl SS=ss JOURNALCTL=journalctl
     export PORT=18999 LEGACY=$T/legacy CORE_STATE=$T/core-state CONFIG_DIR=$T/etc RELEASE_DIR=$T/rel
     export BACKUPS=$T/bk E2E_MARKER=$T/e2e LOCK_FILE=$T/lock UNIT_DIR=$T/units INSTALL_OWNER= RUN_AS=
+    export SIGNAL=signal DRAIN_WAIT=3 RESTART_REPORT=$T/restart.json
     export READY_TIMEOUT=3 STABLE_SECONDS=2 STOP_TIMEOUT=3 PREBUILT_BINARY=${2:-$T/release-good} PREBUILT_WORKER=$WORKER_FILE
     export RELEASE_DIR REV=$1
     bash "$HERE/deploy-core.sh" "$1"
@@ -231,6 +249,7 @@ run_rollback() {
     export PATH="$T/bin:$PATH" SYSTEMCTL=systemctl CURL=curl SS=ss JOURNALCTL=journalctl
     export PORT=18999 LEGACY=$T/legacy CORE_STATE=$T/core-state CONFIG_DIR=$T/etc RELEASE_DIR=$T/rel
     export BACKUPS=$T/bk E2E_MARKER=$T/e2e LOCK_FILE=$T/lock UNIT_DIR=$T/units INSTALL_OWNER=
+    export SIGNAL=signal DRAIN_WAIT=3 RESTART_REPORT=$T/restart.json
     export READY_TIMEOUT=3 STABLE_SECONDS=2 STOP_TIMEOUT=3
     bash "$HERE/rollback-core.sh" "$@"
   ) >"$T/out" 2>&1
@@ -241,6 +260,7 @@ run_provision() {
     export PATH="$T/bin:$PATH" SYSTEMCTL=systemctl CURL=curl SS=ss JOURNALCTL=journalctl
     export PORT=18999 LEGACY=$T/legacy CORE_STATE=$T/core-state CONFIG_DIR=$T/etc RELEASE_DIR=$T/rel
     export BACKUPS=$T/bk E2E_MARKER=$T/e2e LOCK_FILE=$T/lock UNIT_DIR=$T/units INSTALL_OWNER=
+    export SIGNAL=signal DRAIN_WAIT=3 RESTART_REPORT=$T/restart.json
     export READY_TIMEOUT=3 STABLE_SECONDS=2 STOP_TIMEOUT=3
     bash "$HERE/provision-native-history.sh" "$@"
   ) >"$T/out" 2>&1
@@ -361,6 +381,58 @@ echo '{"desktops":0,"signed_in":3,"saved":3,"with_person":0}' >"$S/sessions"
 run_deploy $SHA2
 ok "every sign-in saved and no desktop open: the upgrade goes ahead" is "$RC" 0
 rm -f "$S/sessions"
+
+echo "== an upgrade makes room instead of waiting for nobody"
+signals() { [[ $(cut -d' ' -f1 "$S/signals" 2>/dev/null | tr '\n' ' ') == "$1" ]]; }
+serving() { [[ $(readlink "$T/rel/reach-core") == "$T/rel/reach-core.$1" && -e $S/active.reach-core-dev.service ]]; }
+connected() { echo "ESTAB 0 0 127.0.0.1:18999 127.0.0.1:5555" >"$T/connections"; }
+setup
+run_deploy $SHA1
+connected
+run_deploy $SHA2
+ok "a Core of before is never sent a signal it would end from, and is not replaced under a client: exit 3" bash -c "[[ $RC == 3 && ! -e $S/signals ]]"
+touch "$T/roomy"
+run_deploy $SHA2
+ok "with clients connected and a call under way the upgrade goes ahead: exit 0" is "$RC" 0
+ok "it asked for room once and waited for the call" bash -c "grep -q 'nothing is under way any more' $T/out && [[ \$(cat $S/signals) == '-USR1 4242' ]]"
+ok "the new release serves" serving $SHA2
+setup
+run_deploy $SHA1
+touch "$T/roomy" "$T/stuck"
+connected
+run_deploy $SHA2
+ok "a call that does not end is not cut off: exit 3" is "$RC" 3
+ok "it says what is under way" mentions '1 call(s)'
+ok "and the running Core takes calls again" signals "-USR1 -USR2 "
+ok "under the old release" serving $SHA1
+setup
+run_deploy $SHA1
+touch "$T/roomy"
+echo '{"signed_in":1,"saved":0,"with_person":0,"desktops":1}' >"$S/sessions"
+echo '{"pid":4242,"draining":false,"calls":null,"saving":0,"losses":[{"member":"kim","what":"desktop","name":"Lab PC"},{"member":"lee","what":"sign_in_not_saved","name":"AIO"}]}' >"$T/restart.json"
+run_deploy $SHA2
+ok "what nothing brings back stops the upgrade before anybody has to wait: exit 3" bash -c "[[ $RC == 3 && ! -e $S/signals ]]"
+ok "it names whose desktop" mentions 'kim: desktop session (Lab PC)'
+ok "and whose sign-in" mentions 'lee: signed in, and the sign-in could not be saved (AIO)'
+echo '{"pid":7,"draining":false,"calls":null,"saving":0,"losses":[{"member":"old","what":"desktop","name":"x"}]}' >"$T/restart.json"
+run_deploy $SHA2
+ok "the report of another process names nobody" bash -c "[[ $RC == 3 ]] && ! grep -q 'old: ' $T/out"
+rm -f "$S/sessions"
+echo '{"signed_in":1,"saved":1,"with_person":1,"desktops":0}' >"$T/loss_while_draining"
+run_deploy $SHA2
+ok "a person who began to sign in meanwhile is not cut off: exit 3" is "$RC" 3
+ok "and the running Core takes calls again" signals "-USR1 -USR2 "
+
+echo "== a failed upgrade takes its unit file with it"
+setup
+run_deploy $SHA1
+echo "# as it was" >>"$T/units/reach-core-dev.service"
+cp "$T/units/reach-core-dev.service" "$T/unit-before"
+run_deploy $SHA2 "$T/release-bad"
+ok "exit 4" is "$RC" 4
+ok "the unit is the one the restored release ran with" cmp -s "$T/unit-before" "$T/units/reach-core-dev.service"
+run_deploy $SHA2
+ok "a good one brings its own" bash -c "[[ $RC == 0 ]] && ! grep -q 'as it was' $T/units/reach-core-dev.service"
 
 echo "== upgrade while the Core serves"
 setup

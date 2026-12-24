@@ -55,7 +55,9 @@ test("closed build policy gates the serialized dispatcher before authentication"
   await deny("72c8920",origin);
  for(const value of ["fa8f5a4","72c8921","72C8920","72c8920 "," 72c8920","72c8920x",sha("72c8920").toUpperCase()])
   await deny(value);
- await deny("unknown",apac,{buildDigest:sha("unknown"),approvedBuilds:[{build_sha256:sha("unknown"),effects:"all",origins:[]}]});
+ // The page function is handed its approvals by the trusted process. An entry for another address holds nothing here.
+ await deny("unknown",apac,{approvedBuilds:[{build_sha256:sha("unknown"),effects:"all",origins:[aio]}]});
+ await deny("unknown",apac,{approvedBuilds:{length:1}});
  const create={op:{id:"query.saved.create",path:"/api/queries",method:"POST"},
   parameters:{name:"Fixture query",event_type:"fixture_event"}};
  await deny("72c8920",apac,{...create,nativePlan:true,nativeCreationInspection:true});
@@ -223,14 +225,14 @@ test("APAC scoped GET binds case membership and verified original records and re
     obj[key]=old;
    }
    }
-   for(const other of ["aella-ser-2026.12.22-tenant-a","aella-other-2026.12.22-tenant-a","stellar-index-v1-adr-backing-000949"]){
+   for(const other of ["aella-ser-2026.12.22-tenant-a","aella-other-2026.12.22-tenant-a","stellar-index-v1-adr-backing-000949",null,undefined]){
     bodies[record].data._source.orig_index=other;gets.length=0;
     const unproven=await evidence();
     assert.equal(unproven.status,"OK",JSON.stringify(unproven));
     assert.ok(!Object.hasOwn(unproven.data.associated_alerts[0],"original_record"));
     assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record]);
    }
-   for(const bad of ["aella-adr-2026.12.22-tenant-b","aella-maltrace-2026.12.22-tenant-b","aella-syslog-2026.12.22-tenant-b","aella-adr-1619481633025-",null]){
+   for(const bad of ["aella-adr-2026.12.22-tenant-b","aella-maltrace-2026.12.22-tenant-b","aella-syslog-2026.12.22-tenant-b","aella-adr-1619481633025-"]){
     bodies[record].data._source.orig_index=bad;gets.length=0;
     assert.notEqual((await evidence()).status,"OK");
     assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record]);
@@ -296,25 +298,67 @@ test("APAC scoped GET binds case membership and verified original records and re
  });
 });
 
-test("APAC scoped GET approval cannot be extended by catalog data",async()=>{
- const {validateBuilds}=await import("./build_policy.mjs");
- for(const change of [p=>p.operations.push("soc.case.list"),p=>p.paths[0]="/api/cases",p=>p.paths.push("/api/asset_events"),p=>p.extra=true]){
-  const approved_builds=structuredClone(catalog.approvedBuilds);
-  change(approved_builds[1].scoped_alert_get);
-  assert.throws(()=>validateBuilds({approved_builds,build_sha256:catalog.buildDigest}),/Invalid read catalog/);
+const other="https://dp.example.com";
+const added=(extra={})=>({build_sha256:"c".repeat(64),label:"DP 8.0",origins:[other],stage:"approved",allow:["alert.read","ath.create"],...extra});
+test("a build is approved by data alone, for its own addresses and with nothing but the reviewed words",async()=>{
+ const {buildApprovals,shippedBuilds}=await import("./build_policy.mjs");
+ const [aioEntry,apacEntry,mine]=buildApprovals(shippedBuilds,[added()]);
+ assert.equal(aioEntry.effects,"all");
+ assert.deepEqual(apacEntry.scoped_object_change,["case.tags","alert.status","alert.tag"]);
+ // The same words mean the same requests, whatever the build.
+ assert.deepEqual(mine.scoped_alert_get,apacEntry.scoped_alert_get);
+ assert.deepEqual(mine.scoped_ath_create,apacEntry.scoped_ath_create);
+ assert.equal(mine.scoped_case_comment,undefined);
+ assert.equal(mine.scoped_object_change,undefined);
+ for(const value of [mine,mine.origins,mine.scoped_alert_get.paths,apacEntry.scoped_object_change])assert.ok(Object.isFrozen(value));
+ for(const bad of [added({allow:["everything"]}),added({allow:["ath.delete"]}),added({allow:["alert.read","alert.read"]}),added({origins:[]}),
+  added({origins:[other+"/"]}),added({origins:["http://dp.example.com"]}),added({origins:[other,other]}),added({build_sha256:"C".repeat(64)}),
+  added({build_sha256:"c".repeat(63)}),added({label:" "}),added({stage:"trusted"}),added({scoped_alert_get:{paths:["/api/cases"]}}),
+  added({stage:"candidate",allow:["ath.create"]}),null,[],"x"])
+  assert.throws(()=>buildApprovals(shippedBuilds,[bad]),/Invalid product build approvals/u,JSON.stringify(bad));
+ // One build has one entry at one address.
+ assert.throws(()=>buildApprovals(shippedBuilds,[added(),added({label:"again"})]));
+ assert.throws(()=>buildApprovals(shippedBuilds,[added({build_sha256:sha("1d34e22e")})]));
+ assert.equal(buildApprovals(shippedBuilds,[added(),added({origins:["https://dp2.example.com"]})]).length,4);
+});
+test("a deployment withdraws a build that shipped, at one address or as a whole",async()=>{
+ const {buildApprovals,shippedBuilds}=await import("./build_policy.mjs");
+ const gone=(name,origins)=>added({build_sha256:sha(name),origins,stage:"withdrawn",allow:[]});
+ assert.deepEqual(buildApprovals(shippedBuilds,[gone("72c8920",[apac])]).map(entry=>entry.label),["AIO 1d34e22e"]);
+ assert.deepEqual(buildApprovals(shippedBuilds,[gone("1d34e22e",[aio])]).map(entry=>entry.label),["PoC APAC 72c8920"]);
+ assert.equal(buildApprovals(shippedBuilds,[gone("72c8920",[aio])]).length,2);
+ const [left]=buildApprovals({version:1,builds:[]},[added({origins:[other,aio]}),added({origins:[aio],stage:"withdrawn",allow:[]})]);
+ assert.deepEqual(left.origins,[other]);
+});
+test("an added build reads like the reviewed one, a candidate never writes, and neither holds elsewhere",async t=>{
+ const {buildApprovals,shippedBuilds}=await import("./build_policy.mjs");
+ const previous=globalThis.location,paths=[];
+ t.after(()=>{globalThis.location=previous;});
+ t.mock.method(globalThis,"fetch",async path=>{
+  paths.push(path);
+  return Response.json(path==="/auth/build_hash"?{data:"8.0.0"}:{isAuthenticated:false});
+ });
+ const run=(entry,origin,extra={})=>{
+  paths.length=0;globalThis.location={origin};
+  return catalog.browserRead({origin,op:{id:"case.list",path:"/api/cases?limit=50&include_details=false",method:"GET"},
+   field:"trusted_binding",expected:"fixture",binding:"a".repeat(64),parameters:null,
+   approvedBuilds:buildApprovals(shippedBuilds,entry?[entry]:[]),...extra});
+ };
+ const mine=extra=>added({build_sha256:sha("8.0.0"),...extra});
+ const create={op:{id:"query.saved.create",path:"/api/queries",method:"POST"},parameters:{name:"Fixture query",event_type:"fixture_event"},nativeEffect:"marker"};
+ await assert.rejects(run(null,other),unsupported);
+ for(const stage of [{},{stage:"candidate",allow:["alert.read"]}]){
+  assert.deepEqual(await run(mine(stage),other),{status:"AUTH_REQUIRED"});
+  await assert.rejects(run(mine(stage),aio),unsupported);
+  await assert.rejects(run(mine(stage),other,create),unavailable);
  }
 });
-
-test("APAC object change approval is the reviewed list and cannot be extended by catalog data",async()=>{
- const {validateBuilds}=await import("./build_policy.mjs");
- const listed=catalog.approvedBuilds[1].scoped_object_change;
- assert.deepEqual(listed,["case.tags","alert.status","alert.tag"]);
- assert.ok(Object.isFrozen(listed));
- for(const change of [p=>p.push("ath.run"),p=>p[0]="ath.delete",p=>p.pop()]){
-  const approved_builds=structuredClone(catalog.approvedBuilds);
-  change(approved_builds[1].scoped_object_change);
-  assert.throws(()=>validateBuilds({approved_builds,build_sha256:catalog.buildDigest}),/Invalid read catalog/);
- }
+test("the operator is told which build a site runs when it is not approved or only a candidate",async t=>{
+ const {readBuildDigest}=await import("./registered_native_reads.mjs");
+ let reply={data:"8.0.0"};
+ t.mock.method(globalThis,"fetch",async()=>Response.json(reply));
+ assert.equal(await readBuildDigest(),sha("8.0.0"));
+ for(reply of [{},{data:""},{data:7},{data:"x".repeat(4097)}])assert.equal(await readBuildDigest(),null);
 });
 
 test("scoped Alert provenance cannot override origin or effect restrictions",async t=>{

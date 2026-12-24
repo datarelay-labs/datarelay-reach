@@ -61,6 +61,7 @@ pub(crate) struct CoreRuntime {
     /// The ways each connection has bound its calls so far (`connection:how`), so that the journal says once how a client
     /// uses work sessions: it names them, leaves them out and is served by the default one, or is refused.
     noted: Mutex<HashSet<String>>,
+    restart: Option<Arc<crate::restart::Restart>>,
 }
 
 /// The member record a grant carries, in the form the Node gateway wrote (`{"m":member,"f":fingerprint}`), so a
@@ -95,7 +96,14 @@ impl CoreRuntime {
             binding: crate::config::WorkBinding::Default,
             audit: crate::config::WorkAudit::Off,
             noted: Mutex::new(HashSet::new()),
+            restart: None,
         }
+    }
+
+    /// Counts the calls under way and refuses new ones while the Core makes room for a restart.
+    pub(crate) fn with_restart(mut self, restart: Arc<crate::restart::Restart>) -> Self {
+        self.restart = Some(restart);
+        self
     }
 
     /// Whether the journal gets a line for every work-scoped call.
@@ -383,6 +391,13 @@ impl BindingRuntime for CoreRuntime {
 
     fn tool<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
         Box::pin(async move {
+            let _under_way = match &self.restart {
+                Some(restart) => match restart.enter() {
+                    Some(under) => Some(under),
+                    None => return crate::restart::coming_back(),
+                },
+                None => None,
+            };
             let (name, links) = (call.name, call.resource_links);
             let reply = self.dispatch(call).await;
             if links {

@@ -193,3 +193,26 @@ No row touches another member.
   everybody.
 - **Found on the way:** "Sign out everywhere" had been added to the page model but not to its schema, so the portal showed its
   plain fallback. The gateway tests now check every page model against the schema.
+
+## Product builds, long Native calls and restarts with people connected — 2026-12-24 (owner instruction)
+
+- **A build is approved by data** (`build_approvals.json` of the release, `native_builds_file` of the deployment) with its
+  address and its abilities as properties. The code knows abilities, not builds or addresses. An unknown build is refused as
+  before, and says which it is. A new build is a candidate first: it can be read and never written to, and it is approved
+  only when it answered every read of the trial in the form that is checked.
+- **Who is signed in, on which build, for which tenant is asked at the start of a call that reads and again at its end.**
+  In between the product itself says so with 401 and 403. What was asked at the start is held in the page by an object that
+  no page script can reach. A write takes nothing from it: everything is asked again right before the request.
+- **Reads that do not depend on each other go together**, up to ten Alerts at a time, on every product. The definitions of
+  the whole organization are read once per look, not once per ATH.
+- **A Case too large for one call is read on by the next one.** The call says `reading_unfinished`; the same call again goes
+  on from there while the Case still has the same Alerts. Nothing partial is given out.
+- **A comment reads the Alerts of its Case once when it is planned and once when it is written.** Right before the request
+  the Case, the Alerts that belong to it, its comments and its owner are compared again. Reading every Alert a third time
+  only widened the time between the last look and the request.
+- **Calls for one site of one Work wait their turn** instead of being refused as busy. Different sites, and different Works,
+  do not wait for each other.
+- **A refusal by the product (400, 409, 422) is told as `UPSTREAM_REFUSED`** with its words, after the object was read again
+  and found unchanged. Without that second reading the outcome stays unknown.
+- **What is there in another form is `DEFINITION_UNSUPPORTED`**, and only what is not there is `NOT_OBSERVED`.
+- **A deploy makes room** instead of waiting for nobody (REACH_OPERATIONS, "A restart, an upgrade").

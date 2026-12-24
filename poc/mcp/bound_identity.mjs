@@ -260,7 +260,7 @@ export function bindNativeIdentity(proof,expected){
        enrichmentType?{type:enrichmentType,...enrichmentSelector}:search);
      if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
      if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
-     if(["FORBIDDEN","LIMIT_EXCEEDED"].includes(v?.status))return {status:v.status};
+     if(["FORBIDDEN","LIMIT_EXCEEDED","DEFINITION_UNSUPPORTED","DEADLINE_REACHED"].includes(v?.status))return {status:v.status};
      if(["query.saved.list","query.saved.detail"].includes(id)&&search?.selected_tenant_id){
        if(["NOT_OBSERVED","REVISION_CHANGED"].includes(v?.status))return {status:v.status};
        const d=v?.data;

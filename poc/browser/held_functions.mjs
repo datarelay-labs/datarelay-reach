@@ -28,7 +28,13 @@ export function holdLargeFunctions(page){
    held.set(run,placed);
    placed.catch(()=>{if(held.get(run)===placed)held.delete(run);});
   }
-  return (await placed).evaluate((own,given)=>(0,own.run)(given),...input);
+  const handle=await placed;
+  // A failure reads the same however the function got there: its readers know the words of a page call.
+  try{return await handle.evaluate((own,given)=>(0,own.run)(given),...input);}
+  catch(error){
+   if(typeof error?.message==="string")error.message=error.message.replace(/^jsHandle\.evaluate: /u,"page.evaluate: ");
+   throw error;
+  }
  };
  return page;
 }

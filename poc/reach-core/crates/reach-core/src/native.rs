@@ -793,6 +793,26 @@ pub(crate) async fn public_read(
     args: Value,
     bounds: Bounds,
 ) -> BindingReply {
+    let site = args["site_id"].as_str().unwrap_or_default().to_owned();
+    let mut answer = Box::pin(public_answer(name, plane, scope, args, bounds)).await;
+    // Whoever is refused for the build of the product learns which build it is: its digest is what an operator approves.
+    if let BindingReply::Status(body) = &mut answer {
+        if body["status"] == "UNSUPPORTED_BUILD" {
+            if let Some(build) = plane.native_build(scope, &site).await {
+                body["data"] = json!({"build_sha256": build});
+            }
+        }
+    }
+    answer
+}
+
+async fn public_answer(
+    name: &str,
+    plane: &dyn Plane,
+    scope: &reach_lease::work::Scope,
+    args: Value,
+    bounds: Bounds,
+) -> BindingReply {
     let member = &scope.member;
     let Some(object) = args.as_object() else {
         return status("INVALID_INPUT");
@@ -938,6 +958,7 @@ pub(crate) async fn public_read(
                 Some(
                     "AUTH_REQUIRED"
                         | "UNSUPPORTED_BUILD"
+                        | "DEFINITION_UNSUPPORTED"
                         | "OPERATION_UNAVAILABLE_ON_BUILD"
                         | "FORBIDDEN"
                         | "CONFLICT"

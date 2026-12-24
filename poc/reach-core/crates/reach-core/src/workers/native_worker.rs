@@ -72,10 +72,11 @@ pub(super) struct PinnedNative<'a> {
     _operation: Operation,
 }
 
-/// PoC APAC reads Alerts by exact GETs only, and its worker asks for which reviewed read one is made. The reads that
-/// Core itself makes around an analysis and a comment name an exact Alert or an exact Case.
-fn reviewed_read(origin: &str, input: &Value) -> Option<&'static str> {
-    if origin != "https://poc-apac.stellarcyber.cloud" || input.get("scoped_alert_read").is_some() {
+/// A build may be approved for exact GETs of Alerts only, and its worker asks for which reviewed read one is made. The
+/// reads that Core itself makes around an analysis and a comment name an exact Alert or an exact Case. Which build the
+/// site runs is known where the read is made, so every one says it.
+fn reviewed_read(input: &Value) -> Option<&'static str> {
+    if input.get("scoped_alert_read").is_some() {
         return None;
     }
     match input["operation"].as_str()? {
@@ -109,7 +110,7 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
 
     fn call(&self, mut call: PageCall) -> BoxFuture<'_, PageOutcome> {
         if call.operation == "native_read" {
-            if let Some(read) = reviewed_read(&self.record.origin, &call.input) {
+            if let Some(read) = reviewed_read(&call.input) {
                 call.input["scoped_alert_read"] = json!(read);
             }
         }
@@ -123,9 +124,27 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
                     other
                 }
             };
-            let Ok(_gate) = self.control.native_scope_gate.try_lock() else {
-                return unsent(PageOutcome::Busy);
+            // One page of one signed-in browser answers one of these at a time. Calls that meet there wait their turn, in the
+            // order they came and for as long as their own caller does: an AI client that asks for two things at once gets
+            // two answers.
+            let waiting = Instant::now();
+            let _gate = tokio::select! {
+                biased;
+                () = call.cancellation.cancelled() => return unsent(PageOutcome::Cancelled),
+                gate = tokio::time::timeout(
+                    Duration::from_millis(call.deadline_ms),
+                    self.control.native_scope_gate.lock(),
+                ) => match gate {
+                    Ok(gate) => gate,
+                    Err(_) => return unsent(PageOutcome::Busy),
+                },
             };
+            let waited = waiting.elapsed().as_millis() as u64;
+            // What is left has to be enough for an answer.
+            if waited > 0 && call.deadline_ms < waited + 1000 {
+                return unsent(PageOutcome::Busy);
+            }
+            call.deadline_ms -= waited;
             if !self.ready() || !self.current().await {
                 return unsent(PageOutcome::Gone);
             }
@@ -383,6 +402,23 @@ impl Workers {
         crate::native::validate_inspection(&transport.record, &page, &input, outcome)
     }
 
+    /// The build the worker of the site told. It tells it before it refuses a read for it, on the event line, which is
+    /// read beside the answers: a moment is enough for the word to arrive.
+    pub(crate) async fn native_build(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+    ) -> Option<String> {
+        let (_, control, _, _) = self.native_route(scope, site).await?;
+        for _ in 0..20 {
+            if let Some((build, _)) = control.native_build.lock().unwrap().clone() {
+                return Some(build);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        None
+    }
+
     /// A native read never falls through to the public context. The exact
     /// registered record, live worker allocation and lease must still agree.
     pub(super) async fn native_route(
@@ -529,6 +565,7 @@ impl Workers {
                     Some("FORBIDDEN") => "FORBIDDEN",
                     Some("AUTH_REQUIRED") => "AUTH_REQUIRED",
                     Some("UNSUPPORTED_BUILD") => "UNSUPPORTED_BUILD",
+                    Some("READING_UNFINISHED") => "READING_UNFINISHED",
                     Some("OPERATION_UNAVAILABLE_ON_BUILD") => "OPERATION_UNAVAILABLE_ON_BUILD",
                     Some("DEADLINE_REACHED") => "DEADLINE_REACHED",
                     Some("BROWSER_BUSY") => "BROWSER_BUSY",
@@ -1983,10 +2020,8 @@ impl Workers {
             // Private IPC provenance only. Keep the original SocRead for result
             // validation, continuation and persisted evidence.
             let mut wire = next.clone();
-            if record.origin == "https://poc-apac.stellarcyber.cloud" {
-                if let Some(operation) = transport.scoped_alert_read {
-                    wire["scoped_alert_read"] = json!(operation);
-                }
+            if let Some(operation) = transport.scoped_alert_read {
+                wire["scoped_alert_read"] = json!(operation);
             }
             let page_started = Instant::now();
             let outcome = transport
@@ -2965,8 +3000,7 @@ mod reviewed_read_tests {
     use super::*;
 
     #[test]
-    fn only_the_poc_apac_reads_of_one_alert_or_one_case_are_named() {
-        let apac = "https://poc-apac.stellarcyber.cloud";
+    fn only_the_reads_of_one_alert_or_one_case_are_named() {
         let read = |operation: &str| json!({"operation": operation, "parameters": {}});
         for (operation, name) in [
             ("internal.soc.selected_alert", Some("soc.alert.detail")),
@@ -2982,15 +3016,11 @@ mod reviewed_read_tests {
             ("internal.soc.admission.verify", None),
             ("internal.soc.case_comment.plan", None),
         ] {
-            assert_eq!(reviewed_read(apac, &read(operation)), name, "{operation}");
-            assert_eq!(
-                reviewed_read("https://aio.isoc.ooo", &read(operation)),
-                None
-            );
+            assert_eq!(reviewed_read(&read(operation)), name, "{operation}");
         }
         // A read that already says what it is for keeps that.
         let mut named = read("internal.soc.selected_case_inventory");
         named["scoped_alert_read"] = json!("soc.case.evidence");
-        assert_eq!(reviewed_read(apac, &named), None);
+        assert_eq!(reviewed_read(&named), None);
     }
 }

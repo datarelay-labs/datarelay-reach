@@ -408,8 +408,7 @@ fn plain_answer(response: &'static str) -> String {
     let mut stream = TcpStream::connect(proxy.address()).unwrap();
     write!(
         stream,
-        "GET http://page.test:{port}/ HTTP/1.1\r\nHost: page.test:{port}\r\n{}: {}\r\n\r\n",
-        "Proxy-Authorization",
+        "GET http://page.test:{port}/ HTTP/1.1\r\nHost: page.test:{port}\r\nProxy-Authorization: {}\r\n\r\n",
         authorization(&proxy)
     )
     .unwrap();

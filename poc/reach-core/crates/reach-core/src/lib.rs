@@ -7,10 +7,12 @@ mod desktop;
 mod evidence;
 mod migrate;
 mod native;
+mod native_builds;
 mod observe;
 mod owner_projection;
 mod pages;
 mod publicweb;
+mod restart;
 mod runtime;
 #[cfg(test)]
 mod team_tests;
@@ -68,7 +70,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -290,6 +292,9 @@ fn assemble_with(
         private_dir(&metadata_dir)?;
     }
     let store = instance.open_metadata(!initialized)?;
+    let native_builds = Arc::new(native_builds::NativeBuilds::load(
+        config.native_builds_file.clone(),
+    )?);
     let sign_ins = auth.attach(store.clone())?;
     observe::event(
         "portal_sign_ins_restored",
@@ -434,6 +439,9 @@ fn assemble_with(
             idle: Duration::from_millis(config.idle_ms),
             headless: !config.headed,
             native_reads: config.native_reads,
+            #[cfg(test)]
+            native_dormant: config.native_dormant,
+            native_builds: native_builds.clone(),
             native_write_tenants: config.native_write_tenants.clone(),
             native_change_actions: config.native_change_actions.clone(),
             session_max_age_ms: config.session_state.max_age_ms,
@@ -449,6 +457,7 @@ fn assemble_with(
         .with_works(works.clone())
         .with_binding(config.work_binding)
         .with_audit(config.work_audit)
+        .with_restart(workers.restart.clone())
         .with_plane(Arc::new(tools::CorePlane {
             registry: registry.clone(),
             workers: workers.clone(),
@@ -556,7 +565,7 @@ fn assemble_with(
                 // How much the one lock of the state directory is used: every transaction of every member takes it.
                 let lock = reach_state::lock_stats::snapshot();
                 Json(
-                    json!({"status":"ok","sessions":sessions,"capacity":capacity,
+                    json!({"status":"ok","draining":workers.restart.draining(),"sessions":sessions,"capacity":capacity,
                     "artifacts":workers.artifact_report().await,
                     "state_lock":{"exclusive":lock.exclusive,"shared":lock.shared,
                         "wait_us":lock.wait_us,"wait_max_us":lock.wait_max_us,
@@ -692,6 +701,8 @@ pub async fn run(
             orphans.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut sweeping: Option<tokio::task::JoinHandle<usize>> = None;
             let mut keeping: Option<tokio::task::JoinHandle<()>> = None;
+            let mut report = restart::Report::from_environment();
+            let mut reported: Option<(Instant, bool)> = None;
             let mut tick = tokio::time::interval(Duration::from_millis(250));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
@@ -726,6 +737,15 @@ pub async fn run(
                         if futures_util::FutureExt::catch_unwind(round).await.is_err() {
                             observe::event("maintenance_failed", &[]);
                         }
+                        let draining = workers.restart.draining();
+                        if draining || reported.is_none_or(|(at, was)| was || at.elapsed() > Duration::from_secs(5)) {
+                            let (pending, mut losses) = workers.restart_losses().await;
+                            for (member, name) in desktops.iter().flat_map(|manager| manager.live_targets()) {
+                                losses.push(restart::Loss { member, what: "desktop", name });
+                            }
+                            report.write(&workers.restart, pending, losses);
+                            reported = Some((Instant::now(), draining));
+                        }
                     }
                 }
             }
@@ -741,13 +761,23 @@ pub async fn run(
         let workers = workers.clone();
         let logins = desktop.clone();
         let stop = server_stop.clone();
-        let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut hangup = signal(SignalKind::hangup())?;
+        // A deploy asks for room before it restarts the Core, and gives it back when it does not restart it after all.
+        let mut leave = signal(SignalKind::user_defined1())?;
+        let mut stay = signal(SignalKind::user_defined2())?;
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     biased;
                     _ = stop.cancelled() => break,
+                    _ = leave.recv() => { workers.restart.drain(true); continue; }
+                    _ = stay.recv() => { workers.restart.drain(false); continue; }
                     _ = hangup.recv() => (),
+                }
+                match workers.reload_native_builds() {
+                    Ok(builds) => observe::event("native_builds_reloaded", &[("count", &builds)]),
+                    Err(_) => observe::event("native_builds_reload_failed", &[]),
                 }
                 match reload_roster(&members_file, &auth, &desktop_roster) {
                     Ok(done) => {
@@ -925,6 +955,8 @@ async fn shutdown_in_order<
     let state = flush();
     leases.and(workers).and(state)
 }
+
+pub use native_builds::{command as native_builds_command, Request as NativeBuildsRequest};
 
 pub fn team_command(config: &Config, bootstrap: Option<(&str, &str, bool)>) -> io::Result<()> {
     use member::team::Directory;

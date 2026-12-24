@@ -122,6 +122,12 @@ async fn serve() -> io::Result<()> {
     }
     if arguments
         .first()
+        .is_some_and(|name| name == "native-builds")
+    {
+        return native_builds(&arguments[1..]);
+    }
+    if arguments
+        .first()
         .is_some_and(|name| name == "migrate-state")
     {
         return migrate(&arguments[1..]);
@@ -184,6 +190,44 @@ async fn serve() -> io::Result<()> {
     .await
 }
 
+/// The product builds this deployment adds or withdraws (REACH_OPERATIONS, "Product builds").
+fn native_builds(arguments: &[std::ffi::OsString]) -> io::Result<()> {
+    use reach_core::NativeBuildsRequest as Request;
+    let usage = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: reach-core native-builds CONFIG list | candidate BUILD_SHA256 ORIGIN LABEL | approve BUILD_SHA256 ORIGIN [WORD]... | withdraw BUILD_SHA256 ORIGIN",
+        )
+    };
+    let words = arguments
+        .iter()
+        .map(|word| word.to_str())
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(usage)?;
+    let (config, request) = match words.as_slice() {
+        [config, "list"] => (config, Request::List),
+        [config, "candidate", build, origin, label] => (
+            config,
+            Request::Candidate {
+                build,
+                origin,
+                label,
+            },
+        ),
+        [config, "approve", build, origin, allow @ ..] => (
+            config,
+            Request::Approve {
+                build,
+                origin,
+                allow: allow.to_vec(),
+            },
+        ),
+        [config, "withdraw", build, origin] => (config, Request::Withdraw { build, origin }),
+        _ => return Err(usage()),
+    };
+    reach_core::native_builds_command(&Config::load(Path::new(config))?, request)
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     match serve().await {
@@ -192,6 +236,7 @@ async fn main() -> ExitCode {
             // The migration command is run by the operator and its errors name what to fix; serving stays generic.
             if std::env::args_os().nth(1).is_some_and(|name| {
                 name == "migrate-state"
+                    || name == "native-builds"
                     || name == "team"
                     || name == "restore-state"
                     || name == "backup-state"

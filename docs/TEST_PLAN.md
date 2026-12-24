@@ -1361,3 +1361,20 @@ Expand the existing affected integration scenario (no second workflow, no test w
 | ID-07 | Three browsers and three clients (Claude, ChatGPT, one on loopback) with 1, 5 and 10 Works at once: no added sign-in, separate tokens, only own Works listed; end a browser, revoke a connection, close a Work, sign out at the target, sign out everywhere; then a restart | `work_sessions.rs`, scenarios `identity` and `identity_restarted` |
 | ID-08 | State of the build before (`REACH_PREVIOUS_CORE`), upgrade, rollback, upgrade again: connections, Works and target sign-ins stay | `work_sessions.rs` |
 | ID-09 | Waiting for a target sign-in and strangers' requests do not use up a member's requests to connect | `browser_contract.rs` |
+
+## Product builds, long Native calls, restarts (2026-12-24)
+
+| ID | What | Where |
+|---|---|---|
+| BUILD-01 | Approvals are data; an unknown, foreign or withdrawn build is refused with its digest; a candidate is read and never written; approval only after all four reads | `browser/build_approval.test.mjs`, `native_builds.rs`, `native_fixture::public_soc_build_approval` |
+| CALL-01 | A call asks who, where and whose at its start and at its end, on AIO and PoC APAC; a change in between, a 401 or a 403 refuses it | `browser/case_comment_apac.test.mjs` |
+| CALL-02 | 39 Alerts: inventory within 13 waits, plan within 25, comment within 27 (at 400 ms: 5, 10 and 11 s of 60) | `browser/case_comment_apac.test.mjs` |
+| CALL-03 | A Case too large for one call is read on; void when its Alerts changed; nothing partial is given out | `browser/case_comment_apac.test.mjs` |
+| CALL-04 | The definitions of the organization once per look; a large organization or roster does not refuse a tenant | `browser/read_catalog.test.mjs` |
+| CALL-05 | A refusal of the product with its words after the object was seen unchanged; otherwise unknown | `browser/case_comment_apac.test.mjs`, `browser/ath_selected_create.test.mjs` |
+| CALL-06 | An unmarked change is not sent by any branch; deferred operations do not run in a deployed worker | `browser/read_catalog.test.mjs`, `browser/registered_native_reads.test.mjs` |
+| RESTART-01 | No new call and no new sign-in while the Core makes room; calls under way are counted; the report names member, target and kind | `restart.rs`, `work_sessions.rs` |
+| RESTART-02 | Upgrade with clients connected; a call that does not end, a loss before or during the wait, a Core that cannot make room, the unit after a failed upgrade | `deploy/test-deploy.sh` |
+
+Real product, NOT_RUN until a deploy: the plan of a comment on a Case with 39 Alerts, a comment the product refuses, a candidate
+build on a product, an upgrade with people connected.

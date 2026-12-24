@@ -99,6 +99,9 @@ pub(crate) struct Settings {
     pub idle: Duration,
     pub headless: bool,
     pub native_reads: bool,
+    #[cfg(test)]
+    pub(crate) native_dormant: bool,
+    pub(crate) native_builds: Arc<crate::native_builds::NativeBuilds>,
     pub native_write_tenants: Vec<String>,
     pub native_change_actions: Vec<String>,
     /// Saved sign-ins older than this are dropped (the Node `sessionState.maxAgeMs`).
@@ -299,6 +302,8 @@ fn admit(
 pub(crate) struct Workers {
     pub settings: Settings,
     pub stopping: Arc<AtomicBool>,
+    /// Whether the Core is making room for a restart, and the calls it still has.
+    pub(crate) restart: Arc<crate::restart::Restart>,
     /// The open registered sites, one browser each, by (member, work session, site).
     ///
     /// The work session is part of the key: two jobs of the same member on the same site have two browsers, two cookie
@@ -446,6 +451,8 @@ struct Control {
     /// Page operations running in the browser now. A browser with one is never closed to make room for another.
     running: AtomicUsize,
     native_tenant: Mutex<Option<native_worker::NativeTenantBinding>>,
+    /// The build the site runs, when it is not approved or only a candidate: its digest, and whether it is a candidate.
+    native_build: Mutex<Option<(String, bool)>>,
     native_scope_gate: tokio::sync::Mutex<()>,
     native_epoch: AtomicU64,
     #[cfg(test)]
@@ -473,6 +480,7 @@ impl Control {
             opened_at: Instant::now(),
             running: AtomicUsize::new(0),
             native_tenant: Mutex::new(None),
+            native_build: Mutex::new(None),
             native_scope_gate: tokio::sync::Mutex::new(()),
             native_epoch: AtomicU64::new(0),
             #[cfg(test)]
@@ -788,6 +796,7 @@ impl Workers {
         Arc::new(Self {
             settings,
             stopping,
+            restart: Default::default(),
             live: Default::default(),
             opening: Default::default(),
             opening_public: Default::default(),
@@ -958,6 +967,10 @@ impl Workers {
                 drop(live);
                 self.attend(member, work, id);
                 return SiteActivation::Login(viewer);
+            }
+            // Nobody begins a sign-in that ends with the restart a moment later.
+            if self.restart.draining() {
+                return SiteActivation::SiteBusy;
             }
         }
         // Another work session of the member is already waiting for this site's sign-in: it is the one the person signs
@@ -1164,6 +1177,36 @@ impl Workers {
         }
     }
 
+    /// Whose sign-in a restart would end for good, and how many are being saved right now.
+    pub(crate) async fn restart_losses(&self) -> (usize, Vec<crate::restart::Loss>) {
+        let live = self.live.lock().await;
+        let mut pending = 0;
+        let mut losses = Vec::new();
+        for ((member, _, _), entry) in live.iter() {
+            let control = &entry.control;
+            let what = match control.phase() {
+                Phase::Authenticating | Phase::HandedOver => "sign_in_under_way",
+                Phase::LoginWait
+                    if control.last_activity.lock().unwrap().elapsed() < LOGIN_WAIT_GRACE =>
+                {
+                    "sign_in_under_way"
+                }
+                Phase::SavePending => {
+                    pending += 1;
+                    continue;
+                }
+                Phase::SaveIncomplete => "sign_in_not_saved",
+                Phase::LoginWait | Phase::Saved | Phase::Ended => continue,
+            };
+            losses.push(crate::restart::Loss {
+                member: member.clone(),
+                what,
+                name: entry.site.alias.clone(),
+            });
+        }
+        (pending, losses)
+    }
+
     /// The browsers open now, as counts only.
     pub(crate) async fn session_counts(&self) -> SessionCounts {
         let live = self.live.lock().await;
@@ -1264,6 +1307,9 @@ impl Workers {
         } else {
             None
         };
+        let native_builds = settings.native_builds.wire(&site.origin);
+        #[cfg(test)]
+        let native_dormant = settings.native_dormant;
         let offered = saved.is_some();
         // The browser reaches the network only through this proxy: it decides every address, pins the site's
         // certificate and relays every byte. It exists before the worker and ends with it.
@@ -1311,6 +1357,11 @@ impl Workers {
             });
             if let Some(account) = native_account {
                 args["registeredNativeAccount"] = json!(account);
+                args["nativeBuilds"] = native_builds;
+                #[cfg(test)]
+                if native_dormant {
+                    args["nativeDormant"] = json!(true);
+                }
             }
             if let Some(saved) = saved {
                 let allocated = request(&worker, "allocate", json!({}), 10_000);
@@ -1462,6 +1513,21 @@ impl Workers {
                     "binding_ended" => {
                         *control.end_reason.lock().unwrap() = reason_token(&event.data["reason"]);
                         control.closed.store(true, Ordering::Release);
+                    }
+                    // What the operator needs to know to approve the build of a site.
+                    "native_build" => {
+                        let build = event.data["build_sha256"].as_str().unwrap_or_default();
+                        let standing = event.data["standing"].as_str().unwrap_or_default();
+                        *control.native_build.lock().unwrap() =
+                            Some((build.to_owned(), standing == "candidate"));
+                        crate::observe::event(
+                            "native_build",
+                            &[
+                                ("site", &site.site_id),
+                                ("build_sha256", &build),
+                                ("standing", &standing),
+                            ],
+                        );
                     }
                     // A browser refusal explained by its fixed vocabulary (kind, cause, stage, counters).
                     "diagnostic" => {
@@ -1992,6 +2058,11 @@ impl Workers {
     }
 
     /// The one stable link that opens a site's own sign-in screen for the member (never a viewer address).
+    /// Reads the operator's product builds again. Browsers that open from now on take them.
+    pub(crate) fn reload_native_builds(&self) -> io::Result<usize> {
+        self.settings.native_builds.reload()
+    }
+
     pub(crate) fn login_link(&self, id: &str) -> String {
         format!(
             "{}/native-login/site-add?site_id={id}",
@@ -2067,7 +2138,9 @@ impl Workers {
         for entry in live.values() {
             if entry.control.ready.load(Ordering::Acquire)
                 && !entry.control.closed.load(Ordering::Acquire)
-                && entry.control.last_save.lock().unwrap().elapsed() >= periodic
+                && (entry.control.last_save.lock().unwrap().elapsed() >= periodic
+                    // A restart is coming: what has never been saved does not wait for its minute.
+                    || self.restart.draining() && matches!(entry.control.phase(), Phase::SavePending))
             {
                 self.save_in_background(entry);
             }

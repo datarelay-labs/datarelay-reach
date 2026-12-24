@@ -39,10 +39,12 @@ function jsonSafe(result){
  return copy;
 }
 function registeredArguments(args){
- const {origin,pin,connectAddress,nativeCertificateException,headless,loginTtlMs,sessionTtlMs,restore,locale,timezoneId,registeredNativeAccount}=args;
+ const {origin,pin,connectAddress,nativeCertificateException,headless,loginTtlMs,sessionTtlMs,restore,locale,timezoneId,registeredNativeAccount,nativeBuilds,nativeDormant}=args;
  return text(origin,2048)&&text(pin,128)&&(connectAddress===undefined||connectAddress===null||typeof connectAddress==="string"&&isIP(connectAddress)!==0)&&
    typeof nativeCertificateException==="boolean"&&typeof headless==="boolean"&&duration(loginTtlMs)&&(sessionTtlMs===null||duration(sessionTtlMs))&&
    (registeredNativeAccount===undefined||text(registeredNativeAccount,256)&&!/[\s/\x00-\x1f\x7f]/u.test(registeredNativeAccount))&&
+   (nativeBuilds===undefined||registeredNativeAccount!==undefined&&Array.isArray(nativeBuilds))&&
+   (nativeDormant===undefined||registeredNativeAccount!==undefined&&nativeDormant===true)&&
    (restore===undefined||object(restore))&&(locale===undefined||text(locale,64))&&(timezoneId===undefined||text(timezoneId,64));
 }
 // The viewer for one lease: the first sign-in, or the hand-over of a signed-in session (`reauthenticate`). The socket of the
@@ -140,7 +142,7 @@ function decisionContext(){
  return current?{deadline:current.deadline,signal:current.controller.signal}:undefined;
 }
 
-async function operation(name,args,signal){
+async function operation(name,args,signal,until){
  if(name==="allocate"){
    // The Core stages a saved state into the directory before a registered open; the directory must exist first.
    if(retired||opening)return {status:"BROWSER_UNAVAILABLE"};
@@ -159,8 +161,13 @@ async function operation(name,args,signal){
        registered=true;
        let restoreState;
        if(args.restore!==undefined)restoreState=await readResult(directory,args.restore,workerGeneration,false);
-       const nativeReads=args.registeredNativeAccount===undefined?undefined:
-         (await import("../browser/registered_native_reads.mjs")).createRegisteredNativeReads;
+       let nativeReads;
+       if(args.registeredNativeAccount!==undefined){
+         // The builds the deployment added or withdrew hold for this process from its start.
+         if(args.nativeBuilds!==undefined)(await import("../browser/build_policy.mjs")).useDeployedBuilds(args.nativeBuilds);
+         const {createRegisteredNativeReads}=await import("../browser/registered_native_reads.mjs");
+         nativeReads=options=>createRegisteredNativeReads({...options,onBuild:nativeBuildSeen,dormant:args.nativeDormant===true});
+       }
        binding=await openBrowserBinding({workerOwned:true,generic:true,registeredSite:true,createRegisteredReads:nativeReads,...(externalProxy?{externalProxy}:{}),
          origin:args.origin,pin:args.pin,connectAddress:args.connectAddress??undefined,nativeCertificateException:args.nativeCertificateException,
          headless:args.headless,locale:args.locale,timezoneId:args.timezoneId,registeredNativeAccount:args.registeredNativeAccount,
@@ -278,8 +285,11 @@ async function operation(name,args,signal){
    if(!registered)return {status:"ROUTE_UNAVAILABLE"};
    const execute=name==="native_read"?binding?.executeRegisteredNativeRead:binding?.executeRegisteredNativeEffect;
    if(!binding||retired||typeof execute!=="function")return {status:"AUTH_REQUIRED"};
-   if(!text(args.pageId,128)||!object(args.input)||Object.keys(args).length!==2)return {status:"INVALID_INPUT"};
-   const outcome=await execute(args.pageId,args.input,signal);
+   if(!text(args.pageId,128)||Object.keys(args).length!==2)return {status:"INVALID_INPUT"};
+   // A plan or a comment with a long text comes as a file too, like any other long input.
+   const input=await operationInput(args);
+   if(!object(input))return {status:"INVALID_INPUT"};
+   const outcome=await execute(args.pageId,input,signal,until);
    return {body:jsonSafe(outcome),pageIds:binding.listPages().map(({id})=>id)};
  }
  if(registered&&siteOperations.has(name)){
@@ -325,6 +335,13 @@ let lastDiagnostic=0n,lastExplained=0n;
 // The few diagnostics that explain a refusal leave the worker with their cause: short lowercase words and counters, never
 // page text, addresses or values. The Core validates the same vocabulary again before it writes a journal line.
 const FIXED_WORD=DIAGNOSTIC_WORD;
+let buildSeen=null;
+function nativeBuildSeen({build_sha256,standing}){
+ const seen=build_sha256+standing;
+ if(seen===buildSeen)return;
+ buildSeen=seen;
+ try{emit("native_build",{build_sha256,standing});}catch{}
+}
 function diagnostic(event){
  const data=explained(event);
  if(data){
@@ -411,7 +428,9 @@ function receive(frame,release){
  void (async()=>{
    let result;
    try{
-     const body=await operation(payload.operation,payload.args,controller.signal);
+     // When the caller stops waiting, on the clock a long read plans with.
+     const until=deadline===0n?null:performance.now()+Number(deadline-now());
+     const body=await operation(payload.operation,payload.args,controller.signal,until);
      try{result=await publishResult(directory,body,generation,wire.maxPayload);}
      catch{result=unanswered(body);emit("diagnostic",{kind:"answer_not_delivered"});}
    }catch{

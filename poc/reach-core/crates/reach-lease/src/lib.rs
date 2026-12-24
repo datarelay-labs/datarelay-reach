@@ -1565,7 +1565,10 @@ mod activity_tests {
         );
         // It is neither closed, expired nor given up for a new one while it works, however long ago it was used.
         assert!(leases.close_session(&first).is_err());
-        assert_eq!(leases.expire(u64::MAX).unwrap(), [second.clone()]);
+        assert_eq!(
+            leases.expire(u64::MAX).unwrap(),
+            std::slice::from_ref(&second)
+        );
         let third = leases.open_session("alice", "c").unwrap();
         assert_eq!(
             leases

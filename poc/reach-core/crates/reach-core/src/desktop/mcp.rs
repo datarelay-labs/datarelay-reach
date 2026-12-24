@@ -981,8 +981,7 @@ impl Desktop {
     ) -> BindingReply {
         let mut held = false;
         let mut last_up = None;
-        let mut taken = 0;
-        for input in inputs {
+        for (taken, input) in inputs.into_iter().enumerate() {
             if let Input::Pointer {
                 action,
                 x,
@@ -1022,7 +1021,6 @@ impl Desktop {
                 }
                 return status(code);
             }
-            taken += 1;
         }
         BindingReply::Status(json!({
             "status": "OK", "site_id": row.id, "kind": "desktop", "outcome": "DELIVERED",

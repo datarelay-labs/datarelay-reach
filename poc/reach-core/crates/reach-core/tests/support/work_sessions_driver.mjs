@@ -705,6 +705,27 @@ async function beforeRestart() {
   check("after a refresh the same work sessions are listed", textOf(afterRefresh).includes(jobs.a) && textOf(afterRefresh).includes(jobs.b), textOf(afterRefresh).slice(0, 300));
   check("and work B's page is still its own", holds(await sees(next, jobs.b, pageB), "beta"), "");
   fs.writeFileSync(stateFile, JSON.stringify({ connection: { label: next.label, clientId: next.clientId, refresh: next.refresh, bearer: next.bearer }, a: jobs.a, b: jobs.b, pageA, pageB }));
+  await makingRoom(next, jobs, [[jobs.a, pageA], [jobs.b, pageB]]);
+}
+
+/** A deploy asks the Core for room, takes it back once, and asks again: that is how it leaves the Core before the restart. */
+async function makingRoom(chat, jobs, pages) {
+  const core = Number(process.env.REACH_CORE_PID), report = () => { try { return JSON.parse(fs.readFileSync(process.env.REACH_RESTART_REPORT, "utf8")); } catch { return {}; } };
+  check("the operator's report is there before anything is asked", await eventually(() => report().pid === core && report().draining === false), JSON.stringify(report()));
+  check("and lists nothing a restart would end: both sign-ins are saved", await eventually(() => report().losses?.length === 0 && report().saving === 0, 90), JSON.stringify(report()));
+  const underWay = pages.map(([work, page]) => observe(chat, work, page, "compact"));
+  await pause(40);
+  process.kill(core, "SIGUSR1");
+  check("the Core says that it makes room", await eventually(async () => (await health()).draining === true), "");
+  const ended = (await Promise.all(underWay)).map(textOf);
+  check("the calls under way end as usual, or were told to come back before they began", ended.every(text => holds(text, "alpha") || holds(text, "beta") || text.includes("service_restarting")), ended.map(text => text.slice(0, 120)).join(" | "));
+  const refused = textOf(await tool(chat, "work_list", {}));
+  check("a new call is told to come back, and that nothing was done", refused.includes("TRANSPORT_CLOSING") && refused.includes("retry_after_ms") && refused.includes('"effect":"none"'), refused.slice(0, 300));
+  check("nothing is under way any more", await eventually(() => report().draining === true && report().calls === 0 && report().saving === 0), JSON.stringify(report()));
+  process.kill(core, "SIGUSR2");
+  check("when the deploy is called off, calls are served again", await eventually(async () => textOf(await tool(chat, "work_list", {})).includes(jobs.a)), "");
+  process.kill(core, "SIGUSR1");
+  check("and it can be asked again", await eventually(() => report().draining === true && report().calls === 0), JSON.stringify(report()));
 }
 
 async function afterRestart() {

@@ -22,6 +22,11 @@ fn interrupted(code: &'static str, deadline: Instant) -> &'static str {
     }
 }
 
+fn unfinished() -> Value {
+    json!({"status": "DEADLINE_REACHED",
+        "data": {"reason": "reading_unfinished", "effect": "none", "next": "repeat_the_same_call"}})
+}
+
 impl Workers {
     pub(crate) async fn public_soc(
         &self,
@@ -127,6 +132,28 @@ impl Workers {
         if write && answer["status"] == "VERIFIED" {
             answer["status"] = json!("OK");
             answer["data"]["readback"] = json!("VERIFIED");
+        }
+        // A Case too large for the time of one call: what was read of it is kept in its browser, and the same call goes on
+        // from there.
+        if answer["status"] == "READING_UNFINISHED" {
+            answer = unfinished();
+        }
+        if let Some((build, candidate)) = pin.control.native_build.lock().unwrap().clone() {
+            if answer["status"] == "OK" && candidate {
+                // The trial of a candidate is made of the reads themselves.
+                let noted = tokio::task::block_in_place(|| {
+                    crate::native_builds::note(
+                        &self.settings.store,
+                        &build,
+                        &pin.record.origin,
+                        op,
+                        crate::now(),
+                    )
+                });
+                if noted.is_err() {
+                    crate::observe::event("native_build_trial_not_written", &[]);
+                }
+            }
         }
         if answer["status"] == "OK" {
             if op == "change.plan" {

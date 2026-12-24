@@ -34,14 +34,10 @@ export async function browserChart({origin,approvedBuilds,role,action,custId,tar
  if(b.status!==200||typeof b.data?.data!=="string"||!b.data.data||b.data.data.length>4096)throw Error("Wrong build");
  // This mixed mutation proof has no read-only operation definition.
  const digest=await sha(b.data.data);
- const apac=approvedBuilds?.[1];
- if(digest==="0bd0de6307f4144c20579350d78f8d0b3bf2f3da13858aefca7cf8a21bd7bdfc"&&
-    apac?.build_sha256===digest&&origin==="https://poc-apac.stellarcyber.cloud"&&
-    apac.origins.includes(origin)&&apac.effects.includes("read"))
-   throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
- if(digest!=="13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72"||
-    approvedBuilds?.[0]?.build_sha256!==digest||approvedBuilds[0].effects!=="all")
-   throw Error("Unsupported product build");
+ const approval=(Array.isArray(approvedBuilds)?approvedBuilds:[]).find(entry=>entry?.build_sha256===digest&&
+   (entry.origins?.length===0||entry.origins?.includes(origin)));
+ if(!approval)throw Error("Unsupported product build");
+ if(approval.effects!=="all")throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
  const a=await request("/auth/is_authenticated");
  if(a.status!==200||a.data?.isAuthenticated!==true)return {status:"AUTH_REQUIRED"};
  const u=await request("/auth/getcurrentuser"), user=u.data?.data;

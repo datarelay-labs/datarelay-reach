@@ -667,15 +667,13 @@ impl StateStore {
 
     /// Whether this store's files may stand for what was read from them. The test-only stores keep their own rules.
     fn remembers(&self) -> bool {
-        #[cfg(test)]
-        if self.head_witness.is_some() {
-            return false;
-        }
         #[cfg(all(test, feature = "sqlite-candidate"))]
-        if self.sqlite_candidate {
-            return false;
-        }
-        true
+        let own_rules = self.sqlite_candidate;
+        #[cfg(not(all(test, feature = "sqlite-candidate")))]
+        let own_rules = false;
+        #[cfg(test)]
+        let own_rules = own_rules || self.head_witness.is_some();
+        !own_rules
     }
 
     fn look_now(&self) -> Option<Seen> {

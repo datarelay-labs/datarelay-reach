@@ -1874,6 +1874,7 @@ impl ScheduleExecution<'_> {
                 Some(
                     code @ ("AUTH_REQUIRED"
                     | "UNSUPPORTED_BUILD"
+                    | "READING_UNFINISHED"
                     | "OPERATION_UNAVAILABLE_ON_BUILD"
                     | "FORBIDDEN"
                     | "CONFLICT"
@@ -1973,20 +1974,18 @@ impl ScheduleExecution<'_> {
             && effect["data"]["evaluator_status"]
                 .as_str()
                 .is_some_and(|word| word != "OUTCOME_UNKNOWN")
-        {
-            if matches!(
+            && matches!(
                 self.ledger.cancel_native_unsent(self.key, &intent),
                 Ok(true)
-            ) {
-                return status(match effect["data"]["evaluator_status"].as_str() {
-                    Some(
-                        code @ ("REVISION_CHANGED" | "CONFLICT" | "NOT_OBSERVED" | "FORBIDDEN"
-                        | "AUTH_REQUIRED" | "UPSTREAM_ERROR" | "BROWSER_BUSY"
-                        | "INVALID_INPUT"),
-                    ) => code,
-                    _ => "CANCELLED",
-                });
-            }
+            )
+        {
+            return status(match effect["data"]["evaluator_status"].as_str() {
+                Some(
+                    code @ ("REVISION_CHANGED" | "CONFLICT" | "NOT_OBSERVED" | "FORBIDDEN"
+                    | "AUTH_REQUIRED" | "UPSTREAM_ERROR" | "BROWSER_BUSY" | "INVALID_INPUT"),
+                ) => code,
+                _ => "CANCELLED",
+            });
         }
         if effect["status"] != "NATIVE_EFFECT_QUIESCED"
             || effect.as_object().is_none_or(|o| o.len() != 2)
@@ -1997,8 +1996,7 @@ impl ScheduleExecution<'_> {
         let data = &effect["data"];
         // The product answered this exact request with a refusal, and the page then read the object unchanged. Both
         // together are proof of no effect. A refusal alone is not.
-        if kind == WriteKind::ObjectChange
-            && data["evaluator_status"] == "UPSTREAM_REFUSED"
+        if data["evaluator_status"] == "UPSTREAM_REFUSED"
             && data.as_object().is_some_and(|o| o.len() == 3)
         {
             if let Some(reason) = data["reason"].as_str().filter(|r| r.len() <= 1200) {
@@ -4037,7 +4035,15 @@ fn valid_selected_history(h: &Value, w: &Value) -> bool {
     }
     if h["state"] != "observed"
         || h["scope"] != w["scope"]
-        || !h.as_object().is_some_and(|o| o.len() == 5)
+        || !h
+            .as_object()
+            .is_some_and(|o| o.len() == 5 + usize::from(o.contains_key("omitted")))
+        // Runs that are not told are counted: the older ones, and those in a form nobody reviewed.
+        || h.get("omitted").is_some_and(|omitted| {
+            let count = |name: &str| omitted[name].as_u64().filter(|n| *n <= MAX_SAFE);
+            omitted.as_object().is_none_or(|o| o.len() != 2)
+                || count("older").zip(count("unrecognized")).is_none_or(|(a, b)| a + b == 0)
+        })
         || runs.len() > 33
     {
         return false;
@@ -4705,6 +4711,8 @@ pub(crate) fn validate_inspection(
                 *s,
                 "AUTH_REQUIRED"
                     | "UNSUPPORTED_BUILD"
+                    | "DEFINITION_UNSUPPORTED"
+                    | "READING_UNFINISHED"
                     | "OPERATION_UNAVAILABLE_ON_BUILD"
                     | "FORBIDDEN"
                     | "CONFLICT"

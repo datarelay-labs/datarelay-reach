@@ -16,11 +16,16 @@ source "$HERE/deploy-lib.sh"
 
 take_lock
 if [[ ${1:-} == --previous-release ]]; then
-  [[ $(port_connections) -eq 0 && ! -e $E2E_MARKER ]] || die "busy; refusing rollback" 3
+  ROOM=0
+  if can_drain; then ROOM=1; fi
+  trap 'resume_core || true' EXIT
+  [[ ($ROOM == 1 || $(port_connections) -eq 0) && ! -e $E2E_MARKER ]] || die "busy; refusing rollback" 3
   check_session_risk
   previous_ready || die "previous set incompatible with current state; refusing rollback" 6
+  if [[ $ROOM == 1 ]]; then drain_core; fi
   check_session_risk
-  [[ $(port_connections) -eq 0 && ! -e $E2E_MARKER ]] || die "busy after verification" 3
+  [[ ($ROOM == 1 || $(port_connections) -eq 0) && ! -e $E2E_MARKER ]] || die "busy after verification" 3
+  DRAINED=0
   "$SYSTEMCTL" stop "$CORE_UNIT"
   wait_stopped "$CORE_UNIT" || die "Core did not stop" 5
   restore_previous

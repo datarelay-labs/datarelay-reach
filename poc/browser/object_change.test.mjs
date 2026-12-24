@@ -353,7 +353,7 @@ test("a new Alert type goes out as the product's own form sends it and is named 
 
 test("PoC APAC would read the Alert through the route its own page uses, once its approval lists the change",async t=>{
  const w=await world(t,{build:"72c8920",origin:apac});
- const {approved_builds:builds}=JSON.parse(readFileSync(new URL("./operation_catalog.json",import.meta.url),"utf8"));
+ const {approvedBuilds:builds}=await import("./read_catalog.mjs");
  const binding=createHash("sha256").update(JSON.stringify([user.user_id,user.name,user.user_role,user.org_id,null])).digest("hex");
  const look=(change,listed)=>objectChangePage({origin:apac,expected:owner,binding,change,effect:null,needs:{name:null,query_id:null,run:false},lookup:{id:change.id,assigned:false},
   approvedBuilds:[{...builds[0],origins:builds[0].origins??[]},{...builds[1],scoped_object_change:listed}]});

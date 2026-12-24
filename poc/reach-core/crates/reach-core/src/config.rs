@@ -59,6 +59,13 @@ pub struct Config {
     /// Optional reviewed Native DP read plugin; Core-only is the default.
     #[serde(default)]
     pub(crate) native_reads: bool,
+    /// The Native operations no tool offers yet (REACH's deferred configuration automation), for their fixtures only.
+    #[cfg(test)]
+    #[serde(default)]
+    pub(crate) native_dormant: bool,
+    /// Product builds this deployment adds to the ones the release approves, or withdraws. Changed with
+    /// `reach-core native-builds`, taken at the start and with SIGHUP. An absent file adds none.
+    pub(crate) native_builds_file: Option<PathBuf>,
     #[serde(default)]
     pub(crate) native_write_tenants: Vec<String>,
     /// Object changes opened on those tenants, one exact `object.action` each. Closed by default: a tenant alone
@@ -496,6 +503,7 @@ impl Config {
                     .iter()
                     .flat_map(|owner| [&owner.secret_file, &owner.target_pin_file]),
             )
+            .chain(&self.native_builds_file)
             .all(|path| path.is_absolute())
         {
             return Err(invalid("invalid Core listener, limits or paths"));

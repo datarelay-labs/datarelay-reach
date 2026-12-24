@@ -276,13 +276,12 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  const digest=v=>sha(JSON.stringify(canonical(v)));
  const build=await request("/auth/build_hash");
  if(build.status!==200||typeof build.body?.data!=="string"||!build.body.data)deny("Build unavailable");
- const revision=await sha(build.body.data),[aio,apac]=approvedBuilds??[];
- // Both identities are pinned here too, so other evaluator arguments cannot grant a build.
- const all=revision==="13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72"&&aio?.build_sha256===revision&&aio.effects==="all"&&aio.origins.length===0;
- const known=revision==="0bd0de6307f4144c20579350d78f8d0b3bf2f3da13858aefca7cf8a21bd7bdfc"&&apac?.build_sha256===revision&&
-  origin==="https://poc-apac.stellarcyber.cloud"&&apac.origins.includes(origin);
- if(!all&&!known)deny("Unsupported product build");
- if(!all&&!(Array.isArray(apac.scoped_object_change)&&apac.scoped_object_change.includes(change.object+"."+change.action)))deny("OPERATION_UNAVAILABLE_ON_BUILD");
+ const revision=await sha(build.body.data);
+ const approval=(Array.isArray(approvedBuilds)?approvedBuilds:[]).find(entry=>entry?.build_sha256===revision&&
+  Array.isArray(entry.origins)&&(entry.origins.length===0||entry.origins.includes(origin)));
+ if(!approval)deny("Unsupported product build");
+ if(approval.effects!=="all"&&!(Array.isArray(approval.scoped_object_change)&&approval.scoped_object_change.includes(change.object+"."+change.action)))
+  deny("OPERATION_UNAVAILABLE_ON_BUILD");
  let organization=null,tenantName=null;
  const identity=async()=>{
   const signed=await request("/auth/is_authenticated"),r=await request("/auth/getcurrentuser"),d=r.body?.data;
@@ -345,7 +344,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  };
  const alertRecord=async()=>{
   let source;
-  if(all){
+  if(approval.effects==="all"){
    const must=[{term:{"tenantid.keyword":tenant}},{term:{_index:change.index}},{ids:{values:[change.id]}}];
    const r=await request("/api/asset_events",{method:"POST",body:JSON.stringify({query:{size:1,timeout:"2s",track_total_hits:false,
     _source:["tenantid","event_status","event_tags"],query:{constant_score:{filter:{bool:{must}}}}}})}),d=r.body?.data,hits=d?.hits?.hits;
@@ -474,7 +473,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  if(last!=="OK")return answer(last);
  try{
   const r=await request(effect.path,{method:effect.method,body:effect.body_json,marker:effect.marker,timeout:change.action==="run"?65000:8000});
-  if([400,422].includes(r.status)&&r.body!==null){
+  if([400,409,422].includes(r.status)&&r.body!==null){
    // The product refused this exact request. That is final only when the object is read again and nothing changed.
    const now=await observe(),kept=now.status==="OK"&&(change.action==="create"?now.before===null:now.before!==null&&await digest(now.before)===scope.definition_revision)&&
     (change.action!=="run"||await digest({run_after:now.context.run})===scope.desired_revision);

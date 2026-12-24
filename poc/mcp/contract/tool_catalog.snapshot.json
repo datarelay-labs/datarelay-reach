@@ -1248,7 +1248,7 @@
       "UNCHANGED",
       "active"
     ],
-    "contracts_sha256": "9f32cb3f2ce5653fa6bc0e6d3b1b675c1fa240c7acc19d7db055ba6fea826047"
+    "contracts_sha256": "b131f268a4ba15731fd0b6bb0492e5c9a96c09d771209df372ad52e12c0c6361"
   },
   "state_files": {
     "oauth-grants.enc": {

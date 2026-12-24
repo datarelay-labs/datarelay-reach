@@ -26,7 +26,8 @@ test("a large function is put into a document once, survives a new document and 
   assert.deepEqual(await page.evaluate(large,{name:"b"}),{name:"b",at:"/one",calls:2,own:0});
   assert.equal(placed,1);
   assert.equal(await page.evaluate(value=>value+1,1),2,"a small one goes as before");
-  await assert.rejects(page.evaluate(large,{name:"c",fail:true}),/refused c/u);
+  // Whoever reads the failure knows the words of a page call, and these are the same.
+  await assert.rejects(page.evaluate(large,{name:"c",fail:true}),/^Error: page\.evaluate: Error: refused c/u);
   // Two at once in a new document.
   await page.goto(origin+"/two");
   const both=await Promise.all([page.evaluate(large,{name:"d"}),page.evaluate(large,{name:"e"})]);

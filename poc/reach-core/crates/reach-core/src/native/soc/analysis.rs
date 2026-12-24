@@ -3268,7 +3268,7 @@ pub(crate) fn load_alert_comment_observations<E: reach_artifact::Env>(
     }
     let manifest = read_admitted_analysis(store, source)?;
     refs.iter()
-        .map(|(index, id)| {
+        .map(|(id, index)| {
             alert_comment_observation(&manifest, tenant, site, page, allocation, id, index)
         })
         .collect()

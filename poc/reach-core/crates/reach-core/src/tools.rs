@@ -141,6 +141,14 @@ pub(crate) trait Plane: Send + Sync {
     ) -> BoxFuture<'a, PageOutcome> {
         self.page_call(&scope.member, id, call)
     }
+    /// The digest of the product build the site was seen running, once its worker said so.
+    fn native_build<'a>(
+        &'a self,
+        _scope: &'a reach_lease::work::Scope,
+        _id: &'a str,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
     /// Runs one page operation in the member's open browser for the site.
     fn page_call<'a>(
         &'a self,
@@ -1152,6 +1160,13 @@ impl Plane for CorePlane {
             return Box::pin(async { PageOutcome::Gone });
         }
         Box::pin(self.workers.native_page_read(scope, id, call))
+    }
+    fn native_build<'a>(
+        &'a self,
+        scope: &'a reach_lease::work::Scope,
+        id: &'a str,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(self.workers.native_build(scope, id))
     }
     fn page_call<'a>(
         &'a self,

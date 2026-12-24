@@ -725,11 +725,11 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     else touch();
   }else if(!publicContext)deadline(loginTtlMs,LOGIN_ENDED);
   if(publicContext)frames?.start();
-  const executeRegisteredNativeRead=markActivity(async(pageId,input,signal)=>{
+  const executeRegisteredNativeRead=markActivity(async(pageId,input,signal,until)=>{
     if(!registeredReads||phase!=="AI"||signal?.aborted)return {status:"AUTH_REQUIRED"};
     const candidate=tabs?.app().find(entry=>entry.id===pageId)?.page;
     if(!candidate)return {status:"AUTH_REQUIRED"};
-    const result=await tabGate.exclusive(()=>registeredReads.execute(candidate,input,signal));
+    const result=await tabGate.exclusive(()=>registeredReads.execute(candidate,input,signal,until));
     // A read cut off because the session ended says so. Any other failure of the browser keeps its own answer.
     return result?.status==="UPSTREAM_ERROR"&&phase!=="AI"?{status:"AUTH_REQUIRED"}:result;
   });
