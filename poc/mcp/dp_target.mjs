@@ -142,6 +142,8 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
   }
   if(!addresses.every(address=>{
    if(!permitted(address))return false;
+   // Operator-allowed private ranges are for registered applications; the public context never reaches a private address.
+   if(publicContext){const plain=normalize(address);if(isIP(plain)!==0&&nonPublic.check(plain,family(plain)))return false;}
    if(!publicContext||isIP(address)!==6)return true;
    // RFC 6052 well-known prefix. Check the embedded IPv4 address as well.
    const normalized=normalize(address);
@@ -150,7 +152,8 @@ export function createDpTargetPolicy({allowCidrs=[],allowHosts=null,approvedPins
    const embedded=/^64:ff9b::(?:([0-9a-f]{1,4}):)?([0-9a-f]{1,4})?$/u.exec(normalized);
    if(!embedded)return true;
    const high=parseInt(embedded[1]??"0",16),low=parseInt(embedded[2]??"0",16);
-   return permitted([high>>8,high&255,low>>8,low&255].join("."));
+   const inner=[high>>8,high&255,low>>8,low&255].join(".");
+   return permitted(inner)&&!nonPublic.check(inner,"ipv4");
   }))throw refuse("DP_ADDRESS_FORBIDDEN","DP address is not permitted");
   return all?[...new Set(addresses.map(normalize))]:normalize(addresses[0]);
  }

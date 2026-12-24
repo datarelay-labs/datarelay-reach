@@ -541,6 +541,31 @@ async function required() {
 
 /** What members cost who leave a page open that never stands still, and what their calls take when they come one after the
  *  other over a while, as from people and models that read in between. */
+/** Where the processors' time goes: the ticks of the Core, its browser workers and the browsers, by kind of process. */
+function costs() {
+  const table = processTable(), out = { core: table.get(CORE)?.ticks ?? 0, worker: 0 };
+  const seen = new Set([CORE]);
+  for (const root of [CORE]) for (const [pid, info] of table) if (info.ppid === root) seen.add(pid);
+  for (let grown = true; grown;) { grown = false; for (const [pid, info] of table) if (!seen.has(pid) && seen.has(info.ppid)) { seen.add(pid); grown = true; } }
+  for (const pid of seen) {
+    if (pid === CORE) continue;
+    const { command, ticks } = table.get(pid);
+    const kind = /--type=([a-z-]+)/u.exec(command)?.[1] ?? (/--proxy-server=/u.test(command) ? "browser" : "worker");
+    const name = kind === "utility" ? /--utility-sub-type=([a-z_.A-Z]+)/u.exec(command)?.[1]?.split(".")[0] ?? kind : kind;
+    out[name] = (out[name] ?? 0) + ticks;
+  }
+  return out;
+}
+const spent = (before, after, ms) => Object.fromEntries(Object.entries(after).map(([name, ticks]) => [name, Math.round((ticks - (before[name] ?? 0)) / (ms / 1000))]).filter(([, share]) => share > 0));
+const health = async () => JSON.parse((await request("GET", "/health")).text);
+/** Which frame processes are paused, looked at every 100 ms: how long each was awake, and in how many stretches. */
+function watchRest() {
+  const pids = browsers().flatMap(entry => entry.tree).filter(pid => { try { return /--type=gpu-process/u.test(fs.readFileSync(`/proc/${pid}/cmdline`, "utf8")); } catch { return false; } });
+  const awake = new Map(pids.map(pid => [pid, []])), begun = Date.now();
+  const timer = setInterval(() => { for (const pid of pids) { let state = "?"; try { state = /\) (.)/u.exec(fs.readFileSync(`/proc/${pid}/stat`, "utf8"))?.[1]; } catch { /* ended */ } if (state !== "T") awake.get(pid).push(Date.now() - begun); } }, 100);
+  return () => { clearInterval(timer); return [...awake.values()].map(times => ({ ms: times.length * 100, stretches: times.filter((at, index) => index === 0 || at - times[index - 1] > 350).length, first: times[0] ?? null })).filter(entry => entry.ms > 0); };
+}
+
 async function movingPages(chats, count) {
   const cores = async (ms, work = () => new Promise(resolve => setTimeout(resolve, ms))) => {
     const before = browsers().reduce((sum, entry) => sum + entry.ticks, 0), begun = Date.now();
@@ -551,12 +576,19 @@ async function movingPages(chats, count) {
   check(`all ${count} members open a page that moves`, opened.every(succeeded), textOf(opened.find(answer => !succeeded(answer)) ?? {}).slice(0, 300));
   const pages = opened.map(pageOf);
   await new Promise(resolve => setTimeout(resolve, 20000));
-  const idle = await cores(15000);
+  const idleMs = Number(env.REACH_IDLE_MS ?? 15000);
+  let before = costs();
+  const stopWatch = watchRest();
+  const idle = await cores(idleMs);
+  log(`COSTS idle_${count} ${JSON.stringify(spent(before, costs(), idleMs))}`);
+  log(`AWAKE idle_${count} ${JSON.stringify(stopWatch())}`);
   metric(`moving_idle_cpu_percent_${count}`, idle * 100);
   // Without the rest of an unused browser one such page takes more than half a core for as long as it is open.
   check(`${count} open pages that move and nobody uses cost next to nothing`, idle < 0.1 * count + 0.1, `${idle.toFixed(2)} cores`);
   const reads = [], clicks = [], wrong = [];
   const every = 15000;
+  before = costs();
+  const lockBefore = (await health()).state_lock, begunAt = Date.now();
   const working = await cores(0, async () => {
     for (let round = 0; round < 3; round += 1) {
       const next = Date.now() + every;
@@ -574,6 +606,9 @@ async function movingPages(chats, count) {
       await new Promise(resolve => setTimeout(resolve, Math.max(0, next - Date.now())));
     }
   });
+  log(`COSTS working_${count} ${JSON.stringify(spent(before, costs(), Date.now() - begunAt))}`);
+  const lock = (await health()).state_lock;
+  if (lock && lockBefore) log(`STATE_LOCK working_${count} ${JSON.stringify({ calls: reads.length + clicks.length, ...Object.fromEntries(["exclusive", "shared", "wait_us", "hold_us"].map(name => [name, lock[name] - lockBefore[name]])), wait_max_us: lock.wait_max_us, hold_max_us: lock.hold_max_us })}`);
   check(`${count} members work on pages that had come to rest`, wrong.length === 0, wrong.slice(0, 2).join(" | "));
   metric(`moving_working_cpu_percent_${count}`, working * 100);
   metric(`moving_read_p50_ms_${count}`, percentile(reads, 0.5));

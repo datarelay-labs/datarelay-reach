@@ -11,7 +11,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import https from "node:https";
 import http from "node:http";
-import {createServer} from "node:net";
+import net,{createServer} from "node:net";
 import {execFileSync,spawn} from "node:child_process";
 import {mkdtemp,writeFile,readFile,rm,readdir} from "node:fs/promises";
 import {readFileSync} from "node:fs";
@@ -804,7 +804,14 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
      servers.push(publicApp);
      const [publicPort]=await freePorts(1);
      await listen(publicApp,publicPort);
-     const publicUrl="http://127.0.0.1:"+publicPort+"/";
+     // The public context never reaches a private address, so the fixture has a public one. Its connections end here.
+     const publicAddress="8.8.4.4",connect=net.createConnection;
+     net.createConnection=(options,...rest)=>connect(options?.host===publicAddress?{...options,host:"127.0.0.1"}:options,...rest);
+     t.after(()=>{net.createConnection=connect;});
+     const publicUrl="http://"+publicAddress+":"+publicPort+"/";
+     const refused=parse(await call(a,"browser_navigate",{surface:"page",url:"http://127.0.0.1:"+publicPort+"/"}));
+     assert.equal(refused.status,"FORBIDDEN","a public context reaches no loopback address, also when the operator allows the range for sites");
+     assert.equal(refused.reason,"destination_not_permitted");
      const outcome=[];
      const step=async(label,run)=>{try{const value=await run();outcome.push([label,value]);return value;}catch(error){outcome.push([label,"THROWN "+String(error.message).slice(0,120)]);return null;}};
      const names=data=>data?.items?.map(item=>item.name)??[];

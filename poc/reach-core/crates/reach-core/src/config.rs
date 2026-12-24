@@ -16,10 +16,11 @@ use zeroize::Zeroizing;
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum WorkBinding {
-    /// It belongs to the connection's default work session.
-    #[default]
+    /// It belongs to the connection's default work session, which every such call of the connection shares. Only a
+    /// deployment that names it (`"default"`) gets it: jobs that run beside each other can then change each other.
     Default,
-    /// It is refused: every job names its work session.
+    /// It is refused: every job names its work session. What a deployment gets when it says nothing.
+    #[default]
     Required,
 }
 
@@ -89,9 +90,9 @@ pub struct Config {
     /// in all: a deployment for five or ten members, each with a connector or two, sets it (see REACH_OPERATIONS). It is
     /// a service-wide ceiling on enrollment capacity only; it grants nothing, and what a grant may do is unchanged.
     pub(crate) max_grants: Option<usize>,
-    /// What a browser, page, artifact or site call that names no work session gets. `default` (unset) serves it from the
-    /// connection's own default work session, which every such call of the connection shares; `required` refuses it with
-    /// `work_session_required` (nothing done) so that independent jobs cannot end up sharing one by leaving it out.
+    /// What a browser, page, artifact or site call that names no work session gets. `required` (unset) refuses it with
+    /// `work_session_required` (nothing done) so that independent jobs cannot end up sharing one by leaving it out;
+    /// `default` serves it from the connection's own default work session, which every such call of the connection shares.
     #[serde(default)]
     pub(crate) work_binding: WorkBinding,
     /// `calls` writes one journal line for every work-scoped call (a verification run); `off` (unset) does not.
@@ -848,7 +849,8 @@ mod tests {
             }
             serde_json::from_value::<Config>(config).map(|config| config.work_binding)
         };
-        assert_eq!(load(None).unwrap(), WorkBinding::Default);
+        // Saying nothing is the safe rule: independent jobs never share a work session by leaving the name out.
+        assert_eq!(load(None).unwrap(), WorkBinding::Required);
         assert_eq!(load(Some(json!("default"))).unwrap(), WorkBinding::Default);
         assert_eq!(
             load(Some(json!("required"))).unwrap(),

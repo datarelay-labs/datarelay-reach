@@ -111,6 +111,76 @@ fn session(response: &Response) -> String {
 }
 
 #[tokio::test]
+async fn a_revoked_connection_loses_its_sessions_at_once_and_only_its_own() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let directory = Tree::new();
+        let leases = Arc::new(
+            LeaseManager::new(
+                StateStore::open(directory.0.join("state")).unwrap(),
+                4,
+                2,
+                None,
+            )
+            .unwrap(),
+        );
+        let runtime = Arc::new(Runtime::default());
+        let mcp = Mcp::new(
+            Config {
+                host: "127.0.0.1:1".to_owned(),
+                allowed_origins: vec!["https://fixture.invalid".to_owned()],
+                resource_metadata: None,
+                request_timeout: Duration::from_secs(2),
+                audit_capacity: 32,
+            },
+            leases.clone(),
+            runtime.clone(),
+        )
+        .unwrap();
+        let app = mcp.router();
+        let (a, b) = (Some("synthetic-a"), Some("synthetic-b"));
+        let sid_a = session(&request(app.clone(), "POST", a, None, initialize()).await);
+        let sid_b = session(&request(app.clone(), "POST", b, None, initialize()).await);
+        // A call of the connection is in flight when its grant is revoked.
+        let tool = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"auth_status","arguments":{}}});
+        let running = tokio::spawn({
+            let (app, sid) = (app.clone(), sid_a.clone());
+            async move { request(app, "POST", a, Some(&sid), tool).await }
+        });
+        runtime.dispatched.notified().await;
+        let revoke = mcp.connection_revoker();
+        assert_eq!(revoke("a"), 1);
+        runtime.cancelled.notified().await;
+        runtime.finished.notify_one();
+        // The call in flight is not answered as its own, and the session is gone for what comes next.
+        let cut = running.await.unwrap();
+        assert_ne!(cut.status(), 200);
+        let list = json!({"jsonrpc":"2.0","id":3,"method":"tools/list"});
+        let after = request(app.clone(), "POST", a, Some(&sid_a), list.clone()).await;
+        assert_eq!(after.status(), 404);
+        assert_eq!(
+            json_body(after).await["error"]["data"]["status"],
+            "SESSION_GONE"
+        );
+        // Another connection keeps its session, and a second revocation finds nothing left.
+        assert_eq!(
+            request(app.clone(), "POST", b, Some(&sid_b), list)
+                .await
+                .status(),
+            200
+        );
+        assert_eq!(revoke("a"), 0);
+        assert_eq!(mcp.revoke_connection("unknown"), 0);
+        // What ends a connection's sessions keeps nothing of the endpoint alive: once the endpoint is gone it ends nothing.
+        drop(app);
+        drop(mcp);
+        assert_eq!(revoke("b"), 0);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn http_authentication_admission_and_worker_drain() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let directory = Tree::new();

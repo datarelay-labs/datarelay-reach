@@ -33,11 +33,16 @@ use uuid::Uuid;
 /// The profile a signed-in member's tools are listed under until the native catalogs are bound.
 const PROFILE: &str = "registered_workspace_with_public_context";
 
+/// Ends the MCP sessions of one connection and says how many there were.
+type EndSessions = Box<dyn Fn(&str) -> usize + Send + Sync>;
+
 pub(crate) struct CoreRuntime {
     auth: MemberAuth,
     /// Connections approved since the start, by connection id; a grant restored after a restart carries its own record.
     approved: Mutex<HashMap<Uuid, String>>,
     enrollment: OnceLock<GrantAuthorizer>,
+    /// Ends the MCP sessions of a connection whose grant ended (bound once the MCP endpoint exists).
+    sessions: OnceLock<EndSessions>,
     /// What the member's tools act on; without it no tool is served.
     plane: Option<Arc<dyn Plane>>,
     native_reads: bool,
@@ -79,6 +84,7 @@ impl CoreRuntime {
             auth,
             approved: Mutex::new(HashMap::new()),
             enrollment: OnceLock::new(),
+            sessions: OnceLock::new(),
             plane: None,
             native_reads: false,
             desktop: None,
@@ -116,6 +122,11 @@ impl CoreRuntime {
                 ("how", &how),
             ],
         );
+    }
+
+    /// Binds what ends a connection's MCP sessions when its grant ends.
+    pub(crate) fn bind_sessions(&self, end: impl Fn(&str) -> usize + Send + Sync + 'static) {
+        let _ = self.sessions.set(Box::new(end));
     }
 
     /// Whether a call that names no work session is served by the connection's default one or refused.
@@ -221,6 +232,33 @@ impl EnrollmentRuntime for CoreRuntime {
         Box::pin(async move {
             if let Ok(connection) = grant.id.parse::<Uuid>() {
                 self.approved.lock().unwrap().remove(&connection);
+            }
+            // The tokens are gone; so is what was admitted with them: calls in flight are cancelled and open streams end.
+            if let Some(end) = self.sessions.get() {
+                let ended = end(&grant.id);
+                let short: String = grant.id.chars().take(8).collect();
+                crate::observe::event(
+                    "connection_revoked",
+                    &[("connection", &short), ("sessions", &ended)],
+                );
+            }
+            // No other connection can reach the work sessions this one opened: they end with it, and their browsers
+            // with them. Saved sign-ins stay the member's.
+            let member = grant
+                .extra
+                .as_deref()
+                .and_then(parse)
+                .map(|(member, _)| member);
+            if let (Some(works), Some(member)) = (&self.works, member) {
+                let open = works.open_of(&member).unwrap_or_default();
+                for record in open.iter().filter(|record| record.principal == grant.id) {
+                    let id = record.id.to_string();
+                    if works.close(&member, &grant.id, &id).is_ok() {
+                        if let Some(plane) = &self.plane {
+                            plane.close_work(&member, &id).await;
+                        }
+                    }
+                }
             }
         })
     }
@@ -1138,6 +1176,7 @@ mod tests {
             restored: false,
             refused: false,
             restore_failure: None,
+            elsewhere: false,
         });
         let in_reach = run(
             &runtime,

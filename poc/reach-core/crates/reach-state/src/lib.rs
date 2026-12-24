@@ -63,6 +63,76 @@ pub mod native_intent;
 #[cfg(all(test, feature = "sqlite-candidate"))]
 mod sqlite_candidate;
 
+/// How the one lock of the state directory is used by this process: how often it is taken, how long takers waited for
+/// it and how long they kept it. Every transaction of every member goes through this lock, so these numbers say how much
+/// of a call's time is the store's. Counters only; nothing here decides anything.
+pub mod lock_stats {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+
+    static EXCLUSIVE: AtomicU64 = AtomicU64::new(0);
+    static SHARED: AtomicU64 = AtomicU64::new(0);
+    static WAIT_US: AtomicU64 = AtomicU64::new(0);
+    static WAIT_MAX_US: AtomicU64 = AtomicU64::new(0);
+    static HOLD_US: AtomicU64 = AtomicU64::new(0);
+    static HOLD_MAX_US: AtomicU64 = AtomicU64::new(0);
+
+    /// The totals since the process started. Times are in microseconds.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Snapshot {
+        pub exclusive: u64,
+        pub shared: u64,
+        pub wait_us: u64,
+        pub wait_max_us: u64,
+        pub hold_us: u64,
+        pub hold_max_us: u64,
+    }
+
+    pub fn snapshot() -> Snapshot {
+        Snapshot {
+            exclusive: EXCLUSIVE.load(Relaxed),
+            shared: SHARED.load(Relaxed),
+            wait_us: WAIT_US.load(Relaxed),
+            wait_max_us: WAIT_MAX_US.load(Relaxed),
+            hold_us: HOLD_US.load(Relaxed),
+            hold_max_us: HOLD_MAX_US.load(Relaxed),
+        }
+    }
+
+    fn micros(since: Instant) -> u64 {
+        u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+
+    /// One taking of the lock, from the moment it was granted until it is dropped with its transaction.
+    pub(crate) struct Held(Option<Instant>);
+
+    impl Held {
+        /// The lock was granted now, to a taker that began to wait at `waited`.
+        pub(crate) fn taken(exclusive: bool, waited: Instant) -> Held {
+            let wait = micros(waited);
+            if exclusive { &EXCLUSIVE } else { &SHARED }.fetch_add(1, Relaxed);
+            WAIT_US.fetch_add(wait, Relaxed);
+            WAIT_MAX_US.fetch_max(wait, Relaxed);
+            Held(Some(Instant::now()))
+        }
+
+        /// A view built on a lock that is already held (a restore's snapshot): it counts nothing of its own.
+        pub(crate) fn within() -> Held {
+            Held(None)
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            if let Some(taken) = self.0 {
+                let hold = micros(taken);
+                HOLD_US.fetch_add(hold, Relaxed);
+                HOLD_MAX_US.fetch_max(hold, Relaxed);
+            }
+        }
+    }
+}
+
 const MANIFEST: &str = ".reach-backup.json";
 const CONTINUITY_NAMESPACE: &str = "continuity-candidate";
 
@@ -175,6 +245,7 @@ pub struct StateStore {
 
 pub struct Txn {
     store: StateStore,
+    _held: lock_stats::Held,
     _lock: File,
     tree: Tree,
     // Ordinary transactions validate the complete tree under their lock.
@@ -487,7 +558,9 @@ impl StateStore {
     }
 
     fn begin_locked(&self, mode: libc::c_int, json_mode: NativeJsonMode) -> io::Result<Txn> {
+        let waited = std::time::Instant::now();
         let lock = sizing_phase!("lock_wait", self.lock_mode(mode))?;
+        let held = lock_stats::Held::taken(mode == libc::LOCK_EX, waited);
         let tree = sizing_phase!("read_tree", self.read_snapshot())?;
         let mut native_json = BTreeMap::new();
         sizing_phase!(
@@ -501,6 +574,7 @@ impl StateStore {
         )?;
         let txn = Txn {
             store: self.clone(),
+            _held: held,
             _lock: lock,
             tree,
             changed: BTreeSet::new(),
@@ -735,6 +809,7 @@ impl StateStore {
         validate(&restored)?;
         let snapshot = Txn {
             store: self.clone(),
+            _held: lock_stats::Held::within(),
             _lock: lock,
             tree: restored,
             changed: BTreeSet::new(),

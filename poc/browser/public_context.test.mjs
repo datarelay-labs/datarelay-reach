@@ -21,7 +21,11 @@ test("PC1 public URL syntax and all-answer destination admission",async()=>{
  const policy=createDpTargetPolicy({resolve:async()=>["2606:4700:4700::1111","8.8.8.8"]});
  assert.equal(await policy.resolveDestination("dual.example",options),"2606:4700:4700::1111");
  assert.equal(await policy.resolveDestination("8.8.8.8",options),"8.8.8.8");
- assert.equal(await createDpTargetPolicy({allowCidrs:["10.0.0.0/8"]}).resolveDestination("64:ff9b::a00:1",options),"64:ff9b::a00:1");
+ // What the operator allows of the private ranges is for registered applications: the public context reaches none of it,
+ // neither directly nor embedded in a translated address.
+ for(const address of ["10.1.2.3","64:ff9b::a00:1"])
+   await assert.rejects(createDpTargetPolicy({allowCidrs:["10.0.0.0/8"]}).resolveDestination(address,options),{code:"DP_ADDRESS_FORBIDDEN"});
+ assert.equal(await createDpTargetPolicy({allowCidrs:["10.0.0.0/8"]}).resolveDestination("10.1.2.3",{...options,publicContext:false}),"10.1.2.3");
  for(const url of ["http://PUBLIC.example:80","https://public.example:443","http://public.example:8080","http://public.example:65535","http://public.example./"])
    assert.ok(publicWebUrl(url),url);
  assert.equal(publicWebUrl("https://BÜCHER.example/").hostname,"xn--bcher-kva.example");
