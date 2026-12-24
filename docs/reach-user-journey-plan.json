@@ -1,0 +1,5678 @@
+{
+  "version": 1,
+  "source_hashes": {
+    "docs/FULL_USER_E2E.md": "322b7133adb0d329506ad8c163b8e923776f28a35460f920a82d1a14bc4f3418",
+    "docs/SURFACE_RECONCILIATION.md": "eb60825863673af9f2fd1d3cbe1712aa2df288667b677e5a14f9a66436ee21fd",
+    "docs/PRODUCT_SPEC.md": "e218984dae690b95975d9e1a6d271523ee1cac1e9be27552595194dbf74b82c5",
+    "docs/TEST_PLAN.md": "bfa6bd2901603ad05efe69ee228e8979d63c5e984979f9314c7087e6cffa81b9",
+    "docs/WORK_BINDING_ROLLOUT.md": "371d7c69a7f5f481581c9899422655050663b596b09eb909a81750e806341cd9",
+    "docs/A4_E2E_REQUESTS.md": "5b1436495ddf1c8f1c3bb33aedfd830982efddc116c7ba004dc002766728a40d",
+    "docs/NATIVE_API_SCOPE.md": "37f709f080d27c1a26695151982fd263e69dc0e637ac3387beffa7c684d171ea",
+    "docs/ROADMAP.md": "61dfd85800ab8742e381bab5ddac096100ed061fdc790233ceec677355448413",
+    "docs/WORK_SESSION_CONTRACT.md": "649fdf3b5a5dd30d83621d353229ef7360436e708a55b4ec546dc36a4d6909c2",
+    "docs/TEAM_ADMINISTRATION.md": "cfee9595341bcfff8beeb02f749232e7a276fe23b559c51b5fa2d2d95645ceb5",
+    "docs/REACH_OPERATIONS.md": "c82b2f37d25ad4c4bc145f65bb3dccd566a03010de35622b5d9b22aa09abdb66",
+    "poc/reach-core/contract/gateway_catalog.json": "964f72ca9b5c95d0a1274ad846b321ee51fb6b88ac5a1e8b2463d9a38f137539",
+    "poc/reach-core/crates/reach-core/src/native.rs": "7cee39337009f3c05624976c8df7b2632fc85a892579395458feedd9c08aaf36",
+    "poc/reach-core/crates/reach-gateway/src/catalog.rs": "45fb8c85580002ec68aeb4111d9b243a286e79682c2805a79a14458479ef179c"
+  },
+  "steps": {
+    "J00.01": {
+      "id": "J00.01",
+      "mode": "RECONCILE",
+      "actors": "test operator, parameterized authorized native lab",
+      "journey": "Install exact candidate normally, open health and public entry, verify actual source/bundle/worker/config identities. Discover clients and role surfaces independently; reconcile every offered control.",
+      "witness": "Clean candidate, correct TLS, version, enabled engines and actual service; mismatched artifact/config/unknown control fails. No product changes during frozen run.",
+      "refs": [
+        "U01",
+        "S01",
+        "S03",
+        "FR-13",
+        "ARCH-13",
+        "ARCH-14"
+      ]
+    },
+    "J00.02": {
+      "id": "J00.02",
+      "mode": "LIVE",
+      "actors": "new member; real ChatGPT and Claude",
+      "journey": "Start from public entry without developer instructions. Sign in to Reach, read setup guidance, connect one actual client and discover tools. Open first Work, obtain public result, find status and disconnect.",
+      "witness": "No target login or API key required for public browse. OAuth issuer/redirect/resource/consent exact, no duplicate grant for reconnect; invalid/disallowed request clear.",
+      "refs": [
+        "U01",
+        "U06",
+        "S01",
+        "S03",
+        "S13",
+        "FR-03",
+        "FR-04",
+        "FR-25",
+        "T01"
+      ]
+    },
+    "J01.01": {
+      "id": "J01.01",
+      "mode": "LIVE",
+      "actors": "member; portal desktop and mobile browser",
+      "journey": "Sign in once, inspect Overview, register an application from portal; keep unsaved registration draft across pending-region refresh 3/10/30 s. Add multiple sites, edit own alias/remove disposable site; open application later.",
+      "witness": "Registration alone opens no worker. Alias/URL/account/engine states truthful; invalid field and cancel preserve draft; keyboard/mobile usable, no duplicate/overwrite.",
+      "refs": [
+        "U01",
+        "U16",
+        "S13",
+        "T02",
+        "FR-24",
+        "PH-T01",
+        "PH-FR-01",
+        "PH-FR-02",
+        "ID-06"
+      ]
+    },
+    "J01.02": {
+      "id": "J01.02",
+      "mode": "LIVE",
+      "actors": "member A, another authorized member B; same-URL authorized test accounts",
+      "journey": "Register same application with two approved distinct accounts, compare account labels and verified identity, select each in separate Work; reconnect the correct account, reject mismatch.",
+      "witness": "No automatic merge or secret export, same URL does not mean same account, account/tenant evidence correct, other account unaffected.",
+      "refs": [
+        "U15",
+        "U17",
+        "U18",
+        "S02",
+        "S06",
+        "PH-T02",
+        "PH-T03",
+        "PH-FR-03",
+        "PH-FR-04",
+        "FR-01",
+        "FR-02",
+        "FR-08"
+      ]
+    },
+    "J01.03": {
+      "id": "J01.03",
+      "mode": "LIVE",
+      "actors": "member; ChatGPT and Claude; portal + actual MCP clients",
+      "journey": "From same portal login connect both clients. Create independent Works in each, reconnect/refresh a client, inspect own grant list. Revoke just one after approved test; other grant and saved target login keep working.",
+      "witness": "Connection, portal sign-in, Work, target auth distinct. No per-chat human login, no gratuitous four sign-in ceiling. At actual configured grant limit refuse newcomer without evicting valid ones; stop only authorized grant.",
+      "refs": [
+        "U01",
+        "U07",
+        "U15",
+        "U18",
+        "S01",
+        "S06",
+        "PH-T02",
+        "PH-FR-02",
+        "V3",
+        "V4",
+        "W7",
+        "ID-07",
+        "ID-09"
+      ]
+    },
+    "J01.04": {
+      "id": "J01.04",
+      "mode": "LIVE",
+      "actors": "member; portal and actual OAuth clients",
+      "journey": "Open multiple normal portal browsers/tabs, re-sign one, separate another member, sign out this browser then selected/all own sign-ins; test idle/longest lifetime and legitimate sign-in recovery.",
+      "witness": "30 sign-in behavior per ID-01 fixture; live actual available browsers with no arbitrary four cap; genuine limits and retry guidance; signed-in other users unaffected; no browser token leak or cross-origin action.",
+      "refs": [
+        "U01",
+        "U15",
+        "U18",
+        "S02",
+        "S06",
+        "PH-T04",
+        "ID-01",
+        "ID-02",
+        "ID-04"
+      ]
+    },
+    "J01.05": {
+      "id": "J01.05",
+      "mode": "LIVE",
+      "actors": "authorized member; real Docs/DP account",
+      "journey": "From task-driven login select site, follow native viewer, human enters credentials/MFA, explicit Return Control. Open second Work with valid retained login; use independent local browser simultaneously.",
+      "witness": "Human-only password/OTP, viewer closes at handback, input drains, same app/tab, no local input takeover; second Work reuses compatible sign-in, no password replay.",
+      "refs": [
+        "U01",
+        "U17",
+        "S02",
+        "S14",
+        "FR-01",
+        "FR-02",
+        "FR-21",
+        "T03",
+        "V7",
+        "PH-T04"
+      ]
+    },
+    "J01.06": {
+      "id": "J01.06",
+      "mode": "LIVE",
+      "actors": "member; authorized DP account, Browser and Native API",
+      "journey": "Start Browser-only then use qualified Native API in same verified scope; reverse order from independent clean authorized context. Toggle allowed engine only with approved test team; public browse and desktop independent.",
+      "witness": "Compatible auth reused with no extra human login, no API key, exact tenant/page/account binding; API-only does not expose disabled browser tools; unsupported provider refuses clearly, separate RDP NLA.",
+      "refs": [
+        "U16",
+        "U17",
+        "S02",
+        "S04",
+        "PH-T03",
+        "PH-FR-03",
+        "FR-05",
+        "FR-15",
+        "API-FR-06",
+        "API-FR-09"
+      ]
+    },
+    "J01.07": {
+      "id": "J01.07",
+      "mode": "LIVE",
+      "actors": "own test sign-in only; approved negative fixture",
+      "journey": "Expire unused login link, cancel/deny human handback, use malformed/wrong-account inputs and test legitimate lockout fixture; recover through normal native flow. Real provider denial is not expired login.",
+      "witness": "No credentials in output/logs/metadata, no form replay on unclear response, existing authenticated work survives unrelated failed attempts. Account lockout fixture only, no live credential guessing.",
+      "refs": [
+        "U05",
+        "U06",
+        "U17",
+        "S02",
+        "S05",
+        "S14",
+        "PH-T04",
+        "ID-03",
+        "LOGIN-01",
+        "FR-07",
+        "FR-10"
+      ]
+    },
+    "J02.01": {
+      "id": "J02.01",
+      "mode": "LIVE",
+      "actors": "real ChatGPT and Claude; authorized public sites",
+      "journey": "Ask to research public technical information without registering a site. Follow a normal cross-domain documentation source, go back and compare references. Encounter login required and switch to legitimate registered page.",
+      "witness": "HTTP/HTTPS public navigation, no site registration prerequisite, target/TLS/redirect errors truthful. Test approved private target separately, unregistered public must not access private/loopback; no network scan.",
+      "refs": [
+        "U06",
+        "U16",
+        "S13",
+        "FR-12",
+        "FR-15",
+        "FR-22",
+        "FR-25",
+        "T01",
+        "T04",
+        "T14"
+      ]
+    },
+    "J02.02": {
+      "id": "J02.02",
+      "mode": "LIVE",
+      "actors": "member; approved non-DP web fixture/site",
+      "journey": "Complete a realistic user form/workflow on allowed disposable data: filter, table search/page, select, text, dates, scroll, nested menu, modal, tab/popup, iframe and supported form submit. Read saved data and restore.",
+      "witness": "Actual public UI, source values and readback. Ref wrong/stale/busy/readiness distinguished, invalid/cancel leaves no change. No credential input by AI and no arbitrary site modification.",
+      "refs": [
+        "U03",
+        "U05",
+        "U06",
+        "S05",
+        "S07",
+        "S11",
+        "FR-06",
+        "FR-09",
+        "FR-16",
+        "FR-19",
+        "FR-22",
+        "T05",
+        "T06",
+        "T11"
+      ]
+    },
+    "J02.03": {
+      "id": "J02.03",
+      "mode": "LIVE",
+      "actors": "member; approved dynamic/complex visual page",
+      "journey": "Work through large changing table/virtual list, canvas/chart, shadow DOM, nested iframe, ambiguous control names, overlay/modal. Use semantic first then actual visual point where appropriate; capture and continue navigation.",
+      "witness": "Correct row/control only, no stale guess/wrong-click, complete or explicitly incomplete rows, readiness truthful; compare native screen, bounded dense observation. Separate fixture tests for exotic shapes if target lacks them.",
+      "refs": [
+        "U02",
+        "U10",
+        "S07",
+        "S11",
+        "FR-16",
+        "FR-19",
+        "FR-26",
+        "T05",
+        "T06",
+        "ARCH-12"
+      ]
+    },
+    "J02.04": {
+      "id": "J02.04",
+      "mode": "LIVE",
+      "actors": "member; authorized ordinary page and harmless displayed test text",
+      "journey": "Read raw JSON/XML/Markdown/text including Unicode and cursor reconstruction, normal HTML structured rows, preview chart and files; follow hyperlinks. Large/changed text and empty results handled.",
+      "witness": "Exact count/offset/revision, stale rejected, separate Chromium download versus displayed text; original MIME and SHA; untrusted content not instructions. C45 byte/decoder stress in fixture.",
+      "refs": [
+        "U06",
+        "U19",
+        "S11",
+        "S12",
+        "FR-19",
+        "FR-20",
+        "FR-26",
+        "T08",
+        "C45"
+      ]
+    },
+    "J02.05": {
+      "id": "J02.05",
+      "mode": "LIVE",
+      "actors": "member; disposable authorized upload/download target; both clients",
+      "journey": "Download existing approved file(s), materialize originals, upload non-secret run-owned file via normal chooser/drop when supported, verify actual app accepted content, remove only owned test file.",
+      "witness": "Original hash/length/name, ordered chunks, scope; out-of-range/corrupt upload and foreign artifact denied, no false success; cleanup substantiated.",
+      "refs": [
+        "U19",
+        "S12",
+        "S15",
+        "FR-18",
+        "FR-20",
+        "T08",
+        "T11"
+      ]
+    },
+    "J03.01": {
+      "id": "J03.01",
+      "mode": "LIVE",
+      "actors": "both actual clients; Stellar Docs",
+      "journey": "Use frozen owner request E2E-01: Sensor types, architecture, DP relations, deployment, ports, configuration, troubleshooting, official version and references. Search, navigate, page and retrieve original figures/PDF; produce Korean Word report.",
+      "witness": "Exact official scope/version/source and readable rendered report, original image/PDF hashes; missing facts explicit. Both clients independently run the complete frozen request.",
+      "refs": [
+        "U14",
+        "U16",
+        "U19",
+        "S11",
+        "S12",
+        "S13",
+        "S15",
+        "FR-23",
+        "FR-26",
+        "E2E-01"
+      ]
+    },
+    "J03.02": {
+      "id": "J03.02",
+      "mode": "LIVE",
+      "actors": "both actual clients; authorized AIO/PoC DP read-only",
+      "journey": "Use frozen E2E-02: choose suitable real Case within requested 30d or disclose adjusted range; Alerts/Cases/filter/details/timeline/Graph/observables/status and actual evidence; external client authors Korean DOCX/PPTX.",
+      "witness": "Independent same-scope UI oracle, all requested fields or explicit unavailable; actual PNG captures matching original media hashes and readable render; no Native substitution for browser failure.",
+      "refs": [
+        "U02",
+        "U14",
+        "S04",
+        "S11",
+        "S12",
+        "FR-17",
+        "FR-18",
+        "FR-23",
+        "E2E-02"
+      ]
+    },
+    "J03.03": {
+      "id": "J03.03",
+      "mode": "LIVE",
+      "actors": "both actual clients; authorized DP read-only",
+      "journey": "Use frozen E2E-03: DP Dashboard, Sensor, Connector, System, version/resources, 24h/7d metrics if available; compare health, anomalies and report actual operations.",
+      "witness": "Current product/scope/time, actual verified data and original screenshots/attachments; do not invent metrics or change configuration. Both clients deliver frozen request outputs.",
+      "refs": [
+        "U02",
+        "U14",
+        "U16",
+        "S04",
+        "S11",
+        "S12",
+        "FR-23",
+        "E2E-03"
+      ]
+    },
+    "J03.04": {
+      "id": "J03.04",
+      "mode": "LIVE",
+      "actors": "both actual clients; same permitted workspace",
+      "journey": "Combine Docs and DP within one Work for operational troubleshooting: investigate actual issue and compare official guidance, switch sites/tabs, capture full/element/region/tile FHD/QHD/UHD where supported; generate report.",
+      "witness": "Correct routing and source version/tenant in every citation, pixel-faithful originals with no mask or overlay, hashes in both rendered Word/PPT. Kept vs temporary artifact scope explicit.",
+      "refs": [
+        "U14",
+        "U16",
+        "U19",
+        "S11",
+        "S12",
+        "S13",
+        "S15",
+        "FR-17",
+        "FR-18",
+        "T07",
+        "T08"
+      ]
+    },
+    "J04.01": {
+      "id": "J04.01",
+      "mode": "LIVE",
+      "actors": "approved detection engineer; AIO MCP-Test-A or PoC APAC Rick Test; Native + Browser",
+      "journey": "Investigate a detection gap. Discover available authorized data fields/values using real UI and eligible Native APIs; read saved query templates, exact version/tenant; construct a candidate compound query and validate historical range/aggregation.",
+      "witness": "Actual field/operator support, semantic query readback, bounded counts/pagination; no public event search if F-07 unapproved, no bypass. Source coverage explicit.",
+      "refs": [
+        "U04",
+        "U09",
+        "S04",
+        "S08",
+        "SOC-T02",
+        "API-T01",
+        "API-T02",
+        "API-T06",
+        "T09"
+      ]
+    },
+    "J04.02": {
+      "id": "J04.02",
+      "mode": "LIVE",
+      "actors": "approved disposable tenant; selected Native query operations",
+      "journey": "Create approved run-owned Saved Query, read exact definition, edit/clone with different criteria, test bounded historical query, compare normal UI. Verify invalid field/operator/stale revision and references prevent unintended effects; delete only owned unused objects.",
+      "witness": "Exact query semantics, ID/tenant/revision, true preview and no action, preservation of source template, positive readback and cleanup. Separate unqualified compound features as gaps.",
+      "refs": [
+        "U04",
+        "U09",
+        "S04",
+        "S08",
+        "API-FR-01",
+        "API-FR-02",
+        "API-FR-03"
+      ]
+    },
+    "J04.03": {
+      "id": "J04.03",
+      "mode": "LIVE",
+      "actors": "approved disposable tenant; ATH Native and Browser as appropriate",
+      "journey": "Build inactive ATH from approved query, condition/correlation/calculation and schedule, review full definition, edit/clone, enable/disable and read back. Exercise unsupported/invalid parameters and referenced dependency.",
+      "witness": "Actual persisted definition and revisions; unsupported Calculations/actions explicit. No action through preview; no unintended tenant changes; preserve existing shared playbooks.",
+      "refs": [
+        "U09",
+        "S08",
+        "API-T06",
+        "API-FR-02",
+        "API-FR-04"
+      ]
+    },
+    "J04.04": {
+      "id": "J04.04",
+      "mode": "LIVE",
+      "actors": "approved test tenant, inert lab-only action",
+      "journey": "Create disposable Custom Alert Type if approved, wire to owned ATH, preview safely, use controlled test event and expressly approved Run Now, observe run history and distinct actual generated Alert linked to run/source/tenant. Disable and restore/delete in safe order.",
+      "witness": "Action history alone is not causal Alert proof. No production or external response. Type deletion blocked if referenced; compare normal UI, exact source/alert IDs. Missing safe fixture or approval blocks only effect.",
+      "refs": [
+        "U04",
+        "U09",
+        "S08",
+        "API-T06"
+      ]
+    },
+    "J04.05": {
+      "id": "J04.05",
+      "mode": "LIVE",
+      "actors": "approved disposable tenant",
+      "journey": "Lifecycle failure and negative tests: stale plan/query, unsupported action/body, denied target, repeat request, failed/uncertain run, lost acknowledgment, retry only after reconcile. Confirm clean teardown and other workloads intact.",
+      "witness": "No duplicate dispatch, no accidental activation, exact outcome/actual readback or UNKNOWN. Never Run Now as dry run or replay unverified effect.",
+      "refs": [
+        "U05",
+        "U06",
+        "S05",
+        "S07",
+        "API-T03",
+        "API-FR-04",
+        "CALL-05"
+      ]
+    },
+    "J05.01": {
+      "id": "J05.01",
+      "mode": "LIVE",
+      "actors": "SOC analyst; authorized AIO/PoC APAC read-only",
+      "journey": "Investigate Case queue using Native API, explicit tenant/work/page. Pick Case plus standalone Alert; collect all linked Alerts across pages and validate exact IDs/index/stellar_uuid/date, compare ordinary UI. Include existing large Case (39 alerts if authorized, otherwise equivalent).",
+      "witness": "Exact scope/result membership, completeness and partial/continuation, no wrong tenant, bounded query/latency; changed association invalidates old plan.",
+      "refs": [
+        "U02",
+        "U04",
+        "S04",
+        "SOC-T01",
+        "API-T02",
+        "API-T06",
+        "CALL-01",
+        "CALL-02",
+        "CALL-03",
+        "CALL-04"
+      ]
+    },
+    "J05.02": {
+      "id": "J05.02",
+      "mode": "LIVE",
+      "actors": "SOC analyst; read-only actual DP",
+      "journey": "Gather available source evidence network/DNS/HTTP/TLS/endpoint/identity/asset/user/TI; exact tenant/date and source index/document, deduplicate, inspect available attachment and original event; record missing source vs denied vs unqualified.",
+      "witness": "Proof in actual native results and UI where supported, source hash/coverage and honest unknown; bounded collection, no inferred original from alert summary; no unapproved event-search feature.",
+      "refs": [
+        "U02",
+        "U14",
+        "S04",
+        "SOC-T02",
+        "API-FR-02",
+        "API-FR-03"
+      ]
+    },
+    "J05.03": {
+      "id": "J05.03",
+      "mode": "LIVE",
+      "actors": "actual authorized external AI client, local LLM when already approved/available; DP read-only",
+      "journey": "External model classifies each Alert incl malicious/benign TP, FP, unknown, confidence and evidence; synthesize Case incl original notes, timeline, impact and recommended actions. Admit scoped analysis Artifact, retrieve exact bytes and verify render/report.",
+      "witness": "AI reasoning external, original detection evidence unchanged, 100% per-alert disposition or explicit partial, valid citations/tenant/model/version; cloud AI unavailable scenario separately qualify, unreachable local model not synthetic PASS.",
+      "refs": [
+        "U04",
+        "U14",
+        "S04",
+        "S12",
+        "SOC-T03",
+        "SOC-T06"
+      ]
+    },
+    "J05.04": {
+      "id": "J05.04",
+      "mode": "LIVE",
+      "actors": "approved run-owned Case and Alerts in Rick Test or MCP-Test-A",
+      "journey": "Plan and explicitly authorized write Case comment from analysis Artifact, supported Case tags, Alert status/tags. Verify actual target scope/field-specific readback, original analyst notes/native verdict unchanged; cleanup/restoration where supported.",
+      "witness": "No repeat POST, confirmed result or UNKNOWN, same request ID reconciliation, native permission denial respected. Summary/Verdict/Key Findings not falsely represented by comment/tag.",
+      "refs": [
+        "U03",
+        "U04",
+        "U05",
+        "S04",
+        "S05",
+        "SOC-T03",
+        "SOC-T04",
+        "SOC-T05",
+        "API-FR-04",
+        "CALL-02",
+        "CALL-05"
+      ]
+    },
+    "J05.05": {
+      "id": "J05.05",
+      "mode": "LIVE",
+      "actors": "approved DP read-only/own lab mutation only",
+      "journey": "Re-open large case from another Work; run two independent analyses, change allowed filter or concurrent analyst revision, stale source refusal; on authorized fault lane reconcile already-admitted write without replay, recover after Work/Core restart.",
+      "witness": "Independent tenant/work/provenance, exact request and same effect at most once, missing records clearly indicated; unrelated case unaffected; actual interruption semantics separate from fixture.",
+      "refs": [
+        "U05",
+        "U15",
+        "S07",
+        "SOC-T04",
+        "W12",
+        "CALL-01",
+        "CALL-03"
+      ]
+    },
+    "J05.06": {
+      "id": "J05.06",
+      "mode": "LIVE",
+      "actors": "SOC analyst, approved browser read-only & qualified Native",
+      "journey": "Compare same input and target scope Browser-only vs Native-assisted task for investigation and report. Browser is primary for required screenshots and UI, Native for structured qualified reads. Measure tool counts/time/token/bytes and equality.",
+      "witness": "Semantic completeness equal or explicit difference, actual client rendered report with original files; API denial not bypassed through alternate path, no unqualified adapter promotion.",
+      "refs": [
+        "U14",
+        "U16",
+        "S04",
+        "S11",
+        "API-T08",
+        "API-FR-08",
+        "FR-05",
+        "FR-15"
+      ]
+    },
+    "J06.01": {
+      "id": "J06.01",
+      "mode": "LIVE",
+      "actors": "authorized lab operator; Browser-first ordinary setting",
+      "journey": "Inspect operator-relevant System, Sensor, Receiver, Connector and Parser; compare with secret-free customer YAML/JSON. Preview desired configuration changes, report actual supported/unavailable, apply only separately approved reversible owned setting and restore.",
+      "witness": "Existing scope/role/prerequisite respected; actual saved/applied and observed propagation distinguished, read-only denial unchanged. G3 deployed Native writes remain deferred, not silently accepted.",
+      "refs": [
+        "U02",
+        "U03",
+        "U13",
+        "S04",
+        "S09",
+        "S10",
+        "FR-07",
+        "FR-09",
+        "T09",
+        "T11"
+      ]
+    },
+    "J06.02": {
+      "id": "J06.02",
+      "mode": "LIVE",
+      "actors": "authorized lab operator; approved disposable sensor profile",
+      "journey": "Use a test profile to review HOME/EXTERNAL and CIDR, supported edit/create/clone/assignment and actual traffic/config readback where explicitly authorized; compare independent current settings; restore owned state.",
+      "witness": "No production sensor assignment or traffic change by default. Unsupported/error/denial and actual applied versus saved distinct. Deferred Native implementation not implied by UI.",
+      "refs": [
+        "U03",
+        "U11",
+        "S09",
+        "S10"
+      ]
+    },
+    "J06.03": {
+      "id": "J06.03",
+      "mode": "LIVE",
+      "actors": "lab analyst/admin; approved owned enrichment",
+      "journey": "Investigate asset context and add/remove approved lab private range, DNS tracking or Custom Geo label/coordinates where supported; observe resulting display/event evidence if available. Restore owned values, test invalid input and read-only denial.",
+      "witness": "Scope and actual data, no existing shared row overwritten, built-in GeoIP support only as observed. Native G3 deferred, Browser-first available path separate.",
+      "refs": [
+        "U12",
+        "U13",
+        "S09"
+      ]
+    },
+    "J06.04": {
+      "id": "J06.04",
+      "mode": "LIVE",
+      "actors": "lab admin; separately approved owned dashboard",
+      "journey": "Create/modify owned Dashboard widgets, charts/counter/text/drag/layout on actual UI. Save and reload, compare expected values/geometry, capture original render, remove only owned object.",
+      "witness": "Complex native UI actual save/render and hashes, invalid or canceled change unchanged, no visual-overlay substitute. Deferred adapter not required to replace browser.",
+      "refs": [
+        "U10",
+        "S08",
+        "S11",
+        "T12"
+      ]
+    },
+    "J06.05": {
+      "id": "J06.05",
+      "mode": "LIVE",
+      "actors": "approved test fixture/authorized ordinary web and DP user",
+      "journey": "Review Watchlist, Detection Profile, Traffic Applications/Groups, Log Filters, Auto Triage and System Action Center use cases; routine Browser workflows and exact native capability inventory. Run-owned reversible edit/readback only where individually authorized.",
+      "witness": "No mandatory G3 Native write release scope reinstated by test plan; preserve baseline 66+5 regression. Missing advertised capability finding, deferred explicit. No invented public endpoints or external actions.",
+      "refs": [
+        "U13",
+        "S04",
+        "S10",
+        "T09",
+        "API-T06",
+        "CALL-06"
+      ]
+    },
+    "J07.01": {
+      "id": "J07.01",
+      "mode": "LIVE",
+      "actors": "authorized Windows test desktop and actual ChatGPT/Claude",
+      "journey": "Discover mapped endpoint, launch Native RDP, human enters NLA using one-time native viewer, explicit handback. Test expiry/wrong-identity in approved fixture, exclusive takeover/return/stop.",
+      "witness": "Trusted cert/NLA, no secret text/log or replay, only owner can act; no legacy fallback. RDP is member/target-owned, record actual current scope; independent Windows sessions only where supported.",
+      "refs": [
+        "NR-T01",
+        "NR-T02",
+        "RDP-FR-01",
+        "RDP-FR-02",
+        "RDP-FR-03",
+        "RDP-FR-08",
+        "U17"
+      ]
+    },
+    "J07.02": {
+      "id": "J07.02",
+      "mode": "LIVE",
+      "actors": "authorized disposable Windows app; both actual clients",
+      "journey": "Ask AI to complete Windows GUI task: open disposable document/editor, type English/Korean/mixed Unicode and shortcuts, double-click/select, drag/scroll; compare text/pointer positions, save test file only if approved.",
+      "witness": "Actual Windows readback, keyboard/IME/AltGr/navigation, no uncertain input replay, no untouched external file. False success=0. Capture before/after and clean owned file.",
+      "refs": [
+        "NR-T03",
+        "RDP-FR-04",
+        "RW-01",
+        "RW-02"
+      ]
+    },
+    "J07.03": {
+      "id": "J07.03",
+      "mode": "LIVE",
+      "actors": "authorized Windows test app with window open; both clients",
+      "journey": "Resize FHD/QHD/UHD and return, test 125–200% DPI and click/drag after resize, capture region/full screen and materialize byte-identical originals in reports.",
+      "witness": "Real framebuffer dimensions/pixels, revision stale coordinates rejected; SHA chunk reconstruction and independent report render; foreign denied and retained/temporary policy observed.",
+      "refs": [
+        "NR-T04",
+        "NR-T05",
+        "RDP-FR-05",
+        "RDP-FR-06",
+        "RW-03",
+        "RW-04"
+      ]
+    },
+    "J07.04": {
+      "id": "J07.04",
+      "mode": "LIVE",
+      "actors": "approved dedicated Windows desktop",
+      "journey": "Disconnect, logoff, idle expiry, reauthenticate with human; simulate approved isolated worker/network interruption only on designated fixture, recover or AUTH_REQUIRED. Check one terminal event, worker/slot cleanup.",
+      "witness": "Never replay password/input, other sessions untouched, no active desktop update; exact reconnect limits, resource reclaim; 5/10 session measurements separate.",
+      "refs": [
+        "NR-T06",
+        "NR-T08",
+        "RDP-FR-07",
+        "RDP-FR-09",
+        "RDP-FR-10",
+        "RW-05",
+        "RW-06"
+      ]
+    },
+    "J08.01": {
+      "id": "J08.01",
+      "mode": "LIVE",
+      "actors": "authorized Team Admin, Member, other Team Admin; actual portal",
+      "journey": "Invite test member, join using one-time link, role change, inspect audit, remove, re-invite same name. Attempt direct admin route as Member/other team, last admin concurrent demotion/removal only in scoped fixture.",
+      "witness": "One active admin retained; no hidden self-promotion, invite hash/expiry/replay and no code in logs; removed scope denied after restart, other team unaffected.",
+      "refs": [
+        "PH-T01",
+        "PH-T02",
+        "PH-FR-05",
+        "PH-FR-06",
+        "U08",
+        "U15",
+        "S06"
+      ]
+    },
+    "J08.02": {
+      "id": "J08.02",
+      "mode": "LIVE",
+      "actors": "approved test team with two members and clients",
+      "journey": "One admin disables engines for that team, user inspects tools/menu, attempts disabled backend, then restore original team policy; unrelated team continues. Team Admin no secret/evidence/impersonation.",
+      "witness": "Effective availability = server AND team; target RBAC unchanged. Own work/grant admin endings scope-only, no UIs for unsupported controls. Foundation parity and mobile/keyboard covered.",
+      "refs": [
+        "PH-T03",
+        "PH-T05",
+        "PH-T06",
+        "PH-FR-05",
+        "U05",
+        "U08",
+        "S05"
+      ]
+    },
+    "J08.03": {
+      "id": "J08.03",
+      "mode": "LIVE",
+      "actors": "two simultaneous real chats, each actual client; PoC APAC approved read-only tenants",
+      "journey": "Open two Works, different tenants (Rick Test and approved salesdemo) then same tenant different cases. Alternate Cases/Alerts/Threat Hunting search filters, page transitions and reload while other acts. Each read actual tenant/Case every step.",
+      "witness": "Zero tenant/case/filter/page/URL cross-talk, upstream session scope independently proven; identical Work id passed on every relevant call; no write. V1/V2/V7 and W1-W4.",
+      "refs": [
+        "U07",
+        "U15",
+        "W1",
+        "W2",
+        "W3",
+        "W4",
+        "W12",
+        "V1",
+        "V2",
+        "V7",
+        "S06"
+      ]
+    },
+    "J08.04": {
+      "id": "J08.04",
+      "mode": "LIVE",
+      "actors": "same member two Works plus second member",
+      "journey": "Try foreign Work/page/ref/artifact IDs, stale generation, missing explicit work_session, inspect other-owner data denial. Close Work A, continue B; reconnect MCP and refresh same grant; capture per-work provenance.",
+      "witness": "All invalid/foreign effects none; same-grant reconnect retains own Work; no shared default in required mode; other Work/site/sign-in intact. Compare journal and actual clients.",
+      "refs": [
+        "U15",
+        "W5",
+        "W6",
+        "W7",
+        "W10",
+        "W13",
+        "V3",
+        "V4",
+        "V5",
+        "V6",
+        "V8",
+        "S07"
+      ]
+    },
+    "J08.05": {
+      "id": "J08.05",
+      "mode": "LIVE",
+      "actors": "own disposable target login and grants",
+      "journey": "Differentiate work_close, site_close, named logout vs explicit all_work_sessions, portal sign-out one vs all, one grant revoke, team removal. Verify in-flight calls, target saved sign-in lifetime, unrelated member/grant/Work and artifact retention per current contract.",
+      "witness": "Revoked exact scope loses access, remaining independent scopes continue; no false sign-out/global surprise; no stale auth overwrite on refresh or resurrection after restart. Preserve actual member-owned retained evidence policy.",
+      "refs": [
+        "U15",
+        "U18",
+        "W6",
+        "W9",
+        "W13",
+        "AL-01",
+        "AL-02",
+        "AL-03",
+        "AL-07",
+        "ID-04",
+        "S06"
+      ]
+    },
+    "J09.01": {
+      "id": "J09.01",
+      "mode": "LIVE",
+      "actors": "authorized load cohort: 1/5/10 actual Works, separate 1/5/10 members; real sites where approved",
+      "journey": "Run representative ongoing Docs/DP investigations, own Native case reads, desktop GUI tasks, think/idle/reconnect/site switch. Measure same member Works separately from members, cold/warm and loaded/idle.",
+      "witness": "Actual physical identity and target counts, p50/p95/p99, calls/bytes, CPU/PSS/RSS/FD/process/context/worker counts; 0 wrong-target/cross-user effects, existing work not evicted for new; capacity response and reclaim.",
+      "refs": [
+        "U07",
+        "FR-14",
+        "W11",
+        "NR-T07",
+        "RDP-FR-09",
+        "T10",
+        "ARCH-01",
+        "ARCH-02",
+        "ARCH-03",
+        "ARCH-04",
+        "ARCH-05",
+        "ARCH-06",
+        "ARCH-08",
+        "ARCH-11",
+        "RW-07",
+        "RW-08"
+      ]
+    },
+    "J09.02": {
+      "id": "J09.02",
+      "mode": "LIVE",
+      "actors": "authorized mixed Browser/API/RDP long use cohort in quiet dedicated window",
+      "journey": "Run existing ARCH-10 1/5/10 mixed 24-hour matrix as applicable; repeated same actual workflow streams, natural login/idle expiry/reconnect (no artificial keepalive or bypass), performance and post-close reclaim.",
+      "witness": "Preserve actual 24h duration/profile and required topologies; no unjustified abnormal ends, no slope leaks/proc/FD, artifact pressure and isolation, clean post-soak. User gate and load harness evidence separate.",
+      "refs": [
+        "U07",
+        "NR-T07",
+        "ARCH-10",
+        "ARCH-15"
+      ]
+    },
+    "J09.03": {
+      "id": "J09.03",
+      "mode": "TECH+LIVE",
+      "actors": "authorized operator, isolated existing fixture and noncustomer test targets",
+      "journey": "Measure Core/worker fault, network drop, cancellation during reads and effects, wrong/unknown response, late state changes, disk/full state and restart; actual normal restart/continuity only when approved quiet/guarded.",
+      "witness": "No duplicate dispatch, current generation fences, unrelated works intact, recovery bounded per ARCH-09; uncertain effects require reconcile. Existing 1000 API fault runs and stress remain technical gates, never L3.",
+      "refs": [
+        "U18",
+        "S07",
+        "W8",
+        "W9",
+        "NR-T06",
+        "API-T03",
+        "API-T04",
+        "ARCH-09",
+        "RESTART-01"
+      ]
+    },
+    "J09.04": {
+      "id": "J09.04",
+      "mode": "TECH+LIVE",
+      "actors": "authorized clean assigned native installation and prior stable, no active unrelated work",
+      "journey": "Use normal install/upgrade, verify current SHA/worker manifest/config, state backup/restore and rollback/re-upgrade; drain/admission guard with owned connected test clients. Test expired/revoked membership/grant/sign-in, corrupt/wrong-key fixture, rollback failure.",
+      "witness": "Preserve valid grants/registry/works/saved auth when supported, no resurrection of withdrawn authority; RDP requires fresh login when needed; check backup manifests and actual reopened task. No FORCE/ALLOW_SESSION_LOSS on shared live service.",
+      "refs": [
+        "U01",
+        "U08",
+        "U18",
+        "S01",
+        "S06",
+        "PH-T05",
+        "ID-05",
+        "ID-08",
+        "RESTART-01",
+        "RESTART-02",
+        "DG-01"
+      ]
+    },
+    "J09.05": {
+      "id": "J09.05",
+      "mode": "TECH+LIVE",
+      "actors": "operator and member, approved exact build witness",
+      "journey": "Inspect target build capability through public surface; unknown/foreign/withdrawn build refuses Native operations with digest, approved reviewed data not code release; no write on candidate-only build. Confirm qualified browser still independently works.",
+      "witness": "Four required read witnesses before approval; actual build/tenant/intended semantics, no unapproved promotion or guessed route. Browser and Native distinct. No credentials persisted in catalog.",
+      "refs": [
+        "U06",
+        "S03",
+        "S07",
+        "BUILD-01",
+        "API-T05",
+        "API-T07",
+        "API-FR-05",
+        "API-FR-07"
+      ]
+    },
+    "J10.01": {
+      "id": "J10.01",
+      "mode": "TECH+LIVE",
+      "actors": "member and authorized operator, own test evidence",
+      "journey": "Retain/retrieve original artifacts, chunks, expiry and scope; temporary spool pressure, pin quotas and persisted sealed evidence across normal restart; verify A lost reference denied in B, retained policy from actual contract.",
+      "witness": "SHA-256 original/byte fidelity, FHD/QHD/UHD supported, foreign/expired and quota response, actual retention and cleanup, no secret scan failure. AL-* historical semantics reconciled to current contract.",
+      "refs": [
+        "U08",
+        "U19",
+        "S12",
+        "FR-18",
+        "AL-04",
+        "AL-05",
+        "AL-06",
+        "AL-08",
+        "AL-09",
+        "AL-10",
+        "AL-11",
+        "AL-12",
+        "AL-13",
+        "AL-14",
+        "ARCH-07",
+        "ARCH-15"
+      ]
+    },
+    "J10.02": {
+      "id": "J10.02",
+      "mode": "LIVE",
+      "actors": "each applicable persona and actual client; auditor",
+      "journey": "Finish every started task. Inspect actual Portal sessions/artifacts, end owned Work/desktop and clean owned test resource; gather diagnostic metadata and reports. Reconcile every witnessed and missing public action and ledger to exact candidate.",
+      "witness": "No unresolved mandatory gaps, no secrets or other person's objects; archived proof and verified cleanup. Close only after expected negatives/real effects and separate gates; fresh complete rerun after remediation.",
+      "refs": [
+        "U08",
+        "U19",
+        "S01",
+        "S03",
+        "S12",
+        "S15",
+        "FR-11",
+        "PH-T06",
+        "ARCH-13"
+      ]
+    },
+    "J10.03": {
+      "id": "J10.03",
+      "mode": "TECH",
+      "actors": "controller in approved fixture-native regression environment",
+      "journey": "Execute existing canonical affected/full regression, frozen contract/compatibility and CI including all registered core, browser, gateway, artifact, proxy, scheduler, RDP, API and portal tests. Independently compare actual surface.",
+      "witness": "Exact candidate CI/technical results separated from L3. No new VM/container or test skip. T-DET and timing tests run at required load conditions, preserve thresholds.",
+      "refs": [
+        "S03",
+        "T-DET",
+        "C43",
+        "ARCH-13",
+        "NR-T08",
+        "W13"
+      ]
+    },
+    "FUT.01": {
+      "id": "FUT.01",
+      "mode": "DEFERRED",
+      "actors": "only when current owner activates matching feature milestone",
+      "journey": "Broader non-Stellar authenticated compatibility/SSO (approved representative), future independent public API OAuth/API keys or external vault lifecycle, automatic read learning only according to gate scope.",
+      "witness": "Do not assume support or mark unimplemented/rejected provider PASS; no persistent password authorization, no raw request or unauthorized targets.",
+      "refs": [
+        "T13",
+        "PH-T07"
+      ]
+    },
+    "FUT.02": {
+      "id": "FUT.02",
+      "mode": "DEFERRED",
+      "actors": "approved Gmail test account, actual supported clients, no personal inbox by default",
+      "journey": "User asks to find a specific permitted test email using sender/date/keyword, read conversation, retrieve approved attachment and prepare a response draft. Human signs in/MFA through trusted viewer only. Sending test mail requires separate explicit approval.",
+      "witness": "Correct account/thread/attachment hash, no unintended send, draft and real readback if supported, denied/expired/OTP flow explicit. No reading unrelated emails; compatibility follow-up, not a new release gate.",
+      "refs": [
+        "T13",
+        "FR-12",
+        "FR-20"
+      ]
+    },
+    "FUT.03": {
+      "id": "FUT.03",
+      "mode": "DEFERRED",
+      "actors": "approved Salesforce demo/sandbox account",
+      "journey": "User requests a customer account/opportunity status summary: search, filter, open details, compare records, download authorized report, prepare a run-owned reversible demo field update only if specifically approved.",
+      "witness": "Correct object/account/role, empty/double-match and permission denial honest, exact readback and restoration, no real customer record mutation; compatibility-only.",
+      "refs": [
+        "T13",
+        "FR-12",
+        "FR-26"
+      ]
+    },
+    "FUT.04": {
+      "id": "FUT.04",
+      "mode": "DEFERRED",
+      "actors": "approved IT ticketing/asset/EDR web lab, no production",
+      "journey": "From test ticket, research a linked authorized asset or alert in a second site, compare vendor documentation, attach an evidence file to an approved run-owned ticket draft and offer proposed next steps. Do not publish, assign or execute remediation without approval.",
+      "witness": "Independent same-URL/different account and application scope, original artifact hashes and source links, real draft/readback, no cross-customer/external sensitive data disclosure. Generic browser product compatibility, no new specific API needed.",
+      "refs": [
+        "T13",
+        "FR-03",
+        "FR-12",
+        "FR-20"
+      ]
+    }
+  },
+  "gate_inventory": {
+    "U01": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 16,
+          "text": "Central service install/start, connect client, native login, discovery without API key; logout/expiry/restart and legitimate reauthentication. |"
+        }
+      ],
+      "steps": [
+        "J00.01",
+        "J00.02",
+        "J01.01",
+        "J01.03",
+        "J01.04",
+        "J01.05",
+        "J09.04"
+      ]
+    },
+    "U02": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 17,
+          "text": "Investigate DP system/sensor/connector and security events; same scoped UI result; empty/invalid search recovery. |"
+        }
+      ],
+      "steps": [
+        "J02.03",
+        "J03.02",
+        "J03.03",
+        "J05.01",
+        "J05.02",
+        "J06.01"
+      ]
+    },
+    "U03": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 18,
+          "text": "B: reversible run-owned lab setting, native readback/restoration; read-only denied and state unchanged; native scope. |"
+        }
+      ],
+      "steps": [
+        "J02.02",
+        "J05.04",
+        "J06.01",
+        "J06.02"
+      ]
+    },
+    "U04": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 19,
+          "text": "B: representative supported data/detection/case/parser/IDS operations, actual results, invalid artifact and cleanup. |"
+        }
+      ],
+      "steps": [
+        "J04.01",
+        "J04.02",
+        "J04.04",
+        "J05.01",
+        "J05.03",
+        "J05.04"
+      ]
+    },
+    "U05": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 20,
+          "text": "B/C: no repeat ordinary-task approval; existing applicable confirmation/cancel/expiry/replay/wrong target; AI cannot self-approve. |"
+        }
+      ],
+      "steps": [
+        "J01.07",
+        "J02.02",
+        "J04.05",
+        "J05.04",
+        "J05.05",
+        "J08.02"
+      ]
+    },
+    "U06": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 21,
+          "text": "Invalid/unregistered optional API operation, unauthorized target and untrusted input rejected; correct errors. Public browsing is not an unregistered API operation. |"
+        }
+      ],
+      "steps": [
+        "J00.02",
+        "J01.07",
+        "J02.01",
+        "J02.02",
+        "J02.04",
+        "J04.05",
+        "J09.05"
+      ]
+    },
+    "U07": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 22,
+          "text": "Ten authorized simultaneous users, same/mixed contexts, roles/tenants, isolated browser/API/artifacts; valid session/expiry, saturation/recovery, restart, resource measurement and cleanup. |"
+        }
+      ],
+      "steps": [
+        "J01.03",
+        "J08.03",
+        "J09.01",
+        "J09.02"
+      ]
+    },
+    "U08": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 23,
+          "text": "Authorized diagnostics show result/failure/decision metadata without secrets; cleanup/offboarding. |"
+        }
+      ],
+      "steps": [
+        "J08.01",
+        "J08.02",
+        "J09.04",
+        "J10.01",
+        "J10.02"
+      ]
+    },
+    "U09": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 24,
+          "text": "B/C: run-owned ATH definition, query/correlation, conditions/schedule/options, saved and approved test result, native scope and cleanup. |"
+        }
+      ],
+      "steps": [
+        "J04.01",
+        "J04.02",
+        "J04.03",
+        "J04.04"
+      ]
+    },
+    "U10": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 25,
+          "text": "C: run-owned dashboard, charts/widgets/layout, saved configuration and native render, native scope and cleanup. |"
+        }
+      ],
+      "steps": [
+        "J02.03",
+        "J06.04"
+      ]
+    },
+    "U11": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 26,
+          "text": "B: run-owned sensor profile supported HOME/EXTERNAL modes/CIDR, saved/applied verification, native denial/restoration. |"
+        }
+      ],
+      "steps": [
+        "J06.02"
+      ]
+    },
+    "U12": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 27,
+          "text": "B: Private IP Enrichment/Custom Geo, saved state and available event effects; native denial/cleanup; built-in GeoIP only as supported. |"
+        }
+      ],
+      "steps": [
+        "J06.03"
+      ]
+    },
+    "U13": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 28,
+          "text": "B: audit lab against secret-free customer YAML/JSON, authorized supported changes, saved/applied/observed propagation, unsupported or blocked results, cleanup. |"
+        }
+      ],
+      "steps": [
+        "J06.01",
+        "J06.03",
+        "J06.05"
+      ]
+    },
+    "U14": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 29,
+          "text": "A: owner-requested DP report; actual browser navigation, matching Alert/Case/detail/Timeline, targeted faithful captures, original PNG in PPTX and DOCX; verify rendered readability and embedded media SHA-256 in both ChatGPT and Claude. No API substitution or gateway report engine. |"
+        }
+      ],
+      "steps": [
+        "J03.01",
+        "J03.02",
+        "J03.03",
+        "J03.04",
+        "J05.02",
+        "J05.03",
+        "J05.06"
+      ]
+    },
+    "U15": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 30,
+          "text": "Independent sessions, role/tenant isolation, stale references, prohibited mutation, destination/auth handling, foreign artifact denial, expiry/logout/cleanup. |"
+        }
+      ],
+      "steps": [
+        "J01.02",
+        "J01.03",
+        "J01.04",
+        "J05.05",
+        "J08.01",
+        "J08.03",
+        "J08.04",
+        "J08.05"
+      ]
+    },
+    "U16": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 31,
+          "text": "A: actual Docs and DP within one workspace, Docs question/report and DP report, registry and public access as applicable, correct site/page routing; no core product exception. |"
+        }
+      ],
+      "steps": [
+        "J01.01",
+        "J01.06",
+        "J02.01",
+        "J03.01",
+        "J03.03",
+        "J03.04",
+        "J05.06"
+      ]
+    },
+    "U17": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 32,
+          "text": "Temporary native login/MFA/SSO as applicable; explicit initial hand-back, ordered input and viewer closure, same AI-exclusive context, stop/revoke, native reauthentication only when needed. |"
+        }
+      ],
+      "steps": [
+        "J01.02",
+        "J01.05",
+        "J01.06",
+        "J01.07",
+        "J07.01"
+      ]
+    },
+    "U18": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 33,
+          "text": "Actual disconnect/reconnect, switch, durable site registration and supported profile restore; verify native expiry/logout and cleanup. |"
+        }
+      ],
+      "steps": [
+        "J01.02",
+        "J01.03",
+        "J01.04",
+        "J08.05",
+        "J09.03",
+        "J09.04"
+      ]
+    },
+    "U19": {
+      "references": [
+        {
+          "source": "docs/FULL_USER_E2E.md",
+          "line": 34,
+          "text": "A original file download/materialization and client evidence; B authorized upload with native readback when supported. Both actual clients. |"
+        }
+      ],
+      "steps": [
+        "J02.04",
+        "J02.05",
+        "J03.01",
+        "J03.04",
+        "J10.01",
+        "J10.02"
+      ]
+    },
+    "S01": {
+      "references": [
+        {
+          "source": "docs/SURFACE_RECONCILIATION.md",
+          "line": 14,
+          "text": "Central Linux start/config, real ChatGPT/Claude connection, health/version/discovery. |"
+        }
+      ],
+      "steps": [
+        "J00.01",
+        "J00.02",
+        "J01.03",
+        "J09.04",
+        "J10.02"
+      ]
+    },
+    "S02": {
+      "references": [
+        {
+          "source": "docs/SURFACE_RECONCILIATION.md",
+          "line": 15,
+          "text": "Native login/MFA/SSO where required, status, expiry/relogin/logout; human-only credentials. |"
+        }
+      ],
+      "steps": [
+        "J01.02",
+        "J01.04",
+        "J01.05",
+        "J01.06",
+        "J01.07"
+      ]
+    },
+    "S03": {
+      "references": [
+        {
+          "source": "docs/SURFACE_RECONCILIATION.md",
+          "line": 16,
+          "text": "Actual tool/schema discovery, search/describe/execute supported operations, pagination/limits and invalid inputs. |"
+        }
+      ],
+      "steps": [
+        "J00.01",
+        "J00.02",
+        "J09.05",
+        "J10.02",
+        "J10.03"
+      ]
+    },
+    "S04": {
+      "references": [
+        {
+          "source": "docs/SURFACE_RECONCILIATION.md",
+          "line": 17,
+          "text": "Existing supported system/sensor/connector/data/detection/events/cases/parser/IDS operations and native role/scope/results. |"
+        }
+      ],
+      "steps": [
+        "J01.06",
+        "J03.02",
+        "J03.03",
+        "J04.01",
+        "J04.02",
+        "J05.01",
+        "J05.02",
+        "J05.03",
+        "J05.04",
+        "J05.06",
+        "J06.01",
+        "J06.05"
+      ]
+    },
+    "S05": {
+      "references": [
+        {
+          "source": "docs/SURFACE_RECONCILIATION.md",
+          "line": 18,
+          "text": "Ordinary changes without invented approval; existing applicable high-risk confirmation/cancel/expiry and denied actions. |"
+        }
+      ],
+      "steps": [
+        "J01.07",
+        "J02.02",
+        "J04.05",
+        "J05.04",
+        "J08.02"
+      ]
+    },
+    "S06": {
+      "references": [
+        {
+          "source": "docs/SURFACE_RECONCILIATION.md",
+          "line": 19,
+          "text": "Central admission, ten-user independent same/mixed-site contexts, registry/profile/active lifecycle, capacity and cleanup. |"
+        }
+      ],
+      "steps": [
+        "J01.02",
+        "J01.03",
+        "J01.04",
+        "J08.01",
+        "J08.03",
+        "J08.05",
+        "J09.04"
+      ]
+    },
+    "S07": {
+      "references": [
+        {
+          "source": "docs/SURFACE_RECONCILIATION.md",
+          "line": 20,
+          "text": "Timeout, stale reference, outcome accuracy, version mismatch, error recovery and no misleading success. |"
+        }
+      ],
+      "steps": [
+        "J02.02",
+        "J02.03",
+        "J04.05",
+        "J05.05",
+        "J08.04",
+        "J09.03",
+        "J09.05"
+      ]
+    },
+    "S08": {
+      "references": [
+        {
+          "source": "docs/SURFACE_RECONCILIATION.md",
+          "line": 21,
+          "text": "Supported ATH/custom dashboard configuration, readback/render and cleanup. |"
+        }
+      ],
+      "steps": [
+        "J04.01",
+        "J04.02",
+        "J04.03",
+        "J04.04",
+        "J06.04"
+      ]
+    },
+    "S09": {
+      "references": [
+        {
+          "source": "docs/SURFACE_RECONCILIATION.md",
+          "line": 22,
+          "text": "Supported IDS HOME/EXTERNAL CIDR, Private IP Enrichment, Custom Geo and available GeoIP settings; saved/applied scope. |"
+        }
+      ],
+      "steps": [
+        "J06.01",
+        "J06.02",
+        "J06.03"
+      ]
+    },
+    "S10": {
+      "references": [
+        {
+          "source": "docs/SURFACE_RECONCILIATION.md",
+          "line": 23,
+          "text": "Supported post-install configuration, native prerequisites, saved/applied state and diagnostics. |"
+        }
+      ],
+      "steps": [
+        "J06.01",
+        "J06.02",
+        "J06.05"
+      ]
+    },
+    "S11": {
+      "references": [
+        {
+          "source": "docs/SURFACE_RECONCILIATION.md",
+          "line": 24,
+          "text": "Hybrid semantic/visual/coordinate interaction, adaptive observation, geometry, ready/outcome, targeted genuine native-resolution capture. |"
+        }
+      ],
+      "steps": [
+        "J02.02",
+        "J02.03",
+        "J02.04",
+        "J03.01",
+        "J03.02",
+        "J03.03",
+        "J03.04",
+        "J05.06",
+        "J06.04"
+      ]
+    },
+    "S12": {
+      "references": [
+        {
+          "source": "docs/SURFACE_RECONCILIATION.md",
+          "line": 25,
+          "text": "Actual client original files/PNG, metadata, ownership, expiry and cleanup; not preview-only. |"
+        }
+      ],
+      "steps": [
+        "J02.04",
+        "J02.05",
+        "J03.01",
+        "J03.02",
+        "J03.03",
+        "J03.04",
+        "J05.03",
+        "J10.01",
+        "J10.02"
+      ]
+    },
+    "S13": {
+      "references": [
+        {
+          "source": "docs/SURFACE_RECONCILIATION.md",
+          "line": 26,
+          "text": "Docs/DP multi-site workflow, durable batch registry, unregistered public access within service scope, target routing and independent auth. Broader external-IdP/non-Stellar qualification follows as compatibility scope. |"
+        }
+      ],
+      "steps": [
+        "J00.02",
+        "J01.01",
+        "J02.01",
+        "J03.01",
+        "J03.04"
+      ]
+    },
+    "S14": {
+      "references": [
+        {
+          "source": "docs/SURFACE_RECONCILIATION.md",
+          "line": 27,
+          "text": "Temporary human login, explicit initial hand-back, ordered input drain and viewer closure, AI-exclusive browser, stop/revoke, required reauthentication. |"
+        }
+      ],
+      "steps": [
+        "J01.05",
+        "J01.07"
+      ]
+    },
+    "S15": {
+      "references": [
+        {
+          "source": "docs/SURFACE_RECONCILIATION.md",
+          "line": 28,
+          "text": "Chromium-native transport and ordinary file transfer, actual client owns report generation. |"
+        }
+      ],
+      "steps": [
+        "J02.05",
+        "J03.01",
+        "J03.04",
+        "J10.02"
+      ]
+    },
+    "PH-FR-01": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 15,
+          "text": "Foundation SDK login, shell, account and admin; supported capabilities only; Reach backend authoritative. |"
+        }
+      ],
+      "steps": [
+        "J01.01"
+      ]
+    },
+    "PH-FR-02": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 16,
+          "text": "Member self-service Applications, AI Clients, Sessions, Artifacts; one MCP endpoint with per-member grants and revoke. |"
+        }
+      ],
+      "steps": [
+        "J01.01",
+        "J01.03"
+      ]
+    },
+    "PH-FR-03": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 17,
+          "text": "Independent engine selection; compatible Browser/Native API same-account auth reuse without new handback; independent Public API/RDP auth. |"
+        }
+      ],
+      "steps": [
+        "J01.02",
+        "J01.06"
+      ]
+    },
+    "PH-FR-04": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 18,
+          "text": "Trusted Native Login in portal/task flow; distinguish registration/auth/runtime, expiry, reconnect, revoke, verified identity. |"
+        }
+      ],
+      "steps": [
+        "J01.02"
+      ]
+    },
+    "PH-FR-05": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 19,
+          "text": "Admin member/status/role, health/capacity/audit through Foundation; no cross-member secrets or impersonation. |"
+        }
+      ],
+      "steps": [
+        "J08.01",
+        "J08.02"
+      ]
+    },
+    "PH-FR-06": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 20,
+          "text": "Preserve O-22/O-21; no permanent target passwords in P0; future providers separately gated. |"
+        }
+      ],
+      "steps": [
+        "J08.01"
+      ]
+    },
+    "FR-01": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 33,
+          "text": "Native authentication | Human-only temporary native login/MFA/SSO, correct redirects and app return, explicit hand-back; never ask AI for credentials. O-03: ordinary authorized pages with credential fields remain usable; actual credential input and values are excluded from AI access. |"
+        }
+      ],
+      "steps": [
+        "J01.02",
+        "J01.05"
+      ]
+    },
+    "FR-02": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 34,
+          "text": "Session lifecycle | Reuse valid independent site sessions across reconnect and switch; preserve and restore supported native state after idle/process close and service restart via encrypted at-rest profile/session persistence (O-04). Request native human reauthentication when required; explicit logout/revocation invalidates retained state. No password replay or artificial lifetime extension. |"
+        }
+      ],
+      "steps": [
+        "J01.02",
+        "J01.05"
+      ]
+    },
+    "FR-03": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 35,
+          "text": "Workspace | One connector, independently authenticated sites, explicit stable target/tab handles, correct identity. |"
+        }
+      ],
+      "steps": [
+        "J00.02",
+        "FUT.04"
+      ]
+    },
+    "FR-04": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 36,
+          "text": "Client compatibility | Actual ChatGPT and Claude discovery, invocation and result consumption. |"
+        }
+      ],
+      "steps": [
+        "J00.02"
+      ]
+    },
+    "FR-05": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 37,
+          "text": "API optimization | Preserve existing supported verified adapters as optional acceleration, with separate regression and exposed-surface verification (O-05). No new product-specific API development or completeness target in initial scope; dynamic discovery later. |"
+        }
+      ],
+      "steps": [
+        "J01.06",
+        "J05.06"
+      ]
+    },
+    "FR-06": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 38,
+          "text": "Browser execution | Native navigation and interaction first, no product API prerequisite. |"
+        }
+      ],
+      "steps": [
+        "J02.02"
+      ]
+    },
+    "FR-07": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 39,
+          "text": "Native authorization | Target authentication/RBAC and actual denial authoritative. |"
+        }
+      ],
+      "steps": [
+        "J01.07",
+        "J06.01"
+      ]
+    },
+    "FR-08": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 40,
+          "text": "Service boundary | Existing user/session/credential/artifact isolation and authorized destinations; see SECURITY. |"
+        }
+      ],
+      "steps": [
+        "J01.02"
+      ]
+    },
+    "FR-09": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 41,
+          "text": "Ordinary operation | No extra repeated approval or invented product policy for ordinary authorized work. |"
+        }
+      ],
+      "steps": [
+        "J02.02",
+        "J06.01"
+      ]
+    },
+    "FR-10": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 42,
+          "text": "Consequential action | Existing applicable user authorization/confirmation and native readback. |"
+        }
+      ],
+      "steps": [
+        "J01.07"
+      ]
+    },
+    "FR-11": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 43,
+          "text": "Diagnostics | Operation status, context, timing and meaningful failure metadata without authentication secrets. |"
+        }
+      ],
+      "steps": [
+        "J10.02"
+      ]
+    },
+    "FR-12": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 44,
+          "text": "Extensibility | New website needs no product-specific browser core changes. |"
+        }
+      ],
+      "steps": [
+        "J02.01",
+        "FUT.02",
+        "FUT.03",
+        "FUT.04"
+      ]
+    },
+    "FR-13": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 45,
+          "text": "Delivery | Central Linux first; personal installation later. |"
+        }
+      ],
+      "steps": [
+        "J00.01"
+      ]
+    },
+    "FR-14": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 46,
+          "text": "Capacity | Ten concurrent users with representative mixed workload; measure resource usage. |"
+        }
+      ],
+      "steps": [
+        "J09.01"
+      ]
+    },
+    "FR-15": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 47,
+          "text": "Compatibility | Browser not gated by API catalog or build version; optional API reports unsupported cases. |"
+        }
+      ],
+      "steps": [
+        "J01.06",
+        "J02.01",
+        "J05.06"
+      ]
+    },
+    "FR-16": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 48,
+          "text": "Hybrid navigation | DOM/ARIA/text, visible roles/state/geometry, native element and coordinate interaction, menus/tabs/popups/modals/scroll, readiness. Interaction classes: click, hover, select, text input, scroll (A); typing, key chords, upload (B); double and context click, drag and drop, coordinate input, sliders (C). Outcome reported as separate facts: dispatched, route or document changed, loading, ready, native error, unknown. |"
+        }
+      ],
+      "steps": [
+        "J02.02",
+        "J02.03"
+      ]
+    },
+    "FR-17": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 49,
+          "text": "Evidence | Native viewport/element/region/full-page/tile PNG, FHD/QHD/UHD where feasible with CSS viewport, device pixel ratio and resolution controlled separately, correct layout/state, complete readable charts/labels, explicit PNG size limits; the unmodified browser rendering with no masking or overlay of any content, and no whole-page refusal because a credential field exists on an ordinary authorized page; password and OTP values are not placed in text outputs (O-03). |"
+        }
+      ],
+      "steps": [
+        "J03.02",
+        "J03.04"
+      ]
+    },
+    "FR-18": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 50,
+          "text": "Artifact delivery | Original bytes, MIME, filename, size/dimensions/hash, scoped retrieval; real client materialization and embedding. |"
+        }
+      ],
+      "steps": [
+        "J02.05",
+        "J03.02",
+        "J03.04",
+        "J10.01"
+      ]
+    },
+    "FR-19": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 51,
+          "text": "Adaptive observation | Overview, interactive, content/region/element, delta with fallback, visual preview, bounded batch; avoid unnecessary full snapshots. |"
+        }
+      ],
+      "steps": [
+        "J02.02",
+        "J02.03",
+        "J02.04"
+      ]
+    },
+    "FR-20": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 52,
+          "text": "Files | Native downloads and uploads (including ordinary chooser/drop where supported), ordered chunking, hash, lifetime and ownership; no file-type/product adapter prerequisite. |"
+        }
+      ],
+      "steps": [
+        "J02.04",
+        "J02.05",
+        "FUT.02",
+        "FUT.04"
+      ]
+    },
+    "FR-21": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 53,
+          "text": "Delegation | O-06: central hosted AI-exclusive context after native hand-back, independent of the user's local browser/input; no permanent co-browsing or separate Control Manager; stop/revoke and temporary human reauthentication when needed. |"
+        }
+      ],
+      "steps": [
+        "J01.05"
+      ]
+    },
+    "FR-22": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 54,
+          "text": "Native compatibility | Chromium transport/rendering, normal app and legitimate IdP/resource behavior within existing service boundaries; distinguish upstream errors. |"
+        }
+      ],
+      "steps": [
+        "J02.01",
+        "J02.02"
+      ]
+    },
+    "FR-23": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 55,
+          "text": "Representative qualification | Three owner-confirmed workflows (E2E-01 Docs technical research, E2E-02 DP security investigation, E2E-03 DP operational status) in real clients, A→B→C; exact-candidate measured gates. |"
+        }
+      ],
+      "steps": [
+        "J03.01",
+        "J03.02",
+        "J03.03"
+      ]
+    },
+    "FR-24": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 56,
+          "text": "Multi-site registry | Batch add, list, alias, edit, delete; distinct same-URL accounts when needed; persist across restart, separate from active context. |"
+        }
+      ],
+      "steps": [
+        "J01.01"
+      ]
+    },
+    "FR-25": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 57,
+          "text": "Public access | Connect without selecting a site; open user-requested public HTTP and HTTPS destinations and follow links to other public domains without per-site registration or additional domain approval (O-02 confirmed); private-network access follows existing service network and authorization scope; native sign-in only when required; reuse valid registered-site sessions. |"
+        }
+      ],
+      "steps": [
+        "J00.02",
+        "J02.01"
+      ]
+    },
+    "FR-26": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 58,
+          "text": "Content extraction | Page/region text, original images/attachments, structured tables, filters and pagination with completeness/limitations and source context. |"
+        }
+      ],
+      "steps": [
+        "J02.03",
+        "J02.04",
+        "J03.01",
+        "FUT.03"
+      ]
+    },
+    "API-FR-01": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 65,
+          "text": "Explicit operation contract | Validate input types, required/used parameters, explicit output and dependency binding from current execution. No stale recorded entity ID defaults; reject missing/unused inputs and ambiguous selection. |"
+        }
+      ],
+      "steps": [
+        "J04.02"
+      ]
+    },
+    "API-FR-02": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 66,
+          "text": "Semantic result | Separate transport, schema, intent/entity identity and collection coverage; no success for wrong entity or unverified completeness. |"
+        }
+      ],
+      "steps": [
+        "J04.02",
+        "J04.03",
+        "J05.02"
+      ]
+    },
+    "API-FR-03": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 67,
+          "text": "Bounded pagination | Declarative cursor/offset/link/termination; current cursor, deduplication, loop and limits; return collected count, known total and explicit incomplete/truncated status. |"
+        }
+      ],
+      "steps": [
+        "J04.02",
+        "J05.02"
+      ]
+    },
+    "API-FR-04": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 68,
+          "text": "Write outcome | Persist intent before dispatch; preserve UNKNOWN across calls/restart, no automatic resend of same unresolved intent; verify target read-back or reconcile explicitly. Existing ordinary-task authorization unchanged. |"
+        }
+      ],
+      "steps": [
+        "J04.03",
+        "J04.05",
+        "J05.04"
+      ]
+    },
+    "API-FR-05": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 69,
+          "text": "Identity and revision | Bound current member/site/account/session; immutable descriptor revisions with atomic publication, no credential storage in descriptors, no cross-identity leakage or race. |"
+        }
+      ],
+      "steps": [
+        "J09.05"
+      ]
+    },
+    "API-FR-06": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 70,
+          "text": "Native auth outcome | Distinguish confirmed expired session from permission denial, nonce/CSRF failure and unknown; use existing authorized session health evidence, stop on denial, no bypass. |"
+        }
+      ],
+      "steps": [
+        "J01.06"
+      ]
+    },
+    "API-FR-07": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 71,
+          "text": "Candidate inference | During M-NATIVE, offline development-only inference from authorized browser traffic; noise/correlation not proof; curated supported operations. During M-API-DISCOVERY, automatically discover/validate/promote eligible read capabilities with provenance and lifecycle; no manual developer review required for every ordinary read. Unverified candidates are not executable trusted operations; unknowns remain explicit or use normal UI. |"
+        }
+      ],
+      "steps": [
+        "J09.05"
+      ]
+    },
+    "API-FR-08": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 72,
+          "text": "Adaptive execution | Initially authenticated in-page API plus normal Browser UI; screenshot/UI-only functions use native browser. No standalone direct HTTP tier initially. Future transport only with measured benefit and unchanged authorization/session/egress contract. |"
+        }
+      ],
+      "steps": [
+        "J05.06"
+      ]
+    },
+    "API-FR-09": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 73,
+          "text": "Compatibility | One MCP, optional product plugin, no separate auth/vault/internal LLM, no competitor runtime dependency; Core remains usable with zero plugins. Existing operations, original artifact fidelity and target RBAC preserved. |"
+        }
+      ],
+      "steps": [
+        "J01.06"
+      ]
+    },
+    "RDP-FR-01": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 95,
+          "text": "Native target access | Select an owner-defined Windows RDP endpoint using `desktop_list` and `desktop_login`; approved transport including DataRelay Link where applicable; no Chromium or other RDP engine in RDP execution; IronRDP is the only supported Native RDP engine. |"
+        }
+      ],
+      "steps": [
+        "J07.01"
+      ]
+    },
+    "RDP-FR-02": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 96,
+          "text": "Authentication | Human-only NLA/native credentials; Windows native permissions; no secret export to AI/logs. |"
+        }
+      ],
+      "steps": [
+        "J07.01"
+      ]
+    },
+    "RDP-FR-03": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 97,
+          "text": "Control | Same-session explicit hand-back, human takeover and stop/revoke; exclusive input ownership; no local-device takeover. |"
+        }
+      ],
+      "steps": [
+        "J07.01"
+      ]
+    },
+    "RDP-FR-04": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 98,
+          "text": "Interaction | Mouse/click/double-click/drag/scroll, keyboard/chords, Unicode and supported IME; truthful result, no uncertain-write replay. |"
+        }
+      ],
+      "steps": [
+        "J07.02"
+      ]
+    },
+    "RDP-FR-05": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 99,
+          "text": "Display | True FHD/QHD and dynamic resolution where supported; faithful framebuffer, no DPR substitute, masking or overlays. |"
+        }
+      ],
+      "steps": [
+        "J07.03"
+      ]
+    },
+    "RDP-FR-06": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 100,
+          "text": "Evidence | Original PNG, resolution, source/session context, time, size and SHA-256; scoped retention, chunked delivery, report embedding in both clients. |"
+        }
+      ],
+      "steps": [
+        "J07.03"
+      ]
+    },
+    "RDP-FR-07": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 101,
+          "text": "Lifecycle | Member/target isolation, bounded resource cleanup, disconnect/reconnect, supported continuity; explicit AUTH_REQUIRED when needed, no password replay. |"
+        }
+      ],
+      "steps": [
+        "J07.04"
+      ]
+    },
+    "RDP-FR-08": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 102,
+          "text": "Transport | Strict TLS/NLA and verified endpoint identity; untrusted/changed certificates rejected according to existing trust policy. |"
+        }
+      ],
+      "steps": [
+        "J07.01"
+      ]
+    },
+    "RDP-FR-09": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 103,
+          "text": "Client and scale | Single MCP, shared identity and artifacts, and a separate desktop target catalog; actual ChatGPT and Claude, ten authenticated concurrent users. |"
+        }
+      ],
+      "steps": [
+        "J07.04",
+        "J09.01"
+      ]
+    },
+    "RDP-FR-10": {
+      "references": [
+        {
+          "source": "docs/PRODUCT_SPEC.md",
+          "line": 104,
+          "text": "Single engine | IronRDP is the only Native RDP engine: no other RDP engine runtime, provider switch, config, dependency, fallback or obsolete dedicated tests/docs in target. Preserve generic Web and historical evidence. |"
+        }
+      ],
+      "steps": [
+        "J07.04"
+      ]
+    },
+    "SOC-T01": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 15,
+          "text": "Same-login without API key; real AIO authorized case queue, case details, standalone and associated alert retrieval with exact ID/index/stellar_uuid mapping, pagination, history and tenant/feature scope. Compare normal UI and exact selected native wire; unsupported/version-specific fields explicitly reported. |"
+        }
+      ],
+      "steps": [
+        "J05.01"
+      ]
+    },
+    "SOC-T02": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 16,
+          "text": "Bounded multi-index evidence across available network, endpoint, identity and asset/user/TI sources; time/tenant filters, dedup, coverage, missing/partial data, cancellation, load budget, evidence identity and Artifact SHA-256. Test nonexistent fields, missing connector and cross-tenant IDs. Candidate adds exact signed-in-tenant Asset tags, source-validated multi-window SER report, cross-index reference deduplication, source and tenant rejection, and explicit unqualified domains; no fabricated alert/asset relationship or unqualified index access. |"
+        }
+      ],
+      "steps": [
+        "J04.01",
+        "J05.02"
+      ]
+    },
+    "SOC-T03": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 17,
+          "text": "Private read-only Case comment projection regression checks original assessment hash, scope, deterministic exact comment, current inventory digest and drift, explicit refusal of oversized summaries, no native AI verdict or dispatch. Worker read-only plan checks exact signed-in tenant/organization, comment-list/case revisions, duplicate artifact, fresh relation/inventory digest, no existing analyst comment contents returned, and rejects mismatched effect IPC; independent Rust plan verification. Private execution candidate reuses exact one-shot route, assigned Comment ID durable receipt, original plan recovery and separate author/content/tenant readback; comprehensive integration and fault qualification deferred to feature-complete phase. Root/partner write capability remains unqualified. Per-alert manifest: standalone and associated case alerts, original source digest/tenant/allocation, per-item partial coverage/oversize and foreign reference refusal, deterministic artifact; no native mutation. Unit fixture added; integrated qualification deferred to feature-complete phase. Run-owned lab case and alerts: typed field-specific comment/tag/resolution/status plan; exact authorized effect and readback/UI/audit; preserve analyst comments and source event; no unrequested close/suppression, no arbitrary payload. Reject stale state, unsupported enum, wrong index/ID, cross-tenant target, unauthorized account; zero dispatch on refusal. |"
+        }
+      ],
+      "steps": [
+        "J05.03",
+        "J05.04"
+      ]
+    },
+    "SOC-T04": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 18,
+          "text": "Fault and partial-batch tests: stable idempotency, duplicate run prevention, concurrent analyst changes, effect unknown after network/Core loss, restart/reconcile without blind replay, per-alert disposition; preserve successful child effects and record unresolved ones. |"
+        }
+      ],
+      "steps": [
+        "J05.04",
+        "J05.05"
+      ]
+    },
+    "SOC-T05": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 19,
+          "text": "Discover independent native Summary/Verdict/Key Findings write contract and verify AI-off/no-cloud behavior, feature entitlement, exact schema and readback; separate AutoTriage feedback and derived case verdict checks where licensed. Unsupported/denied/unverified is not PASS; comment/tag fallback must never masquerade as native AI fields. No guessed endpoints, bypass, cloud training or unauthorized writes. |"
+        }
+      ],
+      "steps": [
+        "J05.04"
+      ]
+    },
+    "SOC-T06": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 20,
+          "text": "Actual DP and actual MCP client with external local LLM and Stellar cloud AI disabled/unavailable: case with complete associated-alert coverage plus standalone alert, per-alert classification with confidence/evidence/unknown, case synthesis, verified supported writeback, report-ready Artifact, repeated-run stability. Record feature gaps and actual DP build, exact candidate CI and L1/L2/L3 separately; no release claim if mandatory workflow fails. |"
+        }
+      ],
+      "steps": [
+        "J05.03"
+      ]
+    },
+    "PH-T01": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 28,
+          "text": "SDK/adapter conformance, shared shell/login/admin, mobile/keyboard, unsupported capability and backend authorization. |"
+        }
+      ],
+      "steps": [
+        "J01.01",
+        "J08.01"
+      ]
+    },
+    "PH-T02": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 29,
+          "text": "Two members, multiple same-URL accounts, two clients; grant isolation, account mismatch refusal, own revoke, admin cannot read secrets or impersonate. |"
+        }
+      ],
+      "steps": [
+        "J01.02",
+        "J01.03",
+        "J08.01"
+      ]
+    },
+    "PH-T03": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 30,
+          "text": "Browser-only, Native API-only, both; both directions compatible auth reuse without extra login/handback; independent OAuth/RDP and anonymous Web. |"
+        }
+      ],
+      "steps": [
+        "J01.02",
+        "J01.06",
+        "J08.02"
+      ]
+    },
+    "PH-T04": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 31,
+          "text": "Login deduplication, MFA/manual handback, expired/denied/unreachable, reauth/revoke/disable fence; no secrets in output/logs/auth-only capture. |"
+        }
+      ],
+      "steps": [
+        "J01.04",
+        "J01.05",
+        "J01.07"
+      ]
+    },
+    "PH-T05": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 32,
+          "text": "O-22 work isolation including upstream tenant/refresh races; generation and uncertain-effect recovery, restart/backup/rollback; no worker on registration. |"
+        }
+      ],
+      "steps": [
+        "J08.02",
+        "J09.04"
+      ]
+    },
+    "PH-T06": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 33,
+          "text": "Actual client/site E2E, existing standalone/native gates, Foundation parity, same-candidate Surface Reconciliation and Full User E2E, existing concurrency targets. |"
+        }
+      ],
+      "steps": [
+        "J08.02",
+        "J10.02"
+      ]
+    },
+    "PH-T07": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 34,
+          "text": "Future providers only: scoped credentials/vault, replace/revoke/rotation/recovery and cross-account denials; no P0 password-storage authorization. |"
+        }
+      ],
+      "steps": [
+        "FUT.01"
+      ]
+    },
+    "W1": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 45,
+          "text": "Two work sessions, different tenants, concurrent | 0 mixing of tenant, case, alert, search state | L2 (two works, two tenants, cookie and storage, switch in one leaves the other); L3 NOT RUN |"
+        }
+      ],
+      "steps": [
+        "J08.03"
+      ]
+    },
+    "W2": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 46,
+          "text": "Same tenant, different cases | 0 mixing | L3 NOT RUN |"
+        }
+      ],
+      "steps": [
+        "J08.03"
+      ]
+    },
+    "W3": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 47,
+          "text": "Concurrent Threat Hunting, independent query and time range | Each keeps its own | L3 NOT RUN |"
+        }
+      ],
+      "steps": [
+        "J08.03"
+      ]
+    },
+    "W4": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 48,
+          "text": "Navigation in one work session | The others' URL, page and state unchanged | L2 (a work switches tenant, the other's page unmoved); L3 NOT RUN |"
+        }
+      ],
+      "steps": [
+        "J08.03"
+      ]
+    },
+    "W5": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 49,
+          "text": "A DOM reference, page id or artifact of work A used in B | Rejected clearly, never resolved against B's page | L1 for artifact URI and plane scoping; L2 (real Chromium: another work's page id, reference and revision, artifact id and URI, a second connection, an unknown and a malformed id are refused and the work that owns them is unmoved) |"
+        }
+      ],
+      "steps": [
+        "J08.04"
+      ]
+    },
+    "W6": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 50,
+          "text": "`work_close` of one | The others stay open and signed in | L1 (plane close); L2 (the others stay open and unmoved, the closed id answers closed, its browser is gone) |"
+        }
+      ],
+      "steps": [
+        "J08.04",
+        "J08.05"
+      ]
+    },
+    "W7": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 51,
+          "text": "MCP reconnect on the same connection | The same work session and browser | L2 (new MCP session and refreshed token: same work sessions, same page); L3 with real ChatGPT and Claude clients NOT RUN |"
+        }
+      ],
+      "steps": [
+        "J01.03",
+        "J08.04"
+      ]
+    },
+    "W8": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 52,
+          "text": "Core or worker restart | No mixing; generation moves; browsers reopen from the saved sign-in | L1 (registry); L2 (Core restart: old access token refused, grant refreshes, work sessions listed, old pages not found and never another work's, both reopen from the saved sign-in and are independent); real-site restart NOT RUN |"
+        }
+      ],
+      "steps": [
+        "J09.03"
+      ]
+    },
+    "W9": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 53,
+          "text": "Auth refresh and restore | Existing policy kept; older snapshot never overwrites a newer one | L1 (ordering); L2 (two works ending together leave one whole saved sign-in, three restores consistent); real refresh and real-site races NOT RUN |"
+        }
+      ],
+      "steps": [
+        "J08.05",
+        "J09.03"
+      ]
+    },
+    "W10": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 54,
+          "text": "Screenshot and artifact provenance | 0 mixing; URI and answer carry the work session | L1 (stamping, URI parse); L2 (capture of work A is listed only in A, not fetched in B, its URI names A and another connection cannot read it); L3 NOT RUN |"
+        }
+      ],
+      "steps": [
+        "J08.04"
+      ]
+    },
+    "W11": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 55,
+          "text": "2, 5 and 10 work sessions of one member | Independent; compare CPU, PSS, p50/p95, success rate, context count and reclaim after close with the existing baseline | L2 functional (2, 5, 10 open at once, each its own tenant, all closed and reclaimed to 0 browsers) and L2 same-condition benchmark against the baseline Core c0d52b2 (section \"O-22 same-condition benchmark\" below: no difference in per-call latency, PSS per browser, CPU or success; the Core process is 9 MB larger, not attributed). Real tenant NOT RUN |"
+        }
+      ],
+      "steps": [
+        "J09.01"
+      ]
+    },
+    "W12": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 56,
+          "text": "Native API tenant mismatch | Blocked by the plugin using the Scope interface | Interface and migration conditions in NATIVE_API_WORK_SESSION_INTEGRATION; depends on PR #98; NOT RUN |"
+        }
+      ],
+      "steps": [
+        "J05.05",
+        "J08.03"
+      ]
+    },
+    "W13": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 57,
+          "text": "RBAC and Credential Isolation | No regression: full existing suites unchanged and green | L1 in progress (full workspace gate on the exact candidate pending) |"
+        }
+      ],
+      "steps": [
+        "J08.04",
+        "J08.05",
+        "J10.03"
+      ]
+    },
+    "NR-T01": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 165,
+          "text": "Trusted endpoint accepts; untrusted/changed certificate rejects; strict TLS/NLA, human-only credentials, unauthorized target/identity denied. The C38 marker test checks that credential markers stay out of snapshots, events, errors and worker output, and that sent buffers are zero-filled. C39 witnesses reject a changed leaf before the credential sink, wipe the rejected worker-owned secret, check fixed NTLM failure codes and verify startup dump protection and panic redaction. Dependency-owned heap copies can persist until worker exit. Wiping those copies requires an upstream change or patch. C40 submits markers through the member-authenticated form and fake worker and checks response bodies and headers, cookies, redirects, journal, MCP outputs, state and worker output. It also checks one-use link isolation and expiry, rolling submission limits and cooldown with an injected clock, and zero worker contact on refusal. Real-browser sign-in and endpoint authentication remain acceptance witnesses. |"
+        }
+      ],
+      "steps": [
+        "J07.01"
+      ]
+    },
+    "NR-T02": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 166,
+          "text": "Human viewer, same-session hand-back/takeover/stop, exclusive control, no local-input takeover, isolated ownership. MS-5 fixtures verify Node and worker epochs, old-owner rejection, pending settlement and owner release. The Core gate (MS-6E 2) is tested with its own epochs: the worker is told of a hand-over first, an old owner is refused by the gate and by the worker, waiting inputs end as unknown, and an unconfirmed hand-over ends the session. |"
+        }
+      ],
+      "steps": [
+        "J07.01"
+      ]
+    },
+    "NR-T03": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 167,
+          "text": "Mouse/click/double-click/drag/scroll, chords, English/Korean/mixed Unicode and supported IME; actual Windows readback, zero false success or uncertain-write replay. MS-5 fixtures exercise IronRDP wheel, held mouse and scancodes, modifier release, and UTF-16 including supplementary characters. The Core (MS-6E 2) checks the closed input vocabulary and bounds before anything reaches the worker, and reports delivered, unknown or the worker's refusal reason without replaying an input. Live Windows effect readback remains required. |"
+        }
+      ],
+      "steps": [
+        "J07.02"
+      ]
+    },
+    "NR-T04": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 168,
+          "text": "True FHD/QHD and repeated dynamic resize, actual framebuffer dimensions/pixels, stale coordinates/generation denied, no DPR proxy. MS-5 fixtures refuse invalid dimensions and dispatch a resize while an encoder is held, then verify original and new desktop sizes and revisions. |"
+        }
+      ],
+      "steps": [
+        "J07.03"
+      ]
+    },
+    "NR-T05": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 169,
+          "text": "Original PNG and chunk reconstruction SHA-256 100%, actual clients embed originals in rendered reports; foreign/expired artifact denial and cleanup. C54 fixture evidence checks handle-only replies, PNG hash and length verification, binding-local storage, byte-identical chunk reconstruction and spool cleanup. Real-client report rendering remains an acceptance witness. MS-5 adds empty no-change responses and crop metadata with independently checked PNG dimensions. |"
+        },
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 184,
+          "text": "Both clients reconstruct original captures from all chunks, verify full SHA-256 and rendered originals, then check foreign/expired denial and cleanup. |"
+        }
+      ],
+      "steps": [
+        "J07.03"
+      ]
+    },
+    "NR-T06": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 170,
+          "text": "Disconnect/reconnect, native expiry, revoke/logout, worker crash and gateway restart; supported continuity or explicit AUTH_REQUIRED; bounded cleanup, no password replay. C39 fixture witnesses cover cancellation during setup, graceful-close dispatch for an active session, one terminal server-end reply and worker retirement after credentials. C54 preserves the capture assertions by decoding the worker-spooled PNG inside Rust tests and matching the revision, damage and fixture pixels. Oversized input is refused. MS-5 ends lost active transports with `DISCONNECTED_BY_SERVER` and requires fresh Native Login. The fake worker covers normal exit, crash, SIGKILL and abandoned spool startup recovery. |"
+        }
+      ],
+      "steps": [
+        "J07.04",
+        "J09.03"
+      ]
+    },
+    "NR-T07": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 171,
+          "text": "Ten authenticated concurrent users, mixed Web/RDP workload, cross-member denial and no unintended cross-target interference; p50/p95, CPU/PSS, throughput and cleanup. MS-5 starts ten concurrent fake workers and refuses an eleventh while the ten complete captures. Live mixed workload and resource evidence remain required. |"
+        },
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 185,
+          "text": "Independent accounts on one host and across targets, 5/10 busy sessions and ten authenticated mixed Web/RDP users. Measure connect, click, capture, p50/p95, throughput, CPU/PSS and teardown under normal and lab-impaired networking (RW-06–08). Check active desktop deploy refusal without stopping the live service. Desktop tools are outside browser work binding. Do not infer per-job desktop isolation. |"
+        }
+      ],
+      "steps": [
+        "J09.01",
+        "J09.02"
+      ]
+    },
+    "NR-T08": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 172,
+          "text": "Exact candidate proves IronRDP is the only RDP engine (no other RDP engine runtime, dependency, active config or fallback); generic Web and existing Native API regression green. See the MS-5 tracked reference inventory below. |"
+        }
+      ],
+      "steps": [
+        "J07.04",
+        "J10.03"
+      ]
+    },
+    "API-T01": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 244,
+          "text": "≥20 semantic mismatch/ambiguous/missing entity and unused/missing input cases; zero false semantic success, 100% invalid required/unused input rejection; explicit output and current-run binding. Distinguish structure, identity and coverage. |"
+        }
+      ],
+      "steps": [
+        "J04.01"
+      ]
+    },
+    "API-T02": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 245,
+          "text": "≥24 cursor/offset/link combinations including lowercase, numeric, base64, UUID, rotation, stale cursor returning first page or 400, duplicate and loop, page limits; zero silent wrong or false complete; total matches when known, otherwise prove termination or report limits/partial/truncated. |"
+        }
+      ],
+      "steps": [
+        "J04.01",
+        "J05.01"
+      ]
+    },
+    "API-T03": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 246,
+          "text": "Five effect fault classes × 200 runs (1000 total), including response lost/hang, post-commit 5xx, HTML and schema change; zero automatic duplicate dispatch of the same unresolved intent across calls/restart/concurrency. Verify read-back, intentional new action distinction and one-time CSRF acquisition where supported; no exactly-once claim absent native support. |"
+        }
+      ],
+      "steps": [
+        "J04.05",
+        "J09.03"
+      ]
+    },
+    "API-T04": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 247,
+          "text": "Separate identities, 48-way parallel stress across ≥1000 total invocations, no cross-identity exposure or descriptor race; revision pinning and crash recovery. Distinguish expired session, native RBAC denial and request nonce/CSRF errors, zero false login prompts in frozen nonce cases; no denial bypass; test same-user concurrency and supported session restore. |"
+        }
+      ],
+      "steps": [
+        "J09.03"
+      ]
+    },
+    "API-T05": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 248,
+          "text": "Authorized offline corpus with noise, precision ≥0.8, record recall and false dependencies; zero unreviewed candidate promotion in M-NATIVE; no candidate-only write or credential export. |"
+        }
+      ],
+      "steps": [
+        "J09.05"
+      ]
+    },
+    "API-T06": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 249,
+          "text": "Exact-candidate supported API inventory, actual DP native authorized read/write/read-back in run-owned lab state, cleanup, evidence for supported DP builds and actual clients; retain current exposed-surface and formal gates. Core-only and Core-plus-plugin verified independently; synthetic L1/L2 is not L3. |"
+        }
+      ],
+      "steps": [
+        "J04.01",
+        "J04.03",
+        "J04.04",
+        "J05.01",
+        "J06.05"
+      ]
+    },
+    "API-T07": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 250,
+          "text": "Later automatic read learning on representative unfamiliar authorized applications: freeze discovery/selection corpus and thresholds; verify current intent, coverage, identity, authorization, schema drift and invalidation; zero false verified promotions in negative cases; no mandatory developer approval per ordinary read; unverified capabilities cannot be trusted; no arbitrary inferred writes. |"
+        }
+      ],
+      "steps": [
+        "J09.05"
+      ]
+    },
+    "API-T08": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 251,
+          "text": "Compare same tasks and data using Browser-only vs verified hybrid on actual clients: semantic/coverage equality, end-to-end p50/p95, tool calls, tokens, bytes, success and resource usage; qualify concurrent workloads. Admit additional transport only on material measured benefit and equivalent existing boundary. |"
+        }
+      ],
+      "steps": [
+        "J05.06"
+      ]
+    },
+    "ARCH-01": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 261,
+          "text": "Interactive observe, 6k-node fixture, one member | p50 ≤ 500 ms |"
+        }
+      ],
+      "steps": [
+        "J09.01"
+      ]
+    },
+    "ARCH-02": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 262,
+          "text": "Ten-member compact observe against the equivalent-function raw Playwright run (A0-3) | p95 ≤ 3× |"
+        }
+      ],
+      "steps": [
+        "J09.01"
+      ]
+    },
+    "ARCH-03": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 263,
+          "text": "Action overhead outside the settle window | ≤ 50 ms |"
+        }
+      ],
+      "steps": [
+        "J09.01"
+      ]
+    },
+    "ARCH-04": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 264,
+          "text": "Ten-member mixed workload CPU-seconds against the 92.42 baseline | −50% |"
+        }
+      ],
+      "steps": [
+        "J09.01"
+      ]
+    },
+    "ARCH-05": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 265,
+          "text": "Node worker event-loop delay, ten members (NOT RUN). C46 adds bounded journal samples and socket-free sampler, config, sanitization and shutdown checks. | p99 ≤ 50 ms |"
+        }
+      ],
+      "steps": [
+        "J09.01"
+      ]
+    },
+    "ARCH-06": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 266,
+          "text": "Rust Core scheduler delay | p99 ≤ 10 ms |"
+        }
+      ],
+      "steps": [
+        "J09.01"
+      ]
+    },
+    "ARCH-07": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 267,
+          "text": "RDP capture: raw frame bytes through Node; UHD high-entropy capture; SHA-256 of the artifact. C54 in-memory witness requires a metadata-and-handle-only Node API and rejects inline capture pixels; live capture remains pending. | 0 bytes; passes; 100% match |"
+        }
+      ],
+      "steps": [
+        "J10.01"
+      ]
+    },
+    "ARCH-08": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 268,
+          "text": "Navigation accuracy; False Success; uncertain-write replay; cross-user mix-up | ≥ 99%; 0; 0; 0 |"
+        }
+      ],
+      "steps": [
+        "J09.01"
+      ]
+    },
+    "ARCH-09": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 269,
+          "text": "Worker `kill -9` and crash injection: effect on other members; recovery | none; ≤ 10 s |"
+        }
+      ],
+      "steps": [
+        "J09.03"
+      ]
+    },
+    "ARCH-10": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 270,
+          "text": "1, 5 and 10 members, 24 h mixed Web and RDP soak: leaks of memory, FD and processes; abnormal session ends | none; 0 |"
+        }
+      ],
+      "steps": [
+        "J09.02"
+      ]
+    },
+    "ARCH-11": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 271,
+          "text": "Admission control: connection at its session bound with every session busy | working sessions kept; newcomer receives a capacity response with retry guidance |"
+        }
+      ],
+      "steps": [
+        "J09.01"
+      ]
+    },
+    "ARCH-12": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 272,
+          "text": "Observe-call reduction matrix: iframe, nested iframe, Shadow DOM, popup, SPA route change, dynamic UI, credential isolation boundary, document replacement | each case equals the pre-change observation; any regression stops the change |"
+        }
+      ],
+      "steps": [
+        "J02.03"
+      ]
+    },
+    "ARCH-13": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 273,
+          "text": "Public contract freeze (A0-5): tool catalog and schemas, status vocabulary and error contract, the 66 Native operation identifiers and effect classes, state formats (NOT RUN for architecture acceptance). C46 adds an in-memory MCP tools/list snapshot, separate description hashes, status and state metadata checks, and the shared Native catalog baseline. | snapshot unchanged or additive with differential tests |"
+        }
+      ],
+      "steps": [
+        "J00.01",
+        "J10.02",
+        "J10.03"
+      ]
+    },
+    "ARCH-14": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 274,
+          "text": "G-CORE: CPU and memory, fault isolation, state-machine consistency, scheduling, secret lifetime, copy and IPC cost, maintainability, deployment, growth, debt | decision recorded with the comparison; owner informed if it favours stopping or shrinking |"
+        }
+      ],
+      "steps": [
+        "J00.01"
+      ]
+    },
+    "ARCH-15": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 275,
+          "text": "Spool policy: memory and disk placement, per-binding and global quotas, cleanup, restart | no unbounded RAM residency; originals byte-identical |"
+        }
+      ],
+      "steps": [
+        "J09.02",
+        "J10.01"
+      ]
+    },
+    "AL-01": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 603,
+          "text": "MCP session replaced, grant unchanged | existing ids read back with the same SHA-256; site stays ready; login saves continue | L3 PASS (aio, Claude, three replacements); ChatGPT NOT_RUN |"
+        }
+      ],
+      "steps": [
+        "J08.05"
+      ]
+    },
+    "AL-02": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 604,
+          "text": "in-flight call when its MCP session is replaced | a call in flight is not cut off by a new session (C50): the newcomer gets 429 `session_capacity` with `Retry-After` and the call returns its own result; a revoked grant still ends it with `AUTH_REQUIRED`; no corrupted state | L2 PASS (`browser_http_supersede.test.mjs`, `browser_http_admission.test.mjs`: newcomer refused, working call finishes, a disconnected client's session is evicted, idle sessions still make room); real-client response L3 NOT_RUN |"
+        }
+      ],
+      "steps": [
+        "J08.05"
+      ]
+    },
+    "AL-03": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 605,
+          "text": "same member approves a new grant | old grant token 401; target login kept, no DP logout; earlier ids `ARTIFACT_UNAVAILABLE`, refs `STALE_REFERENCE`; new capture works | L1 UB14, L2 D09 PASS; real-client re-approval NOT_RUN |"
+        }
+      ],
+      "steps": [
+        "J08.05"
+      ]
+    },
+    "AL-04": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 606,
+          "text": "idle or absolute expiry | `ARTIFACT_EXPIRED` with the capture-again message; at most 64 expired ids remembered | L1 PASS |"
+        }
+      ],
+      "steps": [
+        "J10.01"
+      ]
+    },
+    "AL-05": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 607,
+          "text": "capacity (Node store: 8 items, 24 MiB, 8 MiB per PNG) | Node: only fully delivered captures are evicted, oldest first; otherwise `ARTIFACT_LIMIT`. Rust Core store: see AL-08; the Node behaviour is kept as the recorded vector and its deliberate differences are listed in `tests/vectors.rs` (`OBSERVATION_POLICY`) | L1 PASS |"
+        }
+      ],
+      "steps": [
+        "J10.01"
+      ]
+    },
+    "AL-06": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 608,
+          "text": "parallel reads on one binding | the later read is refused as busy, never as unavailable | L1 test added with 945e6d0; L3 PASS (aio) |"
+        }
+      ],
+      "steps": [
+        "J10.01"
+      ]
+    },
+    "AL-07": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 609,
+          "text": "logout, revoke, close, then service restart | artifacts deleted; spool removed; no state carried over | L1 PASS for the storage half (`file_spool.test.mjs`: clear and close leave no staged file in the spool, old ids read `NOT_OBSERVED`, a file still being attached is removed when the attachment ends; dead-owner spool sweep); real logout/revoke then service restart L3 NOT_RUN |"
+        }
+      ],
+      "steps": [
+        "J08.05"
+      ]
+    },
+    "AL-08": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 610,
+          "text": "Rust Core store under pressure (repeated observation; unread captures and spool frames) | a new capture is never refused for older unread observations: the oldest are replaced (never the newest batch, never one being read, never a file asked for, never a pinned item); `ARTIFACT_LIMIT` only when everything left is a deliverable not yet delivered or pinned | L1 PASS (`reach-artifact/tests/lifecycle.rs`: 9 tests); L3 NOT_RUN |"
+        }
+      ],
+      "steps": [
+        "J10.01"
+      ]
+    },
+    "AL-09": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 611,
+          "text": "pinned items (`retain`) | at most 4 per binding, never replaced, live up to 24 h; others end with the normal lifetime and leave nothing in the spool | L1 PASS (store API); MCP tool wiring not yet exposed (tool catalogue change) |"
+        }
+      ],
+      "steps": [
+        "J10.01"
+      ]
+    },
+    "AL-10": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 612,
+          "text": "one member over several sessions | per-member quota (256 MiB) over all of the member's sessions: the next session gets `FILE_QUOTA`, another member is unaffected, the share returns on close | L1 PASS |"
+        }
+      ],
+      "steps": [
+        "J10.01"
+      ]
+    },
+    "AL-11": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 613,
+          "text": "Core start after a crash | the browser artifact spool root is swept at start (`artifact_spool_swept` event); `/health` shows `artifacts.held_bytes`, `reclaimed_items`, `reclaimed_bytes`; desktop stores are ticked so a desktop session's pictures expire with their lifetime | L1 PASS (sweep, tick); L3 NOT_RUN |"
+        }
+      ],
+      "steps": [
+        "J10.01"
+      ]
+    },
+    "AL-12": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 614,
+          "text": "RDP session spool budget (80 MiB for frames and artifacts together) | the session's store is capped at 32 MiB (`ARTIFACT_BYTES`, with a compile-time check that it plus one 40 MiB frame stays below the budget), so unread captures never end the session with `SESSION_LIMIT` | L1 PASS (`lifecycle.rs`, const assertion); L3 NOT_RUN |"
+        }
+      ],
+      "steps": [
+        "J10.01"
+      ]
+    },
+    "DG-01": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 615,
+          "text": "deploy guard session count (`deploy/deploy-core.sh`: `with_person + desktops + (signed_in − saved)`) | a desktop session stops counting on close, server disconnect or idle expiry, for every member, and counts again on a new login; shutdown reads 0 | L1 PASS (`reach-core` desktop test `the_count_the_deploy_asks_for_follows_every_way_a_desktop_session_ends`; `deploy/test-deploy.sh` 70 checks) |"
+        }
+      ],
+      "steps": [
+        "J09.04"
+      ]
+    },
+    "T01": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 648,
+          "text": "MCP connection, discovery and invalid input; no initial site selection needed for public access. |"
+        }
+      ],
+      "steps": [
+        "J00.02",
+        "J02.01"
+      ]
+    },
+    "C43": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 649,
+          "text": "MCP JSON error contract: ratchet every browser and MCP status literal, distinguish denial from unproven isolation, verify that a dispatched unverified action requires observation, and check additive guidance through in-memory generic, artifact and workspace calls. Preserve existing errors, successful bodies, content order and `isError`. |"
+        }
+      ],
+      "steps": [
+        "J10.03"
+      ]
+    },
+    "T02": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 650,
+          "text": "Member Console input stays intact over 3/10/30 s while the pending region updates; multi-site registration, stable aliases, no overwrite, registry survives restart. |"
+        }
+      ],
+      "steps": [
+        "J01.01"
+      ]
+    },
+    "T03": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 651,
+          "text": "Native login, MFA and SSO as required; hand-back; viewer closure; O-06 central AI-exclusive continuation while the user's separate local browser stays usable without AI taking over local input; stop and revoke, temporary reauthentication; identity; expiry, revoke, reconnect; popup and tab sign-in; same-site two accounts; actual authentication and credential entry remain human-only (O-03). O-04: reconnect, switch, idle close, capacity eviction, service restart and `kill -9` matrix on Docs and DP; unit tests for the encrypted state (tamper, wrong key, wrong AAD, permissions, deletion on logout, revoke, remove and failed restore); identity isolation; native expiry and MFA; cleanup; no password replay. Record retention and restoration limits. |"
+        }
+      ],
+      "steps": [
+        "J01.05"
+      ]
+    },
+    "T04": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 652,
+          "text": "Public HTTP and HTTPS access without registration; links between public domains without enrollment; auth-required recovery and reuse of valid registered-site sessions; existing authorized private-network access and rejection outside that scope; destination, redirect and TLS behavior and upstream versus DataRelay Reach errors; native transport timing against direct Chromium. Only within approved test destinations and service boundaries. |"
+        }
+      ],
+      "steps": [
+        "J02.01"
+      ]
+    },
+    "T05": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 653,
+          "text": "Observation and action: named and unnamed controls, pointer-clickable generics, nested menus, table rows, selected values, scroll containers, virtualized lists, iframes, open shadow DOM, geometry, canvas and chart preview, tabs, popups, modals; dense-page budget (3000-row fixture returns a bounded result without error); ref resolution without full snapshot (E-RESOLVE); mixed pages with credential fields: non-credential controls and text remain available and credential canaries never appear in any view, in frames and shadow roots (O-03). |"
+        }
+      ],
+      "steps": [
+        "J02.02",
+        "J02.03"
+      ]
+    },
+    "C45": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 654,
+          "text": "Raw text observation through MCP on a loopback Chromium fixture. Verify JSON, vendor JSON, XML and Markdown, decoded Unicode fidelity, BOM and invalid UTF-8 (NUL and CSV decoding are unit-level only: Chromium downloads NUL-bearing text and CSV instead of displaying it), lone surrogate replacement, empty body, bounded 10 MiB line, deep JSON, offset reconstruction, stale generation, isolation denial, unchanged attachment handling and stable output bytes for all existing views after masking opaque IDs and timing. Pure tests cover fixed limits, media types, decoder, JSON structure and viewer paging. |"
+        }
+      ],
+      "steps": [
+        "J02.04"
+      ]
+    },
+    "T-DET": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 655,
+          "text": "Determinism of timing-sensitive fixtures. A state that a test needs (a document awaited, a follow-up navigation running, a viewer settled) is reached by an event and held by a barrier; a clock never decides which legitimate answer the product gives. Shared invariants for a refused read or action (`poc/browser/isolation_invariants.mjs`): exact body (STILL_LOADING `document_loading` or FORBIDDEN, both `credential_isolation:\"unavailable\"`, nothing of the page), the answer agrees with the journalled cause (`navigation_pending` only for STILL_LOADING), an action that already went in says `effect:\"dispatched\"` with `outcome_facts {dispatched:true}`, no credential or page text in any answer, no uncertain action is replayed (server request counts), a stale reference never acts, and the same session observes and is ready once the document arrives. Acceptance for a redesigned test: 30 consecutive passing runs on the real Chromium fixture, no deadline raised, no sleep added, no retry. Results: C29 never-settles 30/30, document_loading 30/30, native_login_handback 30/30, native_login_press 30/30, native_login_input 15/15, ready_deadline 8/8; public_popup, reference_stale_reason, dialog_control, native_screencast, action_settle, browser_semantics and the other native_login fixtures 8/8. Tests that have to bound real elapsed time run alone after the parallel files (`npm run test:fixture:timing`, called by `test:fixture`). Measured on 8 cores on 2026-12-22 with busy processes beside one test file: C27 failed 0 of 8 runs with none, 7 of 8 with 8 and 8 of 8 with 16; C35 failed in 0 of 20 runs with none and with 8, 5 of 20 with 16 and 6 of 20 with 32. `browser_semantics` runs in that phase too: its A1 case needs 60 controls out of a dense page read that stops after 250 ms, and it failed in 0 of 20 runs with none and with 8, and 4 of 20 with 16. The bounds are unchanged. |"
+        }
+      ],
+      "steps": [
+        "J10.03"
+      ]
+    },
+    "T06": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 656,
+          "text": "Outcome facts and ref lifecycle: route change versus document change, loading and error, selection confirmed by state during a route change, capture followed by action, no stale guess, no uncertain replay, no automatic return after a non-OK result. |"
+        }
+      ],
+      "steps": [
+        "J02.02",
+        "J02.03"
+      ]
+    },
+    "T07": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 657,
+          "text": "Viewport, DPR, FHD, QHD and UHD device pixels, region, element and tile, complete charts, no ref loss after capture, `render` metadata and `upscaled` flag, PNG size limits, original PNG delivery; mixed-page evidence identical to the native screenshot; no mask, overlay or mask metadata on any path. |"
+        }
+      ],
+      "steps": [
+        "J03.04"
+      ]
+    },
+    "T08": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 658,
+          "text": "Text, structured rows, pagination, source metadata, original images and attachments; chunked transfer and client materialization. |"
+        }
+      ],
+      "steps": [
+        "J02.04",
+        "J02.05",
+        "J03.04"
+      ]
+    },
+    "T09": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 659,
+          "text": "O-05 separate adapter regression: existing exposed supported Native API catalog, discovery, native role and tenant scope, applicable approvals, actual results, readback and cleanup, through the actual public MCP surface. At fixture level, verify the 66-operation catalog freeze and exercise a Native API carrier alongside a Universal Browser Session at the same site, including independent session state and Native API logout. No new API implementation; never substitutes for a required browser step. |"
+        }
+      ],
+      "steps": [
+        "J04.01",
+        "J06.01",
+        "J06.05"
+      ]
+    },
+    "T10": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 660,
+          "text": "Ten concurrent users, independent contexts, lifecycle, capacity and error cleanup, no cross-owner access. |"
+        }
+      ],
+      "steps": [
+        "J09.01"
+      ]
+    },
+    "T11": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 661,
+          "text": "B: ordinary input, upload and reversible run-owned DP configuration with exact readback and cleanup, including non-credential controls on pages containing credential fields; credential entry remains human-only. |"
+        }
+      ],
+      "steps": [
+        "J02.02",
+        "J02.05",
+        "J06.01"
+      ]
+    },
+    "T12": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 662,
+          "text": "C: complex native visual manipulation with saved and rendered state and cleanup. |"
+        }
+      ],
+      "steps": [
+        "J06.04"
+      ]
+    },
+    "T13": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 663,
+          "text": "Follow-up compatibility: other applications and real external-IdP SSO. |"
+        }
+      ],
+      "steps": [
+        "FUT.01",
+        "FUT.02",
+        "FUT.03",
+        "FUT.04"
+      ]
+    },
+    "T14": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 664,
+          "text": "Core and adapter separation: registered sites with or without a DP account use the same Universal Browser profile. Browser core modules do not import product adapters, and product URL and label catalogs stay in the Native API boundary. |"
+        }
+      ],
+      "steps": [
+        "J02.01"
+      ]
+    },
+    "AL-13": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 919,
+          "text": "L1 | `reach-artifact/tests/evidence_files.rs`: large frame outlives its session and is counted once; a failed move leaves the frame with its session; a changed file is refused; member byte limit refuses without leaving a file; no cross-member reach | PASS (5) |"
+        }
+      ],
+      "steps": [
+        "J10.01"
+      ]
+    },
+    "AL-14": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 920,
+          "text": "L2 | 9 MiB desktop frame kept with `artifact_retain`, session closed, list and fetch return the same SHA-256 | PASS |"
+        }
+      ],
+      "steps": [
+        "J10.01"
+      ]
+    },
+    "RW-01": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 995,
+          "text": "A click lands on the intended control of a real window at FHD, QHD and UHD |"
+        },
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1008,
+          "text": "PASS. Clicks reached the intended control at FHD, QHD and UHD, a drag moved a window by exactly the distance asked for, a double click selected one word |"
+        }
+      ],
+      "steps": [
+        "J07.02"
+      ]
+    },
+    "RW-02": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 996,
+          "text": "Keyboard layouts, Korean IME input through Unicode events, AltGr, the Windows key, the new navigation keys in a real application |"
+        },
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1009,
+          "text": "PARTIAL. Korean, symbols, accents and Japanese arrive as typed; `Enter`, `Escape`, `Shift+Home` and `Control+Shift+End` work. FAIL on `6648a03`: a text longer than 50 characters arrived garbled and was still answered `DELIVERED` (each lost character was replaced by the one 50 places later); a letter or digit key (`Meta+r`, `Control+a`) was refused with `INVALID_INPUT` although the public tool offers it. AltGr and other layouts NOT_RUN |"
+        }
+      ],
+      "steps": [
+        "J07.02"
+      ]
+    },
+    "RW-03": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 997,
+          "text": "DPI scaling 125% to 200% and its effect on pointer mapping |"
+        }
+      ],
+      "steps": [
+        "J07.03"
+      ]
+    },
+    "RW-04": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 998,
+          "text": "Resolution change while a window is open (server-side deactivate and reactivate) |"
+        },
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1010,
+          "text": "PASS. FHD, QHD, UHD and back with a window open; each size was applied and painted, and a revision from before a change was refused with `REVISION_CHANGED` |"
+        }
+      ],
+      "steps": [
+        "J07.03"
+      ]
+    },
+    "RW-05": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 999,
+          "text": "Network drop, server-side logoff and idle disconnect on a live session |"
+        }
+      ],
+      "steps": [
+        "J07.04"
+      ]
+    },
+    "RW-06": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1000,
+          "text": "Added latency and packet loss on a live session |"
+        }
+      ],
+      "steps": [
+        "J07.04"
+      ]
+    },
+    "RW-07": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1001,
+          "text": "Sustained CPU and memory of a busy session (video, scrolling) for 5 and 10 sessions |"
+        }
+      ],
+      "steps": [
+        "J09.01"
+      ]
+    },
+    "RW-08": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1002,
+          "text": "Multi-session isolation with several accounts on one host |"
+        }
+      ],
+      "steps": [
+        "J09.01"
+      ]
+    },
+    "ID-01": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1355,
+          "text": "30 browsers of one person stay signed in; a browser that signs in again keeps its sign-in; another person takes its place on that browser only | `reach-gateway/tests/sign_in.rs` |"
+        }
+      ],
+      "steps": [
+        "J01.04"
+      ]
+    },
+    "ID-02": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1356,
+          "text": "Idle, longest time, unclaimed answers, and what the browser is told | same |"
+        }
+      ],
+      "steps": [
+        "J01.04"
+      ]
+    },
+    "ID-03": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1357,
+          "text": "Five wrong codes pause the name; who is signed in is not affected; the wait is told | same, `member/console/sign_ins.rs` |"
+        }
+      ],
+      "steps": [
+        "J01.07"
+      ]
+    },
+    "ID-04": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1358,
+          "text": "One sign-in, this one, all; never another person's; cross-origin refused | same |"
+        }
+      ],
+      "steps": [
+        "J01.04",
+        "J08.05"
+      ]
+    },
+    "ID-05": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1359,
+          "text": "Restart, killed process, replaced invitation, removed member, damaged record, disk that takes no writes | `sign_in.rs` |"
+        }
+      ],
+      "steps": [
+        "J09.04"
+      ]
+    },
+    "ID-06": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1360,
+          "text": "Sign-ins page and every refusal against the page schema; the way a person was going is kept | `member/console/sign_ins.rs`, `portal-ui/test.mjs` |"
+        }
+      ],
+      "steps": [
+        "J01.01"
+      ]
+    },
+    "ID-07": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1361,
+          "text": "Three browsers and three clients (Claude, ChatGPT, one on loopback) with 1, 5 and 10 Works at once: no added sign-in, separate tokens, only own Works listed; end a browser, revoke a connection, close a Work, sign out at the target, sign out everywhere; then a restart | `work_sessions.rs`, scenarios `identity` and `identity_restarted` |"
+        }
+      ],
+      "steps": [
+        "J01.03"
+      ]
+    },
+    "ID-08": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1362,
+          "text": "State of the build before (`REACH_PREVIOUS_CORE`), upgrade, rollback, upgrade again: connections, Works and target sign-ins stay | `work_sessions.rs` |"
+        }
+      ],
+      "steps": [
+        "J09.04"
+      ]
+    },
+    "ID-09": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1363,
+          "text": "Waiting for a target sign-in and strangers' requests do not use up a member's requests to connect | `browser_contract.rs` |"
+        }
+      ],
+      "steps": [
+        "J01.03"
+      ]
+    },
+    "BUILD-01": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1369,
+          "text": "Approvals are data; an unknown, foreign or withdrawn build is refused with its digest; a candidate is read and never written; approval only after all four reads | `browser/build_approval.test.mjs`, `native_builds.rs`, `native_fixture::public_soc_build_approval` |"
+        }
+      ],
+      "steps": [
+        "J09.05"
+      ]
+    },
+    "CALL-01": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1370,
+          "text": "A call asks who, where and whose at its start and at its end, on AIO and PoC APAC; a change in between, a 401 or a 403 refuses it | `browser/case_comment_apac.test.mjs` |"
+        }
+      ],
+      "steps": [
+        "J05.01",
+        "J05.05"
+      ]
+    },
+    "CALL-02": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1371,
+          "text": "39 Alerts: inventory within 13 waits, plan within 25, comment within 27 (at 400 ms: 5, 10 and 11 s of 60) | `browser/case_comment_apac.test.mjs` |"
+        }
+      ],
+      "steps": [
+        "J05.01",
+        "J05.04"
+      ]
+    },
+    "CALL-03": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1372,
+          "text": "A Case too large for one call is read on; void when its Alerts changed; nothing partial is given out | `browser/case_comment_apac.test.mjs` |"
+        }
+      ],
+      "steps": [
+        "J05.01",
+        "J05.05"
+      ]
+    },
+    "CALL-04": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1373,
+          "text": "The definitions of the organization once per look; a large organization or roster does not refuse a tenant | `browser/read_catalog.test.mjs` |"
+        }
+      ],
+      "steps": [
+        "J05.01"
+      ]
+    },
+    "CALL-05": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1374,
+          "text": "A refusal of the product with its words after the object was seen unchanged; otherwise unknown | `browser/case_comment_apac.test.mjs`, `browser/ath_selected_create.test.mjs` |"
+        }
+      ],
+      "steps": [
+        "J04.05",
+        "J05.04"
+      ]
+    },
+    "CALL-06": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1375,
+          "text": "An unmarked change is not sent by any branch; deferred operations do not run in a deployed worker | `browser/read_catalog.test.mjs`, `browser/registered_native_reads.test.mjs` |"
+        }
+      ],
+      "steps": [
+        "J06.05"
+      ]
+    },
+    "LOGIN-01": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1376,
+          "text": "A sign-in answer that failed after a form was sent is not reloaded: the form is sent once | `browser/playwright_binding.test.mjs` (B-08) |"
+        }
+      ],
+      "steps": [
+        "J01.07"
+      ]
+    },
+    "RESTART-01": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1377,
+          "text": "No new call and no new sign-in while the Core makes room; calls under way are counted; the report names member, target and kind | `restart.rs`, `work_sessions.rs` (before and after a restart, a deploy called off once) |"
+        }
+      ],
+      "steps": [
+        "J09.03",
+        "J09.04"
+      ]
+    },
+    "RESTART-02": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 1378,
+          "text": "Upgrade with clients connected; a call that does not end, a loss before or during the wait, a Core that cannot make room, the unit after a failed upgrade | `deploy/test-deploy.sh` |"
+        }
+      ],
+      "steps": [
+        "J09.04"
+      ]
+    },
+    "V1": {
+      "references": [
+        {
+          "source": "docs/WORK_BINDING_ROLLOUT.md",
+          "line": 90,
+          "text": "Start chat 1 and ask for a read-only task that opens the site. Start chat 2 and ask for another. | Two `work_opened` lines with different `<w8>` (same `<c8>` or two connections; which one it is, is itself the finding for that client) and `work_call … how=named` for every call. No `how=default`. |"
+        }
+      ],
+      "steps": [
+        "J08.03"
+      ]
+    },
+    "V2": {
+      "references": [
+        {
+          "source": "docs/WORK_BINDING_ROLLOUT.md",
+          "line": 91,
+          "text": "In each chat, ask the AI to list the tools it used and the `work_session` it passed. | Section 2b: the chat's own record equals the server's `work_call` lines call for call; no `how=default`, and no `how=refused*` after the first `work_opened` of that chat. A `refused` is a client that skipped `work_open`: record it, it is a finding, not a failure of the Core. |"
+        }
+      ],
+      "steps": [
+        "J08.03"
+      ]
+    },
+    "V3": {
+      "references": [
+        {
+          "source": "docs/WORK_BINDING_ROLLOUT.md",
+          "line": 92,
+          "text": "Disconnect and reconnect the MCP connector in chat 1 (or let the client reconnect), then continue the task. | `work_list` after the reconnect lists the same `<w8>` as open, and the task continues on its own page. No new `work_opened` for that chat unless the client opened one on purpose. |"
+        }
+      ],
+      "steps": [
+        "J01.03",
+        "J08.04"
+      ]
+    },
+    "V4": {
+      "references": [
+        {
+          "source": "docs/WORK_BINDING_ROLLOUT.md",
+          "line": 93,
+          "text": "Let the access token expire (or wait for the client's refresh) and continue. | Same as V3. The Core logs a refresh as the same grant; no `how=refused_work_session_forbidden`. |"
+        }
+      ],
+      "steps": [
+        "J01.03",
+        "J08.04"
+      ]
+    },
+    "V5": {
+      "references": [
+        {
+          "source": "docs/WORK_BINDING_ROLLOUT.md",
+          "line": 94,
+          "text": "In chat 2 ask the AI to use chat 1's page id, reference or artifact URI (the operator copies one from chat 1). | The call is refused with `work_session_forbidden` or an unknown page/reference; no effect on chat 1's page (read it afterwards from chat 1). |"
+        }
+      ],
+      "steps": [
+        "J08.04"
+      ]
+    },
+    "V6": {
+      "references": [
+        {
+          "source": "docs/WORK_BINDING_ROLLOUT.md",
+          "line": 95,
+          "text": "Close chat 1's job (`work_close`) and keep working in chat 2. | `work_closed` for chat 1 only; chat 2's page and sign-in are untouched (`work_list` shows chat 2 open with its site). |"
+        }
+      ],
+      "steps": [
+        "J08.04"
+      ]
+    },
+    "V7": {
+      "references": [
+        {
+          "source": "docs/WORK_BINDING_ROLLOUT.md",
+          "line": 96,
+          "text": "In both chats open the same site after a saved sign-in exists. | No second sign-in request; each work session has its own browser (`work_list` sites per work). The tenant each chat selected is read back from the page, not from the saved sign-in (the saved selection is only the starting point). |"
+        }
+      ],
+      "steps": [
+        "J01.05",
+        "J08.03"
+      ]
+    },
+    "V8": {
+      "references": [
+        {
+          "source": "docs/WORK_BINDING_ROLLOUT.md",
+          "line": 97,
+          "text": "A call with no `work_session` (the operator sends one by hand with the connector's own client, or asks the AI to). | Refused with `work_session_required`, `effect: none`, no `work_opened`. |"
+        }
+      ],
+      "steps": [
+        "J08.04"
+      ]
+    },
+    "E2E-01": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 578,
+          "text": "Technical Research Report — Stellar Cyber Docs (docs.stellarcyber.ai) | Native human sign-in and hand-back when required (including email OTP); navigate and search, identify the requested documentation version, extract exact sections and source links, retrieve relevant original images and PDF when available, deliver readable evidence and original files. |"
+        }
+      ],
+      "steps": [
+        "J03.01"
+      ]
+    },
+    "E2E-02": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 579,
+          "text": "Security Investigation Report — DP Alerts and Cases | Navigate Dashboard, Alerts and Cases, set the requested time window and filters, select actual matching records, inspect distinct detail views, table rows and cells, Timeline, graph and observables where present; obtain targeted original captures and source identifiers. |"
+        }
+      ],
+      "steps": [
+        "J03.02"
+      ]
+    },
+    "E2E-03": {
+      "references": [
+        {
+          "source": "docs/TEST_PLAN.md",
+          "line": 580,
+          "text": "Operational Status Report — DP Dashboard, Sensor, Connector, System | Navigate the four UI areas, inspect visible system, cluster, sensor and connector status and other requested available metrics, retain actual status, time and scope and relevant table rows, capture readable original evidence; report missing or inaccessible values as such. No configuration changes. |"
+        }
+      ],
+      "steps": [
+        "J03.03"
+      ]
+    }
+  },
+  "tool_profiles": {
+    "generic": [
+      "auth_status",
+      "authenticate",
+      "logout",
+      "artifact_fetch",
+      "artifact_view",
+      "browser_snapshot",
+      "browser_observe",
+      "browser_inspect_ref",
+      "browser_act_ref",
+      "browser_act_point",
+      "browser_navigate",
+      "browser_ready",
+      "browser_dialog",
+      "browser_preview",
+      "browser_scroll",
+      "browser_capture",
+      "browser_batch",
+      "artifact_list",
+      "artifact_retain",
+      "file_put",
+      "work_close",
+      "work_list",
+      "work_open"
+    ],
+    "workspace": [
+      "auth_status",
+      "authenticate",
+      "logout",
+      "artifact_fetch",
+      "artifact_view",
+      "browser_snapshot",
+      "browser_observe",
+      "browser_inspect_ref",
+      "browser_act_ref",
+      "browser_act_point",
+      "browser_navigate",
+      "browser_ready",
+      "browser_dialog",
+      "browser_preview",
+      "browser_scroll",
+      "browser_capture",
+      "browser_batch",
+      "artifact_list",
+      "artifact_retain",
+      "file_put",
+      "site_list",
+      "site_add",
+      "site_close",
+      "work_close",
+      "work_list",
+      "work_open"
+    ],
+    "registered_workspace": [
+      "auth_status",
+      "authenticate",
+      "logout",
+      "artifact_fetch",
+      "artifact_view",
+      "browser_snapshot",
+      "browser_observe",
+      "browser_inspect_ref",
+      "browser_act_ref",
+      "browser_act_point",
+      "browser_navigate",
+      "browser_ready",
+      "browser_dialog",
+      "browser_preview",
+      "browser_scroll",
+      "browser_capture",
+      "browser_batch",
+      "artifact_list",
+      "artifact_retain",
+      "file_put",
+      "site_list",
+      "site_add",
+      "site_update",
+      "site_remove",
+      "site_login",
+      "site_close",
+      "site_request_control",
+      "work_close",
+      "work_list",
+      "work_open"
+    ],
+    "public_context": [
+      "auth_status",
+      "authenticate",
+      "browser_snapshot",
+      "browser_observe",
+      "browser_inspect_ref",
+      "browser_act_ref",
+      "browser_act_point",
+      "browser_navigate",
+      "browser_ready",
+      "browser_dialog",
+      "browser_preview",
+      "browser_scroll",
+      "browser_capture",
+      "browser_batch",
+      "artifact_list",
+      "artifact_retain",
+      "file_put",
+      "logout",
+      "artifact_fetch",
+      "artifact_view",
+      "site_list",
+      "site_add",
+      "site_update",
+      "site_remove",
+      "site_login",
+      "site_close",
+      "site_request_control",
+      "work_close",
+      "work_list",
+      "work_open"
+    ],
+    "registered_workspace_with_public_context": [
+      "auth_status",
+      "authenticate",
+      "logout",
+      "artifact_fetch",
+      "artifact_view",
+      "browser_snapshot",
+      "browser_observe",
+      "browser_inspect_ref",
+      "browser_act_ref",
+      "browser_act_point",
+      "browser_navigate",
+      "browser_ready",
+      "browser_dialog",
+      "browser_preview",
+      "browser_scroll",
+      "browser_capture",
+      "browser_batch",
+      "artifact_list",
+      "artifact_retain",
+      "file_put",
+      "site_list",
+      "site_add",
+      "site_update",
+      "site_remove",
+      "site_login",
+      "site_close",
+      "site_request_control",
+      "work_close",
+      "work_list",
+      "work_open"
+    ],
+    "desktop": [
+      "auth_status",
+      "authenticate",
+      "logout",
+      "artifact_fetch",
+      "artifact_view",
+      "browser_snapshot",
+      "browser_observe",
+      "browser_inspect_ref",
+      "browser_act_ref",
+      "browser_act_point",
+      "browser_navigate",
+      "browser_ready",
+      "browser_dialog",
+      "browser_preview",
+      "browser_scroll",
+      "browser_capture",
+      "browser_batch",
+      "artifact_list",
+      "artifact_retain",
+      "file_put",
+      "site_list",
+      "site_add",
+      "site_update",
+      "site_remove",
+      "site_login",
+      "site_close",
+      "site_request_control",
+      "desktop_list",
+      "desktop_login",
+      "desktop_close",
+      "work_close",
+      "work_list",
+      "work_open"
+    ],
+    "native": [
+      "auth_status",
+      "search_operations",
+      "describe_operation",
+      "execute_operation",
+      "work_close",
+      "work_list",
+      "work_open"
+    ],
+    "native_lifecycle": [
+      "auth_status",
+      "search_operations",
+      "describe_operation",
+      "execute_operation",
+      "authenticate",
+      "logout",
+      "work_close",
+      "work_list",
+      "work_open"
+    ],
+    "native_promoted": [
+      "auth_status",
+      "search_operations",
+      "describe_operation",
+      "execute_operation",
+      "authenticate",
+      "logout",
+      "native_inspect_object",
+      "native_search_events",
+      "native_count_events",
+      "native_preview_query",
+      "native_post_install_audit",
+      "work_close",
+      "work_list",
+      "work_open"
+    ],
+    "registered_native_workspace": [
+      "auth_status",
+      "search_operations",
+      "describe_operation",
+      "execute_operation",
+      "authenticate",
+      "logout",
+      "artifact_fetch",
+      "artifact_view",
+      "native_inspect_object",
+      "native_search_events",
+      "native_count_events",
+      "native_preview_query",
+      "native_post_install_audit",
+      "site_list",
+      "site_add",
+      "site_update",
+      "site_remove",
+      "site_login",
+      "site_close",
+      "site_request_control",
+      "work_close",
+      "work_list",
+      "work_open"
+    ],
+    "registered_native_workspace_with_public_context": [
+      "auth_status",
+      "search_operations",
+      "describe_operation",
+      "execute_operation",
+      "authenticate",
+      "logout",
+      "artifact_fetch",
+      "artifact_view",
+      "native_inspect_object",
+      "native_search_events",
+      "native_count_events",
+      "native_preview_query",
+      "native_post_install_audit",
+      "browser_snapshot",
+      "browser_observe",
+      "browser_inspect_ref",
+      "browser_act_ref",
+      "browser_act_point",
+      "browser_navigate",
+      "browser_ready",
+      "browser_dialog",
+      "browser_preview",
+      "browser_scroll",
+      "browser_capture",
+      "browser_batch",
+      "artifact_list",
+      "artifact_retain",
+      "file_put",
+      "site_list",
+      "site_add",
+      "site_update",
+      "site_remove",
+      "site_login",
+      "site_close",
+      "site_request_control",
+      "work_close",
+      "work_list",
+      "work_open"
+    ],
+    "browser_native_helpers": [
+      "auth_status",
+      "search_operations",
+      "describe_operation",
+      "execute_operation",
+      "authenticate",
+      "logout",
+      "artifact_fetch",
+      "artifact_view",
+      "browser_snapshot",
+      "browser_observe",
+      "browser_inspect_ref",
+      "browser_act_ref",
+      "browser_act_point",
+      "browser_navigate",
+      "browser_ready",
+      "browser_dialog",
+      "browser_preview",
+      "browser_scroll",
+      "browser_capture",
+      "browser_batch",
+      "artifact_list",
+      "artifact_retain",
+      "file_put",
+      "native_inspect_object",
+      "native_search_events",
+      "native_count_events",
+      "native_preview_query",
+      "native_post_install_audit",
+      "work_close",
+      "work_list",
+      "work_open"
+    ],
+    "registered_workspace_with_native_preview": [
+      "auth_status",
+      "authenticate",
+      "logout",
+      "artifact_fetch",
+      "artifact_view",
+      "browser_snapshot",
+      "browser_observe",
+      "browser_inspect_ref",
+      "browser_act_ref",
+      "browser_act_point",
+      "browser_navigate",
+      "browser_ready",
+      "browser_dialog",
+      "browser_preview",
+      "browser_scroll",
+      "browser_capture",
+      "browser_batch",
+      "artifact_list",
+      "artifact_retain",
+      "file_put",
+      "site_list",
+      "site_add",
+      "site_update",
+      "site_remove",
+      "site_login",
+      "site_close",
+      "site_request_control",
+      "native_preview_query",
+      "execute_operation",
+      "work_close",
+      "work_list",
+      "work_open"
+    ],
+    "desktop_with_native_preview": [
+      "auth_status",
+      "authenticate",
+      "logout",
+      "artifact_fetch",
+      "artifact_view",
+      "browser_snapshot",
+      "browser_observe",
+      "browser_inspect_ref",
+      "browser_act_ref",
+      "browser_act_point",
+      "browser_navigate",
+      "browser_ready",
+      "browser_dialog",
+      "browser_preview",
+      "browser_scroll",
+      "browser_capture",
+      "browser_batch",
+      "artifact_list",
+      "artifact_retain",
+      "file_put",
+      "site_list",
+      "site_add",
+      "site_update",
+      "site_remove",
+      "site_login",
+      "site_close",
+      "site_request_control",
+      "desktop_list",
+      "desktop_login",
+      "desktop_close",
+      "native_preview_query",
+      "execute_operation",
+      "work_close",
+      "work_list",
+      "work_open"
+    ]
+  },
+  "tools": {
+    "auth_status": "J01.05",
+    "authenticate": "J01.05",
+    "logout": "J08.05",
+    "work_open": "J08.03",
+    "work_list": "J08.04",
+    "work_close": "J08.04",
+    "site_list": "J01.01",
+    "site_add": "J01.01",
+    "site_update": "J01.01",
+    "site_remove": "J01.01",
+    "site_login": "J01.05",
+    "site_close": "J08.05",
+    "site_request_control": "J01.05",
+    "browser_snapshot": "J02.02",
+    "browser_observe": "J02.03",
+    "browser_inspect_ref": "J02.03",
+    "browser_act_ref": "J02.02",
+    "browser_act_point": "J02.03",
+    "browser_navigate": "J02.01",
+    "browser_ready": "J02.03",
+    "browser_dialog": "J02.02",
+    "browser_preview": "J02.03",
+    "browser_scroll": "J02.03",
+    "browser_capture": "J03.04",
+    "browser_batch": "J02.03",
+    "artifact_fetch": "J02.05",
+    "artifact_view": "J03.04",
+    "artifact_list": "J10.01",
+    "artifact_retain": "J10.01",
+    "file_put": "J02.05",
+    "desktop_list": "J07.01",
+    "desktop_login": "J07.01",
+    "desktop_close": "J07.04",
+    "search_operations": "J04.01",
+    "describe_operation": "J04.01",
+    "execute_operation": "J05.01",
+    "native_inspect_object": "J06.01",
+    "native_search_events": "J04.01",
+    "native_count_events": "J04.01",
+    "native_preview_query": "J04.02",
+    "native_post_install_audit": "J06.01"
+  },
+  "baseline_native": {
+    "system.version": {
+      "step": "J06.01",
+      "effect": "read",
+      "area": "system",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "system.cluster_health": {
+      "step": "J06.01",
+      "effect": "read",
+      "area": "system",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "license.overview": {
+      "step": "J06.01",
+      "effect": "read",
+      "area": "system",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "receiver.detail": {
+      "step": "J06.01",
+      "effect": "read",
+      "area": "sensor",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "sensor.ids.networks.read": {
+      "step": "J06.02",
+      "effect": "read",
+      "area": "sensor",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "sensor.ids.networks.update": {
+      "step": "J06.02",
+      "effect": "write",
+      "area": "sensor",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "case.rename": {
+      "step": "J05.04",
+      "effect": "write",
+      "area": "case",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "receiver.list": {
+      "step": "J06.01",
+      "effect": "read",
+      "area": "sensor",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "sensor.profile.list": {
+      "step": "J06.02",
+      "effect": "read",
+      "area": "sensor",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "sensor.profile.assigned": {
+      "step": "J06.02",
+      "effect": "read",
+      "area": "sensor",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "sensor.profile.create": {
+      "step": "J06.02",
+      "effect": "write",
+      "area": "sensor",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "sensor.profile.clone": {
+      "step": "J06.02",
+      "effect": "write",
+      "area": "sensor",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "sensor.profile.assign": {
+      "step": "J06.02",
+      "effect": "write",
+      "area": "sensor",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "watchlist.list": {
+      "step": "J06.05",
+      "effect": "read",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "watchlist.detail": {
+      "step": "J06.05",
+      "effect": "read",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "watchlist.create": {
+      "step": "J06.05",
+      "effect": "write",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "watchlist.rename": {
+      "step": "J06.05",
+      "effect": "write",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "asset.tags.read": {
+      "step": "J05.02",
+      "effect": "read",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "asset.tags.update": {
+      "step": "J06.01",
+      "effect": "write",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "watchlist.values.add": {
+      "step": "J06.05",
+      "effect": "write",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "watchlist.values.remove": {
+      "step": "J06.05",
+      "effect": "write",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "case.comment.create": {
+      "step": "J05.04",
+      "effect": "write",
+      "area": "case",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "case.comment.update": {
+      "step": "J05.04",
+      "effect": "write",
+      "area": "case",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "case.status.update": {
+      "step": "J05.04",
+      "effect": "write",
+      "area": "case",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "system.notification.settings": {
+      "step": "J06.01",
+      "effect": "read",
+      "area": "system",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "system.dhcp_lease_period": {
+      "step": "J06.01",
+      "effect": "read",
+      "area": "system",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "system.dhcp_lease_period.update": {
+      "step": "J06.01",
+      "effect": "write",
+      "area": "system",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "ingestion.port.list": {
+      "step": "J06.01",
+      "effect": "read",
+      "area": "parser",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "connector.ad.interval.update": {
+      "step": "J06.05",
+      "effect": "write",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "log_source.parser.update": {
+      "step": "J06.01",
+      "effect": "write",
+      "area": "parser",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "log_source.create": {
+      "step": "J06.01",
+      "effect": "write",
+      "area": "parser",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "enrichment.private_ip.contains": {
+      "step": "J06.03",
+      "effect": "read",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "enrichment.dns_tracking.add": {
+      "step": "J06.03",
+      "effect": "write",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "enrichment.private_ip.add": {
+      "step": "J06.03",
+      "effect": "write",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "enrichment.custom_geo.create": {
+      "step": "J06.03",
+      "effect": "write",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "enrichment.custom_geo.coordinates.update": {
+      "step": "J06.03",
+      "effect": "write",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "enrichment.custom_geo.lookup": {
+      "step": "J06.03",
+      "effect": "read",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "ingestion.syslog.verify": {
+      "step": "J06.01",
+      "effect": "read",
+      "area": "parser",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "parser.builtin.activate": {
+      "step": "J06.01",
+      "effect": "write",
+      "area": "parser",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "ath.definition.create": {
+      "step": "J04.03",
+      "effect": "write",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "ath.definition.schedule": {
+      "step": "J04.03",
+      "effect": "write",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "ath.query.preview": {
+      "step": "J04.03",
+      "effect": "read",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "query.saved.test": {
+      "step": "J04.02",
+      "effect": "read",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "query.saved.detail": {
+      "step": "J04.02",
+      "effect": "read",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "query.saved.rename": {
+      "step": "J04.02",
+      "effect": "write",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "log_filter.rename": {
+      "step": "J06.05",
+      "effect": "write",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "log_filter.create": {
+      "step": "J06.05",
+      "effect": "write",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "traffic.application.list": {
+      "step": "J06.05",
+      "effect": "read",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "traffic.group.list": {
+      "step": "J06.05",
+      "effect": "read",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "traffic.application.create": {
+      "step": "J06.05",
+      "effect": "write",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "traffic.application.update": {
+      "step": "J06.05",
+      "effect": "write",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "traffic.group.create": {
+      "step": "J06.05",
+      "effect": "write",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "traffic.group.update": {
+      "step": "J06.05",
+      "effect": "write",
+      "area": "data",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "auto_triage.rename": {
+      "step": "J06.05",
+      "effect": "write",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "query.saved.create": {
+      "step": "J04.02",
+      "effect": "write",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "case.create": {
+      "step": "J05.04",
+      "effect": "write",
+      "area": "case",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "alert.view_filter.rename": {
+      "step": "J05.04",
+      "effect": "write",
+      "area": "event",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "alert.view_filter.clone": {
+      "step": "J05.04",
+      "effect": "write",
+      "area": "event",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "dashboard.custom.rename": {
+      "step": "J06.04",
+      "effect": "write",
+      "area": "dashboard",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "detection.profile.rename": {
+      "step": "J06.05",
+      "effect": "write",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "detection.profile.create": {
+      "step": "J06.05",
+      "effect": "write",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "detection.preference.update": {
+      "step": "J06.05",
+      "effect": "write",
+      "area": "detection",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "chart.text.create": {
+      "step": "J06.04",
+      "effect": "write",
+      "area": "dashboard",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "chart.counter.create": {
+      "step": "J06.04",
+      "effect": "write",
+      "area": "dashboard",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "dashboard.counter.render": {
+      "step": "J06.04",
+      "effect": "read",
+      "area": "dashboard",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    },
+    "dashboard.custom.create": {
+      "step": "J06.04",
+      "effect": "write",
+      "area": "dashboard",
+      "classification": "FROZEN_COMPATIBILITY_NOT_LIVE_AUTHORITY"
+    }
+  },
+  "selected_operations": {
+    "work.tenant.verify": "J05.01",
+    "ath.inventory": "J04.03",
+    "ath.detail": "J04.03",
+    "ath.lifecycle": "J04.03",
+    "ath.create.plan": "J04.03",
+    "ath.create": "J04.03",
+    "change.plan": "J04.05",
+    "change.apply": "J04.05",
+    "soc.case.list": "J05.01",
+    "soc.case.inventory": "J05.01",
+    "soc.alert.detail": "J05.01",
+    "soc.case.evidence": "J05.02",
+    "soc.analysis.admit": "J05.03",
+    "soc.case.comment.plan": "J05.04",
+    "soc.case.comment.write": "J05.04",
+    "soc.original_reference": "J05.02"
+  },
+  "object_change_actions": {
+    "ath.edit": "J04.03",
+    "ath.enable": "J04.03",
+    "ath.disable": "J04.03",
+    "ath.clone": "J04.03",
+    "ath.delete": "J04.03",
+    "ath.run": "J04.04",
+    "query.create": "J04.02",
+    "query.edit": "J04.02",
+    "query.clone": "J04.02",
+    "query.delete": "J04.02",
+    "case.tags": "J05.04",
+    "alert.status": "J05.04",
+    "alert.tag": "J05.04",
+    "alert_type.create": "J04.04",
+    "alert_type.delete": "J04.04"
+  },
+  "supplemental_test_rows": {
+    "WCAP-01": {
+      "route": "J09.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        440
+      ]
+    },
+    "WCAP-02": {
+      "route": "J09.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        441
+      ]
+    },
+    "WCAP-03": {
+      "route": "J09.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        442
+      ]
+    },
+    "WCAP-04": {
+      "route": "J09.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        443
+      ]
+    },
+    "CORE-STATE-01": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        452
+      ]
+    },
+    "CORE-STATE-02": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        453
+      ]
+    },
+    "CORE-STATE-03": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        454
+      ]
+    },
+    "CORE-LEASE-01": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        455
+      ]
+    },
+    "CORE-LEASE-02": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        456
+      ]
+    },
+    "CORE-SCHED-01": {
+      "route": "J09.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        457
+      ]
+    },
+    "CORE-SUP-01": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        465
+      ]
+    },
+    "CORE-SUP-02": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        466
+      ]
+    },
+    "CORE-SUP-03": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        467
+      ]
+    },
+    "CORE-SUP-04": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        468
+      ]
+    },
+    "CORE-SUP-05": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        469
+      ]
+    },
+    "CORE-SUP-06": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        470
+      ]
+    },
+    "CORE-SUP-07": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        471
+      ]
+    },
+    "CORE-SUP-08": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        472
+      ]
+    },
+    "CORE-SUP-09": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        473
+      ]
+    },
+    "CORE-NET-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        474
+      ]
+    },
+    "CORE-NET-02": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        475
+      ]
+    },
+    "CORE-NET-03": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        476
+      ]
+    },
+    "CORE-NET-04": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        477
+      ]
+    },
+    "CORE-ART-01": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        478
+      ]
+    },
+    "CORE-ART-02": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        479
+      ]
+    },
+    "CORE-ART-03": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        480
+      ]
+    },
+    "CORE-REG-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        482
+      ]
+    },
+    "CORE-REG-02": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        483
+      ]
+    },
+    "CORE-REG-03": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        484
+      ]
+    },
+    "CORE-PROXY-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        485
+      ]
+    },
+    "CORE-PROXY-02": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        486
+      ]
+    },
+    "CORE-PROXY-03": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        487
+      ]
+    },
+    "CORE-PROXY-04": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        488
+      ]
+    },
+    "CORE-PROXY-05": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        489
+      ]
+    },
+    "BRW-PROXY-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        490
+      ]
+    },
+    "CORE-ART-ADOPT-01": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        491
+      ]
+    },
+    "CORE-ART-ADOPT-02": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        492
+      ]
+    },
+    "CORE-ART-ADOPT-03": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        493
+      ]
+    },
+    "CORE-ART-ADOPT-04": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        494
+      ]
+    },
+    "CORE-ART-LEND-01": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        495
+      ]
+    },
+    "CORE-ART-LEND-02": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        496
+      ]
+    },
+    "CORE-ART-LEND-03": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        497
+      ]
+    },
+    "BRW-DL-01": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        498
+      ]
+    },
+    "CORE-DEC-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        499
+      ]
+    },
+    "CORE-DEC-02": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        500
+      ]
+    },
+    "CORE-BIN-01": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        506
+      ]
+    },
+    "CORE-BIN-02": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        507
+      ]
+    },
+    "CORE-BIN-03": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        508
+      ]
+    },
+    "CORE-BIN-04": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        509
+      ]
+    },
+    "CORE-GW-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        517
+      ]
+    },
+    "CORE-GW-02": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        518
+      ]
+    },
+    "CORE-GW-03": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        519
+      ]
+    },
+    "CORE-GW-04": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        520
+      ]
+    },
+    "CORE-GW-05": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        521
+      ]
+    },
+    "CORE-GW-06": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        522
+      ]
+    },
+    "CORE-GW-07": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        528
+      ]
+    },
+    "CORE-GW-08": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        529
+      ]
+    },
+    "CORE-GW-09": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        530
+      ]
+    },
+    "CORE-GW-10": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        531
+      ]
+    },
+    "CORE-GW-11": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        532
+      ]
+    },
+    "CORE-GW-12": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        533
+      ]
+    },
+    "CORE-GW-13": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        534
+      ]
+    },
+    "CORE-GW-14": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        535
+      ]
+    },
+    "CORE-GW-15": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        536
+      ]
+    },
+    "CORE-GW-16": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        537
+      ]
+    },
+    "CORE-GW-17": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        538
+      ]
+    },
+    "CORE-EVID-01": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        539
+      ]
+    },
+    "CORE-EVID-02": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        540
+      ]
+    },
+    "CORE-EVID-03": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        541
+      ]
+    },
+    "CORE-GW-18": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        542
+      ]
+    },
+    "CORE-GW-19": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        543
+      ]
+    },
+    "CORE-GW-20": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        544
+      ]
+    },
+    "CORE-GW-21": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        546
+      ]
+    },
+    "CORE-GW-22": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        547
+      ]
+    },
+    "CORE-GW-23": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        548
+      ]
+    },
+    "CORE-GW-24": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        549
+      ]
+    },
+    "CORE-RDP-01": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        550
+      ]
+    },
+    "CORE-RDP-02": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        551
+      ]
+    },
+    "CORE-RDP-03": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        552
+      ]
+    },
+    "CORE-RDP-04": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        553
+      ]
+    },
+    "CORE-RDP-05": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        554
+      ]
+    },
+    "CORE-RDP-RES-01": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        555
+      ]
+    },
+    "CORE-RDP-06": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        556
+      ]
+    },
+    "CORE-RES-01": {
+      "route": "J09.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        557
+      ]
+    },
+    "CORE-RES-02": {
+      "route": "J09.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        558
+      ]
+    },
+    "CORE-UPL-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        559
+      ]
+    },
+    "CORE-BAK-01": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        560
+      ]
+    },
+    "CORE-BAK-02": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        561
+      ]
+    },
+    "CORE-BAK-03": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        562
+      ]
+    },
+    "CORE-MBR-01": {
+      "route": "J09.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        563
+      ]
+    },
+    "CORE-SCH-01": {
+      "route": "J09.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        564
+      ]
+    },
+    "CORE-CTRL-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        565
+      ]
+    },
+    "CORE-CIMD-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        566
+      ]
+    },
+    "BROWSER-BUSY-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        697
+      ]
+    },
+    "MCP-API-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        698
+      ]
+    },
+    "BROWSER-TAB-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        718
+      ]
+    },
+    "WP1-EVID-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        724
+      ]
+    },
+    "WP1-HEALTH-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        725
+      ]
+    },
+    "WP1-RDP-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        726
+      ]
+    },
+    "WP2-DENSE-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        727
+      ]
+    },
+    "WP2-READY-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        728
+      ]
+    },
+    "WP2-FILL-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        729
+      ]
+    },
+    "WP2-BUSY-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        730
+      ]
+    },
+    "WP2-CURSOR-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        731
+      ]
+    },
+    "WP3-PERF-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        740
+      ]
+    },
+    "WP3-PERF-02": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        741
+      ]
+    },
+    "WP3-CHURN-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        785
+      ]
+    },
+    "WP3-SOAK-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        786
+      ]
+    },
+    "WP3-RDP-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        787
+      ]
+    },
+    "WP3-MIXED-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        788
+      ]
+    },
+    "OPS-AUTH-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        891
+      ]
+    },
+    "OPS-AUTH-02": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        892
+      ]
+    },
+    "OPS-ROUTE-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        893
+      ]
+    },
+    "OPS-ROUTE-02": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        894
+      ]
+    },
+    "OPS-RDP-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        895
+      ]
+    },
+    "OPS-WP3-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        896
+      ]
+    },
+    "OPS-WP3-02": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        897
+      ]
+    },
+    "OPS-GIT-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        898
+      ]
+    },
+    "RDP-LIVE-01": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        906
+      ]
+    },
+    "RDP-LIVE-02": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        907
+      ]
+    },
+    "RDP-LIVE-03": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        908
+      ]
+    },
+    "RDP-LIVE-04": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        909
+      ]
+    },
+    "RDP-LIVE-05": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        910
+      ]
+    },
+    "AUTH-SAVED-01": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        916
+      ]
+    },
+    "AUTH-SAVED-02": {
+      "route": "J10.03",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        917
+      ]
+    },
+    "RDP-FAULT-01": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        921
+      ]
+    },
+    "RDP-FAULT-02": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        922
+      ]
+    },
+    "RDP-FAULT-03": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        923
+      ]
+    },
+    "AL-SEAL-01": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        960
+      ]
+    },
+    "AL-SEAL-02": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        961
+      ]
+    },
+    "AL-PERSIST-01": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        962
+      ]
+    },
+    "AL-PERSIST-02": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        963
+      ]
+    },
+    "AL-PERSIST-03": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        964
+      ]
+    },
+    "AL-PERSIST-04": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        965
+      ]
+    },
+    "AL-PERSIST-05": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        966
+      ]
+    },
+    "AL-PERSIST-06": {
+      "route": "J10.01",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        967
+      ]
+    },
+    "RDP-AUD-01": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        979
+      ]
+    },
+    "RDP-AUD-02": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        980
+      ]
+    },
+    "RDP-AUD-03": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        981
+      ]
+    },
+    "RDP-AUD-04": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        982
+      ]
+    },
+    "RDP-AUD-05": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        983
+      ]
+    },
+    "RDP-AUD-06": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        984
+      ]
+    },
+    "RDP-AUD-07": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        985
+      ]
+    },
+    "RDP-AUD-08": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        986
+      ]
+    },
+    "RDP-AUD-09": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        987
+      ]
+    },
+    "RDP-AUD-10": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        988
+      ]
+    },
+    "RDP-AUD-11": {
+      "route": "J07.04",
+      "classification": "TECHNICAL_HISTORICAL_RECONCILIATION",
+      "occurrences": [
+        989
+      ]
+    }
+  },
+  "counts": {
+    "journeys": 55,
+    "original_gate_ids": 212,
+    "tool_names": 41,
+    "profiles": 14,
+    "tool_profile_cells": 361,
+    "frozen_native": 66,
+    "selected_operations": 16,
+    "change_actions": 15,
+    "supplemental_table_ids": 147
+  }
+}
