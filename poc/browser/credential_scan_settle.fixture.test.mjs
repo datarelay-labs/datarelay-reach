@@ -192,3 +192,24 @@ test("C29 a main document that is still being replaced after the quick attempts 
  const broken={...page,locator:()=>({count:async()=>{throw Error("boom");},evaluateAll:async()=>5})};
  assert.deepEqual((await protectedBrowserView(broken,{overview:true})).denial,{status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
 });
+
+// PoC APAC, 2026-12-24: reads of a very large document ended after 8 s as "page unresponsive", because every one of them walked
+// all of it for the controls beside a credential field that was not there.
+test("a document without a credential field is not walked for the controls beside one, and one with it only as far as needed",{timeout:60000},async()=>{
+ const count=`<script>window.looked=0;const see=Element.prototype.checkVisibility;
+  Element.prototype.checkVisibility=function(...options){window.looked++;return see.apply(this,options);};</script>`;
+ const many=Array.from({length:500},(_,i)=>`<button>B ${i}</button>`).join("");
+ await withSite({"/plain":{html:"<!doctype html><title>Plain</title>"+count+many},
+  "/form":{html:"<!doctype html><title>Form</title>"+count+many+'<input type="password">'}},async({page,origin})=>{
+  const counts=[];
+  const look=async path=>{
+   await page.goto(origin+path);
+   const view=await protectedBrowserView(page,{overview:true,loginDominanceK:3,onLoginDominance:seen=>counts.push(seen)});
+   assert.equal(view.denial,undefined);assert.equal(view.loginPage,false);
+   return page.evaluate(()=>window.looked);
+  };
+  assert.equal(await look("/plain"),0);
+  assert.equal(await look("/form"),64);
+  assert.deepEqual(counts,[{credential_fields:0,outside_controls:0},{credential_fields:1,outside_controls:64}]);
+ });
+});
