@@ -2024,6 +2024,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
       if(restrictedBuild&&allowScopedAlert&&(op.id==="case.detail"?
         !/^[0-9a-f]{24}$/.test(parameters.id):!recordRef(parameters.id,parameters.index,"ser")))
         return {status:"INVALID_INPUT"};
+      // The reads of one Alert or Case page begin with the session and the person side by side.
+      const early=restrictedBuild&&allowScopedAlert?read("/auth/getcurrentuser",262144):null;
+      early?.catch(()=>{});
       const auth=await read("/auth/is_authenticated",65536,null,identityProbe);
       if(auth.status>=500) throw new Error("Native upstream unavailable");
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
@@ -2034,8 +2037,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           throw Error("Existing native identity required");
         if(!authenticated)return {status:"AUTH_REQUIRED"};
         let scopedTenant=null,scopedOrganization=null,nativeRole=null,nativeUserId=null,tipAvailable=false,nativeSuperAdmin=false,explicitOrganization=false;
-        const sameIdentity=async()=>{
-          const r=await read("/auth/getcurrentuser",262144),d=r.body?.data;
+        const sameIdentity=async(asked=null)=>{
+          const r=await(asked??read("/auth/getcurrentuser",262144)),d=r.body?.data;
           if(r.status!==200||!d||d.name!==expected||typeof d.user_id!=="string"||!d.user_id||d.user_id.length>256||
              !["root","partner","tenant"].includes(d.user_role))return false;
           const scope=[d.org_id,d.cust_id];
@@ -2053,7 +2056,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           scopedTenant=d.user_role==="tenant"&&typeof d.cust_id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(d.cust_id)?d.cust_id:null;
           return true;
         };
-        if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+        if(!await sameIdentity(early))return {status:"AUTH_REQUIRED"};
         if(nativeIngestionScope!==null){
           const scope=nativeIngestionScope;
           if(!["sensor.profile.assigned","ingestion.syslog.verify","ingestion.syslog.errors"].includes(op.id)||
@@ -2092,19 +2095,23 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           }
           return {status:"OK",rows,seen};
         };
-        const selectedRoster=async(tenant=selected,verifyOwner=selectedCase||selectedEvent)=>{
-          if(restrictedBuild&&allowScopedAlert&&(await read("/auth/build_hash",65536)).body?.data!==value)
+        // `asked` holds the answers to build, roster and owner when they were asked for together (`askRoster`); whoever asked
+        // checks the person after all of them.
+        const askRoster=tenant=>[read("/auth/build_hash",65536),read("/api/tenants?fields=cust_name,cust_id",262144),
+          read("/api/tenants/"+encodeURIComponent(tenant),262144)];
+        const selectedRoster=async(tenant=selected,verifyOwner=selectedCase||selectedEvent,asked=null)=>{
+          if(restrictedBuild&&allowScopedAlert&&(await(asked?.[0]??read("/auth/build_hash",65536))).body?.data!==value)
             return {status:"UNSUPPORTED_BUILD"};
-          const roster=parseRoster(await read("/api/tenants?fields=cust_name,cust_id",262144));
-          if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+          const roster=parseRoster(await(asked?.[1]??read("/api/tenants?fields=cust_name,cust_id",262144)));
+          if(!asked&&!await sameIdentity())return {status:"AUTH_REQUIRED"};
           if(roster.status!=="OK")return {status:roster.status};
           if(!roster.seen.has(tenant))return {status:"NOT_OBSERVED"};
           // Root roster membership is discovery, not proof of organization
           // ownership. The exact tenant detail GET is already witnessed.
           // Check before the SOC read and again before returning its result.
           if(verifyOwner){
-            const owner=await read("/api/tenants/"+encodeURIComponent(tenant),262144);
-            if(!await sameIdentity()||owner.status===401)return {status:"AUTH_REQUIRED"};
+            const owner=await(asked?.[2]??read("/api/tenants/"+encodeURIComponent(tenant),262144));
+            if(!asked&&!await sameIdentity()||owner.status===401)return {status:"AUTH_REQUIRED"};
             if(owner.status===403)return {status:"FORBIDDEN"};
             if(owner.status===404)return {status:"NOT_OBSERVED"};
             if(owner.status!==200||owner.body?.data?.cust_id!==tenant)return {status:"UPSTREAM_ERROR"};
@@ -3938,9 +3945,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           }
           return {status:"OK",data:{cust_id:rbacTenant,items,profiles,completeness:"unverified"}};
         }
-        const readCaseRelations=async(detail,row,tenant)=>{
-          const response=await read(detail+"/alerts",262144);
-          if(!await sameIdentity()||response.status===401)return {status:"AUTH_REQUIRED"};
+        const readCaseRelations=async(detail,row,tenant,asked=null)=>{
+          const response=await(asked??read(detail+"/alerts",262144));
+          if(!asked&&!await sameIdentity()||response.status===401)return {status:"AUTH_REQUIRED"};
           if(response.status===403)return {status:"FORBIDDEN"};
           if(response.status===404)return {status:"NOT_OBSERVED"};
           const rows=response.body?.data;
@@ -3980,8 +3987,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           if(selectedCase&&parameters.include_alerts===true){
             // Use the existing reviewed relationship GET and scoped SER
             // lookup, not an inferred pagination or alternate endpoint.
-            const readRelations=()=>readCaseRelations(detail,row,selected);
-            const first=await readRelations();
+            const first=await readCaseRelations(detail,row,selected);
             if(first.status!=="OK")return first;
             const offset=parameters.offset??0;
             const relation_revision=await caseRelationRevision(row,selected,first.refs);
@@ -3989,10 +3995,10 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             if(offset>0&&offset>=first.refs.length)return {status:"NOT_OBSERVED"};
             const associated_alerts=[];
             const includeSource=parameters.include_source===true;
-            // PoC APAC reads each Alert by GETs of its own, about 2 s per Alert, so a few
-            // are read side by side, as the product's own pages do. A group is always
-            // waited for as a whole: nothing is still being read after a refusal.
-            const wanted=first.refs.slice(offset,offset+(includeSource?4:20)),together=restrictedBuild?6:1;
+            // PoC APAC reads each Alert by GETs of its own, so a group is read side by side, as the
+            // product's own pages do. A group is always waited for as a whole: nothing is still being
+            // read after a refusal.
+            const wanted=first.refs.slice(offset,offset+(includeSource?4:20)),together=restrictedBuild?10:1;
             for(let i=0;i<wanted.length;i+=together){
               const group=await Promise.allSettled(wanted.slice(i,i+together).map(ref=>readScopedAlert({...ref,include_source:includeSource})));
               for(const {reason,value:verified} of group){
@@ -4001,21 +4007,28 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                 associated_alerts.push(verified.data);
               }
             }
-            if(restrictedBuild){
-              const signed=await read("/auth/is_authenticated",65536);
+            // What closes the page (session, Case, relations, build, roster and owner) are independent readings of the same
+            // moment. PoC APAC answers each in 120 to 400 ms, and one after another they took longer than the Alerts. They
+            // are asked for together after the last Alert, judged in the same order as before, and the person is checked
+            // after all of them.
+            const closing=restrictedBuild?[read("/auth/is_authenticated",65536),read(detail,262144),read(detail+"/alerts",262144),
+              ...askRoster(selected)]:null;
+            if(closing){
+              await Promise.allSettled(closing);
+              const signed=await closing[0];
               if(signed.status!==200||signed.body?.isAuthenticated!==true)return {status:"AUTH_REQUIRED"};
             }
-            const after=await read(detail,262144),last=after.body?.data;
+            const after=await(closing?.[1]??read(detail,262144)),last=after.body?.data;
             if(!await sameIdentity()||after.status===401)return {status:"AUTH_REQUIRED"};
             if(after.status===403)return {status:"FORBIDDEN"};
             if(after.status===404)return {status:"NOT_OBSERVED"};
             if(after.status!==200||!last)return {status:"UPSTREAM_ERROR"};
             if(["_id","cust_id","org_id","status","severity","size"].some(k=>last[k]!==row[k]))
               return {status:"REVISION_CHANGED"};
-            const second=await readRelations();
+            const second=await readCaseRelations(detail,row,selected,closing?.[2]);
             if(second.status!=="OK")return second;
             if(JSON.stringify(first.refs)!==JSON.stringify(second.refs))return {status:"REVISION_CHANGED"};
-            const membership=await selectedRoster();
+            const membership=await selectedRoster(selected,true,closing?.slice(3));
             if(membership.status!=="OK")return membership;
             return {status:"OK",data:{...projected,selected_tenant_id:selected,organization_evidence:row.org_id===undefined?"not_returned":"matched",
               execution_authority:"unverified",associated_alerts,observed_association_count:first.refs.length,

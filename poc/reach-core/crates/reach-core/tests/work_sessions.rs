@@ -491,6 +491,12 @@ fn members(count: usize) {
 
 #[test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn one_member_opens_and_works() {
+    members(1);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
 fn two_members_open_and_work_at_once() {
     members(2);
 }

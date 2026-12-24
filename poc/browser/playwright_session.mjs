@@ -9,12 +9,15 @@ import {createTabActionGate} from "./tab_action_gate.mjs";
 import {createExactOriginMatcher,createSiteMatcher} from "./same_site.mjs";
 import {mimeValue} from "./file_spool.mjs";
 import {settings} from "./target_settings.mjs";
+import {createFrameRest} from "./frame_rest.mjs";
 import {createNativeLifecycle} from "../cert-verify/native_lifecycle.mjs";
 import {credentialFields,protectedBrowserView} from "./playwright_protected_view.mjs";
 import {prepareRestore} from "./session_restore.mjs";
 import {waitUntilQuiet} from "./restore_quiet.mjs";
 
 const unavailable=()=>({authenticated:false,binding_invalid:true});
+// What the service calls it too when it ends a browser nobody signed in to.
+const LOGIN_ENDED="login_wait_expired";
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 // The universal tunnel leaves HTTPS opaque. Intercept only the marked browser
@@ -123,7 +126,7 @@ export async function readOriginalDownload(context,frame,{url,kind},timeout,auth
 }
 
 export function bindPlaywrightSession({page,origin,account,registeredNativeAccount,createRegisteredReads,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,checkRegisteredOrigin,workerOwned=false,publicNavigation=()=>null,settleDenials=async()=>{},revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  beforeIdleClose,preserveOnDispose=()=>false,browserSettings,restoredExpiresAt,restoredUpstreamExpiresAt=null,restoredUpstreamKeys=null,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],onDiagnostic=null,effectGate=null,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,context=null,tabs=null,siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
+  frameRest=null,beforeIdleClose,preserveOnDispose=()=>false,browserSettings,restoredExpiresAt,restoredUpstreamExpiresAt=null,restoredUpstreamKeys=null,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],onDiagnostic=null,effectGate=null,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,context=null,tabs=null,siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
   if(!publicContext)origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      (generic?(account!==undefined||createSessionAuth!==undefined||createAdapter!==null):
@@ -246,8 +249,15 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   }
   let clientEpoch=0;
   let stopTracking;
+  // While nobody uses the browser it draws nothing (frame_rest.mjs). Only the AI's own browser rests: a person looks at theirs.
+  const frames=frameRest&&context?createFrameRest({...frameRest,context,mayRest:()=>phase==="AI"}):null;
+  const awake=fn=>async(...args)=>{
+    const release=frames?.hold({use:false});
+    try{return await fn(...args);}finally{release?.();}
+  };
   const lifecycle=createNativeLifecycle({onClosed,cleanup:async()=>{
     phase="CLOSED";
+    frames?.close();
     clearTimeout(timer);
     clearTimeout(upstreamTimer);
     for(const remove of observedPages.values())remove();
@@ -265,6 +275,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   }});
   function endBrowserScope(){
     phase="CLOSED";
+    frames?.close();
     registeredReads?.clear();
     transfer?.clear();
     artifacts.close();
@@ -294,10 +305,11 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     timer=scheduled;
     timer.unref?.();
   }
+  // The word the member reads as the reason when the session reaches its own limit.
+  const expiryReason=beforeIdleClose?"expired":"session_limit";
   // Inactivity limit (service mode): only real tool use counts. Background proof
   // polling (`status`) never extends a session. Optional absolute limits and
   // native/OAuth revocation still end the binding.
-  const expiryReason=beforeIdleClose?"expired":"error";
   function touch(){
     if(idleTtlMs===null||phase!=="AI")return;
     const remaining=absoluteEnd-Date.now();
@@ -306,8 +318,13 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   const markActivity=fn=>async(...args)=>{
     if(endDeferred?.final)return {status:"AUTH_REQUIRED"};
     aiCalls++;
+    const rested=frames?.resting(),release=frames?.hold();
     let result;
-    try{result=await fn(...args);}finally{
+    try{
+      if(rested)await frames.drawn();
+      result=await fn(...args);
+    }finally{
+      release?.();
       // The answer leaves first: what ends the session also withholds every answer that is still on its way.
       if(--aiCalls===0&&endDeferred){
         const due=endDeferred;
@@ -406,7 +423,8 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     logoutResult??=auth.logout().catch(unknown);
     return logoutResult;
   }
-  async function verifyAI(){
+  function verifyAI(){return proveAI();}
+  const proveAI=awake(async()=>{
     if(phase!=="AI")return phase==="CLOSED"?unavailable():{authenticated:false};
     if(generic)return browserControlAvailable()?{authenticated:true}:unavailable();
     try{
@@ -421,7 +439,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     }
     if(phase==="AI")browserClosed(registeredSite?"expired":"error");
     return unavailable();
-  }
+  });
   const artifacts=createSessionArtifacts({origin,verify:verifyAI,evictDelivered:generic,spool});
   // The existing transport proof protocol also requests an identifier-free current-user check.
   const guarded=adapter?.proof??lifecycle.wrapProof(generic?{status:unavailable,compareVisibleIdentifier:unavailable}:{
@@ -548,6 +566,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
         onControlVerified();
         thrownAs="handback_error";
         phase="AI";
+        frames?.start();
         if(!absoluteEnd)absoluteEnd=Math.min(restoredExpiresAt??Infinity,sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs);
         const remaining=absoluteEnd-Date.now();
         deadline(Math.max(1,Math.min(idleTtlMs??Infinity,remaining)),(idleTtlMs??Infinity)<remaining?"idle":expiryReason);
@@ -603,7 +622,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),ms);})]).finally(()=>clearTimeout(timer));
   };
   // `{state}` or `{state:null,reason}`; `partial` is set when the origins could not be read. Reasons are fixed words.
-  async function captureStateExplained(){
+  const captureStateExplained=awake(async()=>{
     if(phase!=="AI")return {state:null,reason:"not_ai_phase"};
     const epoch=clientEpoch;
     let state,partial=null;
@@ -628,11 +647,11 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
       return {state:{cookies,...(registeredSite?{upstreamExpiresAt:end,...(upstreamKeys?{upstreamKeys}:{})}:{}),origins:[...origins].map(([origin,localStorage])=>({origin,localStorage}))},
         ...(partial?{partial}:{})};
     }catch{return {state:null,reason:"state_error"};}
-  }
+  });
   async function captureState(){return (await captureStateExplained()).state;}
   // What the browser holds that a restore cannot bring back: the saved state carries cookies and localStorage, not sessionStorage or
   // IndexedDB. Counts only; no name, key or value leaves this function. Null when the page cannot be read in time.
-  async function storageUsage(){
+  const storageUsage=awake(async()=>{
     if(phase!=="AI")return null;
     const epoch=clientEpoch;
     const within=(promise,ms)=>{
@@ -654,7 +673,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
       if(phase!=="AI"||epoch!==clientEpoch)return null;
       return {session_storage_keys:sessionStorageKeys,indexeddb_databases:indexeddbDatabases,indexeddb_records:indexeddbRecords};
     }catch{return null;}
-  }
+  });
   function clearClientState(){
     if(phase!=="AI")return false;
     clientEpoch++;
@@ -668,9 +687,10 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   function beginReauthentication(){
     if(!generic||phase!=="AI"||tabGate.active()||!clearClientState())return false;
     phase="HUMAN";
+    frames?.wake();
     handBack=null;
     humanFingerprint=null;
-    deadline(Math.max(1,Math.min(loginTtlMs,absoluteEnd-Date.now())));
+    deadline(Math.max(1,Math.min(loginTtlMs,absoluteEnd-Date.now())),loginTtlMs<absoluteEnd-Date.now()?LOGIN_ENDED:expiryReason);
     return true;
   }
   function dispose(){
@@ -696,14 +716,15 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   }
   if(publicContext&&!workerOwned){
     absoluteEnd=sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs;
-    if(idleTtlMs===null)deadline(sessionTtlMs??Infinity);
+    if(idleTtlMs===null)deadline(sessionTtlMs??Infinity,expiryReason);
     else touch();
-  }else if(!publicContext)deadline(loginTtlMs);
-  const executeRegisteredNativeRead=markActivity(async(pageId,input)=>{
-    if(!registeredReads||phase!=="AI")return {status:"AUTH_REQUIRED"};
+  }else if(!publicContext)deadline(loginTtlMs,LOGIN_ENDED);
+  if(publicContext)frames?.start();
+  const executeRegisteredNativeRead=markActivity(async(pageId,input,signal)=>{
+    if(!registeredReads||phase!=="AI"||signal?.aborted)return {status:"AUTH_REQUIRED"};
     const candidate=tabs?.app().find(entry=>entry.id===pageId)?.page;
     if(!candidate)return {status:"AUTH_REQUIRED"};
-    const result=await tabGate.exclusive(()=>registeredReads.execute(candidate,input));
+    const result=await tabGate.exclusive(()=>registeredReads.execute(candidate,input,signal));
     // A read cut off because the session ended says so. Any other failure of the browser keeps its own answer.
     return result?.status==="UPSTREAM_ERROR"&&phase!=="AI"?{status:"AUTH_REQUIRED"}:result;
   });

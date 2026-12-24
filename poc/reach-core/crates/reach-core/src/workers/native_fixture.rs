@@ -333,6 +333,12 @@ async fn private_native_soc_investigation() {
     run_fixture(Fault::SocRead).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_soc_read_on_a_browser_that_no_longer_answers() {
+    run_fixture(Fault::SocWedged).await;
+}
+
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_condition_workflow_resume() {
@@ -528,6 +534,7 @@ enum Fault {
     WorkflowCoreLoss(u8),
     ManualPlan,
     SocRead,
+    SocWedged,
     AthLifecycle,
     SelectedQueries,
     SelectedReportPeriod,
@@ -561,7 +568,7 @@ async fn run_fixture(mode: Fault) {
     let manual_dispatch = matches!(mode, Fault::ManualDispatch(_));
     let manual_lost = mode == Fault::ManualDispatch(true);
     let manual = mode == Fault::ManualPlan || manual_dispatch;
-    let soc = mode == Fault::SocRead;
+    let soc = matches!(mode, Fault::SocRead | Fault::SocWedged);
     let lifecycle = mode == Fault::AthLifecycle;
     let historical_batch = mode == Fault::HistoricalPreviewBatch;
     let historical_comparison = mode == Fault::HistoricalComparison;
@@ -6013,6 +6020,97 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(list["status"], "OK", "{list}");
             assert_eq!(list["data"]["observed_count"], 1);
             assert!(list["data"].get("reported_total").is_none());
+            if mode == Fault::SocWedged {
+                // Its page process stands still: the read is answered in time, and a browser that does not end it either is
+                // given up instead of being busy for ever.
+                let profile = {
+                    let live = workers.live.lock().await;
+                    let entry = live.values().next().expect("the signed-in browser");
+                    entry.worker.verified_profile().unwrap()
+                };
+                // A sandboxed page process has no directory of its own: it is known by the session of its browser.
+                let rows = reach_supervisor::browser_process_table(&profile);
+                let sessions: Vec<i64> = rows
+                    .iter()
+                    .filter(|row| row.owned)
+                    .map(|row| row.session)
+                    .collect();
+                let pages: Vec<u32> = rows
+                    .iter()
+                    .filter(|row| sessions.contains(&row.session))
+                    .map(|row| row.pid)
+                    .filter(|pid| {
+                        fs::read_to_string(format!("/proc/{pid}/cmdline"))
+                            .is_ok_and(|line| line.contains("--type=renderer"))
+                    })
+                    .collect();
+                assert!(!pages.is_empty());
+                for pid in &pages {
+                    assert!(Command::new("kill")
+                        .args(["-STOP", &pid.to_string()])
+                        .status()
+                        .unwrap()
+                        .success());
+                }
+                let read = || {
+                    workers.read_native_soc(
+                        &scope,
+                        &id,
+                        &page,
+                        SocRead::Cases,
+                        crate::pages::Bounds {
+                            deadline: Instant::now() + Duration::from_millis(1300),
+                            cancellation: tokio_util::sync::CancellationToken::new(),
+                        },
+                    )
+                };
+                assert_eq!(read().await["status"], "DEADLINE_REACHED");
+                let began = Instant::now();
+                loop {
+                    let next = read().await;
+                    let status = next["status"].as_str().unwrap().to_owned();
+                    if !["BROWSER_BUSY", "DEADLINE_REACHED"].contains(&status.as_str()) {
+                        assert_ne!(status, "OK");
+                        break;
+                    }
+                    assert!(
+                        began.elapsed() < Duration::from_secs(30),
+                        "the browser that does not answer is still held: {status}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                return;
+            }
+            // A read that runs out of time ends alone: nothing was changed, so the signed-in browser and its page stay.
+            let cut = workers
+                .read_native_soc(
+                    &scope,
+                    &id,
+                    &page,
+                    SocRead::Collection {
+                        start: 1000,
+                        end: 2000,
+                        min_score: Some(70.0),
+                    },
+                    crate::pages::Bounds {
+                        deadline: Instant::now() + Duration::from_millis(1150),
+                        cancellation: tokio_util::sync::CancellationToken::new(),
+                    },
+                )
+                .await;
+            assert_eq!(cut["status"], "DEADLINE_REACHED", "{cut}");
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                let next = workers
+                    .read_native_soc(&scope, &id, &page, SocRead::Cases, bounds())
+                    .await;
+                if next["status"] == "OK" {
+                    break;
+                }
+                assert_eq!(next["status"], "BROWSER_BUSY", "{next}");
+                assert!(Instant::now() < until, "the page is still busy");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
             let analysis = workers
                 .read_native_soc(
                     &scope,

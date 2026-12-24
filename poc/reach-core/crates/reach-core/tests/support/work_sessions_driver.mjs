@@ -539,6 +539,50 @@ async function required() {
   check("work_close ends the job", succeeded(closed), textOf(closed).slice(0, 300));
 }
 
+/** What members cost who leave a page open that never stands still, and what their calls take when they come one after the
+ *  other over a while, as from people and models that read in between. */
+async function movingPages(chats, count) {
+  const cores = async (ms, work = () => new Promise(resolve => setTimeout(resolve, ms))) => {
+    const before = browsers().reduce((sum, entry) => sum + entry.ticks, 0), begun = Date.now();
+    await work();
+    return (browsers().reduce((sum, entry) => sum + entry.ticks, 0) - before) / 100 / ((Date.now() - begun) / 1000);
+  };
+  const opened = await Promise.all(chats.map(chat => navigate(chat, undefined, "/moving")));
+  check(`all ${count} members open a page that moves`, opened.every(succeeded), textOf(opened.find(answer => !succeeded(answer)) ?? {}).slice(0, 300));
+  const pages = opened.map(pageOf);
+  await new Promise(resolve => setTimeout(resolve, 20000));
+  const idle = await cores(15000);
+  metric(`moving_idle_cpu_percent_${count}`, idle * 100);
+  // Without the rest of an unused browser one such page takes more than half a core for as long as it is open.
+  check(`${count} open pages that move and nobody uses cost next to nothing`, idle < 0.1 * count + 0.1, `${idle.toFixed(2)} cores`);
+  const reads = [], clicks = [], wrong = [];
+  const every = 15000;
+  const working = await cores(0, async () => {
+    for (let round = 0; round < 3; round += 1) {
+      const next = Date.now() + every;
+      await Promise.all(chats.map(async (chat, index) => {
+        await new Promise(resolve => setTimeout(resolve, index * every / count));
+        let begun = Date.now();
+        const seen = await observe(chat, undefined, pages[index], "interactive");
+        reads.push(Date.now() - begun);
+        if (!textOf(seen).includes(`Open ${round}`)) wrong.push(textOf(seen).slice(0, 200));
+        begun = Date.now();
+        const pressed = await tool(chat, "browser_batch", { site_id: chat.site ?? SITE, page_id: pages[index], steps: [{ op: "act_target", args: { target: { role: "button", name: `Open ${round}` }, kind: "click" } }] });
+        clicks.push(Date.now() - begun);
+        if (!succeeded(pressed)) wrong.push(textOf(pressed).slice(0, 200));
+      }));
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, next - Date.now())));
+    }
+  });
+  check(`${count} members work on pages that had come to rest`, wrong.length === 0, wrong.slice(0, 2).join(" | "));
+  metric(`moving_working_cpu_percent_${count}`, working * 100);
+  metric(`moving_read_p50_ms_${count}`, percentile(reads, 0.5));
+  metric(`moving_read_p95_ms_${count}`, percentile(reads, 0.95));
+  metric(`moving_click_p50_ms_${count}`, percentile(clicks, 0.5));
+  metric(`moving_click_p95_ms_${count}`, percentile(clicks, 0.95));
+  metric(`moving_pss_mb_${count}`, pssKb(browsers().flatMap(entry => entry.tree)) / 1024);
+}
+
 /** The same load without work sessions: N members, each with one browser of its own on its own registration of the site. It
  *  runs against the Core that predates work sessions as well as against this one, so that N browsers cost the same where
  *  they are N members and where they are N work sessions of one member. */
@@ -575,6 +619,7 @@ async function members() {
   metric(`core_pss_mb_${count}`, pssKb([CORE]) / 1024);
   reportWorking(live, count);
   metric(`cpu_seconds_${count}`, live.reduce((sum, entry) => sum + entry.ticks, 0) / 100);
+  await movingPages(chats, count);
   const closing = Date.now();
   const closeAll = async () => { for (const [index, chat] of chats.entries()) await tool(chat, "site_close", { site_id: roster[index].site }); return eventually(() => browsers().length === 0, 40); };
   check(`closing all ${count} gives every browser back`, await closeAll(), `${browsers().length} left`);

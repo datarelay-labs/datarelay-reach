@@ -1162,6 +1162,9 @@ test("UB13 native viewer switches a same-origin popup, rejects stale input and r
  const human=await browser.newContext({serviceWorkers:"block"});
  await human.addCookies([{name:"owner",value:"fixture",url:origin}]);
  const view=await human.newPage(),url=origin+"/native-login/"+lease.id+"/";
+ // The picture the viewer painted last. It is replaced when the viewer gives a tab its own size, however late that is.
+ let painted=null;
+ view.on("response",response=>{if(response.url()===url+"painted"&&response.status()===204)painted=response.request().postDataJSON().stream;});
  const initialPaint=view.waitForResponse(response=>response.url()===url+"painted"&&response.status()===204);
  await view.goto(url);
  const token=(await initialPaint).request().postDataJSON().stream;
@@ -1178,13 +1181,19 @@ test("UB13 native viewer switches a same-origin popup, rejects stale input and r
  await popup.getByRole("textbox",{name:"Popup text"}).focus();
  await page.getByRole("textbox",{name:"Opener text"}).focus();
  assert.equal(await input(token,"stale opener input"),409);
- assert.equal(await input(popupToken,"popup only"),204);
+ // As the viewer does: input for a picture that was replaced meanwhile goes to the picture that replaced it.
+ let shown=popupToken,answer=await input(shown,"popup only");
+ while(answer===409){
+  while(painted===shown)await new Promise(resolve=>setTimeout(resolve,20));
+  shown=painted;answer=await input(shown,"popup only");
+ }
+ assert.equal(answer,204);
  assert.equal(await popup.getByRole("textbox").inputValue(),"popup only");
  const openerPaint=view.waitForResponse(response=>response.url()===url+"painted"&&response.status()===204);
  await popup.close();
  await openerPaint;
  await view.waitForFunction(id=>document.querySelector("#tabs").value===id,openerId);
- assert.equal(await input(popupToken,"late closed tab input"),409);
+ assert.equal(await input(shown,"late closed tab input"),409);
  assert.equal(await page.getByRole("textbox").inputValue(),"");
 
  const [blank]=await Promise.all([page.waitForEvent("popup"),page.getByRole("button",{name:"Open blank tab"}).click()]);
@@ -1509,6 +1518,9 @@ test("UB14 registered native login survives idle and workspace restart and nativ
  const {sites:[record]}=await registry.add(member,[{kind:"generic",origin:app.origin}]);
  const stateDirectory=join(directory,"state");
  let workspace,peer,viewer,client,server,primary;
+ // The idle limit is what the first part is about. Afterwards two Works are open side by side, and how long the second takes
+ // to open must not end the first.
+ let idleTtlMs=4000;
  const siteOwners=new Map();
  t.after(async()=>{
    await client?.close();
@@ -1521,7 +1533,7 @@ test("UB14 registered native login survives idle and workspace restart and nativ
  const prepare=async({profile,signal,onEnded,beforeIdleClose,restoreState,onRestoreResult,onViewer})=>{
    return openBinding({origin:profile.origin,pin:profile.pin,connectAddress:profile.connectAddress,
      generic:true,registeredSite:true,signal,loginTtlMs:20000,sessionTtlMs:null,
-     idleTtlMs:4000,onClosed:onEnded,beforeIdleClose,restoreState,onRestoreResult,
+     idleTtlMs,onClosed:onEnded,beforeIdleClose,restoreState,onRestoreResult,
      attachHuman:async lease=>{
        viewer=lease;
        onViewer?.(new URL("/native-login/"+randomUUID()+"/",resource).href);
@@ -1574,6 +1586,7 @@ test("UB14 registered native login survives idle and workspace restart and nativ
  await viewer.page.getByRole("heading",{name:"Inventory"}).waitFor();
  assert.equal(app.state.completedSignIns,1);
 
+ idleTtlMs=60000;
  await client.close();
  await server.close();
  await workspace.close();

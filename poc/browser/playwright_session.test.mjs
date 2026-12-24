@@ -106,7 +106,8 @@ test("cancelling a verified human login never logs out a replacement native acco
 
 test("login and session expiration close the private browser and reject late hand-back",async()=>{
  let release;
- const login=fixture({loginTtlMs:10,sessionTtlMs:1000,revokeHuman:()=>new Promise(resolve=>{release=resolve;})});
+ const ends=[],onClosed=reason=>ends.push(reason);
+ const login=fixture({loginTtlMs:10,sessionTtlMs:1000,onClosed,revokeHuman:()=>new Promise(resolve=>{release=resolve;})});
  const returned=login.binding.returnControl();
  const loginCleanup=once(login.state.notifications,"cleanup");
  const keepAlive=setTimeout(()=>{},1000);
@@ -115,12 +116,13 @@ test("login and session expiration close the private browser and reject late han
    release(true);
    assert.equal(await returned,false);
    assert.deepEqual(login.state.evaluations,[]);
-   const session=fixture({loginTtlMs:1000,sessionTtlMs:10});
+   const session=fixture({loginTtlMs:1000,sessionTtlMs:10,onClosed});
    const sessionCleanup=once(session.state.notifications,"cleanup");
    assert.equal(await session.binding.returnControl(),true);
    await sessionCleanup;
    assert.deepEqual(await session.binding.proof.status(),{authenticated:false,binding_invalid:true});
    assert.ok(session.state.evaluations.includes("logout"));
+   assert.deepEqual(ends,["login_wait_expired","session_limit"],"the member reads what ended it, not an error");
  }finally{clearTimeout(keepAlive);}
 });
 

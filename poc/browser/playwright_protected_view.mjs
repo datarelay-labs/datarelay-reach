@@ -77,7 +77,12 @@ function deny(page,trace,cause,main){
  return {denial:loading?documentLoading():unresponsive?pageUnresponsive():isolationUnavailable()};
 }
 
-function outsideControls(fields,selector){
+// Counts the controls that belong to no credential, up to `enough`: more of them say nothing new, and a document can have a
+// hundred thousand.
+function outsideControls(fields,[selector,enough]){
+ // Only a document with a credential field can be a sign-in page. Walking every other one as well held a page of 300,000 nodes
+ // for seconds on every read, and the page was then reported as not answering.
+ if(!fields.length)return 0;
  const credentials=new Set(fields);
  const forms=new Set(fields.map(field=>field.form).filter(Boolean));
  const controls='a[href], area[href], button, input:not([type=hidden]), select, textarea, summary, '+
@@ -91,18 +96,20 @@ function outsideControls(fields,selector){
    }
    return false;
  }
+ let seen=0;
  function find(root){
-   let count=0;
    for(const node of root.querySelectorAll("*")){
+     if(seen>=enough)break;
      if(node.matches(controls)&&!excluded(node)&&
         (node.checkVisibility?.({visibilityProperty:true})??
-         (node.getClientRects().length>0&&getComputedStyle(node).visibility==="visible")))count++;
-     if(node.shadowRoot)count+=find(node.shadowRoot);
+         (node.getClientRects().length>0&&getComputedStyle(node).visibility==="visible")))seen++;
+     if(node.shadowRoot)find(node.shadowRoot);
    }
-   return count;
  }
- return find(document);
+ find(document);
+ return seen;
 }
+const ENOUGH_CONTROLS=64;
 
 const frameVersions=new WeakMap();
 // When the main frame last changed its document or address.
@@ -325,7 +332,7 @@ async function scanProtectedView(page,options,deadline,trace){
        noteNavigation(page,trace);
        try{
          outside=(top.count||onLoginDominance)&&top.locator.evaluateAll?
-           await top.locator.evaluateAll(outsideControls,credentialFields):0;
+           await top.locator.evaluateAll(outsideControls,[credentialFields,ENOUGH_CONTROLS]):0;
        }catch(error){
          // The document was replaced while it was read (its context is gone before the navigation event arrives):
          // scan the new one. Any other failure refuses.

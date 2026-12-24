@@ -37,11 +37,15 @@ export function bindNativeIdentity(proof,expected){
  }
  async function status(){
    if(invalid)return {authenticated:false,binding_invalid:true};
+   // Once the account is bound, the session and the identity are asked for together: both have to hold, and each is a
+   // reading of its own. Before that, no account is bound on the word of a session that is not signed in.
+   const identity=binding===null?null:verify();
+   identity?.catch(()=>{});
    const v=await proof.status();
    if(invalid)return {authenticated:false,binding_invalid:true};
    if(v?.authenticated===false){if(binding)invalid=true;return {authenticated:false,...(invalid?{binding_invalid:true}:{})};}
    if(v?.authenticated!==true)throw Error("Unrecognized native status");
-   return await verify();
+   return await(identity??verify());
  }
  // Trusted acceptance runner only. Do not register these candidates as tools.
  // The native evaluator checks exact build and identity again before and
