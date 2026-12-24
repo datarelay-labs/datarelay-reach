@@ -20,7 +20,7 @@ From this candidate on `"required"` is the value when the key is absent; a deplo
 session has to name `"default"`. `"default"` serves a call that names no work session from the connection's own default
 work session, which two chats of one client then share. `"required"` refuses such a call before anything is touched:
 `INVALID_INPUT`, `data.reason: work_session_required`, `effect: none`, with `data.next` telling the AI to call `work_open`.
-`work_*` tools, `logout` and resource reads that name no work session are not refused. No default work session is created.
+`work_*` tools, `logout` with `all_work_sessions: true` and resource reads that name no work session are not refused. A plain `logout` ends one work session's browser and has to name it. No default work session is created.
 
 Preconditions for applying it on the dev service (all of them, each checked and recorded before the restart):
 

@@ -422,6 +422,36 @@ fn plain_answer(response: &'static str) -> String {
 }
 
 #[test]
+fn a_plain_answer_that_is_over_leaves_nothing_open() {
+    let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = upstream.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let (mut stream, _) = upstream.accept().unwrap();
+        let mut head = [0u8; 4096];
+        let _ = stream.read(&mut head).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .unwrap();
+    });
+    let proxy = public(names(&[("plain.test", "127.0.0.1")]));
+    let mut stream = TcpStream::connect(proxy.address()).unwrap();
+    write!(
+        stream,
+        "GET http://plain.test:{port}/ HTTP/1.1\r\nHost: plain.test\r\nProxy-Authorization: {}\r\n\r\n",
+        authorization(&proxy)
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.ends_with("ok"), "{answer}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while proxy.live_sockets() > 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(proxy.live_sockets(), 0);
+}
+
+#[test]
 fn a_chunked_answer_keeps_the_header_that_says_so() {
     let answer = plain_answer(concat!(
         "HTTP/1.1 200 OK\r\nConnection: transfer-encoding, x-own\r\nX-Own: 1\r\n",

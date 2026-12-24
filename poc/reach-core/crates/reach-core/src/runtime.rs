@@ -496,7 +496,8 @@ impl CoreRuntime {
                 return BindingReply::Status(result);
             }
             // The work session the call names is not an argument of anything below it.
-            let named = if self.works.is_some() && catalog::work_scoped(call.name) {
+            let scoped_call = catalog::work_scoped(call.name);
+            let named = if self.works.is_some() && scoped_call {
                 match work::take_argument(&mut call.arguments) {
                     Ok(named) => named,
                     Err(refused) => {
@@ -515,8 +516,11 @@ impl CoreRuntime {
             let mut bound = None;
             let mut scoped = None;
             let mut _running = None;
+            // One that is for all of them needs none and opens none; it may still name the one it was called from.
+            let scoped_call = scoped_call
+                && (named.is_some() || !catalog::for_every_work(call.name, &call.arguments));
             if let Some(works) = &self.works {
-                if catalog::work_scoped(call.name) {
+                if scoped_call {
                     let required = self.binding == crate::config::WorkBinding::Required;
                     let how = match (named.is_some(), required) {
                         (true, _) => "named",
@@ -1291,7 +1295,13 @@ mod tests {
         };
         assert_eq!((sites_of(&reach), sites_of(&soc)), (Some(1), Some(0)));
         // The argument never reaches a tool that does not take it.
-        let refused = run(&runtime, &alice, "logout", json!({"work_session": reach})).await;
+        let refused = run(
+            &runtime,
+            &alice,
+            "site_update",
+            json!({"site_id": "Docs", "alias": "x", "work_session": reach}),
+        )
+        .await;
         assert_ne!(refused["status"], "OK");
     }
 
@@ -1339,9 +1349,15 @@ mod tests {
         let served = run(&runtime, &alice, "site_list", json!({"work_session": id})).await;
         assert_eq!(served["work_session"], json!(id), "{served}");
         assert_eq!(plane.world.lock().unwrap().closed_works.len(), 0);
-        // A tool that is not one job's (the sign-out) is not asked for one.
-        let logout = run(&runtime, &alice, "logout", json!({})).await;
-        assert_ne!(reason(&logout).1, "work_session_required", "{logout}");
+        // A logout ends the browser of one work session, so it says which. The one for all of them belongs to none.
+        let bare = run(&runtime, &alice, "logout", json!({"site_id": "Docs"})).await;
+        assert_eq!(reason(&bare).1, "work_session_required", "{bare}");
+        let named = json!({"site_id": "Docs", "work_session": id});
+        let named = run(&runtime, &alice, "logout", named).await;
+        assert_eq!(named["scope"], "work_session", "{named}");
+        let all = json!({"site_id": "Docs", "all_work_sessions": true});
+        let all = run(&runtime, &alice, "logout", all).await;
+        assert_eq!(all["scope"], "member", "{all}");
     }
 
     #[tokio::test]

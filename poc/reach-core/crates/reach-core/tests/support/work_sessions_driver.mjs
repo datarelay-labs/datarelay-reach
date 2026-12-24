@@ -710,6 +710,7 @@ async function beforeRestart() {
 
 /** A deploy asks the Core for room, takes it back once, and asks again: that is how it leaves the Core before the restart. */
 async function makingRoom(chat, jobs, pages) {
+  if ((await health()).draining === undefined) return log("NOT RUN: this Core is from before it could make room");
   const core = Number(process.env.REACH_CORE_PID), report = () => { try { return JSON.parse(fs.readFileSync(process.env.REACH_RESTART_REPORT, "utf8")); } catch { return {}; } };
   check("the operator's report is there before anything is asked", await eventually(() => report().pid === core && report().draining === false), JSON.stringify(report()));
   check("and lists nothing a restart would end: both sign-ins are saved", await eventually(() => report().losses?.length === 0 && report().saving === 0, 90), JSON.stringify(report()));
@@ -971,8 +972,13 @@ async function viewer_isolation() {
     closed.data.saved_sign_in === false && !closed.data.login_url && await resolve(fresh.data.login_url) === freshViewer);
   if (freshViewer) check("the person completes B's fresh sign-in", [200, 204].includes((await post(freshViewer + "return")).status));
   check("sibling reopens from new sign-in", (await readySite(left, a)).ok && browsers().length === 2);
-  check("member logout ends both browsers", succeeded(await tool(right, "logout", { site_id: SITE })) &&
-    await eventually(() => browsers().length === 0));
+  const out = await call(right, "logout");
+  check("a logout ends the browser of its own Work and leaves the other", succeeded(out) &&
+    await eventually(() => browsers().length === 1) && (await call(left, "auth_status")).data.active === true, `${textOf(out).slice(0, 200)} ${browsers().length} ${textOf(await call(left, "auth_status")).slice(0, 300)}`);
+  check("B comes back from the sign-in that is still kept", (await readySite(right, b)).ok && browsers().length === 2);
+  const all = await call(right, "logout", { all_work_sessions: true });
+  check("a logout from every Work ends both browsers", succeeded(all) &&
+    await eventually(() => browsers().length === 0), `${textOf(all).slice(0, 200)} ${browsers().length}`);
   const pending = (await call(left, "site_login")).data.login_url;
   const original = await resolve(pending);
   check("logout removed saved sign-in", Boolean(original));

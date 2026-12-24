@@ -90,8 +90,10 @@ one deployment default; the differential tests are named with each.
   replaces only the calling work session's browser. Test: `tools::tests::authenticate_accepts_only_signed_out_true_…`.
 - `logout` ends the calling work session's browser for the site, as `site_close` does. Signing the member out of the site in
   every work session, and forgetting the saved sign-in, is the separate explicit form `logout` with
-  `all_work_sessions: true` (additive argument). The same holds for a desktop. Test:
-  `tools::tests::closing_keeps_the_saved_sign_in_and_logout_discards_it`.
+  `all_work_sessions: true` (additive argument). The same holds for a desktop. A plain `logout` takes `work_session` like
+  `site_close`, and is refused without one where one is required; the one for all needs none. Tests:
+  `tools::tests::closing_keeps_the_saved_sign_in_and_logout_discards_it`,
+  `runtime::tests::where_a_work_session_is_required_…`, `work_sessions.rs` `viewer_isolation`.
 - `work_binding` is `required` when a deployment says nothing: a call that names no work session is refused with
   `work_session_required` and no shared work session is opened. `default` is an explicit compatibility setting. Tests:
   `config` (`work_binding`), the connector flow in `reach-core/src/lib.rs`.

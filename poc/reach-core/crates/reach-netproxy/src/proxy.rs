@@ -140,6 +140,12 @@ impl Relay {
         self.started.elapsed().saturating_sub(moved)
     }
 
+    /// One direction has ended, and whoever ran it does not wait for the other one here.
+    fn direction_over(&self) {
+        *self.ended.lock().unwrap() += 1;
+        self.one_ended.notify_all();
+    }
+
     /// One direction has ended. Returns when the other one has too, or `false` when it has been silent
     /// for `limit`.
     fn end_direction(&self, limit: Duration) -> bool {
@@ -1007,6 +1013,8 @@ fn relay_http(mut client: TcpStream, head: Head, shared: &Arc<Shared>, client_tr
     let (stats, body_relay) = (shared.clone(), Arc::clone(&relay));
     let body = thread::spawn(move || pump(client_read, upstream_write, &stats, &body_relay));
     relay_response(upstream, &mut client, shared, &relay);
+    // The request's own direction ends with the connection below, and must not wait for an answer that is over.
+    relay.direction_over();
     let _ = client.shutdown(Shutdown::Both);
     let _ = body.join();
 }

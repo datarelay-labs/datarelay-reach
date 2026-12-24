@@ -172,8 +172,9 @@ pub const WORK_ARGUMENT: &str = "work_session";
 const WORK_TOOLS: [&str; 3] = ["work_open", "work_close", "work_list"];
 
 /// Whether a call to the tool belongs to a work session: its browser, pages, references, artifacts and sign-in state
-/// are the work session's own. The sign-out (`logout`), the registry (`site_add`, `site_update`, `site_remove`), the
-/// remaining member-level tools are the member's or the site's, not one job's.
+/// are the work session's own. A `logout` ends the browser of the one that calls, as `site_close` does; only the one that
+/// says so ends them all (`for_every_work`). The registry (`site_add`, `site_update`, `site_remove`) and the remaining
+/// member-level tools are the member's or the site's, not one job's.
 pub fn work_scoped(name: &str) -> bool {
     name.starts_with("desktop_")
         || name.starts_with("browser_")
@@ -186,10 +187,16 @@ pub fn work_scoped(name: &str) -> bool {
                 | "site_list"
                 | "site_login"
                 | "site_close"
+                | "logout"
                 | "site_request_control"
                 | "native_preview_query"
                 | "execute_operation"
         )
+}
+
+/// A call that is for every work session of the member, and so for none of them.
+pub fn for_every_work(name: &str, arguments: &Value) -> bool {
+    name == "logout" && arguments["all_work_sessions"] == true
 }
 
 /// Whether the name is one of the work session tools.
@@ -918,7 +925,7 @@ mod tests {
             let takes = remove_argument(&mut tool["inputSchema"].clone());
             assert_eq!(takes, work_scoped(name) || name == "work_close", "{name}");
         }
-        for name in ["logout", "site_add", "site_update", "site_remove"] {
+        for name in ["site_add", "site_update", "site_remove"] {
             assert!(!work_scoped(name), "{name}");
         }
         assert!(is_work_tool("work_open") && !is_work_tool("site_close"));
