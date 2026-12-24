@@ -1,6 +1,6 @@
 # DataRelay Reach — Full User E2E — release user-gate contract, Rev20
 
-**2026-12-25 user-journey execution supplement:** [Integrated runbook](REACH_USER_JOURNEY_RUNBOOK.md) and [55-step traceability matrix](REACH_USER_JOURNEY_MATRIX.md) organize the existing gate by actual user jobs, with the newest candidate's Portal, Work, Browser, Native API and IronRDP workflows. They do not narrow the original U01–U19, native gates, or release/approval requirements. Read the original contract in full before executing.
+**2026-12-25 user-journey execution supplement:** the [runbook](REACH_USER_JOURNEY_RUNBOOK.md) and the [matrix](REACH_USER_JOURNEY_MATRIX.md) carry this gate, phrase by phrase, into real user jobs with one tracked cell for each client, target and role. They do not narrow U01–U19, the native gates or the release and approval requirements. Read this contract in full before executing. The acting person does not read the matrix before a formal run, because it holds the expected answers.
 
 ## O-23 future portal coverage
 When O-23 is implemented, include PH-T01–06 from TEST_PLAN on the same exact deployed candidate in the existing Full User E2E gate. Do not replace current workflows or mark unimplemented portal features as passed. See [O-23](PORTAL_AUTHENTICATION_CONTRACT.md).
